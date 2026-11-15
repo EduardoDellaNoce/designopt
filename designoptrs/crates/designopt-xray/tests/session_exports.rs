@@ -41,11 +41,9 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
     assert_ne!(restored.domain.identity(), session.domain.identity());
     let a = session.projection_result().unwrap();
     let b = restored.projection_result().unwrap();
-    assert_eq!(a.projections[0].samples, b.projections[0].samples);
-    assert_eq!(
-        a.projections[0].performance_deficit,
-        b.projections[0].performance_deficit
-    );
+    let (a, b) = (a.projections[0].arrays(), b.projections[0].arrays());
+    assert_eq!(a.samples, b.samples);
+    assert_eq!(a.performance_deficit, b.performance_deficit);
     let csv = restored.results_csv().unwrap();
     let reader = designopt_io::csv::CsvOptions {
         max_rows: 100,

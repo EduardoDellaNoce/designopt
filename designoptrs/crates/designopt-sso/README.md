@@ -166,6 +166,9 @@ A search below `PARALLEL_BOX_WORK` (anchored passes times rows times coordinates
 More than one worker needs a measure that threads can share. `trim_box` and the workflow with its built-in measure
 qualify, and `trim_box_with_sync_measure` takes a custom `Fn + Sync` measure. `trim_box_with_measure` and a custom
 `BoxSsoCallbacks.measure` run on the calling thread, so they return an input error for more than one worker.
+`trim_box_until` runs the search of `trim_box` and calls a `Fn() -> bool + Sync` stop predicate at the start of every
+logical pass. It returns `None` when the predicate returns true, so a cancelled or expired trim ends at its next pass
+and returns no box. A predicate that never returns true gives the result of `trim_box`.
 Measured (release build, 3 coordinates, Full mode, two orders, a loaded 12-thread computer, medians of 7 runs):
 1000 rows, 42 ms with one worker, 16 ms with four, and 12 ms with eight; 300 rows, 2.8 to 4.5 ms with one worker
 and 2.5 ms with four. With 100 rows the search stays below the threshold.

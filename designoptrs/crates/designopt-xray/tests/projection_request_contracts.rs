@@ -92,9 +92,9 @@ fn raw_margins_physical_labels_and_batch_metadata_stay_aligned() {
     assert_eq!(result.evaluation_batches, 3);
     assert_eq!(result.work_plan.figure_count, 1);
     assert_eq!(result.work_plan.retained_numeric_bytes, 3 * (3 * 8 + 8));
-    let projection = &result.projections[0];
+    assert_eq!(result.projections[0].performance_active, vec![false, true]);
+    let projection = result.projections[0].arrays();
     assert_eq!(projection.performance_deficit[(0, 0)], 2.0);
-    assert_eq!(projection.performance_active, vec![false, true]);
     assert_eq!(*projection.is_good_performance, vec![true; 3]);
     assert_eq!(*projection.is_physically_feasible, vec![false; 3]);
     assert_eq!(projection.chunk_lengths, vec![1; 3]);
@@ -123,7 +123,8 @@ fn raw_margins_physical_labels_and_batch_metadata_stay_aligned() {
         &Default::default(),
     )
     .unwrap();
-    let metadata = &restored.projection_result().unwrap().projections[0].batch_metadata[2];
+    let arrays = restored.projection_result().unwrap().projections[0].arrays();
+    let metadata = &arrays.batch_metadata[2];
     assert!(metadata.retained_payload_present);
     assert!(metadata.retained.is_none());
     assert_eq!(metadata.portable["batch"], 3);

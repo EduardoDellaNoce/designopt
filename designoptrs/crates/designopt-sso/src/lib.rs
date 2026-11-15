@@ -24,8 +24,8 @@ pub use models::*;
 pub use trimming::{
     PARALLEL_BOX_WORK, SyncBoxMeasure, box_measure_minimum_length,
     box_measure_minimum_length_with_weights, box_measure_volume, box_measure_volume_with_reference,
-    box_measure_volume_with_weights, make_box_lean, trim_box, trim_box_with_measure,
-    trim_box_with_sync_measure, trimming_order, trimming_order_with,
+    box_measure_volume_with_weights, make_box_lean, trim_box, trim_box_until,
+    trim_box_with_measure, trim_box_with_sync_measure, trimming_order, trimming_order_with,
 };
 pub use workflow::{
     growth_rate_multiplier, label_evaluation, label_evaluation_with_callbacks,

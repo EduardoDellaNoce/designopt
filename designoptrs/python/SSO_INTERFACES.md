@@ -1398,6 +1398,8 @@ Every case and reference validates before model work.
 `BatchCaseLimits` applies one common phase-sample scale, floors counts, and retains at least one sample.
 Iteration limits cap each resolved phase independently. Evaluation limits do not redistribute phase iterations.
 `CaseLimitsWarning` reports changed/equalized execution settings.
+The warnings come after the native check of the initial box (and the region conversion) and before the first case runs.
+An invalid initial box therefore raises its error without a warning.
 `executed_options` remains available with metrics-only retention.
 Optional measures and all SSO stop facts remain available according to their native presence.
 A preflight work refusal with no evaluated rows reports `not-run` before `work-limit`.

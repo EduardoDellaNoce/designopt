@@ -288,8 +288,9 @@ pub(crate) mod vector {
     }
 }
 
-/// Serde support for a shared, read-only value. The serialized form is the form of the value
-/// itself, so sharing never changes a written record. A read value is new and shared by no other value.
+/// Serde writer for a shared, read-only value. The serialized form is the form of the value
+/// itself, so sharing never changes a written record. The read form of a projection reads the
+/// plain value and shares it afterwards.
 pub(crate) mod shared {
     use super::*;
     /// Serialize the shared value as the value itself.
@@ -299,33 +300,24 @@ pub(crate) mod shared {
     ) -> std::result::Result<S::Ok, S::Error> {
         T::serialize(value, serializer)
     }
-    /// Deserialize one value into a new shared value.
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Arc<T>, D::Error> {
-        T::deserialize(deserializer).map(Arc::new)
-    }
 }
 
-/// Serde support for an optional shared value. The serialized form is that of the optional value.
-pub(crate) mod shared_optional {
+/// Serde reader for an optional score vector: JSON null or a list with the form of `vector`.
+/// A field with `#[serde(default)]` also reads a missing value as `None`.
+pub(crate) mod optional_vector {
     use super::*;
-    /// Serialize a missing value or the shared value itself.
-    pub fn serialize<S: Serializer, T: Serialize>(
-        value: &Option<Arc<T>>,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        value.as_deref().serialize(serializer)
-    }
-    /// Deserialize a missing value or one value into a new shared value.
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    /// Deserialize null as `None` and a list as `vector` does.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> std::result::Result<Option<Arc<T>>, D::Error> {
-        Ok(Option::<T>::deserialize(deserializer)?.map(Arc::new))
+    ) -> std::result::Result<Option<Vec<f64>>, D::Error> {
+        Option::<Values>::deserialize(deserializer)?
+            .map(Values::into_numbers)
+            .transpose()
     }
 }
 
-/// Serde support for a shared matrix, with the form of `matrix`.
+/// Serde writer for a shared matrix, with the form of `matrix`. The read form of a projection
+/// reads it with `shared_optional_matrix`.
 pub(crate) mod shared_matrix {
     use super::*;
     /// Serialize the shared matrix as `matrix` serializes a matrix.
@@ -334,12 +326,6 @@ pub(crate) mod shared_matrix {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         super::matrix::serialize(value, serializer)
-    }
-    /// Deserialize a matrix as `matrix` does, into a new shared matrix.
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Arc<Array2<f64>>, D::Error> {
-        super::matrix::deserialize(deserializer).map(Arc::new)
     }
 }
 
@@ -369,7 +355,8 @@ pub(crate) mod shared_optional_matrix {
     }
 }
 
-/// Serde support for a shared score vector, with the form of `vector`.
+/// Serde writer for a shared score vector, with the form of `vector`. The read form of a
+/// projection reads it with `optional_vector`.
 pub(crate) mod shared_vector {
     use super::*;
     /// Serialize the shared vector as `vector` serializes a vector.
@@ -378,12 +365,6 @@ pub(crate) mod shared_vector {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         super::vector::serialize(value, serializer)
-    }
-    /// Deserialize a vector as `vector` does, into a new shared vector.
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Arc<Vec<f64>>, D::Error> {
-        super::vector::deserialize(deserializer).map(Arc::new)
     }
 }
 

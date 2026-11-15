@@ -6,9 +6,9 @@
 use designopt_io::workbook::CellValue;
 use designopt_sso::TrimmingPasses;
 use designopt_xray::{
-    DesignVariable, EvaluatorRegistry, JobControl, JobKind, JobResult, QuantityOfInterest,
-    XRayConfig, XRayDomain, XRayError, XRayResourceLimits, XRaySampleData, XRaySession,
-    XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections,
+    DesignVariable, EvaluatorRegistry, JobControl, JobKind, JobResult, PanelRows,
+    QuantityOfInterest, XRayConfig, XRayDomain, XRayError, XRayResourceLimits, XRaySampleData,
+    XRaySession, XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections,
     compute_stored_trim, stored_evaluation, trim_stored_box,
 };
 use ndarray::{Array2, ArrayView2, array};
@@ -199,6 +199,64 @@ fn stored_stamps_hold_the_observation_digest_instead_of_values() {
     assert_eq!(full["design_samples"]["rows"], 2);
 }
 
+/// Stored panels hold only source row indices into one shared evaluation, and a saved session
+/// writes the stored observations and their labels once, whatever the number of panels. The
+/// restored panels read the same rows and labels. This protects the single copy of the stored
+/// rows in memory and in the session file.
+#[test]
+fn stored_panels_share_one_evaluation_and_sessions_write_the_rows_once() {
+    let points = array![
+        [0.1, 0.0, 0.0],
+        [0.6, 0.1, 0.0],
+        [0.0, 0.7, 0.1],
+        [0.1, 0.1, -0.5]
+    ];
+    let performance = array![[0.1], [2.0], [0.3], [f64::INFINITY]];
+    let physical = array![[-1.0], [-1.0], [1.0], [-1.0]];
+    let domain = stored_domain(&points, &performance, &physical);
+    let result = compute_stored_projections(&domain, 7, &JobControl::new(30.0).unwrap()).unwrap();
+    let sources: Vec<_> = result
+        .projections
+        .iter()
+        .map(|projection| match &projection.rows {
+            PanelRows::Stored(rows) => std::sync::Arc::clone(&rows.source),
+            PanelRows::Sampled(_) => panic!("a stored projection holds source indices"),
+        })
+        .collect();
+    assert!(
+        sources
+            .iter()
+            .all(|source| std::sync::Arc::ptr_eq(source, &sources[0]))
+    );
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result.clone()).unwrap();
+    let text = String::from_utf8(session.session_json().unwrap()).unwrap();
+    assert_eq!(text.matches("\"design_samples\"").count(), 1);
+    assert_eq!(text.matches("\"stored_evaluation\"").count(), 1);
+    let restored = XRaySession::from_session_json(
+        text.as_bytes(),
+        &XRayResourceLimits::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(restored.projections_current());
+    for (old, new) in result
+        .projections
+        .iter()
+        .zip(&restored.projection_result().unwrap().projections)
+    {
+        assert_eq!(old.source_indices(), new.source_indices());
+        for row in 0..old.len() {
+            assert_eq!(old.sample_row(row), new.sample_row(row));
+            assert_eq!(
+                old.performance_deficit_row(row),
+                new.performance_deficit_row(row)
+            );
+            assert_eq!(old.row_labels(row), new.row_labels(row));
+        }
+    }
+}
+
 /// Each panel retains only eligible source rows, including duplicates, without sampler or evaluator work.
 /// Empty panels remain valid, and portable sessions preserve exact row provenance and raw measure rejection.
 #[test]
@@ -234,21 +292,15 @@ fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     };
     let control = JobControl::new(30.0).unwrap();
     let result = compute_projections(&domain, &mut forbidden, 7, &control).unwrap();
-    assert_eq!(
-        result.projections[0].source_indices.as_deref(),
-        Some(&vec![0, 1, 4])
-    );
-    assert_eq!(
-        result.projections[1].source_indices.as_deref(),
-        Some(&vec![0, 2, 4])
-    );
-    assert_eq!(result.projections[2].samples.dim(), (0, 3));
+    assert_eq!(result.projections[0].source_indices(), Some(&[0, 1, 4][..]));
+    assert_eq!(result.projections[1].source_indices(), Some(&[0, 2, 4][..]));
+    assert_eq!(result.projections[2].arrays().samples.dim(), (0, 3));
     assert_eq!(result.evaluation_batches, 0);
     assert_eq!(result.sampling.calls, 0);
     assert_eq!(result.sampling.returned_rows, 0);
     assert_eq!(control.progress().unwrap().evaluated_rows, 0);
     assert_eq!(control.progress().unwrap().completed_pairs, 3);
-    assert!(result.projections[0].model_rejected[2]);
+    assert!(result.projections[0].row_labels(2).model_rejected);
     let mut session = XRaySession::new(domain);
     session.commit_projections(result).unwrap();
     assert!(
@@ -266,16 +318,29 @@ fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     .unwrap();
     assert!(restored.projections_current());
     assert_eq!(
-        restored.projection_result().unwrap().projections[0]
-            .source_indices
-            .as_deref(),
-        Some(&vec![0, 1, 4])
+        restored.projection_result().unwrap().projections[0].source_indices(),
+        Some(&[0, 1, 4][..])
     );
     assert!(restored.projection_svg(2, 500, 400).is_ok());
     assert!(restored.select_nearest(2, 0.0, 0.0).is_err());
+    // A panel that lists another row, and a shared evaluation with another label, are rejected.
     let mut tampered =
         compute_stored_projections(&restored.domain, 7, &JobControl::new(30.0).unwrap()).unwrap();
-    std::sync::Arc::make_mut(&mut tampered.projections[0].samples)[(0, 0)] += 0.1;
+    let PanelRows::Stored(rows) = &mut tampered.projections[0].rows else {
+        panic!("a stored projection holds source indices");
+    };
+    std::sync::Arc::make_mut(&mut rows.source_indices)[0] = 3;
+    assert!(restored.commit_projections(tampered).is_err());
+    let mut tampered =
+        compute_stored_projections(&restored.domain, 7, &JobControl::new(30.0).unwrap()).unwrap();
+    let mut evaluation = tampered.stored_evaluation().unwrap().clone();
+    evaluation.is_good_performance[0] = !evaluation.is_good_performance[0];
+    let evaluation = std::sync::Arc::new(evaluation);
+    for projection in &mut tampered.projections {
+        if let PanelRows::Stored(rows) = &mut projection.rows {
+            rows.source = std::sync::Arc::clone(&evaluation);
+        }
+    }
     assert!(restored.commit_projections(tampered).is_err());
     let mut worker = designopt_xray::XRayWorker::default();
     worker
@@ -425,7 +490,7 @@ fn positive_infinity_rejects_a_row_in_a_column_without_an_upper_limit() {
     assert_eq!(deficit.performance_deficit()[(1, 0)], f64::INFINITY);
     let projections =
         compute_stored_projections(&domain, 0, &JobControl::new(30.0).unwrap()).unwrap();
-    let panel = &projections.projections[0];
+    let panel = projections.projections[0].arrays();
     assert_eq!(*panel.model_rejected, vec![false, true]);
     assert_eq!(*panel.is_good_performance, vec![true, false]);
     let trimmed = trim_stored_box(&domain, None, 0).unwrap();

@@ -516,6 +516,17 @@ pub(crate) fn masked_deficits(
     physical: &Array2<f64>,
     config: &XRayConfig,
 ) -> Result<DesignEvaluation> {
+    // Physical feasibility is mandatory. Activation never removes a physical requirement.
+    Ok(DesignEvaluation::new(
+        masked_performance(performance, config),
+        physical.clone(),
+    )?)
+}
+
+/// Return a copy of raw performance deficits with each inactive finite deficit set to negative
+/// infinity. Positive infinity stays, so a model rejection keeps its mark whether its quantity is
+/// active or not. Input: deficits without NaN, one column per performance quantity.
+pub(crate) fn masked_performance(performance: &Array2<f64>, config: &XRayConfig) -> Array2<f64> {
     let mut performance = performance.clone();
     for (i, quantity) in config.quantities.iter().enumerate() {
         if !quantity.active {
@@ -526,8 +537,7 @@ pub(crate) fn masked_deficits(
             }
         }
     }
-    // Physical feasibility is mandatory. Activation never removes a physical requirement.
-    Ok(DesignEvaluation::new(performance, physical.clone())?)
+    performance
 }
 
 /// Return the evaluation that the labels use: `evaluation` itself when every performance quantity

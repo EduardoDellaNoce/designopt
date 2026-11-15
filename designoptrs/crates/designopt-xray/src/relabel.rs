@@ -6,8 +6,8 @@
 use crate::evaluator::convert;
 use crate::projection::label_panel;
 use crate::{
-    JobControl, MarkerCriterion, Projection, ProjectionResult, Result, XRayConfig, XRayDomain,
-    XRayError,
+    JobControl, MarkerCriterion, PanelArrays, PanelRows, Projection, ProjectionResult, Result,
+    XRayConfig, XRayDomain, XRayError,
 };
 use designopt_sso::RequirementSpace;
 use rand::SeedableRng;
@@ -66,8 +66,9 @@ pub struct RelabelRecord {
 /// scope is allowed, and every projection retains its raw measures.
 ///
 /// An error names the reason that no relabel applies: stored observations, another domain,
-/// changed declared evaluator or sampler inputs, a changed batch size, missing raw measures, or a
-/// change of any other result-affecting input, such as a bound, a pair, or a parameter.
+/// copied pairs of a reusing run (see `compute_projections_reusing`), changed declared evaluator
+/// or sampler inputs, a changed batch size, missing raw measures, or a change of any other
+/// result-affecting input, such as a bound, a pair, or a parameter.
 pub fn relabel_scope(
     domain: &XRayDomain,
     previous: &ProjectionResult,
@@ -81,6 +82,13 @@ pub fn relabel_scope(
     }
     if previous.producing_configuration.domain_identity != domain.identity() {
         return Err(invalid("the retained projections belong to another domain"));
+    }
+    // A relabeled result keeps the counts of one model run. Copied pairs come from other runs,
+    // so a relabel of them would need a second kind of provenance.
+    if previous.reused.is_some() {
+        return Err(invalid(
+            "the retained projections copy pairs of earlier runs; Update Plot draws new samples",
+        ));
     }
     if previous.producing_configuration.evaluator_inputs != domain.evaluator_input_snapshot()?
         || previous.producing_configuration.sampler_inputs != domain.sampler_input_snapshot()?
@@ -116,7 +124,7 @@ pub fn relabel_scope(
     if previous
         .projections
         .iter()
-        .any(|p| p.performance_measure.is_none() || p.physical_measure.is_none())
+        .any(|p| !p.has_performance_measure() || !p.has_physical_measure())
     {
         return Err(invalid(
             "a limit relabel needs the retained raw measures of every projection",
@@ -177,6 +185,10 @@ pub fn relabel_projections(
             control.advance(0, 1, 0)?;
             continue;
         }
+        // `relabel_scope` admitted only model projections, which own their arrays.
+        let PanelRows::Sampled(old_arrays) = &old.rows else {
+            return Err(invalid("stored projections need no relabel"));
+        };
         let deficits = |convert_group: bool,
                         retained: &Arc<ndarray::Array2<f64>>,
                         measure: &Option<Arc<ndarray::Array2<f64>>>,
@@ -191,40 +203,41 @@ pub fn relabel_projections(
         };
         let performance_deficit = deficits(
             convert_performance,
-            &old.performance_deficit,
-            &old.performance_measure,
+            &old_arrays.performance_deficit,
+            &old_arrays.performance_measure,
             &config.quantities,
         )?;
         let physical_deficit = deficits(
             convert_physical,
-            &old.physical_deficit,
-            &old.physical_measure,
+            &old_arrays.physical_deficit,
+            &old_arrays.physical_measure,
             &config.physical_quantities,
         )?;
         let labels = label_panel(&performance_deficit, &physical_deficit, config, &mut rng)?;
         projections.push(Projection {
             pair: old.pair,
-            samples: Arc::clone(&old.samples),
-            performance_deficit,
-            physical_deficit,
             performance_active: config
                 .quantities
                 .iter()
                 .map(|quantity| quantity.active)
                 .collect(),
-            numeric_channels: Arc::clone(&old.numeric_channels),
-            chunk_lengths: old.chunk_lengths.clone(),
-            batch_metadata: Arc::clone(&old.batch_metadata),
-            performance_measure: old.performance_measure.clone(),
-            physical_measure: old.physical_measure.clone(),
-            score: labels.score,
-            is_good_performance: labels.is_good_performance,
-            is_physically_feasible: labels.is_physically_feasible,
-            is_acceptable: labels.is_acceptable,
-            is_useful: labels.is_useful,
-            model_rejected: labels.model_rejected,
-            violated_requirement: labels.violated_requirement,
-            source_indices: None,
+            rows: PanelRows::Sampled(PanelArrays {
+                samples: Arc::clone(&old_arrays.samples),
+                performance_deficit,
+                physical_deficit,
+                numeric_channels: Arc::clone(&old_arrays.numeric_channels),
+                chunk_lengths: old_arrays.chunk_lengths.clone(),
+                batch_metadata: Arc::clone(&old_arrays.batch_metadata),
+                performance_measure: old_arrays.performance_measure.clone(),
+                physical_measure: old_arrays.physical_measure.clone(),
+                score: labels.score,
+                is_good_performance: labels.is_good_performance,
+                is_physically_feasible: labels.is_physically_feasible,
+                is_acceptable: labels.is_acceptable,
+                is_useful: labels.is_useful,
+                model_rejected: labels.model_rejected,
+                violated_requirement: labels.violated_requirement,
+            }),
         });
         control.advance(0, 1, 0)?;
     }
@@ -269,6 +282,7 @@ pub fn relabel_projections(
             model_numerical_configuration,
             model_elapsed_seconds,
         }),
+        reused: None,
     })
 }
 

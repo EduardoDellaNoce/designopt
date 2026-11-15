@@ -87,6 +87,7 @@ fn component_cases(value: &Value) -> BridgeResult<Vec<BatchCase<ComponentSsoOpti
         .collect()
 }
 /// Emit only native changed-setting and newly-equalized-case warning evidence.
+/// Without case limits, both diagnostic lists are empty, so no warning is emitted.
 fn warn_limits(context: &mut CallContext, diagnostics: &BatchCaseLimitDiagnostics) {
     if !diagnostics.changed_cases.is_empty() {
         context.warn("CaseLimitsWarning",format!("case_limits changed the executed settings of cases {}. executed_options records the settings that ran.",diagnostics.changed_cases.join(", ")));
@@ -106,6 +107,8 @@ fn batch_error(failure: BatchFailure) -> BridgeError {
     super::error_details::batch_error(failure)
 }
 /// Run native box cases from cloned generator starts in input order and retain actual executed options.
+/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
+/// limits once. They come after the evaluator and initial-box checks and before the first case runs.
 fn box_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let cases = box_cases(args.required("cases")?)?;
     let initial = design_box(args.required("initial")?)?;
@@ -114,12 +117,6 @@ fn box_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("case_limits")
         .map(cloned::<BatchCaseLimits>)
         .transpose()?;
-    if let Some(limits) = &limits {
-        warn_limits(
-            context,
-            &prepare_box_case_limits(&cases, Some(limits))?.diagnostics,
-        );
-    }
     let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
     let baseline = ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?);
     let runs = iter_batch_box(
@@ -131,6 +128,8 @@ fn box_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         default(args, "retain_optimization_results", true)?,
         limits.as_ref(),
     )?;
+    // The stream is lazy, so the warnings still come before the first case runs.
+    warn_limits(context, &runs.limit_diagnostics);
     let mut output = Vec::new();
     for run in runs {
         context.failure_latch.check()?;
@@ -169,6 +168,8 @@ fn box_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     Ok(Value::List(output))
 }
 /// Run native component cases with matched random starts and explicit metrics-only or trace retention.
+/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
+/// limits once. They come after the evaluator check and before the first case runs.
 fn component_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let cases = component_cases(args.required("cases")?)?;
     let regions = prepared_regions(args.required("initial_regions")?, context)?;
@@ -178,12 +179,6 @@ fn component_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value
         .optional("case_limits")
         .map(cloned::<BatchCaseLimits>)
         .transpose()?;
-    if let Some(limits) = &limits {
-        warn_limits(
-            context,
-            &prepare_component_case_limits(&cases, Some(limits))?.diagnostics,
-        );
-    }
     let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
     let baseline = ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?);
     let runs = iter_batch_components(
@@ -196,6 +191,8 @@ fn component_batch(args: &Args, context: &mut CallContext) -> BridgeResult<Value
         default(args, "retain_optimization_results", true)?,
         limits.as_ref(),
     )?;
+    // The stream is lazy, so the warnings still come before the first case runs.
+    warn_limits(context, &runs.limit_diagnostics);
     let mut output = Vec::new();
     for run in runs {
         context.failure_latch.check()?;

@@ -765,12 +765,21 @@ pub(super) fn work_plan_to_python<'py>(
 }
 
 /// Copy one projection's aligned raw deficits and performance activation, optional measures, labels, and markers.
+///
+/// A stored panel holds only source row indices natively. Its rows are copied here into the same
+/// arrays that a model panel gives, so the dictionary has one form for both sources.
 pub(super) fn projection_to_python<'py>(
     py: Python<'py>,
-    projection: &Projection,
+    panel: &Projection,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
-    item.set_item("pair", projection.pair)?;
+    item.set_item("pair", panel.pair)?;
+    item.set_item("source_indices", panel.source_indices())?;
+    item.set_item(
+        "performance_active",
+        panel.performance_active.to_owned().into_pyarray(py),
+    )?;
+    let projection = panel.arrays();
     item.set_item(
         "samples",
         projection.samples.as_ref().to_owned().into_pyarray(py),
@@ -790,10 +799,6 @@ pub(super) fn projection_to_python<'py>(
             .as_ref()
             .to_owned()
             .into_pyarray(py),
-    )?;
-    item.set_item(
-        "performance_active",
-        projection.performance_active.to_owned().into_pyarray(py),
     )?;
     item.set_item(
         "performance_measure",
@@ -853,7 +858,6 @@ pub(super) fn projection_to_python<'py>(
         "violated_requirement",
         projection.violated_requirement.as_slice(),
     )?;
-    item.set_item("source_indices", projection.source_indices.as_deref())?;
     Ok(item)
 }
 
@@ -964,6 +968,8 @@ pub(super) fn projection_result_to_python<'py>(
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
     // None for a model run or a stored selection; a record of the model run for a relabel.
     item.set_item("relabel", metadata_to_python(py, &result.relabel)?)?;
+    // None unless the result copies pairs of earlier model runs (`compute_projections_reusing`).
+    item.set_item("reused", metadata_to_python(py, &result.reused)?)?;
     Ok(item)
 }
 

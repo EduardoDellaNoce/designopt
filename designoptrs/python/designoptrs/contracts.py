@@ -5020,6 +5020,23 @@ class XRayRelabelRecord(TypedDict):
     model_numerical_configuration: str
     model_elapsed_seconds: float
 
+class XRayReuseSource(TypedDict):
+    """Name one earlier model run that drew pairs which a projection result copies.
+
+    ``pairs`` holds the indices of the copied projections, ascending. ``seed`` and
+    ``numerical_configuration`` describe the run that drew them.
+    """
+    pairs: list[int]
+    seed: int
+    numerical_configuration: str
+
+class XRayReuseRecord(TypedDict):
+    """List the earlier model runs whose pairs a projection result copies after a box-bound edit.
+
+    The sampling, batch, and evaluation counts of the result count only the evaluated pairs.
+    """
+    sources: list[XRayReuseSource]
+
 class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     """Describe checked native fields for XRayProjectionResult."""
     projections: list[XRayProjection[MetadataT]]
@@ -5032,6 +5049,7 @@ class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
     relabel: XRayRelabelRecord | None
+    reused: XRayReuseRecord | None
     progress: XRayProgress
 
 class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
@@ -5047,6 +5065,7 @@ class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
     relabel: XRayRelabelRecord | None
+    reused: XRayReuseRecord | None
     progress: XRayProgress | None
 
 class XRayOptimizationWorkPlan(TypedDict):

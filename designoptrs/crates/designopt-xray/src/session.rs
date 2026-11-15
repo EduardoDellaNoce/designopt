@@ -3,21 +3,21 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::evaluator::{masked_deficits, masked_evaluation, validate_batch};
+use crate::evaluator::{effective_evaluation, masked_deficits, masked_evaluation, validate_batch};
 use crate::{
-    ConfigurationStamp, ConfigurationStatus, JobControl, ProjectionResult, Result, XRayConfig,
-    XRayDomain, XRayError, XRayEvaluator,
+    ConfigurationStamp, ConfigurationStatus, JobControl, PanelArrays, PanelRows, ProjectionResult,
+    Result, RowLabels, StoredEvaluation, XRayConfig, XRayDomain, XRayError, XRayEvaluator,
 };
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError};
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, IterationTimings,
     OptimizationPhase, SsoTerminationReason, label_evaluation, optimize_box_with,
 };
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Optional iteration diagnostics suitable for portable JSON export.
 /// Full optional numerical arrays remain in `OptimizationResult::diagnostics` during the native session.
@@ -443,11 +443,11 @@ impl XRaySession {
         }
         let target_x = (x - variables[a].lower) / dx;
         let target_y = (y - variables[b].lower) / dy;
-        let index = (0..p.samples.nrows())
+        let index = (0..p.len())
             .min_by(|&i, &j| {
                 let distance = |row: usize| {
-                    ((p.samples[(row, a)] - variables[a].lower) / dx - target_x)
-                        .hypot((p.samples[(row, b)] - variables[b].lower) / dy - target_y)
+                    ((p.coordinate(row, a) - variables[a].lower) / dx - target_x)
+                        .hypot((p.coordinate(row, b) - variables[b].lower) / dy - target_y)
                 };
                 distance(i).total_cmp(&distance(j))
             })
@@ -455,17 +455,15 @@ impl XRaySession {
         let selected = SelectedSample {
             projection_index,
             sample_index: index,
-            values: p.samples.row(index).to_vec(),
-            performance_deficit: p.performance_deficit.row(index).to_vec(),
-            physical_deficit: p.physical_deficit.row(index).to_vec(),
+            values: p.sample_row(index).to_vec(),
+            performance_deficit: p.performance_deficit_row(index).to_vec(),
+            physical_deficit: p.physical_deficit_row(index).to_vec(),
             performance_measure: p
-                .performance_measure
-                .as_ref()
-                .map_or_else(Vec::new, |m| m.row(index).to_vec()),
+                .performance_measure_row(index)
+                .map_or_else(Vec::new, |row| row.to_vec()),
             physical_measure: p
-                .physical_measure
-                .as_ref()
-                .map_or_else(Vec::new, |m| m.row(index).to_vec()),
+                .physical_measure_row(index)
+                .map_or_else(Vec::new, |row| row.to_vec()),
         };
         self.selected = Some(selected.clone());
         Ok(selected)
@@ -486,26 +484,21 @@ pub(crate) fn check_projection_record(result: &ProjectionResult) -> Result<()> {
     Ok(())
 }
 
-/// Return whether `matrix` equals the listed rows of `source`, in list order.
-/// The answer equals `*matrix == source.select(Axis(0), rows)`, without the copy of the selected rows.
-/// Input: row indices below `source.nrows()`.
-fn rows_match(matrix: &Array2<f64>, source: ArrayView2<'_, f64>, rows: &[usize]) -> bool {
-    matrix.dim() == (rows.len(), source.ncols())
-        && rows
-            .iter()
-            .enumerate()
-            .all(|(row, &index)| matrix.row(row) == source.row(index))
-}
-
 /// Validate imported or externally supplied projection structure, dimensions, declared work, and finite samples.
-/// For stored observations, the eligible rows of every pair are selected once and each panel is
-/// compared with its source rows in place. The stored values are scanned once, by `XRayConfig::validate`.
 ///
-/// A panel that shares every row-aligned array with an earlier checked panel (see `Projection`)
-/// skips the checks that read only these arrays: the value scans, the row comparison with the
-/// stored source, the labels, and the markers. These checks give the same answer for the same
-/// arrays. The checks that depend on the pair, its row count, or its eligible rows always run.
+/// Model results: every panel owns its arrays (`PanelRows::Sampled`). A panel that shares every
+/// row-aligned array with an earlier checked panel (see `PanelArrays`) skips the checks that read
+/// only these arrays: the value scans, the labels, and the markers. These checks give the same
+/// answer for the same arrays. The checks that depend on the pair or its sampling box always run.
 /// A record read from a file shares no array, so every panel of it is checked completely.
+/// A result with a `reused` record (see `compute_projections_reusing`) counts only its evaluated
+/// pairs for the sampler calls, the batches, and the evaluation count.
+///
+/// Stored results: every panel holds source indices into one shared `StoredEvaluation`. Its
+/// deficits and labels are checked once, against the stored observations of the configuration.
+/// Each panel must list exactly the eligible rows of its pair. Eligible rows meet the bounds of
+/// their pair by definition, so no per-row bound check is needed. The stored values are scanned
+/// once, by `XRayConfig::validate`.
 pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     result.configuration.validate()?;
     let config = &result.configuration;
@@ -514,14 +507,24 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         Some(data) => config.stored_work_plan(crate::stored::rows_of_pairs(data, config)?)?,
         None => (config.plan_workload()?, Vec::new()),
     };
+    let qp = config.quantities.len();
+    let qf = config.physical_quantities.len();
     if let Some(projection) = result.projections.first() {
-        expected_plan.numeric_channel_layout = crate::projection::numeric_layout(
-            config.quantities.len(),
-            config.physical_quantities.len(),
-            projection.performance_measure.as_deref().map(Array2::ncols),
-            projection.physical_measure.as_deref().map(Array2::ncols),
-            &projection.numeric_channels,
-        )?;
+        let no_channels = BTreeMap::new();
+        let (measure_p, measure_f, channels) = match &projection.rows {
+            PanelRows::Sampled(arrays) => (
+                arrays.performance_measure.as_deref().map(Array2::ncols),
+                arrays.physical_measure.as_deref().map(Array2::ncols),
+                arrays.numeric_channels.as_ref(),
+            ),
+            PanelRows::Stored(rows) => (
+                rows.source.retain_raw_measures.then_some(qp),
+                rows.source.retain_raw_measures.then_some(qf),
+                &no_channels,
+            ),
+        };
+        expected_plan.numeric_channel_layout =
+            crate::projection::numeric_layout(qp, qf, measure_p, measure_f, channels)?;
         expected_plan.retained_numeric_bytes = crate::projection::retained_numeric_bytes(
             &expected_plan.numeric_channel_layout,
             expected_plan.sample_count,
@@ -531,8 +534,18 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     let pairs = config.projection_pairs();
     let sources = config.sample_sources();
     // A pair that reuses the samples of an equivalent pair adds no sampler call and no batch.
+    // A pair that a reusing run copied from an earlier run adds none either.
     let drawn = sources.iter().filter(|source| source.is_none()).count();
-    let expected_sampling_calls = if stored { 0 } else { drawn };
+    let copied = match &result.reused {
+        Some(record) => crate::reuse::check_reuse_record(record, result, &sources)?,
+        None => 0,
+    };
+    let evaluated = drawn - copied;
+    if !stored {
+        expected_plan.evaluation_count =
+            crate::domain::checked_mul(evaluated, config.samples_per_pair)?;
+    }
+    let expected_sampling_calls = if stored { 0 } else { evaluated };
     let expected_sampling_rows = if stored {
         0
     } else {
@@ -541,11 +554,8 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     let expected_batches = if stored {
         0
     } else {
-        drawn * config.samples_per_pair.div_ceil(config.batch_size)
+        evaluated * config.samples_per_pair.div_ceil(config.batch_size)
     };
-    let source_deficits = stored_data
-        .map(|data| crate::stored::stored_deficits(data, config))
-        .transpose()?;
     if *config.numerical_configuration()? != *result.producing_configuration.numerical_configuration
         || result.sampling.calls != expected_sampling_calls
         || result.sampling.returned_rows != expected_sampling_rows
@@ -568,58 +578,192 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     if let Some(record) = &result.relabel {
         crate::relabel::check_relabel_record(record, config)?;
     }
+    let active: Vec<bool> = config
+        .quantities
+        .iter()
+        .map(|quantity| quantity.active)
+        .collect();
+    match stored_data {
+        Some(data) => validate_stored_panels(result, data, &pairs, &pair_rows, &active),
+        None => validate_model_panels(result, &pairs, &sources, &expected_plan, &active),
+    }
+}
+
+/// Check the panels of a stored result: one shared evaluation that describes the stored
+/// observations, and in each panel the pair, the activation, and the eligible rows of the pair.
+fn validate_stored_panels(
+    result: &ProjectionResult,
+    data: &crate::XRaySampleData,
+    pairs: &[[usize; 2]],
+    pair_rows: &[Vec<usize>],
+    active: &[bool],
+) -> Result<()> {
+    let differs = || {
+        XRayError::InvalidInput(
+            "stored projection differs from its named source observations".into(),
+        )
+    };
+    let mut shared: Option<&Arc<StoredEvaluation>> = None;
+    for ((p, &pair), rows) in result.projections.iter().zip(pairs).zip(pair_rows) {
+        let PanelRows::Stored(panel) = &p.rows else {
+            return Err(differs());
+        };
+        let source = shared.get_or_insert(&panel.source);
+        if !Arc::ptr_eq(source, &panel.source) {
+            return Err(XRayError::InvalidInput(
+                "stored panels must share one stored evaluation".into(),
+            ));
+        }
+        if p.pair != pair {
+            return Err(XRayError::InvalidInput(
+                "projection record has invalid sample or channel alignment".into(),
+            ));
+        }
+        if p.performance_active != active {
+            return Err(XRayError::InvalidInput("projection activation, batches, or numeric layout disagrees with its producing inputs".into()));
+        }
+        if *panel.source_indices != *rows {
+            return Err(differs());
+        }
+    }
+    match shared {
+        Some(source) => check_stored_evaluation(source, data, &result.configuration),
+        None => Ok(()),
+    }
+}
+
+/// Check that `source` holds the deficits and labels of every stored row of `data` under `config`.
+///
+/// The observations must be those of the configuration. The raw deficits must equal the
+/// conversion of the stored measures. The labels must equal `label_evaluation` of the effective
+/// deficits. The rejection flag and the marker of each row must agree with its deficits, as in a
+/// model panel. The Random criterion is checked for a violated column, not for the drawn one.
+fn check_stored_evaluation(
+    source: &StoredEvaluation,
+    data: &crate::XRaySampleData,
+    config: &XRayConfig,
+) -> Result<()> {
+    let n = data.number_rows();
+    let (qp, qf) = (config.quantities.len(), config.physical_quantities.len());
+    if source.observations != *data || source.retain_raw_measures != config.retain_raw_measures {
+        return Err(XRayError::InvalidInput(
+            "stored projection differs from its named source observations".into(),
+        ));
+    }
+    if source.performance_deficit.dim() != (n, qp)
+        || source.physical_deficit.dim() != (n, qf)
+        || [
+            &source.is_good_performance,
+            &source.is_physically_feasible,
+            &source.is_acceptable,
+            &source.is_useful,
+            &source.model_rejected,
+        ]
+        .iter()
+        .any(|flags| flags.len() != n)
+        || source.score.len() != n
+        || source.score.iter().any(|x| x.is_nan())
+        || source.violated_requirement.len() != n
+        || source
+            .violated_requirement
+            .iter()
+            .flatten()
+            .any(|&i| i >= qp)
+    {
+        return Err(XRayError::InvalidInput(
+            "projection record has invalid sample or channel alignment".into(),
+        ));
+    }
+    let deficits = crate::stored::stored_deficits(data, config)?;
+    if source.performance_deficit != *deficits.performance_deficit()
+        || source.physical_deficit != *deficits.physical_feasibility_deficit()
+    {
+        return Err(XRayError::InvalidInput(
+            "stored projection differs from its named source observations".into(),
+        ));
+    }
+    let effective = effective_evaluation(&deficits, config)?;
+    let labels = label_evaluation(&effective, config.requirement_space)?;
+    if source.score != labels.score.to_vec()
+        || source.is_good_performance != labels.is_good_performance.to_vec()
+        || source.is_physically_feasible != labels.is_physically_feasible.to_vec()
+        || source.is_acceptable != labels.is_acceptable.to_vec()
+        || source.is_useful != labels.is_useful.to_vec()
+    {
+        return Err(XRayError::InvalidInput(
+            "projection labels or effective deficits disagree with raw numerical evidence".into(),
+        ));
+    }
+    for row in 0..n {
+        check_row_marker(
+            deficits.performance_deficit().row(row),
+            deficits.physical_feasibility_deficit().row(row),
+            effective.performance_deficit().row(row),
+            source.row_labels(row),
+            config,
+        )?;
+    }
+    Ok(())
+}
+
+/// Check the panels of a model result. `expected_plan` holds the expected numeric channel layout.
+fn validate_model_panels(
+    result: &ProjectionResult,
+    pairs: &[[usize; 2]],
+    sources: &[Option<usize>],
+    expected_plan: &crate::XRayWorkPlan,
+    active: &[bool],
+) -> Result<()> {
+    let config = &result.configuration;
+    let qp = config.quantities.len();
+    let qf = config.physical_quantities.len();
+    let n = config.samples_per_pair;
     // The array identities of the panels whose array checks passed. A later panel that shares
     // every row-aligned array with one of them gives the same answers, so it skips these checks.
     let mut checked_arrays: Vec<ArrayIdentity> = Vec::new();
-    for (panel, (p, &pair)) in result.projections.iter().zip(&pairs).enumerate() {
+    for (panel, (p, &pair)) in result.projections.iter().zip(pairs).enumerate() {
+        let a = model_arrays(p)?;
         // A reused projection holds the rows of its source, with its own axis order: the same
         // samples, deficits, raw measures, and retained numeric channels.
         if let Some(source) = sources[panel] {
-            let original = &result.projections[source];
+            let original = model_arrays(&result.projections[source])?;
             if p.pair != pair
-                || !shared_or_equal(&p.samples, &original.samples)
-                || !shared_or_equal(&p.performance_deficit, &original.performance_deficit)
-                || !shared_or_equal(&p.physical_deficit, &original.physical_deficit)
-                || !optional_shared_or_equal(&p.performance_measure, &original.performance_measure)
-                || !optional_shared_or_equal(&p.physical_measure, &original.physical_measure)
-                || !shared_or_equal(&p.numeric_channels, &original.numeric_channels)
-                || !shared_or_equal(&p.violated_requirement, &original.violated_requirement)
+                || !shared_or_equal(&a.samples, &original.samples)
+                || !shared_or_equal(&a.performance_deficit, &original.performance_deficit)
+                || !shared_or_equal(&a.physical_deficit, &original.physical_deficit)
+                || !optional_shared_or_equal(&a.performance_measure, &original.performance_measure)
+                || !optional_shared_or_equal(&a.physical_measure, &original.physical_measure)
+                || !shared_or_equal(&a.numeric_channels, &original.numeric_channels)
+                || !shared_or_equal(&a.violated_requirement, &original.violated_requirement)
             {
                 return Err(XRayError::InvalidInput(
                     "a projection that reuses samples differs from its equivalent pair".into(),
                 ));
             }
         }
-        let identity = ArrayIdentity::of(p);
+        let identity = ArrayIdentity::of(a);
         // Every array check below reads only the arrays and the configuration.
         let arrays_checked = checked_arrays.contains(&identity);
-        let n = if stored {
-            expected_plan.per_pair_counts[panel]
-        } else {
-            config.samples_per_pair
-        };
-        let qp = config.quantities.len();
-        let qf = config.physical_quantities.len();
         if p.pair != pair
-            || p.samples.dim() != (n, config.variables.len())
-            || (!arrays_checked && p.samples.iter().any(|x| !x.is_finite()))
-            || p.performance_deficit.dim() != (n, qp)
-            || (!arrays_checked && p.performance_deficit.iter().any(|x| x.is_nan()))
-            || p.physical_deficit.dim() != (n, qf)
-            || (!arrays_checked && p.physical_deficit.iter().any(|x| x.is_nan()))
+            || a.samples.dim() != (n, config.variables.len())
+            || (!arrays_checked && a.samples.iter().any(|x| !x.is_finite()))
+            || a.performance_deficit.dim() != (n, qp)
+            || (!arrays_checked && a.performance_deficit.iter().any(|x| x.is_nan()))
+            || a.physical_deficit.dim() != (n, qf)
+            || (!arrays_checked && a.physical_deficit.iter().any(|x| x.is_nan()))
             || [
-                &p.is_good_performance,
-                &p.is_physically_feasible,
-                &p.is_acceptable,
-                &p.is_useful,
-                &p.model_rejected,
+                &a.is_good_performance,
+                &a.is_physically_feasible,
+                &a.is_acceptable,
+                &a.is_useful,
+                &a.model_rejected,
             ]
             .iter()
             .any(|v| v.len() != n)
-            || p.score.len() != n
-            || (!arrays_checked && p.score.iter().any(|x| x.is_nan()))
-            || p.violated_requirement.len() != n
-            || (!arrays_checked && p.violated_requirement.iter().flatten().any(|&i| i >= qp))
+            || a.score.len() != n
+            || (!arrays_checked && a.score.iter().any(|x| x.is_nan()))
+            || a.violated_requirement.len() != n
+            || (!arrays_checked && a.violated_requirement.iter().flatten().any(|&i| i >= qp))
         {
             return Err(XRayError::InvalidInput(
                 "projection record has invalid sample or channel alignment".into(),
@@ -628,71 +772,23 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         let layout = crate::projection::numeric_layout(
             qp,
             qf,
-            p.performance_measure.as_deref().map(Array2::ncols),
-            p.physical_measure.as_deref().map(Array2::ncols),
-            &p.numeric_channels,
+            a.performance_measure.as_deref().map(Array2::ncols),
+            a.physical_measure.as_deref().map(Array2::ncols),
+            &a.numeric_channels,
         )?;
-        let chunks: Vec<usize> = if stored {
-            vec![]
-        } else {
-            (0..n)
-                .step_by(config.batch_size)
-                .map(|offset| config.batch_size.min(n - offset))
-                .collect()
-        };
+        let chunks: Vec<usize> = (0..n)
+            .step_by(config.batch_size)
+            .map(|offset| config.batch_size.min(n - offset))
+            .collect();
         if layout != expected_plan.numeric_channel_layout
-            || p.numeric_channels.values().any(|channel| channel.rows != n)
-            || p.chunk_lengths != chunks
-            || p.batch_metadata.len() != chunks.len()
-            || p.performance_active
-                != config
-                    .quantities
-                    .iter()
-                    .map(|quantity| quantity.active)
-                    .collect::<Vec<_>>()
+            || a.numeric_channels.values().any(|channel| channel.rows != n)
+            || a.chunk_lengths != chunks
+            || a.batch_metadata.len() != chunks.len()
+            || p.performance_active != active
         {
             return Err(XRayError::InvalidInput("projection activation, batches, or numeric layout disagrees with its producing inputs".into()));
         }
-        if let (Some(data), Some(deficits)) = (stored_data, &source_deficits) {
-            let rows = &pair_rows[panel];
-            // A panel whose source indices equal its eligible rows and whose arrays were checked
-            // through an earlier panel holds the same source rows, so its row comparison is skipped.
-            let measure_matches = |measure: &Option<Arc<Array2<f64>>>,
-                                   source: ArrayView2<'_, f64>| {
-                measure
-                    .as_ref()
-                    .is_some_and(|measure| arrays_checked || rows_match(measure, source, rows))
-            };
-            if p.source_indices.as_deref() != Some(rows)
-                || (!arrays_checked
-                    && (!rows_match(&p.samples, data.design_samples(), rows)
-                        || !rows_match(
-                            &p.performance_deficit,
-                            deficits.performance_deficit().view(),
-                            rows,
-                        )
-                        || !rows_match(
-                            &p.physical_deficit,
-                            deficits.physical_feasibility_deficit().view(),
-                            rows,
-                        )))
-                || !p.numeric_channels.is_empty()
-                || (config.retain_raw_measures
-                    && (!measure_matches(&p.performance_measure, data.performance_measures())
-                        || !measure_matches(&p.physical_measure, data.physical_measures())))
-                || (!config.retain_raw_measures
-                    && (p.performance_measure.is_some() || p.physical_measure.is_some()))
-            {
-                return Err(XRayError::InvalidInput(
-                    "stored projection differs from its named source observations".into(),
-                ));
-            }
-        } else if p.source_indices.is_some() {
-            return Err(XRayError::InvalidInput(
-                "model projections cannot claim stored source row indices".into(),
-            ));
-        }
-        for (channel, width) in [(&p.performance_measure, qp), (&p.physical_measure, qf)] {
+        for (channel, width) in [(&a.performance_measure, qp), (&a.physical_measure, qf)] {
             if let Some(m) = channel
                 && (m.dim() != (n, width) || (!arrays_checked && m.iter().any(|x| x.is_nan())))
             {
@@ -706,13 +802,13 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         let effective = if arrays_checked {
             None
         } else {
-            let effective = masked_deficits(&p.performance_deficit, &p.physical_deficit, config)?;
+            let effective = masked_deficits(&a.performance_deficit, &a.physical_deficit, config)?;
             let labels = label_evaluation(&effective, config.requirement_space)?;
-            if *p.score != labels.score.to_vec()
-                || *p.is_good_performance != labels.is_good_performance.to_vec()
-                || *p.is_physically_feasible != labels.is_physically_feasible.to_vec()
-                || *p.is_acceptable != labels.is_acceptable.to_vec()
-                || *p.is_useful != labels.is_useful.to_vec()
+            if *a.score != labels.score.to_vec()
+                || *a.is_good_performance != labels.is_good_performance.to_vec()
+                || *a.is_physically_feasible != labels.is_physically_feasible.to_vec()
+                || *a.is_acceptable != labels.is_acceptable.to_vec()
+                || *a.is_useful != labels.is_useful.to_vec()
             {
                 return Err(XRayError::InvalidInput(
                     "projection labels or effective deficits disagree with raw numerical evidence"
@@ -728,7 +824,7 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                 } else {
                     (variable.box_lower, variable.box_upper)
                 };
-                let value = p.samples[(row, column)];
+                let value = a.samples[(row, column)];
                 if value < lower || value > upper {
                     return Err(XRayError::InvalidInput(
                         "stored sample lies outside its producing projection bounds".into(),
@@ -739,51 +835,13 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             let Some(effective) = &effective else {
                 continue;
             };
-            let rejected = p
-                .performance_deficit
-                .row(row)
-                .iter()
-                .chain(p.physical_deficit.row(row).iter())
-                .any(|&x| x == f64::INFINITY);
-            if rejected != p.model_rejected[row] {
-                return Err(XRayError::InvalidInput(
-                    "model rejection label disagrees with explicit infinite deficits".into(),
-                ));
-            }
-            if rejected || p.is_good_performance[row] {
-                if p.violated_requirement[row].is_some() {
-                    return Err(XRayError::InvalidInput(
-                        "rejected or good sample cannot carry an ordinary violation marker".into(),
-                    ));
-                }
-            } else {
-                let Some(marked) = p.violated_requirement[row] else {
-                    return Err(XRayError::InvalidInput(
-                        "bad sample requires an active violated requirement marker".into(),
-                    ));
-                };
-                if effective.performance_deficit()[(row, marked)] <= 0.0 {
-                    return Err(XRayError::InvalidInput(
-                        "requirement marker does not identify a violation".into(),
-                    ));
-                }
-                if config.marker_criterion == crate::MarkerCriterion::Worst {
-                    let worst = (0..qp).reduce(|a, b| {
-                        if effective.performance_deficit()[(row, b)]
-                            > effective.performance_deficit()[(row, a)]
-                        {
-                            b
-                        } else {
-                            a
-                        }
-                    });
-                    if Some(marked) != worst {
-                        return Err(XRayError::InvalidInput(
-                            "worst requirement marker disagrees with deficit ordering".into(),
-                        ));
-                    }
-                }
-            }
+            check_row_marker(
+                a.performance_deficit.row(row),
+                a.physical_deficit.row(row),
+                effective.performance_deficit().row(row),
+                p.row_labels(row),
+                config,
+            )?;
         }
         if !arrays_checked {
             checked_arrays.push(identity);
@@ -792,15 +850,82 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     Ok(())
 }
 
-/// The identity of every row-aligned array of one projection, by the address of its shared value.
-/// Two projections with equal identities share every row-aligned array, so they hold equal values.
+/// Return the arrays of a model panel, or an error for a stored panel in a model result.
+fn model_arrays(p: &crate::Projection) -> Result<&PanelArrays> {
+    match &p.rows {
+        PanelRows::Sampled(arrays) => Ok(arrays),
+        PanelRows::Stored(_) => Err(XRayError::InvalidInput(
+            "model projections cannot claim stored source row indices".into(),
+        )),
+    }
+}
+
+/// Check the rejection flag and the violation marker of one row against its deficits.
+///
+/// Inputs: the raw performance and physical deficits of the row, its effective performance
+/// deficits, its labels, and the configuration. A row is rejected exactly when a raw deficit is
+/// positive infinity. A rejected or good row has no marker. A bad row has a marker on a column
+/// with a positive effective deficit; with the Worst criterion, it is the first largest one.
+fn check_row_marker(
+    raw_performance: ArrayView1<'_, f64>,
+    raw_physical: ArrayView1<'_, f64>,
+    effective_performance: ArrayView1<'_, f64>,
+    labels: RowLabels,
+    config: &XRayConfig,
+) -> Result<()> {
+    let rejected = raw_performance
+        .iter()
+        .chain(raw_physical.iter())
+        .any(|&x| x == f64::INFINITY);
+    if rejected != labels.model_rejected {
+        return Err(XRayError::InvalidInput(
+            "model rejection label disagrees with explicit infinite deficits".into(),
+        ));
+    }
+    if rejected || labels.is_good_performance {
+        if labels.violated_requirement.is_some() {
+            return Err(XRayError::InvalidInput(
+                "rejected or good sample cannot carry an ordinary violation marker".into(),
+            ));
+        }
+        return Ok(());
+    }
+    let Some(marked) = labels.violated_requirement else {
+        return Err(XRayError::InvalidInput(
+            "bad sample requires an active violated requirement marker".into(),
+        ));
+    };
+    if effective_performance[marked] <= 0.0 {
+        return Err(XRayError::InvalidInput(
+            "requirement marker does not identify a violation".into(),
+        ));
+    }
+    if config.marker_criterion == crate::MarkerCriterion::Worst {
+        let worst = (0..effective_performance.len()).reduce(|a, b| {
+            if effective_performance[b] > effective_performance[a] {
+                b
+            } else {
+                a
+            }
+        });
+        if Some(marked) != worst {
+            return Err(XRayError::InvalidInput(
+                "worst requirement marker disagrees with deficit ordering".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The identity of every row-aligned array of one model panel, by the address of its shared value.
+/// Two panels with equal identities share every row-aligned array, so they hold equal values.
 /// The addresses stay valid while the record that holds the projections exists.
 #[derive(PartialEq, Eq)]
-struct ArrayIdentity([*const (); 14]);
+struct ArrayIdentity([*const (); 13]);
 
 impl ArrayIdentity {
     /// Return the addresses of the shared arrays of `p`. A missing optional array has a null address.
-    fn of(p: &crate::Projection) -> Self {
+    fn of(p: &PanelArrays) -> Self {
         fn shared<T>(value: &Arc<T>) -> *const () {
             Arc::as_ptr(value).cast()
         }
@@ -821,7 +946,6 @@ impl ArrayIdentity {
             shared(&p.is_useful),
             shared(&p.model_rejected),
             shared(&p.violated_requirement),
-            optional(&p.source_indices),
         ])
     }
 }

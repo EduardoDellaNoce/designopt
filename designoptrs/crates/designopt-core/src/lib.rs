@@ -354,6 +354,16 @@ impl DesignEvaluation {
     pub fn n_samples(&self) -> usize {
         self.performance_deficit.nrows()
     }
+
+    /// Give back both deficit matrices without a copy: the performance deficits first, then the
+    /// physical feasibility deficits.
+    ///
+    /// Input: the evaluation, by value. Output: the two matrices that `new` received, unchanged.
+    /// A caller that labels owned deficits uses this to keep them after the labels exist, so the
+    /// labels need no copy of the matrices.
+    pub fn into_parts(self) -> (Array2<f64>, Array2<f64>) {
+        (self.performance_deficit, self.physical_feasibility_deficit)
+    }
 }
 
 // RBT-10: Share a callable interface.

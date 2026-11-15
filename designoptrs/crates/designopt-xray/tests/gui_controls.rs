@@ -845,6 +845,52 @@ fn stored_source_uses_stored_labels() {
     assert!(app.last_error().is_none());
 }
 
+/// With the reuse option, Update Plot after a box-bound edit of one variable keeps the shown
+/// projections that show this variable and names them in the status. Without the option, the same
+/// edit draws every pair again. This protects the default and the explicit choice of the reuse.
+#[test]
+fn update_plot_keeps_unchanged_projections_only_with_the_option() {
+    let wait = |app: &mut XRayApp| {
+        while app.is_busy() {
+            app.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        app.poll_jobs();
+    };
+    let box_edit = |app: &mut XRayApp| {
+        let variable = app.session.domain.config().variables[0].clone();
+        app.apply_edit(Edit::BoxInterval {
+            variable: 0,
+            lower: variable.box_lower - 0.1,
+            upper: variable.box_upper,
+        });
+    };
+    let mut app = app_with_current_samples();
+    box_edit(&mut app);
+    app.refresh().unwrap();
+    wait(&mut app);
+    assert!(app.session.projections_current());
+    assert!(app.session.projection_result().unwrap().reused.is_none());
+
+    let mut app = app_with_current_samples();
+    app.set_reuse_unchanged_projections(true);
+    let shown = app.session.projection_result().unwrap().projections[0]
+        .arrays()
+        .samples
+        .clone();
+    box_edit(&mut app);
+    app.refresh().unwrap();
+    wait(&mut app);
+    assert!(app.session.projections_current());
+    assert!(app.status_text().contains("kept their earlier samples"));
+    let result = app.session.projection_result().unwrap();
+    assert_eq!(result.reused.as_ref().unwrap().copied_pairs(), 2);
+    assert!(std::sync::Arc::ptr_eq(
+        &result.projections[0].arrays().samples,
+        &shown
+    ));
+}
+
 /// With the relabel option, Update Plot after a limit edit keeps the shown samples and calls no
 /// model, and a later bound edit still draws new samples. Without the option, the same limit edit
 /// draws new samples. This protects the default and the explicit choice of the faster relabel.
@@ -867,6 +913,7 @@ fn update_plot_relabels_after_a_limit_edit_only_with_the_option() {
     };
     let mut app = app_with_current_samples();
     let shown = app.session.projection_result().unwrap().projections[0]
+        .arrays()
         .samples
         .clone();
     limit_edit(&mut app);
@@ -875,13 +922,16 @@ fn update_plot_relabels_after_a_limit_edit_only_with_the_option() {
     assert!(app.session.projections_current());
     assert!(app.status_text().starts_with("Plot updated"));
     assert_ne!(
-        app.session.projection_result().unwrap().projections[0].samples,
+        app.session.projection_result().unwrap().projections[0]
+            .arrays()
+            .samples,
         shown
     );
 
     let mut app = app_with_current_samples();
     app.set_relabel_retained_samples(true);
     let shown = app.session.projection_result().unwrap().projections[0]
+        .arrays()
         .samples
         .clone();
     limit_edit(&mut app);
@@ -892,7 +942,7 @@ fn update_plot_relabels_after_a_limit_edit_only_with_the_option() {
     let result = app.session.projection_result().unwrap();
     assert!(result.relabel.is_some());
     assert!(std::sync::Arc::ptr_eq(
-        &result.projections[0].samples,
+        &result.projections[0].arrays().samples,
         &shown
     ));
 

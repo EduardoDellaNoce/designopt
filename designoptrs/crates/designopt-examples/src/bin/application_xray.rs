@@ -57,12 +57,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!(
             "Pair {:?}: {} acceptable rows of {}",
             projection.pair,
-            projection
-                .is_acceptable
-                .iter()
-                .filter(|label| **label)
+            (0..projection.len())
+                .filter(|&row| projection.row_labels(row).is_acceptable)
                 .count(),
-            projection.samples.nrows()
+            projection.len()
         );
     }
     println!(

@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    EvaluatorRegistry, OptimizationResult, ProjectionResult, RelabelScope, Result,
-    SamplingDiagnostics, SamplingOutcome, StoredTrimResult, XRayDomain, XRayError,
-    compute_optimization, compute_projections_in_parallel, compute_projections_with_sampler,
-    relabel_projections,
+    BuiltinProjectionSampler, EvaluatorRegistry, OptimizationResult, ProjectionResult,
+    RelabelScope, Result, SamplingDiagnostics, SamplingOutcome, StoredTrimResult, XRayDomain,
+    XRayError, compute_optimization, compute_projections_in_parallel, compute_projections_reusing,
+    compute_projections_with_sampler, relabel_projections,
 };
 use designopt_core::parallel::WorkerCount;
 use std::{
@@ -185,6 +185,15 @@ pub struct JobCompletion {
     pub progress: Result<JobProgress>,
 }
 
+/// A job that builds on retained projections instead of starting from the inputs alone.
+enum RetainedWork {
+    /// A relabel of the retained projections with the admitted scope (see `relabel_projections`).
+    Relabel(Box<ProjectionResult>, RelabelScope),
+    /// A projection run that copies the unchanged pairs of the retained projections
+    /// (see `compute_projections_reusing`).
+    Reuse(Box<ProjectionResult>),
+}
+
 struct ActiveJob {
     receiver: Receiver<Result<JobResult>>,
     handle: JoinHandle<Result<JobProgress>>,
@@ -216,7 +225,8 @@ impl XRayWorker {
     /// That function stays serial for a domain with a live evaluator or sampler input observer.
     /// A job with a custom sampler always runs the serial loop, because the sampler receives the
     /// job control and can cancel the job or use up its deadline between two pairs. Optimization,
-    /// relabel, and stored-data jobs stay serial. A running job keeps the count that it started with.
+    /// relabel, reusing (see `start_reusing`), and stored-data jobs stay serial. A running job
+    /// keeps the count that it started with.
     pub fn set_workers(&mut self, workers: WorkerCount) {
         self.workers = workers;
     }
@@ -266,6 +276,33 @@ impl XRayWorker {
         self.start_job(kind, domain, registry, seed, false, None)
     }
 
+    /// Start a model projection job that copies the pairs of `previous` whose sampling box did
+    /// not change, and draws and evaluates the other pairs (see `compute_projections_reusing`).
+    ///
+    /// Inputs: the domain, the registry, the retained model projections of this domain, and the
+    /// seed of the new draws. Starting this job declares that the model responses do not depend on
+    /// the box bounds. The calling thread checks the edit with `reusable_pairs` first, so an
+    /// inadmissible edit fails here with its error, and no job starts. The job runs serially, for
+    /// every worker count of `set_workers`. The worker runs `check_projection_record` on the
+    /// result, as `start_relabel` does. `previous` is a cheap copy: its arrays are shared.
+    pub fn start_reusing(
+        &mut self,
+        domain: &XRayDomain,
+        registry: &EvaluatorRegistry,
+        previous: ProjectionResult,
+        seed: u64,
+    ) -> Result<()> {
+        crate::reusable_pairs(domain, &previous)?;
+        self.start_job(
+            JobKind::Projections,
+            domain,
+            registry,
+            seed,
+            true,
+            Some(RetainedWork::Reuse(Box::new(previous))),
+        )
+    }
+
     /// Start a relabel of `previous` for the current inputs of a copied domain (see
     /// `relabel_projections`). The job calls neither the sampler nor the model.
     ///
@@ -286,7 +323,7 @@ impl XRayWorker {
             registry,
             seed,
             true,
-            Some((Box::new(previous), scope)),
+            Some(RetainedWork::Relabel(Box::new(previous), scope)),
         )
     }
 
@@ -306,7 +343,7 @@ impl XRayWorker {
     }
 
     /// Start a job; `checked_records` selects the record check of a projection result in the worker.
-    /// `relabel` holds the retained projections and the scope of a relabel job.
+    /// `retained` holds the retained projections of a relabel job or of a reusing projection job.
     fn start_job(
         &mut self,
         kind: JobKind,
@@ -314,7 +351,7 @@ impl XRayWorker {
         registry: &EvaluatorRegistry,
         seed: u64,
         checked_records: bool,
-        relabel: Option<(Box<ProjectionResult>, RelabelScope)>,
+        retained: Option<RetainedWork>,
     ) -> Result<()> {
         if self.is_busy() {
             return Err(XRayError::Worker(
@@ -344,14 +381,42 @@ impl XRayWorker {
                     Ok(JobResult::Projections(Box::new(result)))
                 };
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some((previous, scope)) = &relabel {
-                        return projections(relabel_projections(
-                            &domain,
-                            previous,
-                            *scope,
-                            seed,
-                            &worker_control,
-                        ));
+                    match &retained {
+                        Some(RetainedWork::Relabel(previous, scope)) => {
+                            return projections(relabel_projections(
+                                &domain,
+                                previous,
+                                *scope,
+                                seed,
+                                &worker_control,
+                            ));
+                        }
+                        Some(RetainedWork::Reuse(previous)) => {
+                            // A copied pair calls no collaborator, so the job stays serial.
+                            let mut evaluator = registry.create_for_domain(&domain)?;
+                            let result = if domain.config().projection_sampling.is_builtin() {
+                                compute_projections_reusing(
+                                    &domain,
+                                    evaluator.as_mut(),
+                                    &mut BuiltinProjectionSampler,
+                                    previous,
+                                    seed,
+                                    &worker_control,
+                                )
+                            } else {
+                                let mut sampler = registry.samplers.create_for_domain(&domain)?;
+                                compute_projections_reusing(
+                                    &domain,
+                                    evaluator.as_mut(),
+                                    sampler.as_mut(),
+                                    previous,
+                                    seed,
+                                    &worker_control,
+                                )
+                            };
+                            return projections(result);
+                        }
+                        None => {}
                     }
                     if domain.config().sample_data.is_some() {
                         return match kind {

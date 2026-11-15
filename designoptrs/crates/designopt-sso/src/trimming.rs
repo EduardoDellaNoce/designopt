@@ -574,6 +574,39 @@ pub fn trim_box(
     )
 }
 
+/// Apply the greedy trimming of `trim_box`, and stop it early when `stop` returns true.
+///
+/// Inputs: those of `trim_box`, and `stop`, a predicate that the search calls at the start of
+/// every logical pass, before it counts the pass. Output: `Ok(Some(result))` with the result of
+/// `trim_box` when `stop` returned false at every call, `Ok(None)` when it returned true, and the
+/// first error of the search otherwise. A stopped search returns no box, because the passes that
+/// it skipped could have found a better one. A caller uses `stop` for a cancellation flag or a
+/// deadline, so a long trim ends at its next pass instead of after its last one.
+///
+/// With `options.workers` above one, the anchored passes of Full mode call `stop` on their worker
+/// threads, so `stop` must be `Sync`. They stop at the first pass, in pass order, that fails or
+/// sees `stop`, as the serial search does. A predicate that never returns true changes no result.
+pub fn trim_box_until(
+    samples: ArrayView2<'_, f64>,
+    viable: ArrayView1<'_, bool>,
+    orders: &[Vec<usize>],
+    candidate: &DesignBox,
+    options: &TrimOptions,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<TrimResult>> {
+    let measure: &SyncBoxMeasure<'_> = &default_box_measure;
+    greedy_box_search(
+        samples,
+        viable,
+        orders,
+        candidate,
+        options,
+        measure,
+        Some(measure),
+        stop,
+    )
+}
+
 /// Smallest work of the anchored passes of one Full-mode trim, in pass-row-coordinate products
 /// (`anchored passes * rows * coordinates`), for which `TrimOptions::workers` starts threads.
 ///
@@ -615,7 +648,17 @@ pub fn trim_box_with_measure(
     options: &TrimOptions,
     measure: &BoxMeasure<'_>,
 ) -> Result<TrimResult> {
-    greedy_box_search(samples, viable, orders, candidate, options, measure, None)
+    let result = greedy_box_search(
+        samples,
+        viable,
+        orders,
+        candidate,
+        options,
+        measure,
+        None,
+        &|| false,
+    )?;
+    Ok(result.expect("a predicate that never asks to stop cannot stop the search"))
 }
 
 /// Apply the greedy trimming of `trim_box_with_measure` with a measure that threads may share.
@@ -641,7 +684,7 @@ pub fn trim_box_with_sync_measure(
     options: &TrimOptions,
     measure: &SyncBoxMeasure<'_>,
 ) -> Result<TrimResult> {
-    greedy_box_search(
+    let result = greedy_box_search(
         samples,
         viable,
         orders,
@@ -649,7 +692,17 @@ pub fn trim_box_with_sync_measure(
         options,
         measure,
         Some(measure),
-    )
+        &|| false,
+    )?;
+    Ok(result.expect("a predicate that never asks to stop cannot stop the search"))
+}
+
+/// Why the anchored passes of a parallel Full-mode search ended early.
+enum PassStop {
+    /// The stop predicate of `trim_box_until` returned true at the start of a pass.
+    Stopped,
+    /// A pass failed with this error.
+    Failed(DesignOptError),
 }
 
 /// The rows, labels, and controls that every pass of one trim call reads.
@@ -674,11 +727,16 @@ struct BoxPass {
     first_exit: Vec<usize>,
 }
 
-/// Run the order/anchor search of `trim_box_with_measure` and `trim_box_with_sync_measure`.
+/// Run the order/anchor search of `trim_box_with_measure`, `trim_box_with_sync_measure`, and `trim_box_until`.
 ///
 /// `shared` is the same measure in its `Sync` form, or `None` when the caller has only the plain form.
 /// Without it, more than one worker is an input error. With it, Full mode and more than one worker run the
 /// anchored passes on scoped threads (see `trim_box_with_sync_measure`).
+/// `stop` is called at the start of every logical pass. When it returns true, the search returns `None`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The rows, labels, orders, box, options, two measure forms, and the stop predicate are independent inputs."
+)]
 fn greedy_box_search(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -687,7 +745,8 @@ fn greedy_box_search(
     options: &TrimOptions,
     measure: &BoxMeasure<'_>,
     shared: Option<&SyncBoxMeasure<'_>>,
-) -> Result<TrimResult> {
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<TrimResult>> {
     options.validate()?;
     if shared.is_none() && !options.workers.is_serial() {
         return Err(DesignOptError::InvalidInput(
@@ -701,13 +760,13 @@ fn greedy_box_search(
         requested[*i] = true;
     }
     if !requested.iter().any(|v| *v) {
-        return Ok(TrimResult {
+        return Ok(Some(TrimResult {
             candidate_box: candidate.clone(),
             measure: statistics(candidate, &initial_inside, viable, &requested, measure)?.0,
             passes_completed: 0,
             search_complete: true,
             residual_exclusions: 0,
-        });
+        }));
     }
     let anchor_candidates: Vec<usize> = (0..samples.nrows())
         .filter(|i| viable[*i] && initial_inside[*i])
@@ -755,6 +814,9 @@ fn greedy_box_search(
             {
                 search_complete = false;
                 break 'anchors;
+            }
+            if stop() {
+                return Ok(None);
             }
             passes_completed += 1;
             // An unanchored pass that retained this anchor makes the anchored pass identical.
@@ -837,8 +899,12 @@ fn greedy_box_search(
         // The passes share the states of the unanchored passes and the states that they find themselves.
         let shared_states = Mutex::new(states);
         // In Full mode an anchored pass reads only the inputs and the finished unanchored pass of its order,
-        // so the passes are independent. `try_map_ordered` returns the error of the first failing pass.
+        // so the passes are independent. `try_map_ordered` returns the first stop or error in pass order,
+        // where the serial loop returns.
         let outcomes = try_map_ordered(workers, &passes, |_, &(anchor, column)| {
+            if stop() {
+                return Err(PassStop::Stopped);
+            }
             anchored_box_pass(
                 &inputs,
                 &orders[column],
@@ -847,7 +913,13 @@ fn greedy_box_search(
                 &shared_states,
                 measure,
             )
-        })?;
+            .map_err(PassStop::Failed)
+        });
+        let outcomes = match outcomes {
+            Ok(outcomes) => outcomes,
+            Err(PassStop::Stopped) => return Ok(None),
+            Err(PassStop::Failed(error)) => return Err(error),
+        };
         for pass in outcomes.into_iter().flatten() {
             if better(pass.statistics, best_stats) {
                 best_box = pass.current;
@@ -861,13 +933,13 @@ fn greedy_box_search(
         .zip(&requested)
         .filter(|(a, b)| **a && **b)
         .count();
-    Ok(TrimResult {
+    Ok(Some(TrimResult {
         candidate_box: best_box,
         measure: best_stats.0,
         passes_completed,
         search_complete,
         residual_exclusions: residual,
-    })
+    }))
 }
 
 /// Run one anchored pass of Full mode on a worker thread.

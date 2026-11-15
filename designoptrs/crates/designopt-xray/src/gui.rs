@@ -1290,6 +1290,9 @@ pub struct XRayApp {
     /// Update Plot relabels the shown model samples when only activation, labels, or (for a model
     /// that declares limit-independent measures) limits changed. Default: false.
     relabel_retained_samples: bool,
+    /// Update Plot copies the shown model projections whose sampling box did not change after a
+    /// box-bound edit, and evaluates only the other pairs. Default: false.
+    reuse_unchanged_projections: bool,
     /// The save that a separate thread writes, or `None` when no save runs.
     export: Option<ExportJob>,
     displayed_panels: usize,
@@ -1411,6 +1414,7 @@ impl XRayApp {
             input_path: String::new(),
             diagnostic_path: "optimization.xray.zip".into(),
             relabel_retained_samples: false,
+            reuse_unchanged_projections: false,
             export: None,
             displayed_panels: 0,
             displayed_samples: 0,
@@ -1481,6 +1485,18 @@ impl XRayApp {
     /// the relabel; any other edit still draws new samples (see `relabel_projections`).
     pub fn set_relabel_retained_samples(&mut self, relabel: bool) {
         self.relabel_retained_samples = relabel;
+    }
+    /// Choose whether Update Plot copies the shown model projections whose sampling box did not
+    /// change after an edit of box bounds only, and draws and evaluates only the other pairs.
+    ///
+    /// Default: false, so Update Plot draws and evaluates every pair. With true, a pair that shows
+    /// every edited variable keeps its earlier samples and labels, and the status names the copied
+    /// pairs (see `compute_projections_reusing`). Turning it on declares that the model responses do
+    /// not depend on the box bounds; the model receives the whole configuration, so it could read
+    /// them. The new pairs draw other values of the seeded stream than a full update, so the plots
+    /// differ from a full update with the same seed. A reusing update runs serially.
+    pub fn set_reuse_unchanged_projections(&mut self, reuse: bool) {
+        self.reuse_unchanged_projections = reuse;
     }
     /// Choose the number of threads that evaluate the model over the projection pairs of Update Plot.
     ///
@@ -1675,7 +1691,14 @@ impl XRayApp {
         let commit = answer.and_then(|answer| match answer {
             JobResult::Projections(result) => {
                 let count = result.projections.len();
-                let text = if result.relabel.is_some() {
+                let text = if let Some(record) = &result.reused {
+                    format!(
+                        "Plot updated: {count} projections in {}. {} pairs kept their earlier samples, because their sampling box did not change; {} model evaluations for the other pairs.",
+                        duration_text(result.elapsed_seconds),
+                        record.copied_pairs(),
+                        result.work_plan.evaluation_count,
+                    )
+                } else if result.relabel.is_some() {
                     format!(
                         "Plot relabeled: {count} projections of the shown samples in {}. No model ran; the samples and model evaluation counts are those of the earlier update.",
                         duration_text(result.elapsed_seconds)
@@ -3340,6 +3363,13 @@ impl XRayApp {
                 "A field applies its value on Enter, on Tab, or when you click elsewhere. Escape discards the text. Moving a bound does not run the model.",
             );
         }
+        if !self.is_stored() {
+            ui.checkbox(
+                &mut self.reuse_unchanged_projections,
+                "Update Plot keeps the projections whose sampling box did not change",
+            )
+            .on_hover_text("After an edit of box bounds only, a projection that shows every edited variable keeps its earlier samples and labels, and only the other projections call the model. Use it only for a model whose responses do not depend on the box bounds. The new samples then differ from a full update with the same seed. Off by default.");
+        }
         let variables = self.session.domain.config().variables.clone();
         let spacing = ui.spacing().item_spacing.x;
         let offset = f32::from(GROUP_MARGIN) + 1.0;
@@ -3892,7 +3922,8 @@ impl XRayApp {
         let stored = self.is_stored();
         let valid_word = self.valid_word();
         // The legend and the plot markers use these same labels.
-        let (verdict, color) = if projection.model_rejected[r] {
+        let labels = projection.row_labels(r);
+        let (verdict, color) = if labels.model_rejected {
             (
                 if stored {
                     "Rejected row: a response is +Inf".to_owned()
@@ -3902,8 +3933,8 @@ impl XRayApp {
                 Color32::from_rgb(REJECTED_COLOR[0], REJECTED_COLOR[1], REJECTED_COLOR[2]),
             )
         } else {
-            let good = projection.is_good_performance[r];
-            let feasible = projection.is_physically_feasible[r];
+            let good = labels.is_good_performance;
+            let feasible = labels.is_physically_feasible;
             let violated: Vec<&str> = config
                 .quantities
                 .iter()
@@ -4135,7 +4166,7 @@ impl XRayApp {
             && let Some(counts) = legend.class_counts.get(selected.projection_index)
         {
             section_heading(ui, "Classes in this projection");
-            let total = projection.samples.nrows();
+            let total = projection.len();
             let rule = marker_rule(config.marker_criterion, stored);
             group(ui, |ui| {
                 hint(
@@ -5353,7 +5384,9 @@ impl XRayApp {
         let child_seed = self
             .seed
             .wrapping_add(self.sequence.wrapping_mul(0x9e3779b97f4a7c15));
-        if kind == JobKind::Projections && self.start_relabel(child_seed)? {
+        if kind == JobKind::Projections
+            && (self.start_relabel(child_seed)? || self.start_reuse(child_seed)?)
+        {
             return Ok(());
         }
         let config = self.session.domain.config();
@@ -5429,6 +5462,54 @@ impl XRayApp {
         self.sequence = self.sequence.wrapping_add(1);
         self.last_error = None;
         self.set_status("Relabeling the shown samples", Severity::Normal);
+        Ok(true)
+    }
+    /// Start a projection job that copies the shown model projections whose sampling box did not
+    /// change, when the option is on and only box bounds changed. Return true when the job started.
+    /// False means that Update Plot draws and evaluates every pair: the option is off, the shown
+    /// projections are current, the edit admits no copy (see `reusable_pairs`), or no pair shows
+    /// every edited variable.
+    fn start_reuse(&mut self, seed: u64) -> Result<bool> {
+        let Some(previous) = self.session.projection_result() else {
+            return Ok(false);
+        };
+        let domain = &self.session.domain;
+        if !self.reuse_unchanged_projections
+            || domain.config().sample_data.is_some()
+            || self.session.projections_current()
+        {
+            return Ok(false);
+        }
+        let Ok(copied) = crate::reusable_pairs(domain, previous) else {
+            return Ok(false);
+        };
+        let copies = copied.iter().filter(|copy| **copy).count();
+        if copies == 0 {
+            return Ok(false);
+        }
+        // The progress counts evaluated rows. Copied pairs and pairs that reuse the samples of an
+        // equivalent pair add none.
+        let drawn = domain
+            .config()
+            .sample_sources()
+            .iter()
+            .filter(|source| source.is_none())
+            .count();
+        let rows = (drawn - copies).saturating_mul(domain.config().samples_per_pair);
+        // The clone shares every array of the retained projections.
+        let previous = previous.clone();
+        let pairs = previous.projections.len();
+        self.worker
+            .start_reusing(domain, &self.registry, previous, seed)?;
+        self.running = Some(RunningJob {
+            kind: JobKind::Projections,
+            pairs,
+            rows,
+            iterations: 0,
+        });
+        self.sequence = self.sequence.wrapping_add(1);
+        self.last_error = None;
+        self.set_status("Updating projections", Severity::Normal);
         Ok(true)
     }
     /// Store a recoverable failure without erasing retained numerical evidence.
@@ -6532,7 +6613,7 @@ impl XRayApp {
         let most = result
             .projections
             .iter()
-            .map(|p| p.samples.nrows())
+            .map(Projection::len)
             .max()
             .unwrap_or(0);
         let style = MarkerStyle {
@@ -6713,7 +6794,7 @@ impl XRayApp {
                 }
                 let rebuilt: usize = builds
                     .iter()
-                    .map(|build| result.projections[build.index].samples.nrows())
+                    .map(|build| result.projections[build.index].len())
                     .sum();
                 let workers = if rebuilt >= PARALLEL_MESH_SAMPLES {
                     self.mesh_workers
@@ -6753,7 +6834,7 @@ impl XRayApp {
                     }
                     let p = &result.projections[i];
                     self.displayed_panels += 1;
-                    self.displayed_samples += p.samples.nrows();
+                    self.displayed_samples += p.len();
                     let plot = plot_rect(tile, text);
                     self.plot_rects[i] = Some(plot);
                     // The dragged bound of this frame came from the earlier area of this plot.
@@ -7238,7 +7319,7 @@ impl XRayApp {
             && let Some(legend) = self.legend.as_ref()
             && let Some(counts) = legend.class_counts.get(index)
         {
-            let total = result.projections[index].samples.nrows();
+            let total = result.projections[index].len();
             let (x, y, _) = &list_rows[index];
             let fresh = self.projections_fresh();
             let mut close = false;
@@ -8775,14 +8856,14 @@ fn panel_mesh(
         if class.is_some_and(|class| hidden.contains(&class)) {
             continue;
         }
-        for r in 0..p.samples.nrows() {
+        for r in 0..p.len() {
             if let Some(color) = layer.color(p, r, config) {
                 let marker = match layer {
                     SampleLayer::Infeasible => Marker::Ring,
                     SampleLayer::Valid => Marker::Dot,
                     SampleLayer::Rejected => Marker::Cross,
                     SampleLayer::Violated => {
-                        let Some(q) = p.violated_requirement[r] else {
+                        let Some(q) = p.row_labels(r).violated_requirement else {
                             continue;
                         };
                         if hidden.contains(&SampleClass::Violated(q)) {
@@ -8792,8 +8873,8 @@ fn panel_mesh(
                     }
                 };
                 let center = Pos2::new(
-                    data_to_screen(p.samples[(r, a)], x_variable, plot.left(), plot.right()),
-                    data_to_screen(p.samples[(r, b)], y_variable, plot.bottom(), plot.top()),
+                    data_to_screen(p.coordinate(r, a), x_variable, plot.left(), plot.right()),
+                    data_to_screen(p.coordinate(r, b), y_variable, plot.bottom(), plot.top()),
                 );
                 let color =
                     Color32::from_rgb(color[0], color[1], color[2]).gamma_multiply(style.opacity);
@@ -9123,7 +9204,7 @@ fn legend_entries(
     for p in &result.projections {
         let mut count = 0;
         let mut counts = vec![0; 3 + config.quantities.len()];
-        for r in 0..p.samples.nrows() {
+        for r in 0..p.len() {
             if SampleLayer::Valid.color(p, r, config).is_some() {
                 valid = true;
                 count += 1;
@@ -9138,7 +9219,7 @@ fn legend_entries(
                 counts[2] += 1;
             }
             if SampleLayer::Violated.color(p, r, config).is_some()
-                && let Some(q) = p.violated_requirement[r]
+                && let Some(q) = p.row_labels(r).violated_requirement
             {
                 violated[q] = true;
                 counts[3 + q] += 1;

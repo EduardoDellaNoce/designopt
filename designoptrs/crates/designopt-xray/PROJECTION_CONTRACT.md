@@ -14,9 +14,17 @@ Stored panels select rows inside the design space and inside the solution box on
 Stored projections run no sampler or evaluator. Their work counts remain zero.
 One stored request validates the stored arrays once and selects the rows of each pair once.
 The work plan and the panels share these row lists.
-Empty panels are valid and have zero-row matrices with their declared widths.
+A stored panel holds only its source row indices (`PanelRows::Stored`).
+The deficits and labels of every stored row exist once, in one `StoredEvaluation` that all panels share.
+The designs and raw measures are read from the shared `XRaySampleData`.
+So no panel copies a stored row, and a narrowed box copies none either.
+The row methods of `Projection` read stored and model panels with the same panel row index.
+Empty panels are valid. `Projection::arrays` gives them zero-row matrices with their declared widths.
 Stored rows bypass the model-sampling work cap. Available memory still limits retained arrays.
-Session schema version 4 validates selected rows and converted deficits against the retained source.
+Session schema version 5 writes the observations once, in the session configuration,
+the shared deficits and labels once, as `stored_evaluation`, and the source indices of each panel.
+`validate_projections` checks the shared evaluation once against the observations,
+and the source indices of each panel against the eligible rows of its pair.
 These observations establish no response between their design rows.
 
 An XRay configuration stores valid records and positive scalar work settings.
@@ -51,17 +59,41 @@ Native marker indices remain zero-based `Option<usize>` values.
 
 ## Shared arrays
 
-Every row-aligned array of a `Projection` is a shared, read-only value (`Arc`).
+Every row-aligned array of a model panel (`PanelArrays`) is a shared, read-only value (`Arc`).
 A clone of a projection copies pointers, not rows.
 A pair that reuses the samples of its transposed pair shares all arrays of that pair.
-Stored panels with the same eligible rows share one set of arrays.
-With the default box equal to the design space, all stored panels share one copy of the observations.
+A pair that a reusing run copies from an earlier run shares all arrays of that run.
 A relabel shares the samples, raw measures, numeric channels, and batch metadata of its model run.
+Stored panels share one `StoredEvaluation` and, for equal eligible rows, one index list.
 `Arc::make_mut` gives a private copy to change.
-The serialized form writes the values, so sharing does not change a session file.
-`validate_projections` checks the arrays of a shared panel once.
-It still checks the pair, the row count, the eligible rows, and the sample bounds of every panel.
+The serialized form of a model panel writes the values, so sharing does not change a session file.
+`validate_projections` checks the arrays of a shared model panel once.
+It still checks the pair, the row count, and the sample bounds of every model panel.
 `retained_numeric_bytes` counts each panel row, so it can exceed the memory of shared arrays.
+
+## Reuse after a box-bound edit
+
+`compute_projections_reusing` handles an edit of box bounds only.
+A pair samples its two shown variables over the design space and the other variables over the solution box.
+A pair that shows every edited variable therefore has an unchanged sampling box.
+Its retained projection is a valid draw for the current inputs, and the run copies it.
+The other pairs draw from the seeded stream in pair order and call the sampler and the model.
+`reusable_pairs` names the copied pairs, or the reason that no pair is copied:
+stored observations, another domain, a relabeled result, a changed declared input or batch size,
+an edit of any input other than the box bounds, or no box-bound edit.
+The model receives the whole configuration, so it could read the box bounds.
+A call of `compute_projections_reusing` declares that the model responses do not depend on them.
+No registry flag and no check confirm it.
+
+`ProjectionResult::reused` lists, for each earlier run that drew copied pairs, the pairs,
+its seed, and its numerical configuration. A pair copied twice keeps the run that drew it.
+`sampling`, `evaluation_batches`, and `work_plan.evaluation_count` count only the evaluated pairs.
+`validate_projections` checks that each recorded run differs from the result
+only in the box bounds of the two variables that its pair shows.
+A copied pair draws nothing from the stream, so a seeded result differs from a full recomputation.
+A stateful custom sampler gets one call per evaluated pair.
+Relabeled results are not reused, and results with copied pairs are not relabeled.
+A result without copied pairs writes no `reused` field.
 
 ## Relabel without a model call
 
@@ -151,8 +183,8 @@ Workbook readers keep `WorkbookLimits`.
 Diagnostic readers take `ArchiveLimits`.
 These input-security policies do not limit exports.
 
-Portable session schema 3 stores the new primary deficits, activation, channel layout, and batch evidence.
-Older session schemas are rejected.
+Portable session schema 5 stores the primary deficits, activation, channel layout, and batch evidence of model panels.
+It stores stored panels as source indices, as described above. Other session schemas are rejected.
 Removed resource-limit keys and duplicate raw-deficit fields have no aliases.
 
 CSV output formats one row at a time into its destination buffer.

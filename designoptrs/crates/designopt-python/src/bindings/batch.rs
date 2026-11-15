@@ -63,6 +63,7 @@ impl PyBatchCaseLimits {
 }
 
 /// Warn only about actual changed settings and newly equalized resolved cases.
+/// Without case limits, both diagnostic lists are empty, so no warning is issued.
 fn warn_case_limits(py: Python<'_>, diagnostics: &BatchCaseLimitDiagnostics) -> PyResult<()> {
     if !diagnostics.changed_cases.is_empty() {
         py.import("warnings")?.call_method1("warn", (format!("case_limits changed the executed settings of cases {}. executed_options records the settings that ran.", diagnostics.changed_cases.join(", ")), py.get_type::<CaseLimitsWarning>(), 2))?;
@@ -147,6 +148,8 @@ fn batch_error(py: Python<'_>, failure: BatchFailure) -> PyErr {
 /// Run native box comparison cases from cloned generator starts in input order.
 /// Validate all cases before any model work. References identify comparisons; they do not change the algorithm.
 /// Metrics-only retention removes traces after native postprocessing and preserves candidate geometry and actual work.
+/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
+/// limits once. They come after the check of the initial box and before the first case runs.
 #[pyfunction(signature = (evaluator, initial, domain, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -163,14 +166,6 @@ fn run_box_batch<'py>(
     case_limits: Option<PyRef<'py, PyBatchCaseLimits>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cases = box_cases(cases)?;
-    if let Some(limits) = &case_limits {
-        warn_case_limits(
-            py,
-            &prepare_box_case_limits(&cases, Some(&limits.inner))
-                .map_err(native_error)?
-                .diagnostics,
-        )?;
-    }
     let errors = RefCell::new(None);
     // A NativeEvaluator runs natively; any other callable is called through Python.
     let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
@@ -185,6 +180,8 @@ fn run_box_batch<'py>(
         case_limits.as_ref().map(|limits| &limits.inner),
     )
     .map_err(native_error)?;
+    // The stream is lazy, so the warnings still come before the first case runs.
+    warn_case_limits(py, &runs.limit_diagnostics)?;
     let output = PyList::empty(py);
     for run in runs {
         if let Some(error) = errors.borrow_mut().take() {
@@ -228,6 +225,8 @@ fn run_box_batch<'py>(
 
 /// Run native component comparison cases with matched random starts and explicit metric/trace retention.
 /// Each case uses native region sampling and optimization. Unavailable metric evidence remains None.
+/// The case-limit warnings use the limit diagnostics of the native case stream, which prepares the
+/// limits once. They come after the region conversion and before the first case runs.
 #[pyfunction(signature = (evaluator, initial_regions, domain, layout, cases, *, seed=0, retain_optimization_results=true, case_limits=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -245,14 +244,6 @@ fn run_component_batch<'py>(
     case_limits: Option<PyRef<'py, PyBatchCaseLimits>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cases = component_cases(cases)?;
-    if let Some(limits) = &case_limits {
-        warn_case_limits(
-            py,
-            &prepare_component_case_limits(&cases, Some(&limits.inner))
-                .map_err(native_error)?
-                .diagnostics,
-        )?;
-    }
     let regions = region_values(initial_regions)?;
     let errors = RefCell::new(None);
     // A NativeEvaluator runs natively; any other callable is called through Python.
@@ -269,6 +260,8 @@ fn run_component_batch<'py>(
         case_limits.as_ref().map(|limits| &limits.inner),
     );
     let runs = finish_native(runs, &regions)?;
+    // The stream is lazy, so the warnings still come before the first case runs.
+    warn_case_limits(py, &runs.limit_diagnostics)?;
     let output = PyList::empty(py);
     for run in runs {
         if let Some(error) = errors.borrow_mut().take() {

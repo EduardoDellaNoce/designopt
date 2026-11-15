@@ -38,6 +38,12 @@ The native conversion uses the same unit-weight, limit-based policy as `Measures
 Each panel keeps rows inside the design space whose hidden coordinates lie inside the solution box.
 Panel counts can differ or equal zero. Duplicate observations stay separate and keep their original order.
 `Projection::source_indices` identifies each selected source row.
+A stored panel holds only these indices (`PanelRows::Stored`). The deficits and labels of every stored row are
+computed once, into one `StoredEvaluation` that all panels of the result share, and the designs and raw measures
+are read from the shared `XRaySampleData`. So a result keeps one copy of the stored rows, however many panels
+show them. The row methods of `Projection` (`len`, `coordinate`, `sample_row`, the deficit and measure rows,
+and `row_labels`) read stored and model panels alike. `Projection::arrays` copies the rows of a stored panel
+into the arrays that a model panel owns (`PanelArrays`).
 The work plan reports `source_mode=stored`, exact `per_pair_counts`, and zero evaluator rows.
 Sampler calls, returned sampler rows, and evaluator batches are zero.
 The model-sampling cap does not limit existing observations.
@@ -56,7 +62,8 @@ The result does not certify any unobserved design. It changes no live domain bou
 The caller can install `candidate_box` separately with `set_solution_box`.
 Model `compute_optimization` rejects stored mode and names this distinct operation.
 
-Portable sessions use schema version 4 and retain the observations and source indices.
+Portable sessions use schema version 5. They write the observations once, in the session configuration, the
+shared deficits and labels once, and the source indices of each panel.
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
 The optional native GUI also opens stored sources. It shows a read-only `Stored rows: N` line, and the class table of each plot counts its rows.
 It names the response `Stored response` and the rejected category `Rejected row`.
@@ -413,7 +420,7 @@ Two cases keep the serial loop for every thread count:
   The serial loop evaluates those pairs first. A custom sampler therefore runs only through `compute_projections_with_sampler`.
 
 `XRayWorker::set_workers` selects this function for later model projection jobs with a built-in sampler; the registry factory makes the extra instances.
-A job with a custom sampler, and optimization, relabel, and stored-data jobs, stay serial.
+A job with a custom sampler, and optimization, relabel, reusing, and stored-data jobs, stay serial.
 The Python binding keeps one thread, because its models are Python callables.
 
 `XRayApp::set_mesh_workers` builds the changed sample meshes of one frame on several threads.
@@ -432,7 +439,21 @@ do not depend on the limits. The demo and crash models declare it.
 `XRayWorker::start_relabel` runs a relabel as a job of kind `JobKind::Relabel`.
 The result keeps the samples, seed, and evaluation counts of its model run, and `relabel` names that run.
 In the window, Update Plot relabels only when the option in the Quantities of Interest tab is on.
-The option is off by default. A bound, pair, or parameter edit always draws new samples.
+The option is off by default. A bound, pair, or parameter edit always draws new samples, except for the reuse below.
+
+`compute_projections_reusing` handles an edit of box bounds only. A pair samples its two shown variables over the
+design space and every other variable over the solution box. So a pair that shows every edited variable has the same
+sampling box as before, and its retained projection is a valid draw for the current inputs. The function copies these
+pairs from the retained result and draws and evaluates only the other pairs. `reusable_pairs` tells which pairs it
+copies, or why the edits admit no copy. The model receives the whole configuration, so it could read the box bounds.
+A call of this function is the declaration that the model responses do not depend on them; nothing checks it.
+`ProjectionResult::reused` names the copied pairs and, for each, the seed and the numerical configuration of the run
+that drew it. The sampler calls, the evaluator batches, and the evaluation count describe only the evaluated pairs.
+A copied pair draws nothing from the seeded stream, so the evaluated pairs take other values than in a full update,
+and a seeded result differs from a full recomputation. A stateful custom sampler gets one call per evaluated pair.
+Relabeled results are not reused, and results with copied pairs are not relabeled.
+`XRayWorker::start_reusing` runs such a job serially. In the window, Update Plot keeps the projections whose sampling
+box did not change only when the option in the Design Variables tab is on. The option is off by default.
 
 ## Native controls
 
@@ -445,7 +466,7 @@ Square plots in a wide panel would otherwise keep their column count and leave w
 
 | Tab | Content |
 | --- | --- |
-| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. |
+| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. For a model source, a checkbox above the panels makes Update Plot keep the projections whose sampling box did not change after a box-bound edit (off by default). |
 | System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
 | Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
 | Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. A response without a raw measure shows its dimensionless deficit, labelled `(deficit)` and without a unit. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class, with the share of all samples and a bar in the class color. A row under the pointer emphasizes its class in the plots, as a legend row does. |
@@ -615,7 +636,9 @@ Headless calculations and rendering never enumerate displays or request window p
 `export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
 `export_svg` writes one projection with category colors and a solution rectangle.
 `export_session` writes versioned JSON configuration and current evidence.
-The current portable session schema is version `3`. Earlier schemas are rejected.
+The current portable session schema is version `5`. Other schemas are rejected.
+A stored session writes its observations once, in the session configuration; the projection record omits them
+from its own configuration and holds the deficits and labels of every stored row once, as `stored_evaluation`.
 It separates producing numerical declarations from current display metadata and includes explicit freshness status.
 Restoration retains input declarations as data and does not attach a live observer or evaluator.
 It therefore remains unverifiable until the corresponding live declaration is bound.

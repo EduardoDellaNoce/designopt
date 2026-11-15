@@ -1365,13 +1365,13 @@ fn selected_to_python<'py>(
     item.set_item(
         "performance_measure",
         projection
-            .filter(|value| value.performance_measure.is_some())
+            .filter(|value| value.has_performance_measure())
             .map(|_| selected.performance_measure.to_owned().into_pyarray(py)),
     )?;
     item.set_item(
         "physical_measure",
         projection
-            .filter(|value| value.physical_measure.is_some())
+            .filter(|value| value.has_physical_measure())
             .map(|_| selected.physical_measure.to_owned().into_pyarray(py)),
     )?;
     Ok(item)

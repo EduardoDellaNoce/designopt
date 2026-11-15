@@ -118,7 +118,7 @@ fn quarter_interval_policy_preserves_hidden_bounds_and_actual_predictor_work() {
     let control = JobControl::new(30.0).unwrap();
     let result =
         compute_projections_with_sampler(&domain, &mut model, &mut sampler, 3, &control).unwrap();
-    for row in result.projections[0].samples.rows() {
+    for row in result.projections[0].arrays().samples.rows() {
         assert_eq!(row.to_vec(), vec![2.5, -0.5, 3.0]);
     }
     assert_eq!(evaluated_rows, 8);
@@ -245,7 +245,7 @@ fn configured_latin_sampling_uses_every_stratum_and_reports_no_predictor_calls()
     let mut model = |samples: ArrayView2<'_, f64>, _config: &XRayConfig| response(samples, -1.0);
     let result =
         compute_projections(&domain, &mut model, 5, &JobControl::new(30.0).unwrap()).unwrap();
-    let mut x = result.projections[0].samples.column(0).to_vec();
+    let mut x = result.projections[0].arrays().samples.column(0).to_vec();
     x.sort_by(f64::total_cmp);
     assert_eq!(
         x,
@@ -255,6 +255,7 @@ fn configured_latin_sampling_uses_every_stratum_and_reports_no_predictor_calls()
     );
     assert!(
         result.projections[0]
+            .arrays()
             .samples
             .column(2)
             .iter()
@@ -294,11 +295,12 @@ fn display_only_edits_recolor_exports_without_any_new_model_work() {
     .unwrap();
     assert!(
         projections.projections[0]
+            .arrays()
             .violated_requirement
             .iter()
             .any(Option::is_some)
     );
-    let selected = projections.projections[0].samples.row(0).to_vec();
+    let selected = projections.projections[0].sample_row(0).to_vec();
     session.commit_projections(projections).unwrap();
     session.select_nearest(0, selected[0], selected[1]).unwrap();
     let before_svg = session.projection_svg(0, 900, 600).unwrap().svg;
@@ -483,6 +485,7 @@ fn declared_factory_clones_coefficients_and_restoration_does_not_restore_a_live_
         compute_projections(&frozen, model.as_mut(), 0, &JobControl::new(30.0).unwrap()).unwrap();
     assert!(
         result.projections[0]
+            .arrays()
             .performance_deficit
             .iter()
             .all(|&value| value == -1.0)
@@ -627,11 +630,12 @@ fn registered_worker_freezes_declared_sampler_and_model_inputs_before_background
     let designopt_xray::JobResult::Projections(result) = completed else {
         panic!("worker returned the wrong operation");
     };
-    for row in result.projections[0].samples.rows() {
+    for row in result.projections[0].arrays().samples.rows() {
         assert_eq!(row.to_vec(), vec![2.5, -0.5, 3.0]);
     }
     assert!(
         result.projections[0]
+            .arrays()
             .performance_deficit
             .iter()
             .all(|&value| value == -1.0)

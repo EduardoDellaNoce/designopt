@@ -32,20 +32,17 @@ fn projection_sampling_preserves_hidden_box_and_native_seed() {
         compute_projections(&domain, &mut evaluator, 7, &JobControl::new(30.0).unwrap()).unwrap();
     let second =
         compute_projections(&domain, &mut evaluator, 7, &JobControl::new(30.0).unwrap()).unwrap();
-    assert_eq!(first.projections[0].samples, second.projections[0].samples);
+    assert_eq!(
+        first.projections[0].arrays().samples,
+        second.projections[0].arrays().samples
+    );
     assert_eq!(first.evaluation_batches, 5);
-    let samples = &first.projections[0].samples;
+    let arrays = first.projections[0].arrays();
+    let samples = &arrays.samples;
     assert!(samples.column(2).iter().all(|&x| x == 0.25));
     assert!(samples.column(0).iter().any(|&x| x < -0.3));
     assert!(samples.column(0).iter().any(|&x| x > 0.3));
-    assert_eq!(
-        first.projections[0]
-            .performance_measure
-            .as_ref()
-            .unwrap()
-            .dim(),
-        (48, 2)
-    );
+    assert_eq!(arrays.performance_measure.as_ref().unwrap().dim(), (48, 2));
 }
 
 /// Inactive quantities remove ordinary violations and preserve explicit model rejection independently of activation.
@@ -67,10 +64,11 @@ fn inactive_requirement_cannot_hide_rejected_model_rows() {
     let result =
         compute_projections(&domain, &mut evaluator, 2, &JobControl::new(30.0).unwrap()).unwrap();
     let p = &result.projections[0];
-    assert_eq!(*p.is_good_performance, vec![true, false]);
-    assert_eq!(*p.model_rejected, vec![false, true]);
-    assert_eq!(*p.violated_requirement, vec![None, None]);
-    assert_eq!(p.performance_deficit[(0, 0)], 2.0);
+    let arrays = p.arrays();
+    assert_eq!(*arrays.is_good_performance, vec![true, false]);
+    assert_eq!(*arrays.model_rejected, vec![false, true]);
+    assert_eq!(*arrays.violated_requirement, vec![None, None]);
+    assert_eq!(arrays.performance_deficit[(0, 0)], 2.0);
     assert_eq!(p.performance_active, vec![false]);
 }
 
@@ -85,7 +83,7 @@ fn changed_inputs_reject_late_result_and_cached_selection() {
         compute_projections(&domain, &mut model, 3, &JobControl::new(30.0).unwrap()).unwrap();
     let mut session = XRaySession::new(domain);
     session.commit_projections(result.clone()).unwrap();
-    let point = result.projections[0].samples.row(0);
+    let point = result.projections[0].sample_row(0);
     let selected = session.select_nearest(0, point[0], point[1]).unwrap();
     assert_eq!(selected.sample_index, 0);
     let changed = DesignBox::new(array![-0.2, -0.2, 0.25], array![0.2, 0.2, 0.25]).unwrap();

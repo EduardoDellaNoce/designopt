@@ -6,8 +6,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_xray::{
-    JobControl, ProjectionResult, ProjectionView, XRayConfig, XRayDomain, XRayEvaluation,
-    XRaySession, compute_projections, demo,
+    JobControl, PanelRows, ProjectionResult, ProjectionView, XRayConfig, XRayDomain,
+    XRayEvaluation, XRaySession, compute_projections, demo,
 };
 use ndarray::ArrayView2;
 
@@ -52,25 +52,27 @@ fn matrix_view_orders_rows_by_vertical_variable_and_reuses_equivalent_pairs() {
     assert_eq!(rows, 3 * 16);
     assert_eq!(result.work_plan.evaluation_count, rows);
     assert_eq!(result.work_plan.sample_count, 6 * 16);
-    assert_eq!(result.projections[2].samples, result.projections[0].samples);
-    assert_eq!(
-        result.projections[2].performance_deficit,
-        result.projections[0].performance_deficit
+    let (transposed, original) = (
+        result.projections[2].arrays(),
+        result.projections[0].arrays(),
     );
+    assert_eq!(transposed.samples, original.samples);
+    assert_eq!(transposed.performance_deficit, original.performance_deficit);
     let mut contradictory = result.clone();
-    std::sync::Arc::make_mut(
-        contradictory.projections[2]
-            .performance_measure
-            .as_mut()
-            .unwrap(),
-    )[(0, 0)] += 1.0;
+    let PanelRows::Sampled(arrays) = &mut contradictory.projections[2].rows else {
+        panic!("a model projection owns its arrays");
+    };
+    std::sync::Arc::make_mut(arrays.performance_measure.as_mut().unwrap())[(0, 0)] += 1.0;
     assert!(session.commit_projections(contradictory).is_err());
     session.commit_projections(result).unwrap();
 
     let (result, rows) = compute_counting(&XRayDomain::new(matrix_config(false)).unwrap());
     assert_eq!(rows, 6 * 16);
     assert_eq!(result.work_plan.evaluation_count, rows);
-    assert_ne!(result.projections[2].samples, result.projections[0].samples);
+    assert_ne!(
+        result.projections[2].arrays().samples,
+        result.projections[0].arrays().samples
+    );
 }
 
 /// A normal view whose pairs are the matrix pairs describes the same evidence as the matrix

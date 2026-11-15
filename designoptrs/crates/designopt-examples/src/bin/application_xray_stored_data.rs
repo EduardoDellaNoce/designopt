@@ -110,11 +110,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
     let result = compute_stored_projections(&domain, arguments.seed, &control)?;
     for projection in &result.projections {
-        let rows = projection.samples.nrows();
-        let good = projection
-            .is_good_performance
-            .iter()
-            .filter(|label| **label)
+        // A stored panel holds the indices of its rows into the shared stored evaluation.
+        let rows = projection.len();
+        let good = (0..rows)
+            .filter(|&row| projection.row_labels(row).is_good_performance)
             .count();
         println!(
             "Pair {:?}: {rows} stored rows inside the other-coordinate box, {good} good",

@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::projection::{ProjectionResultForm, ProjectionResultWire};
 use crate::{
     ConfigurationStamp, ConfigurationStatus, OptimizationResult, Projection, ProjectionResult,
     Result, XRayConfig, XRayDomain, XRayError, XRaySession,
@@ -16,12 +17,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Version 4 portable session. Numerical declarations include the owned model or stored observation source.
-#[derive(Serialize, Deserialize)]
+/// The version of the portable session form that `session_json` writes and `from_session_json` reads.
+///
+/// Version 5 writes stored observations once: in the session `configuration`. A stored
+/// projection record holds the deficits and labels of every stored row once, and each panel
+/// holds only its source row indices (see `ProjectionResult`). The configuration of the
+/// projection record leaves the observations out, and the reader takes them from the session
+/// configuration. Other versions are rejected.
+const SESSION_SCHEMA_VERSION: u32 = 5;
+
+/// The read form of a portable session. Numerical declarations include the owned model or stored observation source.
+#[derive(Deserialize)]
 struct SessionArchive {
     schema_version: u32,
     configuration: XRayConfig,
-    projections: Option<ProjectionResult>,
+    projections: Option<ProjectionResultWire>,
     optimization: Option<OptimizationResult>,
     optimization_configuration: Option<ConfigurationStamp>,
 }
@@ -31,11 +41,20 @@ struct SessionArchive {
 struct SessionArchiveRef<'a> {
     schema_version: u32,
     configuration: &'a XRayConfig,
-    projections: Option<&'a ProjectionResult>,
+    projections: Option<ProjectionResultForm<'a>>,
     optimization: Option<&'a OptimizationResult>,
     optimization_configuration: Option<&'a ConfigurationStamp>,
     projection_freshness: ConfigurationStatus,
     optimization_freshness: ConfigurationStatus,
+}
+
+/// Return a copy of `configuration` without stored observations. A session file writes the
+/// projection configuration in this form, because the session configuration holds the
+/// observations. The observations are shared, so the copy copies no stored row.
+fn without_observations(configuration: &XRayConfig) -> XRayConfig {
+    let mut detached = configuration.clone();
+    detached.sample_data = None;
+    detached
 }
 
 /// Color of a physically infeasible row.
@@ -77,16 +96,19 @@ impl SampleLayer {
         index: usize,
         config: &XRayConfig,
     ) -> Option<[u8; 3]> {
-        let rejected = projection.model_rejected[index];
-        let infeasible = !projection.is_physically_feasible[index];
+        let labels = projection.row_labels(index);
+        let rejected = labels.model_rejected;
+        let infeasible = !labels.is_physically_feasible;
         match self {
             Self::Infeasible => infeasible.then_some(INFEASIBLE_COLOR),
-            Self::Violated => projection.violated_requirement[index]
+            Self::Violated => labels
+                .violated_requirement
                 .filter(|_| !rejected)
                 .map(|q| config.quantities[q].violation_color),
             Self::Rejected => rejected.then_some(REJECTED_COLOR),
-            Self::Valid => (projection.is_good_performance[index] && !infeasible && !rejected)
-                .then_some(VALID_COLOR),
+            Self::Valid => {
+                (labels.is_good_performance && !infeasible && !rejected).then_some(VALID_COLOR)
+            }
         }
     }
 }
@@ -137,10 +159,18 @@ impl XRaySession {
         {
             return Err(XRayError::StaleResult);
         }
+        let detached = self
+            .projection_result
+            .as_ref()
+            .map(|result| without_observations(&result.configuration));
         session_json_of(&SessionArchiveRef {
-            schema_version: 4,
+            schema_version: SESSION_SCHEMA_VERSION,
             configuration: self.domain.config(),
-            projections: self.projection_result.as_ref(),
+            projections: self
+                .projection_result
+                .as_ref()
+                .zip(detached.as_ref())
+                .map(|(result, configuration)| result.form(configuration)),
             optimization: self.optimization_result.as_ref(),
             optimization_configuration: self.optimization_configuration.as_ref(),
             projection_freshness: self.projections_configuration_status()?,
@@ -174,7 +204,9 @@ impl XRaySession {
         })
     }
 
-    /// Restore a version 4 session from bounded JSON bytes with a fresh process-local identity and no executable model.
+    /// Restore a version 5 session from bounded JSON bytes with a fresh process-local identity and no executable model.
+    /// The projection record takes the stored observations of the session configuration. Its
+    /// producing stamp holds their digest, so the checks below reject other observations.
     /// Retain producing numerical declarations. Caller-selected limit changes make retained evidence historical instead of relabeling it current.
     pub fn from_session_json(
         bytes: &[u8],
@@ -190,7 +222,7 @@ impl XRaySession {
         }
         let mut archive: SessionArchive = serde_json::from_slice(bytes)
             .map_err(|e| XRayError::InvalidInput(format!("invalid session JSON: {e}")))?;
-        if archive.schema_version != 4 {
+        if archive.schema_version != SESSION_SCHEMA_VERSION {
             return Err(XRayError::InvalidInput(
                 "unsupported X-Ray session schema version".into(),
             ));
@@ -208,12 +240,13 @@ impl XRaySession {
         }
         archive.configuration.limits = limits.clone();
         archive.configuration.validate()?;
+        let session_observations = archive.configuration.sample_data.clone();
         let mut session = Self::new(XRayDomain::new(archive.configuration)?);
         let archived_inputs = archive.optimization_configuration.as_ref().or_else(|| {
             archive
                 .projections
                 .as_ref()
-                .map(|projection| &projection.producing_configuration)
+                .map(ProjectionResultWire::producing_configuration)
         });
         if let Some(inputs) = archived_inputs {
             session.domain.restore_input_snapshots(
@@ -222,7 +255,11 @@ impl XRaySession {
             )?;
         }
         let identity = session.domain.identity();
-        if let Some(mut p) = archive.projections {
+        if let Some(mut wire) = archive.projections {
+            if wire.configuration.sample_data.is_none() {
+                wire.configuration.sample_data = session_observations;
+            }
+            let mut p = wire.into_result()?;
             crate::session::validate_projections(&p)?;
             // The stamp texts hold the digest of the stored observations. This check computes the
             // digest of the imported observations again, so a file cannot claim other rows.
@@ -342,6 +379,7 @@ impl BundleEvidence {
     /// directory. Return the paths of the published files.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
         let path = path.as_ref();
+        let detached = without_observations(&self.projections.configuration);
         let mut files = vec![
             (
                 "results.csv".to_owned(),
@@ -350,9 +388,9 @@ impl BundleEvidence {
             (
                 "session.json".to_owned(),
                 session_json_of(&SessionArchiveRef {
-                    schema_version: 4,
+                    schema_version: SESSION_SCHEMA_VERSION,
                     configuration: &self.configuration,
-                    projections: Some(&self.projections),
+                    projections: Some(self.projections.form(&detached)),
                     optimization: self.optimization.as_ref(),
                     optimization_configuration: self.optimization_configuration.as_ref(),
                     projection_freshness: self.projection_freshness.clone(),
@@ -447,8 +485,8 @@ fn projection_svg_of(
     let [a, b] = projection.pair;
     let va = &config.variables[a];
     let vb = &config.variables[b];
-    let points = Array2::from_shape_fn((projection.samples.nrows(), 2), |(r, c)| {
-        projection.samples[(r, projection.pair[c])]
+    let points = Array2::from_shape_fn((projection.len(), 2), |(r, c)| {
+        projection.coordinate(r, projection.pair[c])
     });
     // One point per row and layer, layer by layer, so later layers draw on top of earlier ones.
     let mut layered_points = Vec::new();
@@ -501,11 +539,11 @@ fn results_csv_of(config: &XRayConfig, result: &ProjectionResult) -> Vec<u8> {
     let raw_p = result
         .projections
         .first()
-        .is_some_and(|p| p.performance_measure.is_some());
+        .is_some_and(Projection::has_performance_measure);
     let raw_f = result
         .projections
         .first()
-        .is_some_and(|p| p.physical_measure.is_some());
+        .is_some_and(Projection::has_physical_measure);
     let mut header = vec![
         "projection".into(),
         "sample".into(),
@@ -564,36 +602,41 @@ fn results_csv_of(config: &XRayConfig, result: &ProjectionResult) -> Vec<u8> {
     for (i, p) in result.projections.iter().enumerate() {
         let x_name = spreadsheet_safe(&config.variables[p.pair[0]].name);
         let y_name = spreadsheet_safe(&config.variables[p.pair[1]].name);
-        for r in 0..p.samples.nrows() {
+        for r in 0..p.len() {
             let mut row = CsvRow::new(&mut bytes);
             row.value(i);
             row.value(r);
             row.text(&x_name);
             row.text(&y_name);
-            for value in p.samples.row(r) {
+            for value in p.sample_row(r) {
                 row.value(value);
             }
+            let labels = p.row_labels(r);
             for flag in [
-                p.is_good_performance[r],
-                p.is_physically_feasible[r],
-                p.is_acceptable[r],
-                p.is_useful[r],
-                p.model_rejected[r],
+                labels.is_good_performance,
+                labels.is_physically_feasible,
+                labels.is_acceptable,
+                labels.is_useful,
+                labels.model_rejected,
             ] {
                 row.value(flag);
             }
-            row.text(p.violated_requirement[r].map_or("", |q| quantity_names[q].as_str()));
-            row.value(p.score[r]);
-            for channel in [&p.performance_deficit, &p.physical_deficit] {
-                for value in channel.row(r) {
+            row.text(
+                labels
+                    .violated_requirement
+                    .map_or("", |q| quantity_names[q].as_str()),
+            );
+            row.value(labels.score);
+            for channel in [p.performance_deficit_row(r), p.physical_deficit_row(r)] {
+                for value in channel {
                     row.value(value);
                 }
             }
-            for channel in [&p.performance_measure, &p.physical_measure]
+            for channel in [p.performance_measure_row(r), p.physical_measure_row(r)]
                 .into_iter()
                 .flatten()
             {
-                for value in channel.row(r) {
+                for value in channel {
                     row.value(value);
                 }
             }

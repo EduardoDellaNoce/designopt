@@ -7,13 +7,13 @@ use crate::evaluator::{convert, effective_evaluation};
 use crate::projection::marked_requirement;
 use crate::{
     ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, ObservationDigest,
-    Projection, ProjectionResult, QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig,
-    XRayDomain, XRayError, XRayEvaluation,
+    PanelArrays, PanelRows, Projection, ProjectionResult, QuantityOfInterest, Result, RowLabels,
+    SamplingDiagnostics, StoredRows, XRayConfig, XRayDomain, XRayError, XRayEvaluation,
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::{
-    BoxSsoOptions, box_measure_volume, label_evaluation, label_evaluation_with_policy, trim_box,
-    trimming_order,
+    BoxSsoOptions, box_measure_volume, label_evaluation, label_evaluation_with_policy,
+    trim_box_until, trimming_order,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
@@ -637,14 +637,151 @@ pub(crate) fn stored_deficits(
     )?)
 }
 
-/// Classify stored observations once, then retain each panel's eligible rows and original source indices.
+/// The deficits and labels of every stored row, computed once for one stored projection result.
+///
+/// Every stored panel of the result indexes into this record (see `StoredRows`), so the rows and
+/// their labels exist once, not once per panel. Row `i` of each array describes stored row `i`
+/// of `observations`. The labels, the scores, and the markers use the activation, the limits, the
+/// requirement space, and the marker criterion of the configuration of the result. The raw
+/// deficits are the converted stored measures before activation. When `retain_raw_measures` is
+/// true, the raw measures of a panel row are the stored measures of its source row.
+///
+/// The serialized form holds the deficits and labels. It does not repeat the observations or the
+/// flag, because the configuration of the result holds them.
+#[derive(Debug, Clone, Serialize)]
+pub struct StoredEvaluation {
+    /// The observations of the configuration of the result. A clone shares them.
+    #[serde(skip)]
+    pub observations: XRaySampleData,
+    /// The `retain_raw_measures` flag of the configuration of the result.
+    #[serde(skip)]
+    pub retain_raw_measures: bool,
+    #[serde(with = "crate::wire::matrix")]
+    pub performance_deficit: Array2<f64>,
+    #[serde(with = "crate::wire::matrix")]
+    pub physical_deficit: Array2<f64>,
+    #[serde(with = "crate::wire::vector")]
+    pub score: Vec<f64>,
+    pub is_good_performance: Vec<bool>,
+    pub is_physically_feasible: Vec<bool>,
+    pub is_acceptable: Vec<bool>,
+    pub is_useful: Vec<bool>,
+    pub model_rejected: Vec<bool>,
+    /// Zero-based violated performance column. None means no ordinary violation or a rejected row.
+    pub violated_requirement: Vec<Option<usize>>,
+}
+
+impl StoredEvaluation {
+    /// Return the labels, the score, the rejection flag, and the marker of stored row `row`.
+    /// Input: `row < self.observations.number_rows()`.
+    pub fn row_labels(&self, row: usize) -> RowLabels {
+        RowLabels {
+            score: self.score[row],
+            is_good_performance: self.is_good_performance[row],
+            is_physically_feasible: self.is_physically_feasible[row],
+            is_acceptable: self.is_acceptable[row],
+            is_useful: self.is_useful[row],
+            model_rejected: self.model_rejected[row],
+            violated_requirement: self.violated_requirement[row],
+        }
+    }
+}
+
+/// The read form of a `StoredEvaluation`, without the observations and the flag.
+#[derive(Deserialize)]
+pub(crate) struct StoredEvaluationWire {
+    #[serde(with = "crate::wire::matrix")]
+    performance_deficit: Array2<f64>,
+    #[serde(with = "crate::wire::matrix")]
+    physical_deficit: Array2<f64>,
+    #[serde(with = "crate::wire::vector")]
+    score: Vec<f64>,
+    is_good_performance: Vec<bool>,
+    is_physically_feasible: Vec<bool>,
+    is_acceptable: Vec<bool>,
+    is_useful: Vec<bool>,
+    model_rejected: Vec<bool>,
+    violated_requirement: Vec<Option<usize>>,
+}
+
+impl StoredEvaluationWire {
+    /// Return the evaluation with the observations and the flag of the configuration of its result.
+    /// `validate_projections` checks that the arrays describe these observations.
+    pub(crate) fn attach(
+        self,
+        observations: XRaySampleData,
+        retain_raw_measures: bool,
+    ) -> StoredEvaluation {
+        StoredEvaluation {
+            observations,
+            retain_raw_measures,
+            performance_deficit: self.performance_deficit,
+            physical_deficit: self.physical_deficit,
+            score: self.score,
+            is_good_performance: self.is_good_performance,
+            is_physically_feasible: self.is_physically_feasible,
+            is_acceptable: self.is_acceptable,
+            is_useful: self.is_useful,
+            model_rejected: self.model_rejected,
+            violated_requirement: self.violated_requirement,
+        }
+    }
+}
+
+impl StoredRows {
+    /// Copy the rows of this panel into new arrays: the stored designs, deficits, labels, and the
+    /// raw measures when they are retained. A stored panel has no extra channel and no batch.
+    pub(crate) fn arrays(&self) -> PanelArrays {
+        let source = &self.source;
+        let rows = self.source_indices.as_slice();
+        let pick = |flags: &[bool]| Arc::new(rows.iter().map(|&row| flags[row]).collect());
+        PanelArrays {
+            samples: Arc::new(select_rows(source.observations.design_samples(), rows)),
+            performance_deficit: Arc::new(select_rows(source.performance_deficit.view(), rows)),
+            physical_deficit: Arc::new(select_rows(source.physical_deficit.view(), rows)),
+            numeric_channels: Default::default(),
+            chunk_lengths: Vec::new(),
+            batch_metadata: Default::default(),
+            performance_measure: source.retain_raw_measures.then(|| {
+                Arc::new(select_rows(
+                    source.observations.performance_measures(),
+                    rows,
+                ))
+            }),
+            physical_measure: source
+                .retain_raw_measures
+                .then(|| Arc::new(select_rows(source.observations.physical_measures(), rows))),
+            score: Arc::new(rows.iter().map(|&row| source.score[row]).collect()),
+            is_good_performance: pick(&source.is_good_performance),
+            is_physically_feasible: pick(&source.is_physically_feasible),
+            is_acceptable: pick(&source.is_acceptable),
+            is_useful: pick(&source.is_useful),
+            model_rejected: pick(&source.model_rejected),
+            violated_requirement: Arc::new(
+                rows.iter()
+                    .map(|&row| source.violated_requirement[row])
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// Classify stored observations once, then give each panel the indices of its eligible rows.
 /// Return zero evaluator and sampler work. Empty panels are valid. Cancellation returns no partial result.
 /// The seed controls only random violation markers; it never generates a design or a response.
 /// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
 /// The stored values are scanned once by `XRayConfig::validate`. The later steps read the
-/// validated observations directly and copy no raw measure that the result does not keep.
-/// Panels with the same eligible rows share one set of arrays (see `Projection`), so each
-/// distinct row list is copied once. The values of every panel are those of a separate copy.
+/// validated observations directly.
+///
+/// Behavior: the deficits and labels of every stored row are computed once, into one
+/// `StoredEvaluation` that every panel shares. A panel holds only its source row indices into it
+/// (see `StoredRows`), so no panel copies a stored row. Panels with the same eligible rows also
+/// share one index list. The rows of each panel read the same values as a separate copy would.
+///
+/// Theory: the deficits, the labels, and the markers of a stored row do not depend on the pair,
+/// because the conversion and the labels read only the measures of the row and the configuration.
+/// So one evaluation of all rows serves every panel. The Random marker criterion draws one value
+/// per marked row, in stored row order, from the seeded stream.
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -659,97 +796,35 @@ pub fn compute_stored_projections(
     control.check()?;
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
-    let deficits = stored_deficits(data, config)?;
-    let effective = effective_evaluation(&deficits, config)?;
-    let labels = label_evaluation(&effective, config.requirement_space)?;
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let rejected: Vec<bool> = (0..data.number_rows())
-        .map(|row| {
-            deficits
-                .performance_deficit()
-                .row(row)
-                .iter()
-                .chain(deficits.physical_feasibility_deficit().row(row).iter())
-                .any(|value| *value == f64::INFINITY)
-        })
-        .collect();
-    let violated: Vec<Option<usize>> = (0..data.number_rows())
-        .map(|row| {
-            if rejected[row] || labels.is_good_performance[row] {
-                return None;
-            }
-            marked_requirement(
-                effective.performance_deficit().row(row),
-                config.marker_criterion,
-                &mut rng,
-            )
-        })
-        .collect();
+    let source = Arc::new(evaluate_stored_rows(data, config, seed)?);
     let pairs = config.projection_pairs();
+    let performance_active: Vec<bool> = config
+        .quantities
+        .iter()
+        .map(|quantity| quantity.active)
+        .collect();
     let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
-    // Panels with the same eligible rows hold the same values, so they share one set of arrays.
-    // With the default box equal to the design space, every row is eligible in every panel,
-    // and all panels share one copy of the observations instead of one copy per pair.
-    let mut first_panel_of_rows: HashMap<Arc<Vec<usize>>, usize> = HashMap::new();
-    for (panel, (&pair, rows)) in pairs.iter().zip(pair_rows).enumerate() {
+    // Panels with the same eligible rows share one index list. With the default box equal to the
+    // design space, every row is eligible in every panel, and all panels share one list.
+    let mut shared_lists: HashMap<Arc<Vec<usize>>, Arc<Vec<usize>>> = HashMap::new();
+    for (&pair, rows) in pairs.iter().zip(pair_rows) {
         control.check()?;
-        if let Some(&earlier) = first_panel_of_rows.get(&rows) {
-            let mut shared = projections[earlier].clone();
-            shared.pair = pair;
-            projections.push(shared);
-            control.advance(0, 1, 0)?;
-            continue;
-        }
-        let rows = Arc::new(rows);
-        let select_flags =
-            |flags: &[bool]| Arc::new(rows.iter().map(|index| flags[*index]).collect());
+        let source_indices = match shared_lists.get(&rows) {
+            Some(shared) => Arc::clone(shared),
+            None => {
+                let rows = Arc::new(rows);
+                shared_lists.insert(Arc::clone(&rows), Arc::clone(&rows));
+                rows
+            }
+        };
         projections.push(Projection {
             pair,
-            samples: Arc::new(select_rows(data.columns.design_samples.view(), &rows)),
-            performance_deficit: Arc::new(select_rows(
-                deficits.performance_deficit().view(),
-                &rows,
-            )),
-            physical_deficit: Arc::new(select_rows(
-                deficits.physical_feasibility_deficit().view(),
-                &rows,
-            )),
-            performance_active: config
-                .quantities
-                .iter()
-                .map(|quantity| quantity.active)
-                .collect(),
-            numeric_channels: Default::default(),
-            chunk_lengths: vec![],
-            batch_metadata: Default::default(),
-            performance_measure: config
-                .retain_raw_measures
-                .then(|| Arc::new(select_rows(data.columns.performance_measures.view(), &rows))),
-            physical_measure: config
-                .retain_raw_measures
-                .then(|| Arc::new(select_rows(data.columns.physical_measures.view(), &rows))),
-            score: Arc::new(rows.iter().map(|index| labels.score[*index]).collect()),
-            is_good_performance: Arc::new(
-                rows.iter()
-                    .map(|index| labels.is_good_performance[*index])
-                    .collect(),
-            ),
-            is_physically_feasible: Arc::new(
-                rows.iter()
-                    .map(|index| labels.is_physically_feasible[*index])
-                    .collect(),
-            ),
-            is_acceptable: Arc::new(
-                rows.iter()
-                    .map(|index| labels.is_acceptable[*index])
-                    .collect(),
-            ),
-            is_useful: Arc::new(rows.iter().map(|index| labels.is_useful[*index]).collect()),
-            model_rejected: select_flags(&rejected),
-            violated_requirement: Arc::new(rows.iter().map(|index| violated[*index]).collect()),
-            source_indices: Some(Arc::clone(&rows)),
+            performance_active: performance_active.clone(),
+            rows: PanelRows::Stored(StoredRows {
+                source_indices,
+                source: Arc::clone(&source),
+            }),
         });
-        first_panel_of_rows.insert(rows, panel);
         control.advance(0, 1, 0)?;
     }
     plan.numeric_channel_layout = crate::projection::numeric_layout(
@@ -780,6 +855,62 @@ pub fn compute_stored_projections(
         sampling: SamplingDiagnostics::default(),
         elapsed_seconds: start.elapsed().as_secs_f64(),
         relabel: None,
+        reused: None,
+    })
+}
+
+/// Convert and label every stored row of `data` with `config`, and draw the Random markers from `seed`.
+///
+/// Input: observations that passed `XRaySampleData::validate_for_config` for `config`. Output:
+/// the raw deficits, the labels of the effective deficits, the rejection flag of each row (some
+/// deficit is positive infinity), and the marker of each bad row that is not rejected. The
+/// effective deficits are the raw deficits when every quantity is active, so no matrix is copied
+/// then. The deficits move into the result (`DesignEvaluation::into_parts`).
+pub(crate) fn evaluate_stored_rows(
+    data: &XRaySampleData,
+    config: &XRayConfig,
+    seed: u64,
+) -> Result<StoredEvaluation> {
+    let deficits = stored_deficits(data, config)?;
+    let effective = effective_evaluation(&deficits, config)?;
+    let labels = label_evaluation(&effective, config.requirement_space)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let rejected: Vec<bool> = (0..data.number_rows())
+        .map(|row| {
+            deficits
+                .performance_deficit()
+                .row(row)
+                .iter()
+                .chain(deficits.physical_feasibility_deficit().row(row).iter())
+                .any(|value| *value == f64::INFINITY)
+        })
+        .collect();
+    let violated: Vec<Option<usize>> = (0..data.number_rows())
+        .map(|row| {
+            if rejected[row] || labels.is_good_performance[row] {
+                return None;
+            }
+            marked_requirement(
+                effective.performance_deficit().row(row),
+                config.marker_criterion,
+                &mut rng,
+            )
+        })
+        .collect();
+    drop(effective);
+    let (performance_deficit, physical_deficit) = deficits.into_parts();
+    Ok(StoredEvaluation {
+        observations: data.clone(),
+        retain_raw_measures: config.retain_raw_measures,
+        performance_deficit,
+        physical_deficit,
+        score: labels.score.to_vec(),
+        is_good_performance: labels.is_good_performance.to_vec(),
+        is_physically_feasible: labels.is_physically_feasible.to_vec(),
+        is_acceptable: labels.is_acceptable.to_vec(),
+        is_useful: labels.is_useful.to_vec(),
+        model_rejected: rejected,
+        violated_requirement: violated,
     })
 }
 
@@ -810,10 +941,10 @@ pub struct StoredTrimResult {
 /// `XRaySession::commit_stored_trim` installs the box only when this configuration still matches.
 ///
 /// `control` is the job clock. It is checked before the trim, between its stages (labels, the
-/// initial box, the row order, the trimmer), and after it. A cancelled or expired job therefore
-/// stops at the next stage and returns `XRayError::Cancelled` or `XRayError::DeadlineExceeded`.
-/// A trim that ends after the deadline returns `DeadlineExceeded`, not a box. One trimmer stage
-/// cannot be interrupted: the native trimmer of `designopt-sso` has no stop check inside its passes.
+/// initial box, the row order), at the start of every trimming pass, and after the trim. A
+/// cancelled or expired job therefore stops at its next stage or pass and returns
+/// `XRayError::Cancelled` or `XRayError::DeadlineExceeded`. A trim that ends after the deadline
+/// returns `DeadlineExceeded`, not a box. One pass cannot be interrupted.
 pub fn compute_stored_trim(
     domain: &XRayDomain,
     seed: u64,
@@ -843,13 +974,15 @@ pub fn trim_stored_box(
     trim_stored_box_with_checks(domain, options, seed, &|| Ok(()))
 }
 
-/// Run `trim_stored_box` and call `check` between its stages. An error of `check` stops the trim
-/// and is returned unchanged. Without an error, the result equals that of `trim_stored_box`.
+/// Run `trim_stored_box` and call `check` between its stages and at the start of every trimming
+/// pass (`trim_box_until`). An error of `check` stops the trim and is returned unchanged. Without
+/// an error, the result equals that of `trim_stored_box`. With several trimming workers, the
+/// passes call `check` on their threads, so it must be `Sync`.
 fn trim_stored_box_with_checks(
     domain: &XRayDomain,
     options: Option<&BoxSsoOptions>,
     seed: u64,
-    check: &dyn Fn() -> Result<()>,
+    check: &(dyn Fn() -> Result<()> + Sync),
 ) -> Result<XRayStoredBoxResult> {
     let config = domain.config();
     config.validate()?;
@@ -919,13 +1052,22 @@ fn trim_stored_box_with_checks(
         &mut rng,
     )?;
     check()?;
-    let result = trim_box(
+    let stopped = trim_box_until(
         samples.view(),
         viable.view(),
         &orders,
         &initial_box,
         &options.trimming,
+        &|| check().is_err(),
     )?;
+    // The trimmer stops only when `check` failed. A cancellation or a passed deadline stays in
+    // effect, so the next call returns the same error.
+    let Some(result) = stopped else {
+        check()?;
+        return Err(XRayError::Worker(
+            "the stored trim stopped although its check passed".into(),
+        ));
+    };
     let final_inside = result
         .candidate_box
         .contains(data.columns.design_samples.view())?;

@@ -3,22 +3,24 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::evaluator::{masked_deficits, validate_batch};
+use crate::evaluator::{masked_deficits, masked_performance, validate_batch};
 use crate::sampling::validate_projection_samples;
 use crate::{
     BuiltinProjectionSampler, ConfigurationStamp, EvaluatorMetadata, JobControl, MarkerCriterion,
-    NumericChannel, NumericChannelLayout, ProjectionSampler, Result, SamplingDiagnostics,
-    SamplingOutcome, XRayConfig, XRayDomain, XRayError, XRayEvaluation, XRayEvaluator,
-    XRayWorkPlan,
+    NumericChannel, NumericChannelLayout, ProjectionSampler, Result, ReuseRecord,
+    SamplingDiagnostics, SamplingOutcome, XRayConfig, XRayDomain, XRayError, XRayEvaluation,
+    XRayEvaluator, XRayWorkPlan,
 };
-use designopt_core::DesignBox;
 use designopt_core::parallel::{WorkerCount, map_ordered};
+use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::label_evaluation;
 use ndarray::{Array2, ArrayView1, Axis, Slice};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     panic::AssertUnwindSafe,
     sync::{
@@ -28,31 +30,72 @@ use std::{
     time::Instant,
 };
 
-/// One aligned two-variable projection. Primary deficits retain the raw normalized model output.
+/// One two-variable projection: the pair of shown variables and one row per sample or stored observation.
+///
+/// A model panel owns its rows (`PanelRows::Sampled`): the drawn samples, the raw model output,
+/// and the labels. A stored panel holds only the indices of its rows (`PanelRows::Stored`). They
+/// point into the stored observations and into one evaluation of every stored row, which all
+/// panels of a stored result share. So a stored result keeps one copy of the stored rows and their
+/// labels, however many panels show them, and a narrowed box copies no row either.
+///
+/// The row methods (`len`, `coordinate`, `sample_row`, the deficit and measure rows, and
+/// `row_labels`) read both kinds with the panel row index, so a reader of rows need not know the
+/// kind. `arrays` gives every row-aligned array of either kind; for a stored panel it is a copy.
+///
+/// Primary deficits retain the raw normalized model output, or the converted stored measures.
 /// Only labels, scores, and markers use performance activation. Every physical deficit remains mandatory.
 ///
-/// Every row-aligned array is a shared, read-only value (`Arc`). A clone of a projection copies
-/// pointers, not rows. So a pair that reuses the samples of its transposed pair, stored panels
-/// with the same eligible rows, and a relabeled result share one copy of each unchanged array.
-/// `Arc::ptr_eq` tells whether two projections share an array. `Arc::make_mut` gives a private
-/// copy to change. The serialized form holds the values, so sharing never changes a written record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The serialized form of a model panel holds its arrays. The form of a stored panel holds only
+/// its source indices; its result writes the shared evaluation once (see `ProjectionResult`).
+#[derive(Debug, Clone)]
 pub struct Projection {
+    /// The variable index of the horizontal axis, then that of the vertical axis.
     pub pair: [usize; 2],
+    /// The activation of each performance quantity when the labels were computed.
+    pub performance_active: Vec<bool>,
+    /// The rows of the panel: owned arrays of a model panel, or source indices of a stored panel.
+    pub rows: PanelRows,
+}
+
+/// The rows of one projection.
+#[derive(Debug, Clone)]
+pub enum PanelRows {
+    /// Rows that the panel owns: drawn samples, their model output, and their labels.
+    Sampled(PanelArrays),
+    /// Rows of stored observations, as indices into one shared evaluation of every stored row.
+    Stored(StoredRows),
+}
+
+/// The row-aligned arrays of one panel, one row per sample.
+///
+/// Every row-aligned array is a shared, read-only value (`Arc`). A clone copies pointers, not
+/// rows. So a pair that reuses the samples of its transposed pair, a relabeled result, and a pair
+/// that reuses an earlier projection share one copy of each unchanged array. `Arc::ptr_eq` tells
+/// whether two panels share an array. `Arc::make_mut` gives a private copy to change. The
+/// serialized form holds the values, so sharing never changes a written record.
+#[derive(Debug, Clone, Serialize)]
+pub struct PanelArrays {
+    /// The complete design of each row, one column per variable.
     #[serde(with = "crate::wire::shared_matrix")]
     pub samples: Arc<Array2<f64>>,
+    /// The raw normalized performance deficits, before activation.
     #[serde(with = "crate::wire::shared_matrix")]
     pub performance_deficit: Arc<Array2<f64>>,
+    /// The physical feasibility deficits.
     #[serde(with = "crate::wire::shared_matrix")]
     pub physical_deficit: Arc<Array2<f64>>,
-    pub performance_active: Vec<bool>,
+    /// Extra evaluator channels, joined over the batches. Empty for stored rows.
     #[serde(with = "crate::wire::shared")]
     pub numeric_channels: Arc<BTreeMap<String, NumericChannel>>,
+    /// The row count of each evaluator batch, in batch order. Empty for stored rows.
     pub chunk_lengths: Vec<usize>,
+    /// The metadata of each evaluator batch, in batch order. Empty for stored rows.
     #[serde(with = "crate::wire::shared")]
     pub batch_metadata: Arc<Vec<EvaluatorMetadata>>,
+    /// The raw performance measures, when they are retained.
     #[serde(with = "crate::wire::shared_optional_matrix")]
     pub performance_measure: Option<Arc<Array2<f64>>>,
+    /// The raw physical measures, when they are retained.
     #[serde(with = "crate::wire::shared_optional_matrix")]
     pub physical_measure: Option<Arc<Array2<f64>>>,
     #[serde(with = "crate::wire::shared_vector")]
@@ -70,14 +113,181 @@ pub struct Projection {
     /// Zero-based violated performance column. None means no ordinary violation or model rejection.
     #[serde(with = "crate::wire::shared")]
     pub violated_requirement: Arc<Vec<Option<usize>>>,
-    /// Original stored row indices, or None for newly sampled model rows.
-    /// A record without this field reads as None, as for a plain optional field.
-    #[serde(default, with = "crate::wire::shared_optional")]
-    pub source_indices: Option<Arc<Vec<usize>>>,
+}
+
+/// The rows of one stored panel: indices into one shared evaluation of every stored row.
+#[derive(Debug, Clone)]
+pub struct StoredRows {
+    /// The original stored row of each panel row, in ascending order.
+    pub source_indices: Arc<Vec<usize>>,
+    /// The stored observations with the deficits and labels of every stored row.
+    /// Every panel of one stored result shares this value.
+    pub source: Arc<crate::StoredEvaluation>,
+}
+
+/// The labels of one panel row, as `Projection::row_labels` returns them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowLabels {
+    pub score: f64,
+    pub is_good_performance: bool,
+    pub is_physically_feasible: bool,
+    pub is_acceptable: bool,
+    pub is_useful: bool,
+    /// Some raw deficit of the row is positive infinity.
+    pub model_rejected: bool,
+    /// Zero-based violated performance column. None means no ordinary violation or model rejection.
+    pub violated_requirement: Option<usize>,
+}
+
+impl Projection {
+    /// Return the number of rows of this panel.
+    pub fn len(&self) -> usize {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.samples.nrows(),
+            PanelRows::Stored(rows) => rows.source_indices.len(),
+        }
+    }
+
+    /// Return whether this panel has no row. A stored panel is empty when no observation is eligible.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Return the original stored row of each panel row, or `None` for a model panel.
+    pub fn source_indices(&self) -> Option<&[usize]> {
+        match &self.rows {
+            PanelRows::Sampled(_) => None,
+            PanelRows::Stored(rows) => Some(&rows.source_indices),
+        }
+    }
+
+    /// Return the complete design of panel row `row`. Input: `row < self.len()`.
+    pub fn sample_row(&self, row: usize) -> ArrayView1<'_, f64> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.samples.row(row),
+            PanelRows::Stored(rows) => rows
+                .source
+                .observations
+                .design_samples()
+                .index_axis_move(Axis(0), rows.source_indices[row]),
+        }
+    }
+
+    /// Return coordinate `column` of panel row `row`. Input: `row < self.len()` and a valid column.
+    pub fn coordinate(&self, row: usize, column: usize) -> f64 {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.samples[(row, column)],
+            PanelRows::Stored(rows) => {
+                rows.source.observations.design_samples()[(rows.source_indices[row], column)]
+            }
+        }
+    }
+
+    /// Return the raw performance deficits of panel row `row`. Input: `row < self.len()`.
+    pub fn performance_deficit_row(&self, row: usize) -> ArrayView1<'_, f64> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.performance_deficit.row(row),
+            PanelRows::Stored(rows) => rows
+                .source
+                .performance_deficit
+                .row(rows.source_indices[row]),
+        }
+    }
+
+    /// Return the physical feasibility deficits of panel row `row`. Input: `row < self.len()`.
+    pub fn physical_deficit_row(&self, row: usize) -> ArrayView1<'_, f64> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.physical_deficit.row(row),
+            PanelRows::Stored(rows) => rows.source.physical_deficit.row(rows.source_indices[row]),
+        }
+    }
+
+    /// Return whether the panel retains raw performance measures.
+    pub fn has_performance_measure(&self) -> bool {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.performance_measure.is_some(),
+            PanelRows::Stored(rows) => rows.source.retain_raw_measures,
+        }
+    }
+
+    /// Return whether the panel retains raw physical measures.
+    pub fn has_physical_measure(&self) -> bool {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays.physical_measure.is_some(),
+            PanelRows::Stored(rows) => rows.source.retain_raw_measures,
+        }
+    }
+
+    /// Return the raw performance measures of panel row `row`, or `None` when they are not retained.
+    /// Input: `row < self.len()`.
+    pub fn performance_measure_row(&self, row: usize) -> Option<ArrayView1<'_, f64>> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays
+                .performance_measure
+                .as_ref()
+                .map(|measure| measure.row(row)),
+            PanelRows::Stored(rows) => rows.source.retain_raw_measures.then(|| {
+                rows.source
+                    .observations
+                    .performance_measures()
+                    .index_axis_move(Axis(0), rows.source_indices[row])
+            }),
+        }
+    }
+
+    /// Return the raw physical measures of panel row `row`, or `None` when they are not retained.
+    /// Input: `row < self.len()`.
+    pub fn physical_measure_row(&self, row: usize) -> Option<ArrayView1<'_, f64>> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => arrays
+                .physical_measure
+                .as_ref()
+                .map(|measure| measure.row(row)),
+            PanelRows::Stored(rows) => rows.source.retain_raw_measures.then(|| {
+                rows.source
+                    .observations
+                    .physical_measures()
+                    .index_axis_move(Axis(0), rows.source_indices[row])
+            }),
+        }
+    }
+
+    /// Return the labels, the score, the rejection flag, and the marker of panel row `row`.
+    /// Input: `row < self.len()`.
+    pub fn row_labels(&self, row: usize) -> RowLabels {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => RowLabels {
+                score: arrays.score[row],
+                is_good_performance: arrays.is_good_performance[row],
+                is_physically_feasible: arrays.is_physically_feasible[row],
+                is_acceptable: arrays.is_acceptable[row],
+                is_useful: arrays.is_useful[row],
+                model_rejected: arrays.model_rejected[row],
+                violated_requirement: arrays.violated_requirement[row],
+            },
+            PanelRows::Stored(rows) => rows.source.row_labels(rows.source_indices[row]),
+        }
+    }
+
+    /// Return every row-aligned array of this panel.
+    ///
+    /// A model panel lends its own arrays. A stored panel gets a new copy of its rows: the stored
+    /// designs, deficits, labels, and the raw measures when they are retained, with no extra
+    /// channel and no batch. Use the row methods to read a stored panel without the copy.
+    pub fn arrays(&self) -> Cow<'_, PanelArrays> {
+        match &self.rows {
+            PanelRows::Sampled(arrays) => Cow::Borrowed(arrays),
+            PanelRows::Stored(rows) => Cow::Owned(rows.arrays()),
+        }
+    }
 }
 
 /// Complete projections with declared producing inputs, resolved work, native seed, timing, and exact call count.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// The serialized form writes the shared evaluation of a stored result once, as the field
+/// `stored_evaluation`, and each stored panel as its source indices. The observations appear once,
+/// in `configuration`. A read attaches them and the evaluation to every stored panel again.
+#[derive(Debug, Clone)]
 pub struct ProjectionResult {
     pub projections: Vec<Projection>,
     pub producing_configuration: ConfigurationStamp,
@@ -91,8 +301,283 @@ pub struct ProjectionResult {
     /// None for a model run or a stored selection. Some for labels that `relabel_projections`
     /// computed again from an earlier model run: the record names that run. A record without
     /// this field reads as None, and None is not written, so other records keep their form.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relabel: Option<crate::RelabelRecord>,
+    /// None when every pair drew its own samples or copied them from its transposed pair. Some
+    /// when `compute_projections_reusing` copied pairs from earlier model runs: the record names
+    /// these pairs and the runs that drew them. None is not written, and a record without this
+    /// field reads as None.
+    pub reused: Option<ReuseRecord>,
+}
+
+impl Serialize for Projection {
+    /// Write a model panel with its pair, activation, and arrays, and a stored panel with its
+    /// pair, activation, and source indices only.
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Sampled<'a> {
+            pair: [usize; 2],
+            performance_active: &'a [bool],
+            #[serde(flatten)]
+            arrays: &'a PanelArrays,
+        }
+        #[derive(Serialize)]
+        struct Stored<'a> {
+            pair: [usize; 2],
+            performance_active: &'a [bool],
+            source_indices: &'a [usize],
+        }
+        match &self.rows {
+            PanelRows::Sampled(arrays) => Sampled {
+                pair: self.pair,
+                performance_active: &self.performance_active,
+                arrays,
+            }
+            .serialize(serializer),
+            PanelRows::Stored(rows) => Stored {
+                pair: self.pair,
+                performance_active: &self.performance_active,
+                source_indices: &rows.source_indices,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+/// The serialized form of a `ProjectionResult`, with a configuration that the writer chooses.
+/// The shared evaluation of a stored result appears once, as `stored_evaluation`.
+#[derive(Serialize)]
+pub(crate) struct ProjectionResultForm<'a> {
+    projections: &'a [Projection],
+    producing_configuration: &'a ConfigurationStamp,
+    configuration: &'a XRayConfig,
+    work_plan: &'a XRayWorkPlan,
+    seed: u64,
+    random_algorithm: &'a str,
+    evaluation_batches: usize,
+    sampling: &'a SamplingDiagnostics,
+    elapsed_seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relabel: Option<&'a crate::RelabelRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reused: Option<&'a ReuseRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_evaluation: Option<&'a crate::StoredEvaluation>,
+}
+
+impl ProjectionResult {
+    /// Return the serialized form of this result with `configuration` in place of its own.
+    /// A session file passes the configuration without its stored observations, because the
+    /// session configuration holds them already (see `XRaySession::session_json`).
+    pub(crate) fn form<'a>(&'a self, configuration: &'a XRayConfig) -> ProjectionResultForm<'a> {
+        ProjectionResultForm {
+            projections: &self.projections,
+            producing_configuration: &self.producing_configuration,
+            configuration,
+            work_plan: &self.work_plan,
+            seed: self.seed,
+            random_algorithm: &self.random_algorithm,
+            evaluation_batches: self.evaluation_batches,
+            sampling: &self.sampling,
+            elapsed_seconds: self.elapsed_seconds,
+            relabel: self.relabel.as_ref(),
+            reused: self.reused.as_ref(),
+            stored_evaluation: self.stored_evaluation(),
+        }
+    }
+
+    /// Return the evaluation of every stored row that the stored panels share, or `None` for a
+    /// model result. `validate_projections` checks that every stored panel shares this value.
+    pub fn stored_evaluation(&self) -> Option<&crate::StoredEvaluation> {
+        self.projections
+            .iter()
+            .find_map(|projection| match &projection.rows {
+                PanelRows::Stored(rows) => Some(rows.source.as_ref()),
+                PanelRows::Sampled(_) => None,
+            })
+    }
+}
+
+impl Serialize for ProjectionResult {
+    /// Write the result with its own configuration (see `ProjectionResult`).
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.form(&self.configuration).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectionResult {
+    /// Read the written form and attach the observations of `configuration` and the shared
+    /// evaluation to every stored panel. A record whose panels do not match its source mode is an error.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        ProjectionResultWire::deserialize(deserializer)?
+            .into_result()
+            .map_err(D::Error::custom)
+    }
+}
+
+/// The read form of a `ProjectionResult`. `into_result` builds the result.
+#[derive(Deserialize)]
+pub(crate) struct ProjectionResultWire {
+    projections: Vec<ProjectionWire>,
+    producing_configuration: ConfigurationStamp,
+    /// A session file leaves the stored observations out; the reader sets them before `into_result`.
+    pub(crate) configuration: XRayConfig,
+    work_plan: XRayWorkPlan,
+    seed: u64,
+    random_algorithm: String,
+    evaluation_batches: usize,
+    sampling: SamplingDiagnostics,
+    elapsed_seconds: f64,
+    #[serde(default)]
+    relabel: Option<crate::RelabelRecord>,
+    #[serde(default)]
+    reused: Option<ReuseRecord>,
+    #[serde(default)]
+    stored_evaluation: Option<crate::stored::StoredEvaluationWire>,
+}
+
+/// The read form of one projection: the arrays of a model panel or the indices of a stored panel.
+#[derive(Deserialize)]
+struct ProjectionWire {
+    pair: [usize; 2],
+    performance_active: Vec<bool>,
+    #[serde(default, with = "crate::wire::shared_optional_matrix")]
+    samples: Option<Arc<Array2<f64>>>,
+    #[serde(default, with = "crate::wire::shared_optional_matrix")]
+    performance_deficit: Option<Arc<Array2<f64>>>,
+    #[serde(default, with = "crate::wire::shared_optional_matrix")]
+    physical_deficit: Option<Arc<Array2<f64>>>,
+    #[serde(default)]
+    numeric_channels: Option<BTreeMap<String, NumericChannel>>,
+    #[serde(default)]
+    chunk_lengths: Option<Vec<usize>>,
+    #[serde(default)]
+    batch_metadata: Option<Vec<EvaluatorMetadata>>,
+    #[serde(default, with = "crate::wire::shared_optional_matrix")]
+    performance_measure: Option<Arc<Array2<f64>>>,
+    #[serde(default, with = "crate::wire::shared_optional_matrix")]
+    physical_measure: Option<Arc<Array2<f64>>>,
+    #[serde(default, with = "crate::wire::optional_vector")]
+    score: Option<Vec<f64>>,
+    #[serde(default)]
+    is_good_performance: Option<Vec<bool>>,
+    #[serde(default)]
+    is_physically_feasible: Option<Vec<bool>>,
+    #[serde(default)]
+    is_acceptable: Option<Vec<bool>>,
+    #[serde(default)]
+    is_useful: Option<Vec<bool>>,
+    #[serde(default)]
+    model_rejected: Option<Vec<bool>>,
+    #[serde(default)]
+    violated_requirement: Option<Vec<Option<usize>>>,
+    #[serde(default)]
+    source_indices: Option<Vec<usize>>,
+}
+
+impl ProjectionResultWire {
+    /// Return the producing stamp of the record.
+    pub(crate) fn producing_configuration(&self) -> &ConfigurationStamp {
+        &self.producing_configuration
+    }
+
+    /// Build the result. A configuration with stored observations needs the shared evaluation
+    /// and panels with source indices only. A model configuration needs panels with every array.
+    pub(crate) fn into_result(self) -> Result<ProjectionResult> {
+        let source = match (&self.configuration.sample_data, self.stored_evaluation) {
+            (Some(observations), Some(evaluation)) => Some(Arc::new(
+                evaluation.attach(observations.clone(), self.configuration.retain_raw_measures),
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(XRayError::InvalidInput(
+                    "a stored projection record needs one stored evaluation, and a model record has none".into(),
+                ));
+            }
+        };
+        let projections = self
+            .projections
+            .into_iter()
+            .map(|projection| projection.into_projection(source.as_ref()))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ProjectionResult {
+            projections,
+            producing_configuration: self.producing_configuration,
+            configuration: self.configuration,
+            work_plan: self.work_plan,
+            seed: self.seed,
+            random_algorithm: self.random_algorithm,
+            evaluation_batches: self.evaluation_batches,
+            sampling: self.sampling,
+            elapsed_seconds: self.elapsed_seconds,
+            relabel: self.relabel,
+            reused: self.reused,
+        })
+    }
+}
+
+impl ProjectionWire {
+    /// Build a stored panel over `source`, or a model panel when `source` is `None`.
+    fn into_projection(self, source: Option<&Arc<crate::StoredEvaluation>>) -> Result<Projection> {
+        let any_array = self.samples.is_some()
+            || self.performance_deficit.is_some()
+            || self.physical_deficit.is_some()
+            || self.numeric_channels.is_some()
+            || self.chunk_lengths.is_some()
+            || self.batch_metadata.is_some()
+            || self.performance_measure.is_some()
+            || self.physical_measure.is_some()
+            || self.score.is_some()
+            || self.is_good_performance.is_some()
+            || self.is_physically_feasible.is_some()
+            || self.is_acceptable.is_some()
+            || self.is_useful.is_some()
+            || self.model_rejected.is_some()
+            || self.violated_requirement.is_some();
+        let rows = match (source, self.source_indices) {
+            (Some(source), Some(source_indices)) if !any_array => PanelRows::Stored(StoredRows {
+                source_indices: Arc::new(source_indices),
+                source: Arc::clone(source),
+            }),
+            (Some(_), _) => {
+                return Err(XRayError::InvalidInput(
+                    "a stored projection holds its source indices and no row arrays".into(),
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(XRayError::InvalidInput(
+                    "model projections cannot claim stored source row indices".into(),
+                ));
+            }
+            (None, None) => {
+                let missing =
+                    || XRayError::InvalidInput("a model projection needs every row array".into());
+                PanelRows::Sampled(PanelArrays {
+                    samples: self.samples.ok_or_else(missing)?,
+                    performance_deficit: self.performance_deficit.ok_or_else(missing)?,
+                    physical_deficit: self.physical_deficit.ok_or_else(missing)?,
+                    numeric_channels: Arc::new(self.numeric_channels.ok_or_else(missing)?),
+                    chunk_lengths: self.chunk_lengths.ok_or_else(missing)?,
+                    batch_metadata: Arc::new(self.batch_metadata.ok_or_else(missing)?),
+                    performance_measure: self.performance_measure,
+                    physical_measure: self.physical_measure,
+                    score: Arc::new(self.score.ok_or_else(missing)?),
+                    is_good_performance: Arc::new(self.is_good_performance.ok_or_else(missing)?),
+                    is_physically_feasible: Arc::new(
+                        self.is_physically_feasible.ok_or_else(missing)?,
+                    ),
+                    is_acceptable: Arc::new(self.is_acceptable.ok_or_else(missing)?),
+                    is_useful: Arc::new(self.is_useful.ok_or_else(missing)?),
+                    model_rejected: Arc::new(self.model_rejected.ok_or_else(missing)?),
+                    violated_requirement: Arc::new(self.violated_requirement.ok_or_else(missing)?),
+                })
+            }
+        };
+        Ok(Projection {
+            pair: self.pair,
+            performance_active: self.performance_active,
+            rows,
+        })
+    }
 }
 
 /// Compute every configured pair using uniform sampling and bounded evaluator batches.
@@ -141,6 +626,33 @@ pub fn compute_projections_with_sampler<
     if domain.config().sample_data.is_some() {
         return crate::compute_stored_projections(domain, seed, control);
     }
+    serial_projections(domain, evaluator, sampler, seed, control, None)
+}
+
+/// The pairs that a reusing run copies from a retained model result (see `compute_projections_reusing`).
+pub(crate) struct CopiedPairs<'a> {
+    /// The retained result. Its pairs are those of the current configuration.
+    pub(crate) previous: &'a ProjectionResult,
+    /// For each pair, whether the run copies the projection of `previous`.
+    pub(crate) copied: &'a [bool],
+}
+
+/// Run the serial loop of `compute_projections_with_sampler` on a model domain.
+///
+/// With `copied`, a pair that `copied` marks takes the projection of the retained result by an
+/// `Arc` clone: it calls neither the sampler nor the model and draws nothing from the stream.
+/// The other pairs draw from the seeded stream in pair order, as without `copied`. The work plan
+/// then counts only the evaluated pairs. When no pair is evaluated, the numeric channel layout is
+/// that of the retained result; otherwise the new layout must equal it. Without `copied`, the run
+/// is the plain serial loop.
+pub(crate) fn serial_projections<E: XRayEvaluator + ?Sized, S: ProjectionSampler + ?Sized>(
+    domain: &XRayDomain,
+    evaluator: &mut E,
+    sampler: &mut S,
+    seed: u64,
+    control: &JobControl,
+    copied: Option<&CopiedPairs<'_>>,
+) -> Result<ProjectionResult> {
     let config = domain.config();
     config.validate()?;
     let mut plan = config.plan_workload()?;
@@ -156,7 +668,8 @@ pub fn compute_projections_with_sampler<
     let solution = config.solution_box()?;
     let design = config.design_space()?;
     let mut expected_schema = None;
-    for (&pair, source) in pairs.iter().zip(&sources) {
+    let mut evaluated_pairs = 0usize;
+    for (index, (&pair, source)) in pairs.iter().zip(&sources).enumerate() {
         control.check()?;
         if let Some(&source) = source.as_ref() {
             // A clone shares every row-aligned array of the source pair.
@@ -166,6 +679,15 @@ pub fn compute_projections_with_sampler<
             control.advance(0, 1, 0)?;
             continue;
         }
+        if let Some(reuse) = copied.filter(|reuse| reuse.copied[index]) {
+            // The pair shows every variable whose box bounds changed, so its sampling box is
+            // unchanged and the retained draw is a valid draw of this pair. The clone shares
+            // every row-aligned array of the retained projection.
+            projections.push(reuse.previous.projections[index].clone());
+            control.advance(0, 1, 0)?;
+            continue;
+        }
+        evaluated_pairs += 1;
         let bounds = pair_sampling_box(&solution, &design, pair)?;
         let outcome = sampler.sample(
             &bounds,
@@ -202,9 +724,23 @@ pub fn compute_projections_with_sampler<
         }
         // The raw deficits come from evaluations, which reject NaN, so a separate NaN check of
         // the raw matrices could never fail.
-        let labels = label_panel(&arrays.raw_p, &arrays.raw_f, config, &mut rng)?;
-        projections.push(arrays.into_projection(pair, Arc::new(samples), labels, config));
+        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut rng)?);
         control.advance(0, 1, 0)?;
+    }
+    if let Some(reuse) = copied {
+        // Only the evaluated pairs call the model. The copied pairs hold the channels of the
+        // retained run, so the layout of the new pairs must be the same.
+        plan.evaluation_count =
+            crate::domain::checked_mul(evaluated_pairs, config.samples_per_pair)?;
+        let retained = &reuse.previous.work_plan;
+        if expected_schema.is_none() {
+            plan.numeric_channel_layout = retained.numeric_channel_layout.clone();
+            plan.retained_numeric_bytes = retained.retained_numeric_bytes;
+        } else if plan.numeric_channel_layout != retained.numeric_channel_layout {
+            return Err(XRayError::InvalidInput(
+                "numeric channel schema of the evaluated pairs differs from that of the reused pairs".into(),
+            ));
+        }
     }
     control.check()?;
     if !domain.stamp_matches_checked(&producing_configuration, control)? {
@@ -221,6 +757,7 @@ pub fn compute_projections_with_sampler<
         sampling,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         relabel: None,
+        reused: None,
     })
 }
 
@@ -452,8 +989,7 @@ pub fn compute_projections_in_parallel(
             return Err(failure.cause.raise());
         }
         // The Worst criterion draws nothing, so the stream stays as the serial loop leaves it.
-        let labels = label_panel(&arrays.raw_p, &arrays.raw_f, config, &mut rng)?;
-        projections.push(arrays.into_projection(pair, Arc::new(samples), labels, config));
+        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut rng)?);
         control.advance(0, 1, 0)?;
     }
     control.check()?;
@@ -471,6 +1007,7 @@ pub fn compute_projections_in_parallel(
         sampling,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         relabel: None,
+        reused: None,
     })
 }
 
@@ -866,38 +1403,44 @@ impl PairArrays {
         Ok(())
     }
 
-    /// Return the projection of `pair` with these arrays, its `samples`, and its `labels`.
+    /// Label the rows, and return the projection of `pair` with these arrays and its `samples`.
+    ///
+    /// The labels use the steps of `label_panel` and the generator of the Random marker criterion.
+    /// They take the raw deficits by move and give them back (see `label_owned_panel`), so no
+    /// deficit matrix is copied when every quantity is active.
     fn into_projection(
         self,
         pair: [usize; 2],
         samples: Arc<Array2<f64>>,
-        labels: PanelLabels,
         config: &XRayConfig,
-    ) -> Projection {
-        Projection {
+        rng: &mut impl Rng,
+    ) -> Result<Projection> {
+        let (labels, raw_p, raw_f) = label_owned_panel(self.raw_p, self.raw_f, config, rng)?;
+        Ok(Projection {
             pair,
-            samples,
-            performance_deficit: Arc::new(self.raw_p),
-            physical_deficit: Arc::new(self.raw_f),
             performance_active: config
                 .quantities
                 .iter()
                 .map(|quantity| quantity.active)
                 .collect(),
-            numeric_channels: Arc::new(self.numeric_channels),
-            chunk_lengths: self.chunk_lengths,
-            batch_metadata: Arc::new(self.batch_metadata),
-            performance_measure: self.measure_p.map(Arc::new),
-            physical_measure: self.measure_f.map(Arc::new),
-            score: labels.score,
-            is_good_performance: labels.is_good_performance,
-            is_physically_feasible: labels.is_physically_feasible,
-            is_acceptable: labels.is_acceptable,
-            is_useful: labels.is_useful,
-            model_rejected: labels.model_rejected,
-            violated_requirement: labels.violated_requirement,
-            source_indices: None,
-        }
+            rows: PanelRows::Sampled(PanelArrays {
+                samples,
+                performance_deficit: Arc::new(raw_p),
+                physical_deficit: Arc::new(raw_f),
+                numeric_channels: Arc::new(self.numeric_channels),
+                chunk_lengths: self.chunk_lengths,
+                batch_metadata: Arc::new(self.batch_metadata),
+                performance_measure: self.measure_p.map(Arc::new),
+                physical_measure: self.measure_f.map(Arc::new),
+                score: labels.score,
+                is_good_performance: labels.is_good_performance,
+                is_physically_feasible: labels.is_physically_feasible,
+                is_acceptable: labels.is_acceptable,
+                is_useful: labels.is_useful,
+                model_rejected: labels.model_rejected,
+                violated_requirement: labels.violated_requirement,
+            }),
+        })
     }
 }
 
@@ -912,32 +1455,73 @@ pub(crate) struct PanelLabels {
     pub(crate) violated_requirement: Arc<Vec<Option<usize>>>,
 }
 
-/// Label the rows of one model panel from its raw deficits and the current configuration.
+/// Label the rows of one model panel from its borrowed raw deficits and the current configuration.
 ///
 /// Input: aligned raw performance and physical deficits without NaN, and the generator of the
 /// Random marker criterion. Output: the labels of `label_evaluation` on the effective deficits
 /// (inactive finite performance deficits masked to negative infinity), the rejection flag of each
 /// row (some raw deficit is positive infinity), and the marker of each bad row that is not rejected.
 /// The Random criterion draws one value per marked row, in row order. Worst draws nothing.
-/// `compute_projections` and `relabel_projections` both use this function, so a relabel computes
-/// the labels with the same steps as a model run.
+/// The labels need an owned evaluation and the caller keeps the raw deficits, so this makes one
+/// copy of each deficit matrix. `label_owned_panel` gives the same labels without a copy.
+/// `compute_projections` and `relabel_projections` use the same steps (`effective_labels`), so a
+/// relabel computes the labels as a model run does.
 pub(crate) fn label_panel(
     raw_p: &Array2<f64>,
     raw_f: &Array2<f64>,
     config: &XRayConfig,
     rng: &mut impl Rng,
 ) -> Result<PanelLabels> {
-    let n = raw_p.nrows();
-    // The labels need an owned evaluation, and the projection keeps the raw deficits, so this
-    // makes one copy of each deficit matrix.
-    let effective = masked_deficits(raw_p, raw_f, config)?;
-    let labels = label_evaluation(&effective, config.requirement_space)?;
+    effective_labels(&masked_deficits(raw_p, raw_f, config)?, config, rng)
+}
+
+/// Label the rows of one model panel as `label_panel` does, from raw deficits that this function
+/// owns, and give the raw deficits back unchanged.
+///
+/// Input: as `label_panel`, with the two matrices by value. Output: the labels, then the raw
+/// performance deficits, then the physical deficits. With every performance quantity active, the
+/// effective deficits are the raw deficits, so the labels read the moved matrices and no matrix
+/// is copied. With an inactive quantity, only the masked performance matrix is a copy. The
+/// physical deficits are moved, because activation never changes them.
+/// `DesignEvaluation::into_parts` gives the moved matrices back after the labels exist.
+pub(crate) fn label_owned_panel(
+    raw_p: Array2<f64>,
+    raw_f: Array2<f64>,
+    config: &XRayConfig,
+    rng: &mut impl Rng,
+) -> Result<(PanelLabels, Array2<f64>, Array2<f64>)> {
+    if config.quantities.iter().all(|quantity| quantity.active) {
+        let effective = DesignEvaluation::new(raw_p, raw_f)?;
+        let labels = effective_labels(&effective, config, rng)?;
+        let (raw_p, raw_f) = effective.into_parts();
+        Ok((labels, raw_p, raw_f))
+    } else {
+        let effective = DesignEvaluation::new(masked_performance(&raw_p, config), raw_f)?;
+        let labels = effective_labels(&effective, config, rng)?;
+        let (_, raw_f) = effective.into_parts();
+        Ok((labels, raw_p, raw_f))
+    }
+}
+
+/// Label the rows of one model panel from its effective deficits (see `label_panel`).
+///
+/// The rejection flag reads the effective deficits. The mask sets only finite deficits to
+/// negative infinity, so a row holds positive infinity in its effective deficits exactly when it
+/// holds it in its raw deficits, and the flags equal those of the raw deficits.
+fn effective_labels(
+    effective: &DesignEvaluation,
+    config: &XRayConfig,
+    rng: &mut impl Rng,
+) -> Result<PanelLabels> {
+    let n = effective.n_samples();
+    let labels = label_evaluation(effective, config.requirement_space)?;
     let rejected: Vec<bool> = (0..n)
         .map(|r| {
-            raw_p
+            effective
+                .performance_deficit()
                 .row(r)
                 .iter()
-                .chain(raw_f.row(r).iter())
+                .chain(effective.physical_feasibility_deficit().row(r).iter())
                 .any(|&x| x == f64::INFINITY)
         })
         .collect();

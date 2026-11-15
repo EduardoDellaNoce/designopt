@@ -165,6 +165,14 @@ class XRayRelabelRecord(TypedDict):
     model_numerical_configuration: str
     model_elapsed_seconds: float
 
+class XRayReuseSource(TypedDict):
+    pairs: list[int]
+    seed: int
+    numerical_configuration: str
+
+class XRayReuseRecord(TypedDict):
+    sources: list[XRayReuseSource]
+
 class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     projections: list[XRayProjection[MetadataT]]
     configuration_json: str
@@ -176,6 +184,7 @@ class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
     relabel: XRayRelabelRecord | None
+    reused: XRayReuseRecord | None
     progress: XRayProgress
 
 class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
@@ -190,6 +199,7 @@ class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
     relabel: XRayRelabelRecord | None
+    reused: XRayReuseRecord | None
     progress: XRayProgress | None
 
 class XRayOptimizationWorkPlan(TypedDict):
@@ -699,6 +709,12 @@ Its `relabel` record names that run; `elapsed_seconds` is the relabel time.
 `seed` drives only the Random marker criterion.
 Commit the candidate with `commit()`, as any projection candidate.
 
+The `reused` key is `None` unless the native window (or a native caller of `compute_projections_reusing`)
+copied projections after an edit of box bounds only. The record then lists, for each earlier model run
+that drew copied pairs, the pair indices, its seed, and its numerical configuration. The sampling,
+batch, and evaluation counts of such a result count only the pairs that it evaluated. A restored
+session keeps the record. The Python binding computes no reusing run itself.
+
 Selection copies a cached full design and cached response channels.
 It performs no model evaluation.
 The native nearest-point metric normalizes each displayed coordinate by its design interval width.
@@ -765,7 +781,7 @@ A session with stored observations and retained evidence that was saved before s
 matches its stamps. Its import fails: a projection record raises `ValueError` as an inconsistent record, and
 optimization evidence alone raises `RuntimeError` with the native stale-result message.
 
-Portable session JSON uses native schema version 4. Earlier schemas are rejected.
+Portable session JSON uses native schema version 5. Other schemas are rejected.
 Restoration loads bounded data only and creates no executable evaluator or sampler.
 Restored declarations are data records, so matching inputs remain unverifiable until a live observer is bound.
 Caller resource-limit changes retain historical producing settings instead of relabeling them current.
@@ -876,7 +892,10 @@ class XRayStoredBoxResult(TypedDict):
     options: BoxSsoOptions
 ```
 
-Session schema version 4 retains the source and row provenance.
+Natively, a stored panel holds only its source row indices into one shared evaluation of every stored row.
+The `XRayProjection` dictionary still holds the rows of the panel as arrays: the binding copies them.
+Session schema version 5 retains the source and row provenance. It writes the observations once, in the
+session configuration, the deficits and labels of every stored row once, and the source indices of each panel.
 The source mode does not turn stored observations into callable predictions or a graphical interface.
 
 ### Inspect retained X-Ray evaluations

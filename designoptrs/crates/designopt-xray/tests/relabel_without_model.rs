@@ -27,11 +27,12 @@ fn model_run(domain: &XRayDomain) -> ProjectionResult {
 /// Assert that two results hold the same samples, deficits, labels, and markers in every panel.
 fn assert_same_panels(left: &ProjectionResult, right: &ProjectionResult) {
     assert_eq!(left.projections.len(), right.projections.len());
-    for (a, b) in left.projections.iter().zip(&right.projections) {
+    for (left, right) in left.projections.iter().zip(&right.projections) {
+        assert_eq!(left.performance_active, right.performance_active);
+        let (a, b) = (left.arrays(), right.arrays());
         assert_eq!(a.samples, b.samples);
         assert_eq!(a.performance_deficit, b.performance_deficit);
         assert_eq!(a.physical_deficit, b.physical_deficit);
-        assert_eq!(a.performance_active, b.performance_active);
         assert_eq!(a.score, b.score);
         assert_eq!(a.is_good_performance, b.is_good_performance);
         assert_eq!(a.is_physically_feasible, b.is_physically_feasible);
