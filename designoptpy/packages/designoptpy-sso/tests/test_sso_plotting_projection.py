@@ -298,6 +298,47 @@ def test_cross_pair_batches_retain_the_combined_metadata_once(dimension: int) ->
         )
 
 
+def test_cross_pair_batches_keep_the_rows_of_a_sampler_that_reuses_its_buffer() -> None:
+    """Keep the rows of each pair when a custom sampler fills one output buffer again.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents cross-pair batching from keeping the sampler buffer until the last
+    sampler call, so that every pair holds and labels the rows of the last pair.
+
+    The sampler fills the same ``(4, 3)`` buffer with 0.3, 0.4, and then 0.5. The deficit is
+    the first coordinate minus 0.45, so only the first two pairs are good.
+    """
+    buffer = np.empty((4, 3))
+    values = iter((0.3, 0.4, 0.5))
+
+    def sampler(bounds: Box, number: int, rng: np.random.Generator) -> np.ndarray:
+        """Fill the one buffer with the next value and return it."""
+        buffer[:] = next(values)
+        return buffer
+
+    box = Box(np.zeros(3), np.ones(3))
+    projections = evaluate_selective_projection(
+        lambda samples: DesignEvaluation(samples[:, :1] - 0.45, np.empty((len(samples), 0))),
+        box,
+        box,
+        number_samples=4,
+        rng=1,
+        sampling_method=sampler,
+        batch_across_pairs=True,
+    )
+    for projection, value in zip(projections, (0.3, 0.4, 0.5), strict=True):
+        np.testing.assert_array_equal(projection.samples, np.full((4, 3), value))
+        np.testing.assert_array_equal(projection.is_good, np.full(4, value < 0.45))
+
+
 def test_cross_pair_batches_score_each_pair_with_its_own_rows() -> None:
     """A scorer that depends on the rows it receives gives the same scores in both modes.
 

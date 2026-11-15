@@ -58,3 +58,41 @@ def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_r
         assert_array_equal(new.is_good, old.is_good)
         assert_array_equal(new.requirement_violated, old.requirement_violated)
     assert results[True].work_plan.evaluation_count == 12
+
+
+def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer() -> None:
+    """Keep the rows of each pair when a custom sampler fills one output buffer again.
+
+    Returns
+    -------
+    None
+        Assertions protect the retained rows and the labels of each pair.
+
+    Regression: cross-pair batching that keeps the sampler buffer until the last sampler
+    call, so that every pair holds and labels the rows of the last pair.
+
+    Notes
+    -----
+    The sampler fills the same ``(4, 3)`` buffer with 0.3, 0.4, and then 0.5. The model
+    returns the first coordinate, and the upper limit 0.45 accepts 0.3 and 0.4 only.
+    """
+    buffer = np.empty((4, 3))
+    values = iter((0.3, 0.4, 0.5))
+
+    def sampler(bounds: object, number: int, rng: np.random.Generator) -> np.ndarray:
+        """Fill the one buffer with the next value and return it."""
+        buffer[:] = next(values)
+        return buffer
+
+    domain = XRayDomain(
+        lambda samples: samples[:, :1],
+        tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+        (QuantityOfInterest("q", upper=0.45),),
+        number_samples_per_plot=4,
+        sampling_method=sampler,
+        batch_across_pairs=True,
+    )
+    result = XRaySession(domain).compute_projections(rng=1)
+    for projection, value in zip(result.projections, (0.3, 0.4, 0.5), strict=True):
+        assert_array_equal(projection.samples, np.full((4, 3), value))
+        assert_array_equal(projection.is_good, np.full(4, value < 0.45))

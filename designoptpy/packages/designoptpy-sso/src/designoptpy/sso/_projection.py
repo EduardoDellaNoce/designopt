@@ -352,13 +352,20 @@ def projection_samples(
     Returns
     -------
     FloatArray, shape (number_samples, n_variables)
-        Finite rows inside the projection box.
+        New finite rows inside the projection box, owned by the caller.
 
     Raises
     ------
     ValueError
         If a custom sampler returns a wrong shape, non-finite values, or rows outside the
         projection box.
+
+    Notes
+    -----
+    A custom sampler can return its own output buffer and fill it again at its next call.
+    The function therefore copies the rows of a custom sampler. A caller that keeps the rows
+    of several pairs before it evaluates them, as cross-pair batching does, then keeps the
+    rows of each pair and not the last rows of the buffer.
     """
     bounds = projection_box(solution_box, design_space, pair)
     if sampling_method is None:
@@ -367,7 +374,7 @@ def projection_samples(
         sampling_method(bounds, number_samples, rng, **dict(sampling_options or {})),
         name="sampling_method samples",
         ndim=2,
-    )
+    ).copy()
     if samples.shape != (number_samples, design_space.dimension) or np.any(~np.isfinite(samples)):
         raise ValueError("sampling_method must return the requested finite sample-major array")
     if np.any(samples < bounds.lower) or np.any(samples > bounds.upper):
