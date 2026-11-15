@@ -25,6 +25,7 @@ from designoptpy.sso import (
     prune_planar_cuts,
 )
 from designoptpy.sso.geometry_policy import GeometryUnavailableError
+from designoptpy.sso.regions._planar_geometry import planar_deficits, planar_rounding_factor
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
@@ -630,3 +631,60 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
             monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
         boxes[reuse] = chained.sampling_box.as_array()
     np.testing.assert_allclose(boxes[True], boxes[False], rtol=0.0, atol=1e-12)
+
+
+def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> None:
+    """Each deficit equals its own pair formula, evaluated term by term in coordinate order.
+
+    Returns
+    -------
+    None
+        Assertions compare the vectorized deficits with a scalar reference, bit for bit.
+
+    Notes
+    -----
+    The documented deficit of a row ``x`` and a cut with anchor ``a`` and direction ``w`` is
+    ``sum((a - x) * w) - K * eps * sum(|a - x| * |w|)``, with both sums added in coordinate
+    order from zero. Python floats use the same double-precision operations, so a scalar loop
+    gives the exact bits. The rows include equal coordinates (zero differences), signed zeros,
+    products that underflow to subnormal numbers, and large finite products.
+
+    Regression: Prevents a change of the deficit arithmetic, such as a reused work array or a
+    matrix product with another summation order, from changing a deficit bit and with it a
+    membership label or an exact proposal mask.
+    """
+    rng = np.random.default_rng(29)
+    dimension = 5
+    # Anchor scale s and direction scale 1 / s: tiny differences meet tiny directions, so their
+    # products are subnormal, and large differences meet large directions.
+    cuts = tuple(
+        PlanarCut(
+            rng.uniform(-1.0, 1.0, dimension) * scale,
+            rng.normal(size=dimension),
+            np.full(dimension, 1.0 / scale),
+        )
+        for scale in (1.0, 1e-160, 1e140)
+    )
+    rows = np.vstack(
+        (
+            rng.uniform(-1.0, 1.0, (6, dimension)),
+            rng.uniform(-1.0, 1.0, (3, dimension)) * 1e-160,
+            rng.uniform(-1.0, 1.0, (3, dimension)) * 1e140,
+            cuts[0].anchor,
+            -0.0 * np.ones(dimension),
+        )
+    )
+    factor = planar_rounding_factor(dimension) * np.finfo(float).eps
+    expected = np.empty((rows.shape[0], len(cuts)))
+    for row_index, row in enumerate(rows):
+        for cut_index, cut in enumerate(cuts):
+            projection = 0.0
+            magnitude = 0.0
+            for anchor, value, direction in zip(cut.anchor, row, cut.direction, strict=True):
+                difference = float(anchor) - float(value)
+                projection += difference * float(direction)
+                magnitude += abs(difference) * abs(float(direction))
+            expected[row_index, cut_index] = projection - factor * magnitude
+    actual = planar_deficits(cuts, rows, None)
+    assert np.any(np.abs(actual) < np.finfo(float).tiny)
+    np.testing.assert_array_equal(actual.view(np.int64), expected.view(np.int64))

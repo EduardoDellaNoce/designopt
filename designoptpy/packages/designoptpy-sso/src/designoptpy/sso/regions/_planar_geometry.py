@@ -119,7 +119,6 @@ def planar_deficits(
         return result
     anchors = np.stack([cut.anchor for cut in cuts])
     directions = np.stack([cut.direction for cut in cuts])
-    absolute_directions = np.abs(directions)
     factor = planar_rounding_factor(dimension) * np.finfo(float).eps
     block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // len(cuts))
     with np.errstate(over="ignore", invalid="ignore"):
@@ -127,12 +126,19 @@ def planar_deficits(
             rows = points[start : start + block_rows]
             projection = np.zeros((rows.shape[0], len(cuts)))
             magnitude = None if tolerance is not None else np.zeros_like(projection)
+            # One work array holds the term of the current coordinate for every row and cut.
+            term = np.empty_like(projection)
             # Add the coordinate terms in coordinate order, one coordinate at a time.
             for coordinate in range(dimension):
-                difference = anchors[None, :, coordinate] - rows[:, coordinate, None]
-                projection += difference * directions[:, coordinate]
+                # term = (a - x) * w for this coordinate.
+                np.subtract(anchors[None, :, coordinate], rows[:, coordinate, None], out=term)
+                term *= directions[:, coordinate]
+                projection += term
                 if magnitude is not None:
-                    magnitude += np.abs(difference) * absolute_directions[:, coordinate]
+                    # |(a - x) * w| has the bits of |a - x| * |w|, because rounding to nearest
+                    # is symmetric in the sign. So the magnitude reuses the rounded term.
+                    np.abs(term, out=term)
+                    magnitude += term
             if magnitude is None:
                 assert tolerance is not None
                 result[start : start + rows.shape[0]] = projection - tolerance
