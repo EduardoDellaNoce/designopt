@@ -572,8 +572,9 @@ def pareto_search(
             )
             order = np.lexsort((-combined_crowding, combined_ranks))
             selected = order[: options.population_size]
-            population = combined_population[selected].copy()
-            objectives = combined_objectives[selected].copy()
+            # Fancy indexing returns new arrays, so these rows are independent of the batch.
+            population = combined_population[selected]
+            objectives = combined_objectives[selected]
             constraints = ConstraintValues(
                 combined_constraints.inequality[selected],
                 combined_constraints.equality[selected],
@@ -606,12 +607,13 @@ def pareto_search(
             history.append(
                 ParetoIteration(
                     iteration=iteration,
-                    population=population.copy(),
-                    population_objectives=objectives.copy(),
+                    # The record stores its own read-only snapshot of each array.
+                    population=population,
+                    population_objectives=objectives,
                     population_violations=constraints.total_violation(),
                     nondominated=current_nondominated,
-                    pareto_designs=archive_designs.copy(),
-                    pareto_objectives=archive_objectives.copy(),
+                    pareto_designs=archive_designs,
+                    pareto_objectives=archive_objectives,
                     hypervolume=hypervolume,
                 )
             )
@@ -654,8 +656,8 @@ def pareto_search(
             if problem.constraints is not None:
                 constraint_count += archive_designs.shape[0]
             qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
-            archive_designs = archive_designs[qualified].copy()
-            archive_objectives = archive_objectives[qualified].copy()
+            archive_designs = archive_designs[qualified]
+            archive_objectives = archive_objectives[qualified]
 
     # The archive stall and a hypervolume target that the checked archive still reaches are a
     # success. A budget or callback stop is never a success. A nonempty archive after such a stop
@@ -1566,7 +1568,7 @@ def _update_archive(
     if archive_size_limit is not None and selected.size > archive_size_limit:
         spacing = _crowding_distance(objectives[selected])
         selected = selected[np.argsort(-spacing, kind="stable")[:archive_size_limit]]
-    return designs[selected].copy(), objectives[selected].copy()
+    return designs[selected], objectives[selected]
 
 
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
