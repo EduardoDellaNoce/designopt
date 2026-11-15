@@ -1059,8 +1059,9 @@ class FixedVariableMapping:
 
     The full design preserves original column positions while callers supply only the free
     columns. The mapping is frozen: a field cannot be reassigned after construction, and the
-    stored index and value vectors are read-only copies. The construction checks and the free
-    indices computed from them therefore hold for every call.
+    stored index and value vectors are read-only copies. Pickle and copy restore the mapping
+    through the constructor. The construction checks and the free indices computed from them
+    therefore hold for every call.
 
     Parameters
     ----------
@@ -1127,6 +1128,28 @@ class FixedVariableMapping:
         object.__setattr__(self, "fixed_indices", read_only_array(indices))
         object.__setattr__(self, "fixed_values", read_only_array(values))
         object.__setattr__(self, "_free_indices", read_only_array(free))
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[FixedVariableMapping], tuple[BottomUpMapping, int, ArrayLike, ArrayLike]]:
+        """Describe reconstruction of this mapping through its constructor for pickle and copy.
+
+        No input arguments.
+
+        Returns
+        -------
+        tuple
+            ``(mapping_type, (mapping, n_dimension, fixed_indices, fixed_values))``. Pickle,
+            ``copy.copy``, and ``copy.deepcopy`` call the constructor with these fields.
+
+        Notes
+        -----
+        Pickle restores NumPy arrays as writable arrays and does not call ``__post_init__`` by
+        default. A restored index vector could then change after the free indices were
+        computed, and :meth:`expand` would leave a column unwritten. The constructor checks the
+        fields again, stores read-only copies, and recomputes the free indices from them.
+        """
+        return type(self), (self.mapping, self.n_dimension, self.fixed_indices, self.fixed_values)
 
     @property
     def free_indices(self) -> IntArray:

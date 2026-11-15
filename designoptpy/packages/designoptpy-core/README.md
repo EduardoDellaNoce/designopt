@@ -221,6 +221,7 @@ Each function has its own parameter payload, and metadata from both calls is ret
 `CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.
 `FixedVariableMapping` stores read-only copies of its index and value vectors and computes its free indices once.
+Pickle and `copy` restore it through its constructor, which repeats these checks and copies.
 They do not copy supplied functions, models, or parameter objects.
 A change to such a mutable object changes later responses.
 

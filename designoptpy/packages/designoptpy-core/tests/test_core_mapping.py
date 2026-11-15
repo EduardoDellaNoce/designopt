@@ -9,6 +9,7 @@ controls the supplied function and checks the returned row-aligned outputs.
 
 from __future__ import annotations
 
+import pickle
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, dataclass
@@ -407,6 +408,35 @@ def test_fixed_mapping_keeps_its_validated_columns_after_input_changes() -> None
     assert_allclose(fixed.expand(np.array([[1.0, 2.0]])), [[1.0, 10.0, 2.0, 20.0]])
     with pytest.raises(FrozenInstanceError):
         fixed.n_dimension = 3  # type: ignore[misc]
+
+
+def test_restored_fixed_mapping_keeps_read_only_vectors_and_its_columns() -> None:
+    """Check that a pickled fixed-variable mapping restores read-only vectors and its free columns.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Pickle restores NumPy arrays as writable arrays. The restored mapping must still refuse a
+    write into its index and value vectors, so that the free columns ``[0, 2]`` and the fixed
+    value 10 hold. The restored mapping then expands a free row exactly as the original does.
+
+    Regression: Before, a restored mapping had writable vectors. A write into its fixed indices
+    left the free indices stale, and ``expand`` returned an unwritten column.
+    """
+    original = FixedVariableMapping(CallableMapping(np.sum, parameter_mode="omit"), 3, [1], [10.0])
+    restored = pickle.loads(pickle.dumps(original))
+    with pytest.raises(ValueError, match="read-only"):
+        cast(np.ndarray, restored.fixed_indices)[0] = 0
+    with pytest.raises(ValueError, match="read-only"):
+        cast(np.ndarray, restored.fixed_values)[0] = -1.0
+    assert_array_equal(restored.free_indices, [0, 2])
+    assert_array_equal(restored.expand([[1.0, 2.0]]), [[1.0, 10.0, 2.0]])
 
 
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
