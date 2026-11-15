@@ -316,3 +316,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `StationarityOptions(verify=False)` skips two gradient estimates of the recovery objective: in a three-variable run,
   the constraint rows of the workflow fell from 47 to 35. Tradeoff: every SLSQP success then reports CONVERGED in `feasibility_result`,
   so a stall can pass as convergence in that record, and a budget stop can occur later.
+- `NelderMeadOptions` has the new option `defer_constraint_witness` (default `False`, the old behavior).
+  Before, every vertex and trial also ran the nonlinear constraint callbacks, although the default merit gives every constraint term zero weight
+  and the search reads only the residuals of the returned vertex. With `True`, the vertices and trials call only the objective, and one
+  constraint call at the returned vertex after the search gives its witness, `final_constraints`. `max_evaluations` keeps the rows of that call.
+  The option requires an `evaluation` policy with zero penalty constant, multipliers, and merit weights; other policies raise `ValueError`.
+  Measured on a four-variable quadratic with one inequality and one equality callback: 276 objective rows and 552 constraint rows
+  fell to 276 and 2, with the same design. Under a cap of 400 rows the default stopped with `MAX_EVALUATIONS` after 73 updates, and the
+  deferred run converged after 154 updates. Tradeoff: the witness is a new observation, not the batch of the accepted objective value,
+  so a noisy or stateful constraint callback can give another verdict, and a constraint callback error at a rejected trial no longer occurs.

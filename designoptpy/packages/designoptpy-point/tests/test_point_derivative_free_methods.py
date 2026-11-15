@@ -930,6 +930,77 @@ def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -
     assert (result.counts.objective, result.counts.constraints) == (3, 3)
 
 
+def test_nelder_mead_deferred_witness_keeps_the_path_and_calls_constraints_once() -> None:
+    """A deferred constraint witness keeps the simplex path and calls the constraints once.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The default merit gives the constraint zero weight, so the simplex comparisons do not read
+    the residuals. The deferred run must therefore return the same vertex, objective value, and
+    operations as the default run, and call the inequality callback only once, at the returned
+    vertex. The inequality ``x0 <= 0.2`` is violated near the unconstrained minimum 0.3, so the
+    final call must give the INFEASIBLE verdict. A positive penalty constant makes the merit read
+    the residuals, so the options reject the deferred witness with it.
+
+    Regression: Prevent the deferred witness from changing the simplex path, from calling the
+    constraints at trials, or from accepting a merit that reads the residuals.
+    """
+    constraint_rows: list[NDArray[np.float64]] = []
+
+    def inequality(points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Record the design rows and return ``x0 - 0.2``.
+
+        Parameters
+        ----------
+        points : NDArray[np.float64]
+            Finite real design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        NDArray[np.float64]
+            Residual ``points[:, 0] - 0.2`` per row; positive values violate the constraint.
+        """
+        constraint_rows.append(points.copy())
+        return points[:, 0] - 0.2
+
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: np.sum((points - 0.3) ** 2 * [1.0, 2.0], axis=1),
+        initial_design=[0.9, 0.9],
+        lower=[-1.0, -1.0],
+        upper=[1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
+    )
+    default = nelder_mead(problem, options=NelderMeadOptions(max_iterations=60))
+    constraint_rows.clear()
+    deferred = nelder_mead(
+        problem, options=NelderMeadOptions(max_iterations=60, defer_constraint_witness=True)
+    )
+    np.testing.assert_array_equal(deferred.point, default.point)
+    assert deferred.objective_value == default.objective_value
+    assert [record.operation for record in deferred.history] == [
+        record.operation for record in default.history
+    ]
+    assert len(constraint_rows) == 1
+    np.testing.assert_array_equal(constraint_rows[0], [deferred.point])
+    assert deferred.counts.constraints == 1
+    assert deferred.counts.objective == default.counts.objective
+    assert deferred.final_constraints is not None
+    assert_allclose(deferred.final_constraints.inequality, [[deferred.point[0] - 0.2]])
+    assert deferred.feasible is False
+    assert deferred.status is default.status
+    with pytest.raises(ValueError, match="defer_constraint_witness"):
+        NelderMeadOptions(
+            defer_constraint_witness=True, evaluation=EvaluationOptions(penalty_constant=1.0)
+        )
+
+
 @pytest.mark.parametrize(
     "factory, keywords, error",
     [
