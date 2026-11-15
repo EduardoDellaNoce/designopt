@@ -400,8 +400,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   the combined evaluation, and every pair refers to one shared read-only record of the combined metadata
   (`source_evaluation_metadata`); the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of
   3,000 rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains
-  nothing.
-  The X-Ray session keeps its per-pair loop.
+  nothing. `plot_selective_projection` records the option in `evaluation_options`, so the recorded options and the
+  initial generator state repeat a batched plot. The X-Ray session keeps its per-pair loop.
 - Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
   `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
   `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;

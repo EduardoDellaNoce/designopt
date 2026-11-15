@@ -1602,6 +1602,68 @@ def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
     plt.close(figure)
 
 
+def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
+    """The returned generator state and evaluation options repeat a batched random-marker plot.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``evaluation_options`` from omitting ``batch_across_pairs``. A
+    replay with the recorded options then evaluates one pair at a time, so the random
+    marker draws come between the sample draws and change the samples of later pairs.
+
+    Every row violates both requirements, so the random marker criterion draws from the
+    generator for every row.
+    """
+
+    def violated_twice(samples: np.ndarray) -> DesignEvaluation:
+        """Return a violation of 1 for two requirements and no physical requirements.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite design rows.
+
+        Returns
+        -------
+        DesignEvaluation
+            Two performance columns of ones and an empty physical matrix.
+        """
+        return DesignEvaluation(np.ones((len(samples), 2)), np.empty((len(samples), 0)))
+
+    box = Box(np.zeros(3), np.ones(3))
+    result = plot_selective_projection(
+        violated_twice,
+        box,
+        box,
+        number_samples=5,
+        rng=7,
+        marker_colors_criterion="random",
+        batch_across_pairs=True,
+    )
+    try:
+        generator = np.random.default_rng()
+        generator.bit_generator.state = {
+            key: dict(value) if isinstance(value, Mapping) else value
+            for key, value in result.initial_rng_state.items()
+        }
+        replayed = evaluate_selective_projection(
+            violated_twice, box, box, rng=generator, **result.evaluation_options
+        )
+    finally:
+        plt.close(result.figure)
+    assert len(replayed) == 3
+    for original, again in zip(result.projections, replayed, strict=True):
+        np.testing.assert_array_equal(again.samples, original.samples)
+        np.testing.assert_array_equal(again.requirement_violated, original.requirement_violated)
+
+
 @pytest.mark.parametrize("batch_size", [1, 2, 7])
 def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
     """Raw output arrays and deficits preserve their weighted-sum relation for different batch

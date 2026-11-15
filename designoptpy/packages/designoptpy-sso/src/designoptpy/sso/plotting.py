@@ -2353,6 +2353,7 @@ def plot_selective_projection(
             "number_samples": number_samples,
             "maximum_total_samples": maximum_total_samples,
             "maximum_evaluation_batch_size": maximum_evaluation_batch_size,
+            "batch_across_pairs": batch_across_pairs,
             "retain_full_evidence": retain_full_evidence,
             "requirement_space": requirement_space,
             "sampling_method": sampling_method,
