@@ -549,7 +549,8 @@ def select_max_distance(
             query_points, query_points[[chosen]], metric, fixed_distance_options
         )
         np.minimum(distance, new_distance, out=distance)
-        distance[selected[: index + 1]] = -np.inf
+        # Earlier selections already hold -inf, and the running minimum keeps that value.
+        distance[chosen] = -np.inf
     return selected
 
 
@@ -866,18 +867,21 @@ def _nearest_distances(
 
     Notes
     -----
-    Each pairwise block holds at most 1024 query rows and 1024 reference rows, so it uses at
-    most 8 MiB of float64 distances. Running minima retain one value per query and preserve
-    dense tie behavior. Each pair distance and its minimum do not depend on the block size.
+    Each pairwise block holds at most 1024 reference rows and at most ``1024 * 1024``
+    distances, so it uses at most 8 MiB of float64 distances. The query rows of a block fill
+    this budget: one reference row allows about one million query rows in one block. Running
+    minima retain one value per query and preserve dense tie behavior. Each pair distance
+    and its minimum do not depend on the block size.
     """
-    block = 1024
+    reference_block = 1024
+    query_block = (1024 * 1024) // min(reference.shape[0], reference_block)
     result = np.full(query.shape[0], np.inf)
-    for start in range(0, query.shape[0], block):
-        stop = min(start + block, query.shape[0])
-        for reference_start in range(0, reference.shape[0], block):
+    for start in range(0, query.shape[0], query_block):
+        stop = min(start + query_block, query.shape[0])
+        for reference_start in range(0, reference.shape[0], reference_block):
             distances = _distances(
                 query[start:stop],
-                reference[reference_start : reference_start + block],
+                reference[reference_start : reference_start + reference_block],
                 metric,
                 options,
             )
