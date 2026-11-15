@@ -720,9 +720,7 @@ def finite_difference_jacobian(
         initial = _finite_vector(
             function(evaluation_point) if value_at_point is None else value_at_point
         ).copy()
-        values = [
-            _finite_vector(function(design), initial.size).copy() for _, _, design in probes
-        ]
+        values = [_finite_vector(function(design), initial.size).copy() for _, _, design in probes]
 
     # Step 3: form sum(w * (f - f0)) per column, then divide by h after the summation, so no
     # product of steps is formed. Overflow gives a derivative that is not finite; the check
