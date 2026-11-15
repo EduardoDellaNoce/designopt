@@ -465,6 +465,10 @@ class ConvexPolytope(ImmutableArrayRecord):
     measure: float
     # Outward projection of each classification plane from the facet's first vertex.
     _plane_projections: FloatArray = field(init=False, repr=False, compare=False)
+    # First vertex of each facet, the reference point of its local projections.
+    _facet_references: FloatArray = field(init=False, repr=False, compare=False)
+    # Coordinate range ptp(points), the facet scale of the automatic tolerance.
+    _extent: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate hull data and place classification planes before copying the arrays.
@@ -534,12 +538,16 @@ class ConvexPolytope(ImmutableArrayRecord):
         # Place each classification plane at the stored plane or at the outermost stored point,
         # whichever lies farther out along the normal. Projections start at the first vertex.
         # The placement uses only the projections, so no rounding allowance is formed.
-        _, largest_projections = _facet_projection_range(points, points[facets[:, 0]], normals)
+        references = points[facets[:, 0]]
+        _, largest_projections = _facet_projection_range(points, references, normals)
         plane_projections = np.maximum(largest_projections, -residuals[facets[:, 0], facet_columns])
         object.__setattr__(self, "points", points)
         object.__setattr__(self, "facets", facets)
         object.__setattr__(self, "equations", equations)
         object.__setattr__(self, "_plane_projections", plane_projections)
+        # Every classification reuses these invariants of the stored points.
+        object.__setattr__(self, "_facet_references", references)
+        object.__setattr__(self, "_extent", extent)
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -615,23 +623,22 @@ class ConvexPolytope(ImmutableArrayRecord):
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match hull dimension")
         normals = self.equations[:, :-1]
-        references = self.points[self.facets[:, 0]]
         if tolerance is None:
-            # The automatic tolerance needs the hull extent. An overflow reaches the owned
-            # allowance error instead of a RuntimeWarning.
-            with np.errstate(over="ignore"):
-                extent = np.ptp(self.points, axis=0)
+            # The automatic tolerance scales with the hull extent. An infinite extent reaches
+            # the owned allowance error.
             projection, facet_tolerance = _local_facet_projections(
-                points, references, normals, extent
+                points, self._facet_references, normals, self._extent
             )
+            projection -= self._plane_projections
+            projection -= facet_tolerance
         else:
             if not np.isfinite(tolerance) or tolerance < 0.0:
                 raise ValueError("tolerance must be nonnegative and finite")
             # An explicit tolerance uses no rounding allowance, so none is formed or checked.
-            projection, _ = _local_facet_projections(points, references, normals, None)
-            facet_tolerance = np.full(projection.shape, tolerance)
-        projection -= self._plane_projections
-        return projection - facet_tolerance
+            projection, _ = _local_facet_projections(points, self._facet_references, normals, None)
+            projection -= self._plane_projections
+            projection -= tolerance
+        return projection
 
     def classify(
         self,
@@ -673,8 +680,10 @@ class ConvexPolytope(ImmutableArrayRecord):
 
         # The deficit includes the tolerance, so the score sign agrees with the label.
         deficits = self.facet_deficits(samples, tolerance=tolerance)
-        inside = np.asarray(np.all(deficits <= 0.0, axis=1), dtype=np.bool_)
-        return inside, np.max(deficits, axis=1)
+        score = np.max(deficits, axis=1)
+        # Every deficit of a row is nonpositive exactly when its largest deficit is.
+        inside = np.asarray(score <= 0.0, dtype=np.bool_)
+        return inside, score
 
     def classify_linear_programming(
         self,
