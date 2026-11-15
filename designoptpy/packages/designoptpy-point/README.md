@@ -880,10 +880,12 @@ An affine function is a weighted sum of variables plus a constant.
 | Callback QP | `optimization_quadratic_programming` | Box | Recovered model, callback counts, and the active-set evidence |
 
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
-`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), and `pivot_rule` (`"dantzig"`, the default, or `"bland"`).
+`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), and `save_tableau` (default `True`).
+`save_tableau=False` retains no pivot records: `history` is empty, `n_iterations` still counts every pivot, and the pivots and the result do not change.
 SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too (`StationarityOptions.simplex_options`).
+The stationarity check exposes no pivot history, so it always solves its LP with `save_tableau=False`.
 `optimization_linear_programming` solves its recovered model with this simplex and accepts `SimplexOptions` as `options`.
-The simplex retains every pivot and certifies its status with relative checks.
+By default the simplex retains every pivot. It certifies its status with relative checks.
 HiGHS uses absolute tolerances, so at a small objective scale it can report a suboptimal vertex as optimal; for example, it returns x = 0 for `min -1e-8 * x` on [0, 1].
 The tradeoff is cost: dense tableaus grow with rows times columns, so solve a large coefficient model with `solve_linear_program` instead.
 

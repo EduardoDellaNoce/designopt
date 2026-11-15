@@ -131,3 +131,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Iterates and statuses are unchanged for a deterministic model. False restores the fresh evaluations for a model that can change between calls.
   Result-signal change: `counts.objective`, `counts.constraints`, and the batch counts drop by up to two objective rows and two rows per constraint callback per iteration, so a run under an evaluation budget reaches the budget later.
   In a run with 3 variables, the objective rows fell from 77 to 73 and the constraint rows from 118 to 112.
+- `SimplexOptions.save_tableau` (default True, the present behavior) selects whether `simplex` retains one `SimplexIteration`, with its full tableau, per pivot.
+  Before, every pivot tableau was always retained, so one solve kept about `pivots * rows * columns` numbers.
+  False retains no pivot records: `history` is empty, while `n_iterations` and the shared pivot budget still count every pivot. The pivots, the result, and every status do not change.
+  With False, 10 programs with 30 variables and 20 rows took 0.140 s instead of 0.219 s, and 4 programs with 60 variables and 40 rows took 0.069 s instead of 0.184 s.
+  The final stationarity check of the constrained methods exposes no pivot history, so it now always solves its LP with `save_tableau=False`; its statuses and values do not change.
+  Each pivot also no longer copies the tableau once more for its internal snapshot.
