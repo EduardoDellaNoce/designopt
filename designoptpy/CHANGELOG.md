@@ -127,3 +127,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   five workers cut step 2 from about 15 s to about 8 s. `grow_solution_spaces` takes the run entropy instead of a generator.
 - `uav_seed_search.uav_variant_evaluator` returns an evaluator that can be pickled: its model call is a `functools.partial`
   of a module-level function instead of a local closure. The responses do not change.
+- `simple_examples.benchmarking_surrogate`: each active-learning checkpoint reuses the model that the learner fitted on exactly
+  the same rows, and fits a new model only when none matches. Before, every checkpoint fitted a new model on rows that the learner
+  had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
+  The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
+  checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.

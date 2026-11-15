@@ -173,8 +173,10 @@ finally:
 
 - Surrogate comparisons use nested random sample sets and paired initial designs.
 - Each benchmark runs one active-learning call, without a restart between checkpoints.
-  Each checkpoint refits a model to the acquired rows up to that count.
-  The fit is deterministic for the same rows, so this model equals the learner's own model after the same rows.
+  The learner fits a model after each acquired row. Each checkpoint reuses the learner's model whose training designs and measures equal the acquired rows up to that count.
+  It fits a new model only when no learner model matches, for example for an injected learner that does not use the study factory.
+  The fit is deterministic for the same rows, so the reused model equals a new fit, and the error rates do not change.
+  After an early stop, budgets that share one observed count share one error-rate computation.
 - The default test set holds 100,000 designs.
   An error fraction `p` from `N` test designs has the standard error `sqrt(p * (1 - p) / N)`, about 0.0007 near `p = 0.05`.
 - The zero exploration factor ranks signed predicted-mean margins near the requirement boundary.

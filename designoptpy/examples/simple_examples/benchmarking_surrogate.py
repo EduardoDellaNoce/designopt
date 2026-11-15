@@ -354,8 +354,9 @@ def _active_learning_curve(
         Its result retains actual observed design rows.
     progress : callable, optional
         Receive ``(stage, count)`` during work. active-learning starts the requested final count;
-        active-round reports completed acquisition rounds; active-fit starts a checkpoint fit.
-        Omitted is quiet and adds no trace callback to the learner.
+        active-round reports completed acquisition rounds; active-fit starts a checkpoint (the
+        reuse of the learner's model of these rows, or a new fit). Omitted is quiet and adds no
+        trace callback to the learner.
 
     Returns
     -------
@@ -373,10 +374,16 @@ def _active_learning_curve(
     A Gaussian process models unknown responses through covariance between designs.
     The acquisition uses the trainer's unchanged zero exploration factor: signed limit margins
     rank predicted means nearest the requirement boundary. It does not maximize deviation alone.
-    The learner runs once, without a restart between checkpoints. Each checkpoint refits a new
-    model on the available prefix of the acquired sequence. The fit is deterministic for the
-    same rows, so this model equals the model that the learner fitted after the same number of
-    rows. Requested counts cannot replace missing observations after an early stop.
+    The learner runs once, without a restart between checkpoints. The learner fits a new model
+    of the study factory after each acquired row, and this function keeps those models. Each
+    checkpoint uses the kept model whose training designs and measures both equal the available
+    prefix of the acquired sequence. It fits a new model only when no kept model matches, for
+    example when an injected learner does not use the factory. The fit is deterministic for the
+    same rows, so the reused model equals a new fit, and the error rates do not change. This
+    reuse is memoization: a stored result replaces a repeated deterministic computation. After
+    an early stop, several budgets share one observed count; the function computes the error
+    rate of that count once. Requested counts cannot replace missing observations after an early
+    stop.
     """
     entry = options.benchmark
     n_initial = min(options.budgets)
@@ -411,6 +418,9 @@ def _active_learning_curve(
 
         training_options["trace_sink"] = report_round
 
+    # Every model that the learner creates; the checkpoints reuse the fitted ones.
+    learner_models: list[GaussianProcessSurrogate] = []
+
     def study_factory(**_options: object) -> GaussianProcessSurrogate:
         """Return a fresh unfitted Gaussian process under the study's fitting policy.
 
@@ -423,13 +433,16 @@ def _active_learning_curve(
         Returns
         -------
         GaussianProcessSurrogate
-            A fresh unfitted Gaussian process from :func:`_study_gaussian_process`.
+            A fresh unfitted Gaussian process from :func:`_study_gaussian_process`. It is also
+            appended to the kept models of the checkpoints.
 
         Notes
         -----
         Ignoring factory options preserves this study's explicit model-family policy.
         """
-        return _study_gaussian_process(options.fast_model_fitting)
+        model = _study_gaussian_process(options.fast_model_fitting)
+        learner_models.append(model)
+        return model
 
     result = training_function(
         study_factory,
@@ -448,21 +461,36 @@ def _active_learning_curve(
         raise ValueError(f"active learning model unavailable: {result.stop_reason}")
 
     points: list[ConvergencePoint] = []
+    errors: dict[int, float] = {}
     for budget in options.budgets:
         if progress is not None:
             progress("active-fit", budget)
         observed = min(budget, len(result.design_samples))
-        x = result.design_samples[:observed]
-        y = result.measures[:observed]
-        model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
-        error = _error_rate(
-            model,
-            test_points,
-            test_labels,
-            entry.desired_output_lower_limit,
-            entry.desired_output_upper_limit,
-        )
-        points.append(ConvergencePoint(observed, error, budget))
+        if observed not in errors:
+            x = result.design_samples[:observed]
+            y = result.measures[:observed]
+            # Reuse the learner's model of exactly these rows; fit one only when none matches.
+            model = next(
+                (
+                    kept
+                    for kept in learner_models
+                    if kept.design_samples is not None
+                    and kept.measures is not None
+                    and np.array_equal(kept.design_samples, x)
+                    and np.array_equal(kept.measures, y)
+                ),
+                None,
+            )
+            if model is None:
+                model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
+            errors[observed] = _error_rate(
+                model,
+                test_points,
+                test_labels,
+                entry.desired_output_lower_limit,
+                entry.desired_output_upper_limit,
+            )
+        points.append(ConvergencePoint(observed, errors[observed], budget))
     return tuple(points)
 
 

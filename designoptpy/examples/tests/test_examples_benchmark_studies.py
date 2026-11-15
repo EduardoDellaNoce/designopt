@@ -11,6 +11,7 @@ early. Progress events arrive while work occurs, not after the study completes.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from typing import cast
 
@@ -19,7 +20,7 @@ import pytest
 
 from designoptpy.point.benchmarks import BenchmarkDefinition
 from designoptpy.surrogate import ActiveLearningResult, GaussianProcessSurrogate
-from designoptpy.surrogate.active_learning import ActiveLearningIteration
+from designoptpy.surrogate.active_learning import ActiveLearningIteration, train_active
 from examples.simple_examples import (
     benchmarking_solution_compensation_spaces as compensation_study,
 )
@@ -324,6 +325,68 @@ def _unavailable_learner(
         iterations=(),
         stop_reason="no-novel-designs",
     )
+
+
+def _learner_with_copied_models(
+    factory: Callable[..., GaussianProcessSurrogate],
+    *arguments: Callable[[np.ndarray], np.ndarray] | np.ndarray,
+    **options: np.ndarray | int | np.random.Generator | Callable[..., np.ndarray | None],
+) -> ActiveLearningResult:
+    """Run ``train_active`` on copies of the study models, so the study keeps no fitted model.
+
+    Parameters
+    ----------
+    factory : Callable[..., GaussianProcessSurrogate]
+        Model factory of the study. Each model it returns is copied before the learner fits it.
+    *arguments : Callable[[np.ndarray], np.ndarray] | np.ndarray
+        Positional arguments of ``train_active`` after the factory: the benchmark callback and
+        the initial design matrix.
+    **options : np.ndarray | int | np.random.Generator | Callable[..., np.ndarray | None]
+        Keyword arguments of ``train_active``.
+
+    Returns
+    -------
+    ActiveLearningResult
+        The result of ``train_active`` with the same model configuration as the study.
+
+    Notes
+    -----
+    The study keeps the unfitted originals, which match no checkpoint, so every checkpoint
+    fits a new model.
+    """
+    return train_active(lambda **_: copy.deepcopy(factory()), *arguments, **options)
+
+
+def test_checkpoints_reuse_learner_models_without_changing_error_rates() -> None:
+    """Checkpoint error rates agree with reused learner models and with new checkpoint fits.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The default learner fits each prefix with a model of the study factory, and each checkpoint
+    reuses the model of its own rows. The injected learner fits copies, so each checkpoint fits
+    a new model on the same rows. The fit is deterministic for equal rows, so both curves must
+    agree exactly.
+
+    Regression: a checkpoint reuse that selects a model of other rows or changes an error rate.
+    """
+    settings = {
+        "benchmark_keys": ("Booth",),
+        "budgets": (4, 6),
+        "n_test_samples": 200,
+        "fast_model_fitting": True,
+    }
+    reused = run_surrogate_sweep(**settings)  # type: ignore[arg-type]
+    refitted = run_surrogate_sweep(  # type: ignore[arg-type]
+        **settings, active_learning_function=_learner_with_copied_models
+    )
+    assert reused[0].active_learning == refitted[0].active_learning
 
 
 def test_early_learning_stop_reports_actual_and_requested_training_counts() -> None:
