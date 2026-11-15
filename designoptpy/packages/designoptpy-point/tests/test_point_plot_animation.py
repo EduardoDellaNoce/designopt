@@ -24,6 +24,7 @@ from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 from PIL import Image
 
+import designoptpy.point.plotting.animation as animation_module
 from designoptpy.point.plotting import (
     AnimationOptions,
     PlotOptions,
@@ -373,6 +374,85 @@ def test_common_animator_controls_frames_slider_geometry_and_exports() -> None:
         ]
         np.testing.assert_allclose(figure.get_size_inches(), [6.0, 4.0])
         assert "<script" in controller.animation.to_jshtml()
+
+
+def test_pause_between_frames_paces_only_interactive_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The frame pause applies to slider changes and explicit steps, not to playback or exports.
+
+    Regression: Timer playback, still-image export, and animation export must not wait
+    ``1 / frames_per_second`` seconds per frame when ``pause_between_frames`` is true, and
+    interactive steps must keep that wait.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's media files; pytest owns its cleanup.
+    monkeypatch : pytest.MonkeyPatch
+        Pytest fixture that replaces the wait function of the animation module and restores it
+        after the test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A recorder replaces the wait, so the test counts the requested waits and does not measure
+    elapsed time. At 4 frames per second, each interactive pause requests 0.25 s.
+    The noninteractive Agg canvas has a timer that never fires by itself. The test calls the
+    timer callbacks of the animation, which is what a running timer does at each tick.
+    """
+    waits: list[float] = []
+    monkeypatch.setattr(animation_module, "sleep", waits.append)
+    figure, axis = plt.subplots()
+    (line,) = axis.plot([], [])
+
+    def update(frame: int) -> tuple[Artist, ...]:
+        """Draw the requested frame as an observable coordinate.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based frame index selected from the three controlled frames.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Updated line artist tuple consumed by the animation controller.
+        """
+        line.set_data([frame], [frame])
+        return (line,)
+
+    frames_folder = tmp_path / "frames"
+    controller = plot_create_gif_video_slider(
+        figure,
+        3,
+        update,
+        animation_options=AnimationOptions(
+            frames_per_second=4.0,
+            pause_between_frames=True,
+            individual_frames_path=frames_folder,
+        ),
+    )
+    assert len(list(frames_folder.glob("frame_*.png"))) == 3
+    assert waits == []
+    assert controller.animation.event_source is not None
+    for expected_frame in range(3):
+        for callback, arguments, keywords in controller.animation.event_source.callbacks:
+            callback(*arguments, **keywords)
+        assert controller.current_frame == expected_frame
+    assert waits == []
+    controller.save(tmp_path / "frames.gif")
+    assert waits == []
+    controller.set_frame(1)
+    assert waits == [pytest.approx(0.25)]
+    assert controller.slider is not None
+    controller.slider.set_val(0)
+    assert controller.current_frame == 0
+    assert waits == [pytest.approx(0.25), pytest.approx(0.25)]
 
 
 def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> None:
