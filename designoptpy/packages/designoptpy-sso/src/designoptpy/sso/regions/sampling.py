@@ -32,7 +32,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
 
-from .base import CandidateRegion, SamplingMethod, _strict_logical
+from .base import CandidateRegion, SamplingMethod, _inside_labels, _strict_logical
 from .layout import ComponentLayout
 
 
@@ -525,7 +525,7 @@ def sample_all_feasible(
         )
         inside = np.ones(batch_size, dtype=bool)
         for region, indices in zip(regions, layout.indices, strict=True):
-            inside &= region.classify(points[:, indices]).is_inside
+            inside &= _inside_labels(region, points[:, indices])
         kept, kept_inside = _needed_prefix(points, inside, need)
         take = int(np.count_nonzero(kept_inside))
         if take:
@@ -721,7 +721,7 @@ def sample_individual_feasible(
                 rng,
                 sampler_options,
             )
-            inside = region.classify(points).is_inside
+            inside = _inside_labels(region, points)
             kept, kept_inside = _needed_prefix(points, inside, need)
             take = int(np.count_nonzero(kept_inside))
             if take:
@@ -1077,9 +1077,7 @@ def sample_set_hit_and_run(
             else np.empty((0, indices.size), dtype=float)
         )
         seeds = (
-            active[region.classify(active).is_inside]
-            if active.size
-            else np.empty((0, indices.size))
+            active[_inside_labels(region, active)] if active.size else np.empty((0, indices.size))
         )
         if seeds.shape[0] == 0:
             for _ in range(maximum_direction_attempts):
@@ -1087,7 +1085,7 @@ def sample_set_hit_and_run(
                 count = max(chain_count * 2, 16)
                 candidates = box.interpolate(rng.random((count, indices.size)))
                 attempted += candidates.shape[0]
-                inside = candidates[region.classify(candidates).is_inside]
+                inside = candidates[_inside_labels(region, candidates)]
                 if inside.shape[0]:
                     seeds = inside
                     break
@@ -1144,7 +1142,7 @@ def sample_set_hit_and_run(
                     chord_box = Box(np.minimum(left, right), np.maximum(left, right))
                     fractions = np.where(left <= right, fraction, 1.0 - fraction)[None, :]
                     proposal = chord_box.interpolate(fractions)[0]
-                    if region.classify(proposal[None, :]).is_inside[0]:
+                    if _inside_labels(region, proposal[None, :])[0]:
                         current = proposal
                         moved = True
                         break
@@ -1268,14 +1266,14 @@ def _region_chord(
             Signed scalar distance to the active region boundary.
         """
         endpoint = current + limit * direction
-        if region.classify(endpoint[None, :]).is_inside[0]:
+        if _inside_labels(region, endpoint[None, :])[0]:
             return limit
         inside_t = 0.0
         outside_t = limit
         for _ in range(refinement_steps):
             midpoint = inside_t / 2.0 + outside_t / 2.0
             point = current + midpoint * direction
-            if region.classify(point[None, :]).is_inside[0]:
+            if _inside_labels(region, point[None, :])[0]:
                 inside_t = midpoint
             else:
                 outside_t = midpoint

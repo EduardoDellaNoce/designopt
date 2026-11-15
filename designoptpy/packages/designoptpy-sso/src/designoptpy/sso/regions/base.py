@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from statistics import NormalDist
-from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast, runtime_checkable
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -376,6 +376,45 @@ def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
     return np.asarray(definition.samples[keep], dtype=np.float64)
 
 
+def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
+    """Return the inside labels of ``region.classify(samples)``, without scores where possible.
+
+    Parameters
+    ----------
+    region : RegionQuery
+        Region that labels the rows.
+    samples : array_like
+        Rows with one column per region coordinate.
+
+    Returns
+    -------
+    BoolArray, shape (n_samples,)
+        The labels of ``region.classify(samples).is_inside``.
+
+    Raises
+    ------
+    ValueError
+        As for the label query of ``region``.
+
+    Notes
+    -----
+    Most callers read only the labels. A built-in box, hull, or corner region answers with
+    its label-only ``contains`` method, which gives the labels of ``classify`` without the
+    score arithmetic. Errors that only that score arithmetic raises therefore do not occur
+    for these regions. Every other region answers with ``classify``. This includes a
+    subclass of a built-in class, because a subclass can change ``classify``.
+    """
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
+    from .corner import CornerRemovalRegion
+
+    if type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion):
+        return cast("BoundingBoxRegion | ConvexHullRegion | CornerRemovalRegion", region).contains(
+            samples
+        )
+    return region.classify(samples).is_inside
+
+
 def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     region: R,
     evidence: FloatArray,
@@ -442,7 +481,7 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
         sampling_bounds=sampling_bounds,
         redundancy_check_count=redundancy_check_count,
     )
-    labels = provisional.classify(evidence).is_inside
+    labels = _inside_labels(provisional, evidence)
     if sampling_bounds is None and not np.any(labels):
         raise ValueError("cut region needs an envelope or inside evidence")
     shape = (
@@ -685,7 +724,7 @@ def _estimate_measure(
         accepted = cache[key]
     else:
         points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
-        accepted = int(np.count_nonzero(region.classify(points).is_inside))
+        accepted = int(np.count_nonzero(_inside_labels(region, points)))
         cache[key] = accepted
     fraction = accepted / count
     lower, upper = _wilson_interval(accepted, count, confidence_level)

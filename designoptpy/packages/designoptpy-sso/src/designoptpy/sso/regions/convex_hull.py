@@ -43,6 +43,7 @@ from .base import (
     TrimmingGeometryUnavailableError,
     _binary_labels,
     _definition_boxes,
+    _inside_labels,
     _merge_labeled_evidence,
     _points,
     _strict_logical,
@@ -869,7 +870,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         GeometryUnavailableError, ValueError
             As for :meth:`generated` and :meth:`classify`.
         """
-        return self.generated(samples, is_inside).classify(queries).is_inside
+        return _inside_labels(self.generated(samples, is_inside), queries)
 
     def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify points by facet deficits and hard outer bounds.
@@ -932,6 +933,52 @@ class ConvexHullRegion(ImmutableArrayRecord):
             )
         bounds_inside, bounds_score = self.bounds.classify(points)
         return RegionClassification(is_inside & bounds_inside, np.maximum(score, bounds_score))
+
+    def contains(self, samples: ArrayLike) -> BoolArray:
+        """Return the membership labels of :meth:`classify`, without the scores.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite values with samples on the first axis and one column per coordinate.
+
+        Returns
+        -------
+        BoolArray, shape (n_samples,)
+            True for a member row. The labels equal ``classify(samples).is_inside`` for every
+            row, also with ``compute_variant_score``.
+
+        Raises
+        ------
+        ValueError
+            The samples are not a finite matrix with one column per coordinate, or a facet
+            projection or its rounding allowance is not finite, as in :meth:`classify`.
+
+        Notes
+        -----
+        A row is a member when it lies in the outer bounds and every facet deficit of
+        :meth:`~designoptpy.core.geometry.ConvexPolytope.facet_deficits` is zero or negative.
+        This is the label rule of :meth:`classify` for both scores. The method tests the facets
+        only on the rows inside the bounds. Each facet projection sums its coordinate products
+        in a fixed order, so the label of a row does not depend on the other rows of the call.
+        The method computes no score: no facet maximum, no variant score, and no box violation
+        score. The label path therefore raises only the errors of the label arithmetic. Errors
+        that only the scores raise do not occur here: the score-range error of
+        :meth:`~designoptpy.core.geometry.Box.classify` for a row far outside the bounds, and
+        the errors of ``variant_score_policy``.
+        """
+        points = _points(samples, self.bounds.dimension)
+        if self.equations is None:
+            return self.sampling_box.contains(points)
+        if self._classification_hull is None:
+            raise RuntimeError("initialized hull is missing classification geometry")
+        inside = self.bounds.contains(points)
+        if np.any(inside):
+            deficits = self._classification_hull.facet_deficits(
+                points[inside], tolerance=self.classification_tolerance
+            )
+            inside[inside] = np.all(deficits <= 0.0, axis=1)
+        return inside
 
     def initialize_from_box(self, initial_box: Box) -> ConvexHullRegion:
         """Initialize a separate pending region that is exactly a bounded local box.
@@ -1118,7 +1165,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
         try:
-            return self.apply_trimming(points, labels, (), trial=True).classify(points).is_inside
+            return _inside_labels(self.apply_trimming(points, labels, (), trial=True), points)
         except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
             # The caller's full trial raises the same error and records its reason.
             return None
@@ -1320,7 +1367,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             return None
         if not _spans_every_coordinate(merged_points[merged_labels], fit_scale):
             return None
-        return self.generated(merged_points, merged_labels).classify(points).is_inside
+        return _inside_labels(self.generated(merged_points, merged_labels), points)
 
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.

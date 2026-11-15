@@ -239,3 +239,12 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+- Add the label-only query `contains(samples)` to `BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion`
+  (the corner query also takes `include_bounding_box`). It returns the labels of `classify(samples).is_inside` without
+  any score. The rejection samplers, the hit-and-run sampler, the Monte Carlo measure, the evidence labels of cut
+  regions, the hull evidence merge, and the geometry descriptions now read labels through it for these three exact
+  classes. Planar regions, subclasses, and custom regions keep `classify`. Labels do not change. A one-row corner query
+  takes about one sixth of the time of `classify`.
+  Result-signal change: on this label path, errors that only the score arithmetic raises no longer occur. A row far
+  outside a box no longer raises the score-range error of `Box.classify` (a normalized violation that is not finite);
+  it is labeled outside. The errors of a hull `variant_score_policy` no longer occur when only labels are read.

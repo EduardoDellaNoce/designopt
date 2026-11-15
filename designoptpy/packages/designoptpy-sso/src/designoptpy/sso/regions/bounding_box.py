@@ -582,6 +582,34 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         inside, score = self.box.classify(points)
         return RegionClassification(inside, score)
 
+    def contains(self, samples: ArrayLike) -> BoolArray:
+        """Return the membership labels of :meth:`classify`, without the scores.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite values with samples on the first axis and one column per coordinate.
+
+        Returns
+        -------
+        BoolArray, shape (n_samples,)
+            True for a row in :attr:`membership_box`, bounds included. The labels equal
+            ``classify(samples).is_inside`` for every row.
+
+        Raises
+        ------
+        ValueError
+            The samples are not a finite matrix with one column per coordinate.
+
+        Notes
+        -----
+        The method uses :meth:`~designoptpy.core.geometry.Box.contains`, the membership part
+        of :meth:`~designoptpy.core.geometry.Box.classify`. It computes no normalized violation
+        score, so a row far outside the box cannot raise the score-range error of
+        :meth:`~designoptpy.core.geometry.Box.classify`; the method labels that row outside.
+        """
+        return self.membership_box.contains(_points(samples, self.bounds.dimension))
+
     def initialize_from_box(self, initial_box: Box) -> BoundingBoxRegion:
         """Initialize a separate region from a bounded local proposal box.
 

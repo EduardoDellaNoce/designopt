@@ -25,7 +25,7 @@ from designoptpy.core.validation import validate_integer
 from ..geometry_policy import GeometryEvidence as GeometryEvidence
 from ..geometry_policy import GeometryUnavailableError as GeometryUnavailableError
 from ..geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
-from .base import CandidateRegion, GeometryComparable
+from .base import CandidateRegion, GeometryComparable, _inside_labels
 from .bounding_box import BoundingBoxRegion
 from .convex_hull import ConvexHullRegion
 from .corner import CornerRemovalRegion, _corner_partition_axes
@@ -303,7 +303,7 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
         [axes[d][np.minimum(cells[:, d] + 1, axes[d].size - 1)] for d in range(dimension)]
     )
     centers = (cell_lows + cell_highs) / 2
-    occupied = region.classify(domain.interpolate(centers)).is_inside.reshape(shape)
+    occupied = _inside_labels(region, domain.interpolate(centers)).reshape(shape)
     faces: list[np.ndarray] = []
     # An occupied cell exposes a face on each side whose neighbor is empty or outside the grid.
     for axis in range(dimension):
@@ -329,9 +329,7 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
     # pieces already represented by full-dimensional exposed faces.
     strata = _grid_rows(tuple(np.arange(size) for size in strata_shape))
     strata_points = np.column_stack([strata_axes[d][strata[:, d]] for d in range(dimension)])
-    strata_inside = region.classify(domain.interpolate(strata_points)).is_inside.reshape(
-        strata_shape
-    )
+    strata_inside = _inside_labels(region, domain.interpolate(strata_points)).reshape(strata_shape)
     # Even strata indices are partition knots, so these axes are fixed for the piece.
     fixed = strata % 2 == 0
     covered = np.zeros(strata_shape, dtype=bool)
@@ -768,7 +766,7 @@ def geometry_is_subset(
             )
         points = _grid_rows(tuple(axes))
         return not bool(
-            np.any(proposed.classify(points).is_inside & ~container.classify(points).is_inside)
+            np.any(_inside_labels(proposed, points) & ~_inside_labels(container, points))
         )
     if isinstance(proposed, CornerRemovalRegion) or isinstance(container, CornerRemovalRegion):
         raise ValueError("unsupported mixed trimmer geometry containment")
