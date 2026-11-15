@@ -2023,13 +2023,15 @@ def _component_trim_pass(
             measuring: CandidateRegion | _TrialRegion
             if getattr(current[proposal_component], "exact_proposal_masks", False):
                 # The mask gives the membership. The cut waits for the one update of the
-                # selected pass, so this step builds no region.
-                proposal_inside = proposal_labels
+                # selected pass, so this step builds no region. The labels are a column view of
+                # the label matrix of all proposals. The copy lets the replay states, which
+                # keep this temporary copy, hold one label vector instead of that matrix.
+                proposal_inside = proposal_labels.copy()
                 accepted[proposal_component] = (*accepted[proposal_component], proposal_cut)
                 measuring = _TrialRegion(
                     current[proposal_component],
                     local,
-                    proposal_labels,
+                    proposal_inside,
                     accepted[proposal_component],
                     None,
                 )
