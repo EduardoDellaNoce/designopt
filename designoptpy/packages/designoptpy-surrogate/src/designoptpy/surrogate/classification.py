@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -66,6 +66,9 @@ from designoptpy.surrogate.learning_snapshots import (
 from designoptpy.surrogate.logging_options import ProgressLog
 from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import _real_numeric_array
+
+if TYPE_CHECKING:
+    from sklearn.svm import SVC
 
 
 def _binary_labels(value: ArrayLike) -> BoolArray:
@@ -552,16 +555,12 @@ def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> Float
     return result
 
 
-def _fit_standardized_svc(
+def _svc_standardization(
     samples: FloatArray,
     target: BoolArray,
     weights: FloatArray | None,
-    metadata: FitMetadataPolicy,
-    options: Mapping[str, object],
-    box_constraint: float,
-    gamma: object,
-) -> tuple[Any, FloatArray, FloatArray]:
-    """Fit one two-class ``SVC`` on class-prior-standardized designs.
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Return the class-prior weights and the weighted standardization of one SVC fit.
 
     Parameters
     ----------
@@ -571,8 +570,51 @@ def _fit_standardized_svc(
         Training labels.
     weights : ndarray of shape (n_samples,) or None
         Caller observation weights; None means unit weights.
+
+    Returns
+    -------
+    prior : ndarray of shape (n_samples,)
+        Class-prior weights that sum to one (see ``_class_prior_weights``).
+    center, scale : ndarray of shape (n_dimensions,)
+        Weighted standardization of the estimator input (see
+        ``_weighted_standardization``).
+
+    Raises
+    ------
+    ValueError
+        If a class present in ``target`` has zero total weight.
+
+    Notes
+    -----
+    The preprocessing depends only on the training rows, not on ``C`` or the kernel
+    scale. The hyperparameter search therefore prepares each fold once for all trials.
+    """
+    prior = _class_prior_weights(target, weights)
+    center, scale = _weighted_standardization(samples, prior)
+    return prior, center, scale
+
+
+def _fit_standardized_svc(
+    standardized: FloatArray,
+    target: BoolArray,
+    prior: FloatArray,
+    metadata: FitMetadataPolicy,
+    options: Mapping[str, object],
+    box_constraint: float,
+    gamma: object,
+) -> SVC:
+    """Fit one two-class ``SVC`` on class-prior-standardized designs.
+
+    Parameters
+    ----------
+    standardized : ndarray of shape (n_samples, n_dimensions)
+        Training designs after the standardization of ``_svc_standardization``.
+    target : ndarray of bool, shape (n_samples,)
+        Training labels with both labels present.
+    prior : ndarray of shape (n_samples,)
+        Class-prior weights of the same rows, from ``_svc_standardization``.
     metadata : FitMetadataPolicy
-        Fit metadata aligned with ``samples``.
+        Fit metadata aligned with the rows.
     options : mapping
         Other ``SVC`` constructor options, without ``C`` and ``gamma``.
     box_constraint : float
@@ -582,28 +624,23 @@ def _fit_standardized_svc(
 
     Returns
     -------
-    estimator : sklearn.svm.SVC
+    sklearn.svm.SVC
         Fitted estimator in standardized coordinates.
-    center, scale : ndarray of shape (n_dimensions,)
-        Standardization of the estimator input.
 
     Notes
     -----
-    The function normalizes the weights to a uniform class prior, standardizes with them,
-    and passes ``n`` times them as ``sample_weight``. scikit-learn then uses the
-    per-observation box constraint ``C * n * w_j``.
+    The function passes ``n`` times the class-prior weights as ``sample_weight``.
+    scikit-learn then uses the per-observation box constraint ``C * n * w_j``.
     """
     from sklearn.svm import SVC
 
-    prior = _class_prior_weights(target, weights)
-    center, scale = _weighted_standardization(samples, prior)
     estimator = SVC(**{**options, "C": box_constraint, "gamma": gamma})
     estimator.fit(
-        (samples - center) / scale,
+        standardized,
         target,
-        **metadata.keywords(estimator, samples.shape[0] * prior),
+        **metadata.keywords(estimator, standardized.shape[0] * prior),
     )
-    return estimator, center, scale
+    return estimator
 
 
 def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntArray:
@@ -659,8 +696,9 @@ def _search_svc_hyperparameters(
     Parameters
     ----------
     samples, target, weights, metadata, options
-        Training data and fixed fit settings, as for ``_fit_standardized_svc``. Both
-        labels occur at least twice.
+        Training data and fixed fit settings: designs, labels, optional observation
+        weights, aligned fit metadata, and other ``SVC`` options. Both labels occur at
+        least twice.
     trials : int
         Positive number of random (C, s) pairs.
     generator : numpy.random.Generator
@@ -678,15 +716,20 @@ def _search_svc_hyperparameters(
     ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
     standardized designs. It assigns the rows once to ``min(5, n_rows)`` stratified folds
     with :func:`_stratified_folds`, so every trial uses the same folds. It fits every
-    trial on the training part of each fold. Each fold fit repeats the class-prior
-    weighting and the standardization on its own rows, so no validation row influences
-    its preprocessing. Each row then has one out-of-fold prediction, from the fit that
+    trial on the training part of each fold. Each fold has its own class-prior
+    weighting and standardization of its own rows, so no validation row influences its
+    preprocessing. This preprocessing does not depend on the trial, so the function
+    prepares each fold once before the trial loop; the trials vary only ``C`` and the
+    kernel scale. Each row then has one out-of-fold prediction, from the fit that
     excluded it.
 
     The function scores these pooled predictions once by balanced accuracy, the mean of
-    the two class recalls. Caller observation weights weight each recall, so a row
-    counts with its weight. This equals one minus the pooled misclassification rate
-    when the weights of each class are normalized to a class prior of one half.
+    the two class recalls. Without observation weights, each recall is the exact ratio
+    of correct rows to class rows, the value of scikit-learn's
+    ``balanced_accuracy_score``. Caller observation weights weight each recall, so a row
+    counts with its weight; that case uses ``balanced_accuracy_score``. This equals one
+    minus the pooled misclassification rate when the weights of each class are
+    normalized to a class prior of one half.
 
     A pooled score gives each row the same weight. It is steadier than a mean of fold
     scores when the folds are small, as early in active learning. There, one fold of
@@ -700,25 +743,49 @@ def _search_svc_hyperparameters(
     kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
     folds = _stratified_folds(target, generator)
     rows = samples.shape[0]
+    # Prepare each fold once: its validation rows, its standardized training and
+    # validation designs, its training labels, its class-prior weights, and its metadata.
+    prepared = []
+    for fold in np.unique(folds):
+        train = np.flatnonzero(folds != fold)
+        valid = np.flatnonzero(folds == fold)
+        prior, center, scale = _svc_standardization(
+            samples[train], target[train], None if weights is None else weights[train]
+        )
+        prepared.append(
+            (
+                valid,
+                (samples[train] - center) / scale,
+                target[train],
+                prior,
+                metadata.subset(train, rows),
+                (samples[valid] - center) / scale,
+            )
+        )
+    true_rows = int(np.count_nonzero(target))
+    false_rows = rows - true_rows
     scores = np.empty(trials)
     for trial in range(trials):
         # Each row is predicted once, by the fit of the folds that exclude it.
         predicted = np.empty(rows, dtype=bool)
-        for fold in np.unique(folds):
-            train = np.flatnonzero(folds != fold)
-            valid = np.flatnonzero(folds == fold)
-            estimator, center, scale = _fit_standardized_svc(
-                samples[train],
-                target[train],
-                None if weights is None else weights[train],
-                metadata.subset(train, rows),
+        for valid, train_x, train_target, prior, fold_metadata, valid_x in prepared:
+            estimator = _fit_standardized_svc(
+                train_x,
+                train_target,
+                prior,
+                fold_metadata,
                 options,
                 float(box_constraints[trial]),
                 float(kernel_scales[trial]) ** -2.0,
             )
-            predicted[valid] = estimator.predict((samples[valid] - center) / scale)
-        # Pooled weighted class recalls over all out-of-fold rows.
-        scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
+            predicted[valid] = estimator.predict(valid_x)
+        # Pooled class recalls over all out-of-fold rows.
+        if weights is None:
+            false_recall = np.count_nonzero(~predicted & ~target) / false_rows
+            true_recall = np.count_nonzero(predicted & target) / true_rows
+            scores[trial] = 0.5 * (false_recall + true_recall)
+        else:
+            scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
     best = int(np.argmax(scores))
     return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
 
@@ -918,8 +985,9 @@ def train_svm_classifier(
         # Fixed fit: the caller's values, or C = 1 and kernel scale sqrt(d).
         box_constraint = float(options.pop("C", 1.0))
         gamma = options.pop("gamma", default_gamma)
-    estimator, center, scale = _fit_standardized_svc(
-        samples, target, weights, metadata, options, box_constraint, gamma
+    prior, center, scale = _svc_standardization(samples, target, weights)
+    estimator = _fit_standardized_svc(
+        (samples - center) / scale, target, prior, metadata, options, box_constraint, gamma
     )
     return SklearnSvmClassifier(
         estimator,
