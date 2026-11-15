@@ -174,3 +174,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `counts.gradient` then includes these gradient calls. The option without `gradient_function`, or with `hessian_function`, raises `ValueError`.
   Modified Newton on 6-variable Rosenbrock with an analytic gradient fell from 1481 to 185 objective rows with the same 18 iterations and status.
   Tradeoff: the Hessian has other truncation and rounding errors, so iterates, counts, and statuses can change.
+- Result-signal change: the final stationarity check of SLP and SQP reuses the objective gradient and the constraint Jacobians of the last iteration
+  when the run ends at exactly that design, for example after a zero step (decision LEV-18).
+  Before, the check estimated them again: two objective rows and two rows of each constraint callback per free variable, or one analytic gradient and Jacobian call.
+  Now such a run makes no derivative rows in the check, and `counts.gradient` is one lower; on a two-variable problem with two constraint callbacks the rows fell by 4 objective and 8 constraint rows.
+  For a deterministic model the verdict is the same. Under an evaluation budget, a check that a new estimate would exceed can now complete.
+  The new options `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
+  The reuse needs the three-point `first_derivative_stencil`, the stencil of the check.

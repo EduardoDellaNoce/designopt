@@ -182,6 +182,16 @@ class SlpOptions(ImmutableArrayRecord):
     derivative_policy : DerivativePolicy
         Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
         Supplied analytic providers also serve final verification.
+    reuse_final_derivatives : bool
+        True (default) lets the final stationarity check reuse the objective gradient and the
+        constraint Jacobians of the last iteration when the run ends at exactly that design,
+        for example after a zero step. The check then makes no derivative rows; the verdict is
+        the same for a deterministic model, because the function, the design, the steps, and
+        the base values are the same. Under an evaluation budget, a check that a new estimate
+        would exceed can then complete. The reuse assumes a deterministic model: set False for
+        a model that can change between calls, so the check always estimates new derivatives.
+        The reuse applies only with the three-point ``first_derivative_stencil``, the stencil
+        of the check.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
@@ -220,6 +230,7 @@ class SlpOptions(ImmutableArrayRecord):
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
+    reuse_final_derivatives: bool = True
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
@@ -258,6 +269,8 @@ class SlpOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
+        if not isinstance(self.reuse_final_derivatives, bool):
+            raise TypeError("reuse_final_derivatives must be a boolean.")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -476,6 +489,7 @@ def sequential_linear_programming(
     penalty_weight = options.initial_penalty_weight
     reference_slope: float | None = None
     initial_gradient: FloatArray | None = None
+    last_linearization: tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None = None
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
@@ -537,6 +551,13 @@ def sequential_linear_programming(
                 jacobian_function,
                 options.derivative_policy,
                 options.derivative_policy.first_derivative_stencil,
+            )
+            # Copies: a callback can return the same output buffer on every call.
+            last_linearization = (
+                current.copy(),
+                objective_gradient.copy(),
+                inequality_jacobian.copy(),
+                equality_jacobian.copy(),
             )
             model = _LinearModel(
                 objective=current_objective_value,
@@ -720,6 +741,7 @@ def sequential_linear_programming(
         derivative_policy=options.derivative_policy,
         stationarity=options.stationarity,
         initial_gradient=initial_gradient,
+        known_derivatives=last_linearization if options.reuse_final_derivatives else None,
     )
     return SlpResult(
         **{item.name: getattr(result, item.name) for item in fields(result) if item.init},

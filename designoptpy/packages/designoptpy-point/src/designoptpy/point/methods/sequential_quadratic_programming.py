@@ -225,6 +225,16 @@ class SqpOptions(ImmutableArrayRecord):
     initial_equality_multipliers : FloatArray | None
         Starting Lagrange multipliers for the equality constraints, or
         ``None`` to initialize them at zero.
+    reuse_final_derivatives : bool
+        True (default) lets the final stationarity check reuse the objective gradient and the
+        constraint Jacobians of the last iteration when the run ends at exactly that design,
+        for example after a zero step. The check then makes no derivative rows; the verdict is
+        the same for a deterministic model, because the function, the design, the steps, and
+        the base values are the same. Under an evaluation budget, a check that a new estimate
+        would exceed can then complete. The reuse assumes a deterministic model: set False for
+        a model that can change between calls, so the check always estimates new derivatives.
+        The reuse applies only with the three-point ``first_derivative_stencil``, the stencil
+        of the check.
     line_search_options : GoldenSectionOptions | BacktrackingOptions
         Merit line search along the step direction; its type selects the search. The default
         :class:`GoldenSectionOptions` brackets and sections the line, about nine or more merit
@@ -260,6 +270,7 @@ class SqpOptions(ImmutableArrayRecord):
     normalize_direction: bool = False
     initial_inequality_multipliers: FloatArray | None = None
     initial_equality_multipliers: FloatArray | None = None
+    reuse_final_derivatives: bool = True
     line_search_options: GoldenSectionOptions | BacktrackingOptions = field(
         default_factory=GoldenSectionOptions
     )
@@ -313,6 +324,7 @@ class SqpOptions(ImmutableArrayRecord):
             "use_lagrangian_quadratic_formulation",
             "use_bfgs",
             "normalize_direction",
+            "reuse_final_derivatives",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -919,6 +931,11 @@ def sequential_quadratic_programming(
         derivative_policy=options.derivative_policy,
         stationarity=options.stationarity,
         initial_gradient=initial_gradient,
+        known_derivatives=None
+        if previous_point is None
+        or previous_derivatives is None
+        or not options.reuse_final_derivatives
+        else (previous_point, *previous_derivatives),
     )
     return SqpResult(
         **{item.name: getattr(result, item.name) for item in fields(result) if item.init},

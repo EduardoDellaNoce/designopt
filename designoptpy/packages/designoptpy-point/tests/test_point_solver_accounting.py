@@ -1425,7 +1425,9 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
     keeps the accepted design, its objective, residuals, and history. It reports
     MAX_EVALUATIONS in ``status`` and ``solver_status``. The final feasibility
     check reuses the observed residuals of the design, so ``feasible`` stays
-    available.
+    available. Both runs set ``reuse_final_derivatives=False``: the run ends at the
+    design of its last linearization, so the default check would reuse those
+    derivatives and need no row that a budget could deny.
 
     Regression: Prevent denied stationarity checks from certifying accepted designs.
     """
@@ -1483,11 +1485,16 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
         """
         return 2.0 * (point - 0.6)
 
-    reference = sequential_linear_programming(problem_with(None), gradient_function=gradient)
+    # The run ends at the design of its last linearization, so the default check would reuse
+    # those derivatives and need no probe row. A fresh check keeps the denied path testable.
+    fresh_check = SlpOptions(reuse_final_derivatives=False)
+    reference = sequential_linear_programming(
+        problem_with(None), options=fresh_check, gradient_function=gradient
+    )
     assert reference.status is OptimizationStatus.CONVERGED
     total = reference.counts.objective + reference.counts.constraints - 3
     result = sequential_linear_programming(
-        problem_with(EvaluationBudget(total=total)), gradient_function=gradient
+        problem_with(EvaluationBudget(total=total)), options=fresh_check, gradient_function=gradient
     )
     assert result.status is OptimizationStatus.MAX_EVALUATIONS
     assert result.solver_status is OptimizationStatus.MAX_EVALUATIONS

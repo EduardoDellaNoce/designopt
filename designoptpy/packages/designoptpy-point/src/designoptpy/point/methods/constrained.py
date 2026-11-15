@@ -511,11 +511,13 @@ def _constrained_result(
     stationarity: StationarityOptions | None = None,
     initial_gradient: FloatArray | None = None,
     inequality_multipliers: FloatArray | None = None,
+    known_derivatives: tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None = None,
 ) -> ConstrainedOptimizationResult:
     """Build the final constrained result and qualify a claimed convergence status.
 
     If stationarity verification is enabled and the final residuals are feasible, the function
-    tests a claimed CONVERGED status with one more objective gradient and constraint Jacobian. When
+    tests a claimed CONVERGED status with one more objective gradient and constraint Jacobian, or
+    with ``known_derivatives`` of the unchanged final design. When
     a significant linearized feasible descent direction remains, or the verification LP ends without
     an optimum, the function replaces CONVERGED with STALLED. The stop rule fired, but first-order
     stationarity was not established. The message reports the descent rate and the acceptance
@@ -571,6 +573,12 @@ def _constrained_result(
         ``(n_inequalities,)``, or None. Barrier mode of :func:`penalty_barrier` passes
         ``factor * B'(c)``, so an inequality that the barrier holds a small distance inside its
         boundary still counts as active (see :func:`_is_stationary`).
+    known_derivatives : tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None
+        The design of the last linearization and its objective gradient, inequality Jacobian,
+        and equality Jacobian, or None. SLP and SQP pass them. When ``current`` equals that
+        design exactly and the policy uses the three-point stencil of the check, the check
+        uses these derivatives instead of new estimates and adds no gradient evaluation. The
+        reuse is exact for a deterministic model.
 
     Returns
     -------
@@ -607,6 +615,15 @@ def _constrained_result(
                 initial_gradient, initial_point, problem.bounds
             )
             scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
+            # The last linearization belongs to the final design when the run ended without
+            # moving; the check would compute the same derivatives again.
+            reused = (
+                known_derivatives
+                if known_derivatives is not None
+                and derivative_policy.first_derivative_stencil == "three-point"
+                and np.array_equal(known_derivatives[0], current)
+                else None
+            )
             stationary, measure, threshold, lp_status = _is_stationary(
                 problem,
                 current,
@@ -621,8 +638,11 @@ def _constrained_result(
                 options=stationarity,
                 inequality_multipliers=inequality_multipliers,
                 objective_rows=objective_rows,
+                known_gradient=None if reused is None else reused[1],
+                known_jacobians=None if reused is None else (reused[2], reused[3]),
             )
-            evaluator.gradient_evaluations += 1
+            if reused is None:
+                evaluator.gradient_evaluations += 1
         except EvaluationBudgetExceededError as error:
             # An unverified claim is not convergence evidence: report the budget stop.
             status = OptimizationStatus.MAX_EVALUATIONS
@@ -678,6 +698,8 @@ def _is_stationary(
     options: StationarityOptions | None = None,
     inequality_multipliers: FloatArray | None = None,
     objective_rows: Callable[[FloatArray], FloatArray] | None = None,
+    known_gradient: FloatArray | None = None,
+    known_jacobians: tuple[FloatArray, FloatArray] | None = None,
 ) -> tuple[bool, float, float, OptimizationStatus]:
     """Check whether the linearized feasible cone permits significant first-order descent.
 
@@ -760,6 +782,11 @@ def _is_stationary(
         Batch form of ``objective`` (design rows to one value per row). When supplied, the
         numerical gradient evaluates all probe designs in one call; the caller passes it when
         ``policy.batch_derivative_probes`` is True. None evaluates one probe per call.
+    known_gradient : FloatArray | None
+        Objective gradient at ``point`` that the caller already holds, or None to estimate it.
+    known_jacobians : tuple[FloatArray, FloatArray] | None
+        Inequality and equality Jacobians at ``point`` that the caller already holds, or None
+        to estimate them.
 
     Returns
     -------
@@ -794,17 +821,23 @@ def _is_stationary(
     active_lower = fixed | (point - lower_bound <= active_tolerance * bound_scale)
     active_upper = fixed | (upper_bound - point <= active_tolerance * bound_scale)
 
-    gradient = _gradient(
-        objective,
-        point,
-        (policy or DerivativePolicy()).gradient_relative_step,
-        gradient_function,
-        problem.bounds,
-        value_at_point=objective_value,
-        objective_rows=objective_rows,
+    gradient = (
+        _gradient(
+            objective,
+            point,
+            (policy or DerivativePolicy()).gradient_relative_step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=objective_value,
+            objective_rows=objective_rows,
+        )
+        if known_gradient is None
+        else known_gradient
     )
     if values.inequality.shape[1] + values.equality.shape[1] == 0:
         inequality = equality = np.empty((0, point.size))
+    elif known_jacobians is not None:
+        inequality, equality = known_jacobians
     else:
         inequality, equality = _jacobians(problem, point, values, jacobian_function, policy)
     active = values.inequality.reshape(-1) >= -active_tolerance

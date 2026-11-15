@@ -3192,3 +3192,58 @@ def test_two_point_derivatives_keep_the_slp_solution_with_fewer_rows() -> None:
     assert_allclose(two_point.point, three_point.point, atol=1e-6)
     assert two_point.counts.constraints < three_point.counts.constraints
     assert two_point.counts.objective < three_point.counts.objective
+
+
+@pytest.mark.parametrize("method", ["slp", "sqp"])
+def test_final_check_reuses_the_derivatives_of_an_unchanged_final_design(method: str) -> None:
+    """The stationarity check at an unchanged final design makes no derivative rows.
+
+    Parameters
+    ----------
+    method : str
+        Constrained solver of the case: ``"slp"`` or ``"sqp"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0 + x1 <= 2 and x0 = x1 is (1, 1). The
+    constraints are linear, so the first step reaches it, and the second iteration ends with a
+    zero step at the design of its linearization. The default check then reuses that gradient
+    and those Jacobians. A fresh check estimates them again at the same design: two central
+    probes per variable for the objective (4 rows) and for each of the two constraint callbacks
+    (8 rows), and one more gradient evaluation. The verdict and the design are the same.
+
+    Regression: Prevent the final check from estimating derivatives that the last iteration
+    already computed at the same design, or from reusing them after the reuse is turned off.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+        [[0.5, 0.5]],
+        Bounds([0.0, 0.0], [2.0, 2.0]),
+        NonlinearConstraints(
+            inequality=lambda x: x[:, :1] + x[:, 1:] - 2.0,
+            equality=lambda x: x[:, :1] - x[:, 1:],
+        ),
+    )
+    if method == "slp":
+        reused = sequential_linear_programming(problem)
+        fresh = sequential_linear_programming(
+            problem, options=SlpOptions(reuse_final_derivatives=False)
+        )
+    else:
+        reused = sequential_quadratic_programming(problem)
+        fresh = sequential_quadratic_programming(
+            problem, options=SqpOptions(reuse_final_derivatives=False)
+        )
+    assert reused.success and fresh.success
+    assert_allclose(reused.point, [1.0, 1.0], atol=1e-6)
+    assert_array_equal(reused.point, fresh.point)
+    assert_array_equal(reused.history[-2].point, reused.point)
+    assert fresh.counts.objective - reused.counts.objective == 2 * 2
+    assert fresh.counts.constraints - reused.counts.constraints == 2 * 2 * 2
+    assert reused.counts.gradient is not None and fresh.counts.gradient is not None
+    assert fresh.counts.gradient - reused.counts.gradient == 1

@@ -1228,6 +1228,15 @@ Active constraints:
 Final verification keeps the selected analytic derivative providers.
 The check depends on derivative accuracy, so it does not certify a local minimum.
 
+Known derivatives:
+
+- SLP and SQP pass the gradient and the Jacobians of their last linearization to the check.
+  When the run ends at exactly that design, for example after a zero step, the check uses them and makes no derivative row or gradient evaluation.
+- For a deterministic model the verdict is the same, because the function, the design, the steps, and the base values are the same.
+  Under an evaluation budget, a check that a new estimate would exceed can then complete.
+- `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
+  The reuse applies only with the three-point `first_derivative_stencil` of the check.
+
 ### Numeric domain of finite differences
 
 The supported numeric domain is ordinary engineering magnitudes in double precision.
