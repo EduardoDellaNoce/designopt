@@ -137,3 +137,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With False, 10 programs with 30 variables and 20 rows took 0.140 s instead of 0.219 s, and 4 programs with 60 variables and 40 rows took 0.069 s instead of 0.184 s.
   The final stationarity check of the constrained methods exposes no pivot history, so it now always solves its LP with `save_tableau=False`; its statuses and values do not change.
   Each pivot also no longer copies the tableau once more for its internal snapshot.
+- `PatternSearchOptions.batch_poll` (default False) evaluates each complete poll in one callback batch. It requires `complete_poll=True`.
+  Before, every poll row was one callback call, also when the complete poll evaluated all rows anyway.
+  A deterministic row-wise model gives the same values, accepted rows, and row counts; in a run with 12 variables the objective calls fell from 4801 to 201 and the time from 1.50 s to 0.83 s.
+  Tradeoff: the batch counts drop, and a problem `evaluation_budget` denies the whole poll batch instead of the first row beyond the budget, so the rows evaluated before a budget stop can differ.
+  The poll now also reads the merit and the constraint values without building evaluation records, and it computes the feasibility and violation of each design once; results are bit-identical.

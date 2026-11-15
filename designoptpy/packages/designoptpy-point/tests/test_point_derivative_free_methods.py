@@ -1117,6 +1117,72 @@ def test_complete_poll_keeps_feasibility_and_violation_priority() -> None:
     assert not result.success
 
 
+def test_batch_poll_selects_the_same_rows_with_one_call_per_poll() -> None:
+    """A batched complete poll gives the run of the row-by-row complete poll in fewer calls.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective is deterministic and row-wise, so one batch returns the values of single-row
+    calls. The ranking then accepts the same rows. Each poll is one objective call, plus one call
+    at the start. The first-improvement poll stops early, so it cannot batch its rows.
+
+    Regression: Prevent the batch poll from changing the accepted rows or calling per row.
+    """
+    calls: list[int] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the batch size and return a coupled quadratic.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            ``(x0 - 0.3)**2 + (x1 + 0.2)**2 + 0.5 * x0 * x1`` per row.
+        """
+        calls.append(points.shape[0])
+        return (
+            (points[:, 0] - 0.3) ** 2
+            + (points[:, 1] + 0.2) ** 2
+            + 0.5 * points[:, 0] * points[:, 1]
+        )
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [0.8, 0.8],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.5),
+    )
+    rows = pattern_search(
+        problem, options=PatternSearchOptions(complete_poll=True, max_iterations=6)
+    )
+    row_calls = len(calls)
+    calls.clear()
+    batched = pattern_search(
+        problem,
+        options=PatternSearchOptions(complete_poll=True, batch_poll=True, max_iterations=6),
+    )
+    np.testing.assert_array_equal(batched.point, rows.point)
+    for batch_record, row_record in zip(batched.history, rows.history, strict=True):
+        np.testing.assert_array_equal(batch_record.poll_objectives, row_record.poll_objectives)
+        np.testing.assert_array_equal(batch_record.accepted, row_record.accepted)
+    assert batched.counts.objective == rows.counts.objective
+    assert len(calls) == 1 + len(batched.history) < row_calls
+    with pytest.raises(ValueError, match="complete_poll"):
+        PatternSearchOptions(batch_poll=True)
+
+
 @pytest.mark.parametrize("complete_poll", [False, True])
 def test_budget_truncated_unsuccessful_poll_cannot_claim_mesh_convergence(
     complete_poll: bool,

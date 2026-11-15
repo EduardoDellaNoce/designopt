@@ -310,6 +310,8 @@ Related methods:
 - Pattern search polls coordinate directions on an adaptive mesh. It retains every poll, mesh size, objective, and violation.
   It converges when a complete unsuccessful poll reduces the mesh to `mesh_tolerance`. A fixed box converges without a poll.
   When rounding makes every poll step of a free box vanish, it reports `NO_REPRESENTABLE_PROGRESS`, because this does not prove stationarity.
+  With `complete_poll=True`, `batch_poll=True` evaluates each poll in one callback batch instead of one call per row.
+  A deterministic row-wise model gives the same run; an evaluation budget then denies the whole poll batch.
 
 ### Augmented Lagrangian and penalty/barrier
 
