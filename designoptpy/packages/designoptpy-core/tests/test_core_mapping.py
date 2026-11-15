@@ -10,6 +10,7 @@ controls the supplied function and checks the returned row-aligned outputs.
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Never, cast
 
@@ -1068,6 +1069,38 @@ def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
     scalar = evaluate_samples(lambda value: np.sum(value), samples, vectorized=False)
     assert_allclose(vectorized, [[3.0], [7.0]])
     assert_allclose(scalar, vectorized)
+
+
+def test_per_row_evaluation_with_executor_keeps_row_order() -> None:
+    """Check that per-row evaluation through a thread pool keeps each result in its row.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each call returns its row index and the row sum. Row ``i`` holds ``(i, 2 i)``, so a
+    result in the wrong row changes the first column. A plain object is not an executor.
+
+    Regression: Executor results must stay paired with their input rows.
+    """
+    samples = np.array([[float(index), float(index)] for index in range(20)])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        result = evaluate_samples(
+            lambda row: [row[0], np.sum(row)], samples, vectorized=False, executor=pool
+        )
+    assert_array_equal(
+        result, evaluate_samples(lambda row: [row[0], np.sum(row)], samples, vectorized=False)
+    )
+    assert_array_equal(result[:, 0], np.arange(20.0))
+    with pytest.raises(TypeError, match="executor"):
+        evaluate_samples(
+            np.sum, samples, vectorized=False, executor=cast(ThreadPoolExecutor, object())
+        )
 
 
 @pytest.mark.parametrize("vectorized", [True, False])

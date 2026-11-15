@@ -68,3 +68,11 @@ The [README](README.md) states each contract, its theory, and its limits.
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `evaluate_samples` has a new keyword `executor` (a `concurrent.futures.Executor`, default `None`).
+  Before, per-row evaluation (`vectorized=False`) always called the function once per row on the calling thread.
+  With an executor, `executor.map` runs the per-row calls and returns the results in row order. `None` keeps the serial loop.
+  The rows are independent, so a model that waits for an external program or releases the global interpreter lock gains from a pool.
+  For 100 rows of a model that waits 2 ms, the evaluation took 299 ms serially and 74 ms with four threads.
+  Tradeoff: the values equal the serial values only for a deterministic function without state between calls that is safe to call
+  concurrently. A process pool needs a picklable function. After a failing row, later rows can already have run.

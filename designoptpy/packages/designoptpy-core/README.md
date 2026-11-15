@@ -194,6 +194,11 @@ Caller-supplied objects can therefore name that parameter freely.
 An empty per-row batch requires an explicit `output_shape`; without one it raises `ValueError`, because no output layout has been observed.
 The declared trailing dimensions are preserved. `output_shape=()` declares a scalar result stored as one column.
 A response vector becomes one output column for multiple samples, or one output row for a single sample.
+`executor=pool` (default `None`, serial) runs the per-row calls through a `concurrent.futures.Executor` and keeps the row order.
+The rows are independent, so the calls can run at the same time.
+A thread pool helps only a function that waits for an external program or releases the global interpreter lock (GIL).
+A process pool needs a picklable function.
+Both give the serial values only for a deterministic function without state between calls.
 
 ### Mapping adapters
 
