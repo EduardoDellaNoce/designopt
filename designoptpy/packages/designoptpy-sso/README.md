@@ -1283,7 +1283,18 @@ Certificates of `find_common_design`:
 - An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
   `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
-  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, and the certificate residual.
+  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, the certificate residual,
+  and for an empty decision the candidate infeasible `core`: the regions that own a row with a positive multiplier or set a bound that the check uses.
+- `store_certificate_core` (default `False`) makes a family subset search prove that core again with its own common bounds.
+  A checked core certificate is stored, so it prunes every later superset of the core, for example in the top-down exhaustive traversal.
+  Every stored core is a proof, but signals change: a superset whose own search would miss is reported certified infeasible,
+  `subset_results` gains cores that no traversal requested, and the search counters fall.
+- `linear_program_before_score_search` (default `False`) runs the LP before the score search when no retained witness exists.
+  A certificate then ends the search without the score solve; other decisions continue as before, and step 5 reuses the test.
+  It needs the default `score_optimizer` and no `cancellation`. Certified outcomes stay the same, but `evaluations` fall and `evidence` is `None`.
+  Caller rows that wrongly exclude a physically feasible design make the early certificate win where the score search could find a witness.
+- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified Chebyshev center instead of running the score search.
+  This reduces search thoroughness: the center is not the design with the best score, so witnesses and the starts of later cost solves change.
 
 The score search of `find_common_design` runs one local solve.
 
@@ -1295,7 +1306,8 @@ Start and objective:
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.
   Every score optimizer, built-in or supplied, receives them.
-- The workflow verifies the start and the solver proposal independently. A feasible point that the solver only visits is never returned.
+- The workflow verifies the start and the solver proposal, independently of the solver unless the reuse option is on (see Bounded subproblems).
+  A feasible point that the solver only visits is never returned.
 
 Solver choice and ranking:
 
@@ -1306,6 +1318,10 @@ Solver choice and ranking:
 - `cancellation` is checked before each scoring step (the batch of retained rows, and every row that the solver or the verification scores).
   A stopped search keeps a verified retained witness or reports a search miss, never an infeasibility proof.
 - `evaluations` reports scored rows as a diagnostic, and `evidence` records the checks of the score-search start and proposal.
+- With `CommonDesignOptions.reuse_observations=True` (default), one search scores each distinct row once.
+  The solver requests the objective and the inequalities at the same points, and the result steps score the returned design again.
+  `evaluations` then counts the rows that were actually scored. The membership check of the verification still classifies again.
+  The reuse assumes deterministic regions and a deterministic `score_function`; set `False` for a model that can change between calls.
 - Product-family results keep a read-only snapshot of the `SearchDiagnostics` counters. Assigning to or deleting a field raises `dataclasses.FrozenInstanceError`.
 
 Feasibility tolerance:
@@ -1324,6 +1340,7 @@ Passing the common-design search:
   - A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
 - The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, and `feasibility_tolerance` for the whole family problem.
   Their built-in common-design search inherits these values.
+  It reuses observations only when both the family `reuse_observations` and its own option allow it.
 - Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
   Options whose `feasibility_tolerance` differs from both the default `1e-6` and the family `feasibility_tolerance` raise `ValueError` too. The default counts as unset.
 - One family run decides feasibility with one tolerance: the witness search supplies the starts, gates metaheuristic assignments, and reports subset results as feasible.
@@ -1333,7 +1350,11 @@ Memoization:
 - Within one call, the grouping and optimization functions store verified shared designs and certified infeasibility in a memo and reuse them for repeated subsets and equivalent assignments.
   Reusing a completed solve for the same canonical group or assignment key is memoization.
 - Stored infeasibility proofs also prune larger groups.
-- A bounded search that finds no design is not stored, so a later query searches again.
+- A bounded search that finds no design is not stored as an answer, so a later query searches again.
+  The repeated search reuses the linear-program test of the miss, because that test depends only on the regions, their common bounds, and the caller rows.
+- `reuse_search_misses=True` (default `False`) on the component optimizers and on `CliqueSearchOptions` returns the stored miss of the call instead of a new search.
+  The default search is deterministic, so outcomes stay identical. A stochastic score optimizer or a caller finder loses its retries and can find fewer witnesses.
+  A reused miss counts in `cache_hits`. It never prunes a group and never enters `subset_results`.
 - Nothing is reused across calls: a second call on the same problem repeats its numerical work, and a changed problem never meets an obsolete answer.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).
@@ -1352,6 +1373,15 @@ Bounded subproblems:
 - The proposal replaces the start only for a strictly lower recomputed cost, so equal costs keep the start.
 - The solver receives the raw cost objective, also `+inf`. Only infinite inequality residuals become the placeholders `-1` and `+1`.
 - `SubproblemResult.evidence` names the returned point (`"candidate"`, `"incumbent"`, or `"none"`) and records each check as a `SubproblemCheck` with its rejection reason and residuals.
+- Exact observation reuse: with `reuse_observations=True` (the default of the cost workflows), a cost subproblem scores each group block,
+  and computes its `constraint_function` residuals, once per distinct block value within one solve.
+  A finite-difference step of the solver changes one coordinate, so it repeats the blocks of the other groups.
+  One `family_constraint_function` call per design serves its inequalities and its equalities.
+- The checks of the start and the proposal are independent unless the reuse option is on.
+  With it, each solve keeps the cost and the residuals of every design that the solver requested, keyed by the exact design bits,
+  and a check at the same design reads them instead of new calls. Region membership and the tolerance tests still run fresh.
+- The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
+  Set `reuse_observations=False` for fully independent checks or for a model that can change between calls.
 
 Clique grouping has several candidate searches. `AUTO` selects one by the input variant count:
 
@@ -1397,12 +1427,17 @@ Commonality validation and restricted assignments:
   An empty pattern matrix returns no assignment schemes.
 - The genetic assignment trace starts with the initial population at index zero.
   Later entries keep the cumulative best evaluated cost, even when the population loses its best member with `elite_count=0`.
+- `AssignmentGeneticOptions.reuse_elite_costs=True` (default) lets each elite keep its cost instead of a new objective call.
+  An elite is an unchanged copy, so a deterministic objective gives the same search. Set `False` for an objective that can change between calls.
 
 Exhaustive optimizers:
 
 - Exhaustive box and component family optimizers accept `evaluation_budget` and `cancellation_function`.
 - `evaluation_budget` limits the processed assignments across all components of one operation. The value `0` returns an empty partial result.
 - Every processed assignment is retained, including reused answers and unavailable assignments.
+- `keep_solver_output=False` and `keep_evidence=False` (both default `True`) drop the raw optimizer output and the verification evidence
+  of each candidate, also in the per-call memo, so a large enumeration keeps the assignment, the design, and the cost only.
+  Assignments with a certified-infeasible group share one read-only result record.
 - `cancellation_function` is a caller-supplied function checked between assignments.
   The optimizer checks the budget and the function between subproblems. They do not limit calls inside a continuous solver.
 - Automatic enumeration generates the assignments one at a time, so a budget stops before all assignments exist.

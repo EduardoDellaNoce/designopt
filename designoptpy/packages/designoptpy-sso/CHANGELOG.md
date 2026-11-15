@@ -422,3 +422,71 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the draws stay uniform in the region, but the generator consumes other values, so a seeded result and
   `proposal_count` change. Measured with two components at about 98 percent acceptance and 2,000 designs: 8,000
   proposals become 4,086.
+
+- Add `reuse_observations: bool = True` to `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `optimize_box_product_family_exhaustive`.
+  Before, every solver request of a cost subproblem classified every group block and called `constraint_function` for every block,
+  although a finite-difference step changes one coordinate and so repeats every other block.
+  Now each group keeps its recent blocks, and a repeated block reuses its score and residuals (exact observation reuse).
+  Results are bit-identical for deterministic regions and callbacks.
+  Result-signal change: `constraint_function` and `classify` run fewer times. For `G` groups of `d` coordinates, one finite-difference
+  constraint Jacobian evaluates each group block about `d + 1` times instead of `G * d + 1` times.
+  Set `reuse_observations=False` for a model that can change between calls.
+- With `reuse_observations=True` (the default), the checks of the start and the proposal of a family cost subproblem, and of the
+  score search of `find_common_design`, read the cost and the residuals that the solver observed at the same design bits.
+  Before, these checks called every callback again, independently of the solver, and the default SciPy optimizer also evaluated
+  the cost once more at its result. One `family_constraint_function` call per design now also serves both its inequality and its
+  equality part. Region membership and the tolerance tests still run fresh. Results are identical for deterministic callbacks.
+  Result-signal change: cost, constraint, and family constraint callbacks run fewer times. `reuse_observations=False` restores
+  fully independent checks.
+- Add `reuse_search_misses: bool = False` to `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `CliqueSearchOptions`.
+  Before, every query of a group whose witness search missed ran the complete search again, also when the search is deterministic.
+  With the option, a later query in the same call returns the stored miss. A cancelled search is never reused.
+  The miss still prunes nothing and stays out of `subset_results`. It counts in `cache_hits`, so `common_design_evaluations`
+  and `design_point_evaluations` fall. Tradeoff: a stochastic score optimizer or caller finder loses its retries and can find fewer
+  witnesses, so the default stays off.
+- Add `CommonDesignOptions.reuse_observations: bool = True`.
+  Before, the score search of `find_common_design` classified a design for the objective and again for the inequality at the same
+  solver point, and the result steps scored the returned design once more.
+  Now one search scores each distinct row once and reuses the stored scores. The membership check of the verification still classifies again.
+  Witnesses, scores, reasons, and outcomes are identical for deterministic regions and score functions.
+  Result-signal change: `CommonDesignResult.evaluations` and `SearchDiagnostics.design_point_evaluations` count only the rows that
+  were actually scored, so they fall, and a custom `score_function` runs fewer times.
+  The component optimizers pass their `reuse_observations=False` on to the built-in search.
+  Set `reuse_observations=False` for a model that can change between calls.
+- The witness check of a subset search classifies the witness once for the membership test and the default score, and reuses the
+  common bounds that the built-in search computed. The bounds of a caller-supplied finder are computed again as before.
+  When a claimed witness both lies outside a member region and makes another region raise an error, that error now comes first.
+- Add `CommonDesignOptions.linear_program_before_score_search: bool = False`.
+  Before, a subset without a retained witness always ran the complete score search, and only then the linear program that can
+  prove it empty. With the option, the linear program runs first; a certificate returns `CERTIFIED_INFEASIBLE` at once, and other
+  decisions continue with the score search, which reuses the test. It needs the default `score_optimizer` and no `cancellation`.
+  Certified outcomes, reasons, and certificates stay the same; `evaluations` and `design_point_evaluations` fall, and `evidence` is `None`.
+  Tradeoff: caller rows in `physical_linear_inequalities` that wrongly exclude a physically feasible design make the early
+  certificate win where the score search could find a witness, and a subset that the score search decides pays one linear program more.
+- Add `CommonDesignOptions.accept_linear_program_witness: bool = False`, which requires the early test.
+  It returns the verified Chebyshev center of the early test with reason `"linear-program"` instead of running the score search.
+  Tradeoff: the witness is the center of the largest inscribed ball, not the design with the best score, so witnesses, scores,
+  and the starts of later cost solves change.
+- Add `PolyhedralIntersection.core`: for an empty decision, the positions of the regions that carry the certificate.
+- Add `CommonDesignOptions.store_certificate_core: bool = False`.
+  Before, a linear-program certificate was stored for the queried subset only, so another superset of the same small empty core
+  still ran a complete search. With the option, a family subset search proves the core again with its own common bounds and the
+  same caller rows, and stores a checked core certificate, which prunes every superset of the core.
+  Result-signal change with the option: a superset whose own search would end as a search miss is reported certified infeasible
+  (`"certified-infeasible-subset"`), so an exhaustive assignment can lose its cost solve from the midpoint; `subset_results` and
+  `cache_entries` gain cores that no traversal requested; `failed_superset_prunes` rises; and `common_design_evaluations` and
+  `design_point_evaluations` fall. A core whose new test does not certify it costs one linear program and stores nothing.
+- Add `AssignmentGeneticOptions.reuse_elite_costs: bool = True`.
+  Before, the genetic assignment search called the objective again for every elite, although an elite is an unchanged copy.
+  Now each elite keeps its cost. Costs, history, selection, and the random stream are unchanged for a deterministic objective.
+  Result-signal change: `AssignmentGeneticOutput.evaluations` falls by `elite_count` per generation, for example from 1,010 to 910
+  objective calls with the default options. Set `reuse_elite_costs=False` for an objective that can change between calls.
+- Add `keep_solver_output: bool = True` and `keep_evidence: bool = True` to `optimize_component_product_family_exhaustive` and
+  `optimize_box_product_family_exhaustive`. Before, every candidate kept the raw SciPy result and the check records of its start and
+  proposal, and memory grew with the processed assignments. With the options off, `output` and `evidence` are `None` in the
+  candidates and in the per-call memo; designs, costs, and statuses do not change. For example, the retained memory of a box
+  enumeration of seven variants and two components falls from 2.5 MB to 0.7 MB.
+- Assignments with a certified-infeasible group now share one read-only `SubproblemResult` record instead of a new equal record
+  each. `SubproblemResult` compares by identity, so two such candidates now compare equal.

@@ -16,7 +16,8 @@ by default the genetic algorithm of :mod:`.assignment_genetic`, choose assignmen
 inner problem for each proposal. Without supplied bounds, both prepare each group with its common
 bounds and a common-design witness as the start. The exhaustive route cost-solves every
 assignment whose groups are not certified infeasible; the metaheuristic gives an assignment with
-a failed group search infinite cost. Both verify the start and every solver
+a failed group search infinite cost. A failed group search runs again at a later query, unless
+``reuse_search_misses`` is set. Both verify the start and every solver
 proposal against the exact bounds, region membership, the per-group and complete-family
 constraints, and a finite recomputed cost. Canonical assignment labels make equivalent labelings
 share one inner solution within a call.
@@ -50,9 +51,10 @@ from designoptpy.sso.family.assignments import (
 from designoptpy.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
+    _aggregate_region_scores,
+    _membership_signed,
     _memberships_and_scores,
     _SubsetSearch,
-    common_bounds,
     component_cumulative_score,
 )
 from designoptpy.sso.family.search_adapters import (
@@ -60,11 +62,14 @@ from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _family_constraint_values,
     _inequality_values,
+    _remembered,
     _solve_bounded_subproblem,
     _validate_feasibility_tolerance,
+    _validate_reuse_observations,
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
+    CERTIFIED_INFEASIBLE_GROUP_RESULT,
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
@@ -74,6 +79,7 @@ from designoptpy.sso.family.search_state import (
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
+    _retained,
 )
 from designoptpy.sso.regions import RegionQuery
 
@@ -181,6 +187,10 @@ def optimize_component_product_family_exhaustive(
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = True,
+    reuse_search_misses: bool = False,
+    keep_solver_output: bool = True,
+    keep_evidence: bool = True,
 ) -> ExhaustiveFamilyResult:
     """Solve the shared-design subproblem of every requested component-family assignment.
 
@@ -258,6 +268,35 @@ def optimize_component_product_family_exhaustive(
         Predicate checked between assignments. A partial result cannot be resumed.
     feasibility_tolerance : float, default=1e-6
         Absolute residual allowance of the verification. Bounds and membership have none.
+    reuse_observations : bool, default=True
+        Whether a cost subproblem reuses an exact observation at the same design instead of a
+        new call. Within one solve, each group block is scored, and its ``constraint_function``
+        residuals are computed, once per distinct value: a finite-difference step of the solver
+        changes one block and repeats the others. One ``family_constraint_function`` call per
+        design serves its inequalities and its equalities. The checks of the start and the
+        proposal read the cost and the residuals that the solver observed at the same design;
+        region membership is still checked fresh. The reuse assumes deterministic regions and
+        callbacks whose values depend on the design alone. Results are then identical, and
+        only the callback calls drop. Set False for fully independent checks, for a model that
+        can change between calls, or for a callback that must see every request. False also
+        switches off the reuse of the built-in witness search
+        (``CommonDesignOptions.reuse_observations``).
+    reuse_search_misses : bool, default=False
+        Whether a repeated query of a group whose witness search missed returns the stored
+        miss of this call without a new search. The default search is deterministic, so it
+        gives the same miss again: outcomes stay identical, and the repeated searches
+        disappear. A stochastic ``score_optimizer`` or caller finder loses its retries and can
+        find fewer witnesses (a solution-quality tradeoff). A reused miss counts in
+        ``cache_hits``, so ``common_design_evaluations`` and ``design_point_evaluations``
+        fall. A miss never prunes a group and never enters ``subset_results``.
+    keep_solver_output : bool, default=True
+        Whether each solved candidate keeps the raw optimizer output in ``output``. False
+        stores ``None`` there, so a large enumeration keeps the assignment, the design, the
+        cost, and the evidence only. Results and statuses do not change.
+    keep_evidence : bool, default=True
+        Whether each candidate keeps its verification evidence (``SubproblemEvidence`` with
+        the check records of the start and the proposal). False stores ``None``, also for
+        assignments without a solve, so the rejection reasons are lost. Results do not change.
 
     Returns
     -------
@@ -289,6 +328,8 @@ def optimize_component_product_family_exhaustive(
     """
     if not regions:
         raise ValueError("at least one component candidate region is required")
+    if not isinstance(keep_solver_output, bool) or not isinstance(keep_evidence, bool):
+        raise TypeError("keep_solver_output and keep_evidence must be booleans")
     problem = _ComponentFamilyProblem.start(
         regions,
         cost_function,
@@ -301,7 +342,10 @@ def optimize_component_product_family_exhaustive(
         use_variant_score,
         common_design,
         feasibility_tolerance,
+        reuse_observations,
+        reuse_search_misses,
     )
+    problem.keep_solver_output, problem.keep_evidence = keep_solver_output, keep_evidence
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     if assignment_bounds is not None and assignment_schemes is None:
         raise ValueError("assignment_bounds requires explicit assignment_schemes")
@@ -359,6 +403,8 @@ def optimize_component_product_family_metaheuristic(
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     rng: np.random.Generator | int | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = True,
+    reuse_search_misses: bool = False,
 ) -> MetaheuristicFamilyResult:
     """Search assignments with an integer metaheuristic over shared-design subproblems.
 
@@ -367,8 +413,8 @@ def optimize_component_product_family_metaheuristic(
     answer within the call. The objective of a proposal is the verified cost of its continuous
     subproblem, as in :func:`optimize_component_product_family_exhaustive`. A group without a
     common-design witness gives the proposal positive infinity without a cost solve. A later
-    proposal of the same assignment searches again. Finally, the selected assignment is
-    solved (or read from this call's memo) and returned.
+    proposal of the same assignment searches again, unless ``reuse_search_misses`` is set.
+    Finally, the selected assignment is solved (or read from this call's memo) and returned.
 
     Without ``metaheuristic``, the built-in genetic algorithm runs with its default options of
     ten candidates and one hundred generations. A metaheuristic finds useful assignments within
@@ -414,6 +460,15 @@ def optimize_component_product_family_metaheuristic(
         seed creates a new generator through ``numpy.random.default_rng``.
     feasibility_tolerance : float, default=1e-6
         Absolute residual allowance of the verification. Bounds and membership have none.
+    reuse_observations : bool, default=True
+        Whether a cost subproblem reuses an exact observation at the same design, as in
+        :func:`optimize_component_product_family_exhaustive`. The reuse assumes deterministic
+        regions and callbacks. Set False for a model that can change between calls.
+    reuse_search_misses : bool, default=False
+        Whether a later proposal that contains a group whose witness search missed reuses the
+        stored miss of this call instead of a new search, as in
+        :func:`optimize_component_product_family_exhaustive`. The proposal still costs
+        infinity. A stochastic ``score_optimizer`` or caller finder loses its retries.
 
     Returns
     -------
@@ -444,6 +499,8 @@ def optimize_component_product_family_metaheuristic(
         use_variant_score,
         common_design,
         feasibility_tolerance,
+        reuse_observations,
+        reuse_search_misses,
     )
     lower = np.zeros(len(regions) - 1, dtype=np.int64)
     upper = np.arange(1, len(regions), dtype=np.int64)
@@ -518,6 +575,9 @@ class _ComponentFamilyProblem:
     use_variant_score: bool
     feasibility_tolerance: float
     dimension: int
+    reuse_observations: bool
+    keep_solver_output: bool = True
+    keep_evidence: bool = True
 
     @classmethod
     def start(
@@ -533,10 +593,14 @@ class _ComponentFamilyProblem:
         use_variant_score: bool,
         common_design: CommonDesignOptions | CommonDesignFinder | None,
         feasibility_tolerance: float,
+        reuse_observations: bool,
+        reuse_search_misses: bool,
     ) -> _ComponentFamilyProblem:
         """Give the built-in witness search the family constraints, score, and tolerance.
 
-        A caller-supplied finder is used as given. Options that set their own constraint function,
+        A caller-supplied finder is used as given. The built-in search reuses observations only
+        when both ``reuse_observations`` and its own option allow it. Options that set their own
+        constraint function,
         constraint options, or ``use_variant_score=False`` raise ValueError, because the family
         operation defines these for the witness search and for final verification alike. Options
         whose ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
@@ -571,6 +635,11 @@ class _ComponentFamilyProblem:
             Witness-search settings, a caller finder, or ``None`` for the defaults.
         feasibility_tolerance : float
             Absolute residual allowance of the verification.
+        reuse_observations : bool
+            Whether the cost subproblems reuse exact observations; see
+            :func:`optimize_component_product_family_exhaustive`.
+        reuse_search_misses : bool
+            Whether repeated queries of a missed group reuse the stored miss.
 
         Returns
         -------
@@ -587,6 +656,7 @@ class _ComponentFamilyProblem:
             If ``common_design`` has an unsupported form or a region is invalid.
         """
         tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+        reuse = _validate_reuse_observations(reuse_observations)
         if common_design is None or isinstance(common_design, CommonDesignOptions):
             settings = CommonDesignOptions() if common_design is None else common_design
             if (
@@ -609,8 +679,11 @@ class _ComponentFamilyProblem:
                 constraint_function=constraint_function,
                 constraint_options=constraint_options,
                 feasibility_tolerance=tolerance,
+                reuse_observations=settings.reuse_observations and reuse,
             )
-        search = _SubsetSearch.start(regions, common_design)
+        search = _SubsetSearch.start(
+            regions, common_design, reuse_search_misses=reuse_search_misses
+        )
         return cls(
             search,
             cost_function,
@@ -623,6 +696,7 @@ class _ComponentFamilyProblem:
             use_variant_score,
             tolerance,
             regions[0].bounds.dimension,
+            reuse,
         )
 
     def optimize(
@@ -682,12 +756,12 @@ class _ComponentFamilyProblem:
             initial_parts: list[FloatArray] = []
             for members in assignment.memberships:
                 common = search.evaluate(members)
-                bounds = common_bounds([regions[index] for index in members])
+                bounds = search.group_bounds(members)
                 if common.certified_infeasible or bounds is None:
-                    result = SubproblemResult(
-                        None,
-                        np.inf,
-                        evidence=SubproblemEvidence("none", reason="certified-infeasible-group"),
+                    result = _retained(
+                        CERTIFIED_INFEASIBLE_GROUP_RESULT,
+                        keep_solver_output=self.keep_solver_output,
+                        keep_evidence=self.keep_evidence,
                     )
                     memo.store_subproblem(assignment, result)
                     return result
@@ -744,13 +818,24 @@ class _ComponentFamilyProblem:
             """
             return float(self.cost_function(np.asarray(design, dtype=np.float64), assignment))
 
-        equality = (
-            None
-            if self.family_constraint_function is None
-            else _family_equality(
-                assignment, self.family_constraint_function, self.family_constraint_options
-            )
-        )
+        family_values = self._family_values(assignment)
+
+        def equality(design: FloatArray) -> FloatArray:
+            """Return the raw complete-family equality residuals of one packed design.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Packed complete-family group coordinates.
+
+            Returns
+            -------
+            FloatArray
+                Flat equality residuals; zero is exact satisfaction.
+            """
+            assert family_values is not None
+            return family_values(design)[1]
+
         result = _solve_bounded_subproblem(
             self.optimizer,
             self.optimizer_options,
@@ -758,16 +843,28 @@ class _ComponentFamilyProblem:
             initial_design,
             lower_bounds,
             upper_bounds,
-            self._inequality(assignment),
-            equality,
+            self._inequality(assignment, family_values),
+            None if family_values is None else equality,
             membership=self._membership(assignment),
             feasibility_tolerance=self.feasibility_tolerance,
+            reuse_observations=self.reuse_observations,
+        )
+        # The retention options apply before the memo stores the result, so the memo of a
+        # large enumeration holds no dropped diagnostics either.
+        result = _retained(
+            result,
+            keep_solver_output=self.keep_solver_output,
+            keep_evidence=self.keep_evidence,
         )
         if result.design is not None:
             memo.store_subproblem(assignment, result)
         return result
 
-    def _inequality(self, assignment: AssignmentScheme) -> Callable[[FloatArray], FloatArray]:
+    def _inequality(
+        self,
+        assignment: AssignmentScheme,
+        family_values: Callable[[FloatArray], tuple[FloatArray, FloatArray]] | None,
+    ) -> Callable[[FloatArray], FloatArray]:
         """Return the raw inequality residuals of a design of ``assignment``.
 
         The layout holds one membership-signed cumulative score per group, then the
@@ -775,19 +872,96 @@ class _ComponentFamilyProblem:
         then the complete-family inequalities. A value at or below zero is satisfied; infinite
         signals are kept, and the solve step gives the solver finite placeholders.
 
+        The member regions and their membership boxes are read once here, not at every solver
+        request; :func:`_SubsetSearch.start` validated the regions. With ``reuse_observations``,
+        each group keeps the score and the user residuals of its recent blocks. The solver
+        estimates derivatives by finite differences: each step changes one coordinate, so it
+        changes one group block and repeats every other block. A repeated block then costs no
+        classification and no ``constraint_function`` call (exact observation reuse). The memo
+        keeps ``2 * (dimension + 1)`` blocks per group, which covers the base block and the
+        steps of one derivative estimate.
+
         Parameters
         ----------
         assignment : AssignmentScheme
             Grouping whose designs are checked.
+        family_values : Callable[[FloatArray], tuple[FloatArray, FloatArray]] | None
+            Complete-family residuals of a packed design (see :meth:`_family_values`), or
+            ``None`` without a family constraint.
 
         Returns
         -------
         Callable[[FloatArray], FloatArray]
             Function that maps a concatenated group design to its inequality residual vector.
         """
-        regions = self.search.regions
-        family_function = self.family_constraint_function
-        family_kwargs = dict(self.family_constraint_options or {})
+        dimension = self.dimension
+        group_regions = tuple(
+            tuple(self.search.regions[index] for index in members)
+            for members in assignment.memberships
+        )
+        group_boxes = tuple(
+            tuple(region.membership_box for region in members) for members in group_regions
+        )
+        constraint_function = self.constraint_function
+        constraint_kwargs = dict(self.constraint_options or {})
+        use_variant_score = self.use_variant_score
+
+        def block_function(group: int) -> Callable[[FloatArray], tuple[float, FloatArray]]:
+            """Return the function that scores one block of ``group`` and checks its residuals.
+
+            Parameters
+            ----------
+            group : int
+                Zero-based group label.
+
+            Returns
+            -------
+            Callable[[FloatArray], tuple[float, FloatArray]]
+                Function of one block that returns its membership-signed cumulative score (see
+                :func:`component_cumulative_score`) and its flat user residuals.
+            """
+
+            def evaluate_block(block: FloatArray) -> tuple[float, FloatArray]:
+                """Return the signed score and the user residuals of one group block.
+
+                Parameters
+                ----------
+                block : FloatArray, shape (dimension,)
+                    Finite design of the group.
+
+                Returns
+                -------
+                tuple[float, FloatArray]
+                    Signed score, at most zero exactly when every member region accepts the
+                    block, and the flat residuals of ``constraint_function`` (empty without it).
+
+                Raises
+                ------
+                TypeError
+                    If ``constraint_function`` returns a tuple.
+                ValueError
+                    If a region score or a residual is NaN.
+                """
+                inside, scores = _memberships_and_scores(
+                    group_regions[group], block[None, :], group_boxes[group]
+                )
+                score = _membership_signed(
+                    _aggregate_region_scores(scores, use_variant_score), inside
+                )
+                residual = (
+                    np.empty(0, dtype=np.float64)
+                    if constraint_function is None
+                    else _inequality_values(
+                        constraint_function(block, **constraint_kwargs), "constraint_function"
+                    )
+                )
+                return float(score[0]), residual
+
+            if self.reuse_observations:
+                return _remembered(evaluate_block, 2 * (dimension + 1))
+            return evaluate_block
+
+        blocks = tuple(block_function(group) for group in range(len(group_regions)))
 
         def evaluate(design: FloatArray) -> FloatArray:
             """Return the region, per-group, and complete-family inequality residuals.
@@ -805,23 +979,21 @@ class _ComponentFamilyProblem:
             Raises
             ------
             ValueError
-                If the design width does not match the assignment, or a residual is NaN.
+                If the design is not finite or its width does not match the assignment, or a
+                residual is NaN.
             """
             values = np.asarray(design, dtype=np.float64).reshape(-1)
-            residual: FloatArray = component_product_family_constraints(
-                values[None, :],
-                regions,
-                assignment,
-                constraint_function=self.constraint_function,
-                constraint_options=self.constraint_options,
-                use_variant_score=self.use_variant_score,
-            )[0]
-            if family_function is None:
+            if values.size != dimension * len(blocks) or not np.all(np.isfinite(values)):
+                raise ValueError("designs must be finite and match the assignment groups")
+            parts = [
+                block(values[group * dimension : (group + 1) * dimension])
+                for group, block in enumerate(blocks)
+            ]
+            scores = np.asarray([score for score, _ in parts], dtype=np.float64)
+            residual = np.concatenate((scores, *(part for _, part in parts)))
+            if family_values is None:
                 return residual
-            family_inequality, _ = _family_constraint_values(
-                family_function(values, assignment, **family_kwargs)
-            )
-            return np.concatenate((residual, family_inequality))
+            return np.concatenate((residual, family_values(values)[0]))
 
         return evaluate
 
@@ -837,10 +1009,18 @@ class _ComponentFamilyProblem:
         -------
         Callable[[FloatArray], bool]
             Function that returns whether every group block lies in all of its members' regions.
-            The check has no tolerance.
+            The check has no tolerance. It classifies at every call and reuses no observation,
+            so the verification of a point stays independent of the solver requests. The member
+            regions and their membership boxes are read once here.
         """
-        regions = self.search.regions
         dimension = self.dimension
+        group_regions = tuple(
+            tuple(self.search.regions[index] for index in members)
+            for members in assignment.memberships
+        )
+        group_boxes = tuple(
+            tuple(region.membership_box for region in members) for members in group_regions
+        )
 
         def inside(design: FloatArray) -> bool:
             """Return whether every member region accepts its group block.
@@ -859,60 +1039,61 @@ class _ComponentFamilyProblem:
             return all(
                 bool(
                     _memberships_and_scores(
-                        [regions[member] for member in members],
+                        members,
                         design[None, group * dimension : (group + 1) * dimension],
+                        boxes,
                     )[0][0]
                 )
-                for group, members in enumerate(assignment.memberships)
+                for group, (members, boxes) in enumerate(
+                    zip(group_regions, group_boxes, strict=True)
+                )
             )
 
         return inside
 
-
-def _family_equality(
-    assignment: AssignmentScheme,
-    family_constraint_function: FamilyConstraint,
-    family_constraint_options: Mapping[str, object] | None,
-) -> Callable[[FloatArray], FloatArray]:
-    """Return the equality residuals of the complete-family constraint for one assignment.
-
-    Parameters
-    ----------
-    assignment : AssignmentScheme
-        Grouping passed to the family constraint.
-    family_constraint_function : FamilyConstraint
-        Complete-family constraint returning an inequality array or an
-        ``(inequality, equality)`` tuple.
-    family_constraint_options : Mapping[str, object] | None
-        Keyword arguments of the family constraint.
-
-    Returns
-    -------
-    Callable[[FloatArray], FloatArray]
-        Function that maps a packed design to its equality residuals; empty without equalities.
-    """
-    family_kwargs = dict(family_constraint_options or {})
-
-    def evaluate(design: FloatArray) -> FloatArray:
-        """Return the raw family equality residuals of one packed design.
+    def _family_values(
+        self, assignment: AssignmentScheme
+    ) -> Callable[[FloatArray], tuple[FloatArray, FloatArray]] | None:
+        """Return the complete-family inequality and equality residuals of ``assignment``.
 
         Parameters
         ----------
-        design : ndarray
-            Packed complete-family group coordinates.
+        assignment : AssignmentScheme
+            Grouping passed to the family constraint.
 
         Returns
         -------
-        ndarray
-            Flat raw equality residuals from the family callback. Exact feasibility
-            means zero; the numerical solver owns any tolerance.
+        Callable[[FloatArray], tuple[FloatArray, FloatArray]] | None
+            Function that maps a packed design to its flat inequality and equality residuals,
+            or ``None`` without ``family_constraint_function``. The inequality and the
+            equality callbacks of the solve read the same pair. With ``reuse_observations``,
+            one family constraint call per distinct design serves both; the memo keeps the
+            designs of one finite-difference sweep, ``2 * (width + 1)`` for the packed width.
         """
-        values = np.asarray(design, dtype=np.float64).reshape(-1)
-        return _family_constraint_values(
-            family_constraint_function(values, assignment, **family_kwargs)
-        )[1]
+        family_function = self.family_constraint_function
+        if family_function is None:
+            return None
+        family_kwargs = dict(self.family_constraint_options or {})
 
-    return evaluate
+        def evaluate(design: FloatArray) -> tuple[FloatArray, FloatArray]:
+            """Return the raw family residuals of one packed design.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Packed complete-family group coordinates.
+
+            Returns
+            -------
+            tuple[FloatArray, FloatArray]
+                Flat inequality and equality residuals without NaN.
+            """
+            values = np.asarray(design, dtype=np.float64).reshape(-1)
+            return _family_constraint_values(family_function(values, assignment, **family_kwargs))
+
+        if self.reuse_observations:
+            return _remembered(evaluate, 2 * (self.dimension * assignment.number_of_groups + 1))
+        return evaluate
 
 
 def _candidate_vector(value: ArrayLike, size: int, name: str) -> FloatArray:

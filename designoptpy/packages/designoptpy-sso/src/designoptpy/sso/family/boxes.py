@@ -35,11 +35,14 @@ from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _family_constraint_values,
     _inequality_values,
+    _remembered,
     _solve_bounded_subproblem,
     _validate_feasibility_tolerance,
+    _validate_reuse_observations,
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
+    CERTIFIED_INFEASIBLE_GROUP_RESULT,
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
     FamilyConstraint,
@@ -47,9 +50,9 @@ from designoptpy.sso.family.search_state import (
     FamilyOptimizationCandidate,
     FamilyStopReason,
     SearchDiagnostics,
-    SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
+    _retained,
 )
 
 
@@ -109,9 +112,10 @@ def interval_commonality(
     """Decide which sharing patterns have a nonempty interval intersection.
 
     For each pattern, the intersection runs from the largest selected lower bound to the
-    smallest selected upper bound. It is empty when the lower end exceeds the upper end.
-    Patterns are tested from fewest to most members. An empty intersection proves every
-    superset empty too, so those supersets are skipped.
+    smallest selected upper bound. It is empty when the lower end exceeds the upper end. The
+    function computes both ends of every pattern at once, with masked maxima and minima over
+    the selected variants. Adding a variant can only raise the lower end and lower the upper
+    end, so every superset of an empty intersection is empty too (monotonicity).
 
     Parameters
     ----------
@@ -138,23 +142,56 @@ def interval_commonality(
     query = (
         all_commonality_patterns(values.shape[1]) if patterns is None else _pattern_matrix(patterns)
     )
-    if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
+    _check_interval_patterns(query, values.shape[1])
+    return _interval_intersections(values, query)
+
+
+def _check_interval_patterns(query: BoolArray, n_variants: int) -> None:
+    """Require nonempty Boolean pattern rows with one column per variant.
+
+    Parameters
+    ----------
+    query : BoolArray
+        Pattern matrix.
+    n_variants : int
+        Number of variants.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not two-dimensional, has another width, or has an empty row.
+    """
+    if query.ndim != 2 or query.shape[1] != n_variants or np.any(np.sum(query, axis=1) == 0):
         raise ValueError("patterns must be nonempty binary rows matching the variants")
-    intersections = np.full((query.shape[0], 2), np.nan)
-    valid = np.zeros(query.shape[0], dtype=np.bool_)
-    order = np.argsort(np.sum(query, axis=1), kind="stable")
-    failed: list[BoolArray] = []
-    for row in order:
-        pattern = query[row]
-        if any(np.all(previous <= pattern) for previous in failed):
-            continue
-        lower = float(np.max(values[0, pattern]))
-        upper = float(np.min(values[1, pattern]))
-        if lower <= upper:
-            valid[row] = True
-            intersections[row] = (lower, upper)
-        else:
-            failed.append(pattern.copy())
+
+
+def _interval_intersections(values: FloatArray, query: BoolArray) -> tuple[BoolArray, FloatArray]:
+    """Return the feasibility mask and the intersections of checked patterns.
+
+    Parameters
+    ----------
+    values : FloatArray, shape (2, n_variants)
+        Finite ordered interval bounds.
+    query : BoolArray, shape (n_patterns, n_variants)
+        Checked nonempty pattern rows.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Feasibility mask, and intersections of shape ``(n_patterns, 2)`` with ``NaN`` rows for
+        infeasible patterns. Maxima and minima are exact, so the ends are input values.
+    """
+    # The masked reductions read the selected bounds of each row without a float copy of the
+    # pattern matrix. A pattern has at least one selected variant, so no initial value remains.
+    lower = np.max(np.broadcast_to(values[0], query.shape), axis=1, where=query, initial=-np.inf)
+    upper = np.min(np.broadcast_to(values[1], query.shape), axis=1, where=query, initial=np.inf)
+    valid = lower <= upper
+    intersections = np.where(valid[:, None], np.column_stack((lower, upper)), np.nan)
     return valid, intersections
 
 
@@ -330,11 +367,14 @@ def box_commonality(
     for component in components:
         if not component or any(index < 0 or index >= values.shape[1] for index in component):
             raise ValueError("component indices must be nonempty and in range")
+        # The pattern check is the same for every coordinate, so it runs once, at the first one.
+        if not output:
+            _check_interval_patterns(query, values.shape[2])
         lowers = np.full((query.shape[0], len(component)), np.nan)
         uppers = np.full_like(lowers, np.nan)
         valid = np.ones(query.shape[0], dtype=np.bool_)
         for local, dimension in enumerate(component):
-            interval_valid, intersections = interval_commonality(values[:, dimension, :], query)
+            interval_valid, intersections = _interval_intersections(values[:, dimension, :], query)
             valid &= interval_valid
             lowers[:, local] = intersections[:, 0]
             uppers[:, local] = intersections[:, 1]
@@ -359,6 +399,9 @@ def optimize_box_product_family_exhaustive(
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = True,
+    keep_solver_output: bool = True,
+    keep_evidence: bool = True,
 ) -> BoxExhaustiveResult:
     """Optimize the shared designs of every requested assignment, independently per component.
 
@@ -422,6 +465,24 @@ def optimize_box_product_family_exhaustive(
         Predicate checked between assignments. A partial result cannot be resumed.
     feasibility_tolerance : float, default=1e-6
         Absolute residual allowance of the verification. Bounds have none.
+    reuse_observations : bool, default=True
+        Whether a cost subproblem reuses an exact observation at the same design instead of a
+        new call. Within one solve, ``constraint_function`` runs once per distinct group block:
+        a finite-difference step of the solver changes one block and repeats the others. One
+        ``family_constraint_function`` call per design serves its inequalities and equalities,
+        and the checks of the start and the proposal read the cost and the residuals that the
+        solver observed at the same design. The reuse assumes deterministic callbacks whose
+        values depend on the design alone. Results are then identical, and only the callback
+        calls drop. Set False for fully independent checks, for a model that can change
+        between calls, or for a callback that must see every request.
+    keep_solver_output : bool, default=True
+        Whether each solved candidate keeps the raw optimizer output in ``output``. False
+        stores ``None`` there, so a large enumeration keeps the assignment, the design, the
+        cost, and the evidence only. Results and statuses do not change.
+    keep_evidence : bool, default=True
+        Whether each candidate keeps its verification evidence (``SubproblemEvidence`` with
+        the check records of the start and the proposal). False stores ``None``, also for
+        assignments without a solve, so the rejection reasons are lost. Results do not change.
 
     Returns
     -------
@@ -454,6 +515,9 @@ def optimize_box_product_family_exhaustive(
     _validate_components(components, values.shape[1])
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+    reuse = _validate_reuse_observations(reuse_observations)
+    if not isinstance(keep_solver_output, bool) or not isinstance(keep_evidence, bool):
+        raise TypeError("keep_solver_output and keep_evidence must be booleans")
     schemes_by_component: tuple[Iterable[AssignmentScheme], ...]
     if assignment_schemes_by_component is None:
         schemes_by_component = tuple(iter_assignment_schemes(values.shape[2]) for _ in components)
@@ -483,6 +547,10 @@ def optimize_box_product_family_exhaustive(
     ):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
+        component_boxes = values[:, list(component), :]
+        # A group box depends on its members only, not on the rest of the assignment, so each
+        # distinct member set of this component is intersected once.
+        group_boxes: dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None] = {}
         for assignment_index, assignment in enumerate(schemes):
             if stop_reason != "completed":
                 break
@@ -496,7 +564,7 @@ def optimize_box_product_family_exhaustive(
             if len(assignment.groups) != values.shape[2]:
                 raise ValueError("assignment width must match the number of product variants")
             diagnostics.assignment_evaluations += 1
-            bounds = _box_assignment_bounds(values, component, assignment)
+            bounds = _box_assignment_bounds(component_boxes, assignment, group_boxes)
             if prepared_bounds is not None:
                 bounds = _prepared_box_bounds(
                     prepared_bounds[component_index][assignment_index],
@@ -504,11 +572,7 @@ def optimize_box_product_family_exhaustive(
                     bounds,
                 )
             if bounds is None:
-                optimization = SubproblemResult(
-                    None,
-                    np.inf,
-                    evidence=SubproblemEvidence("none", reason="certified-infeasible-group"),
-                )
+                optimization = CERTIFIED_INFEASIBLE_GROUP_RESULT
             else:
                 lower, upper = bounds
                 start = (
@@ -547,6 +611,7 @@ def optimize_box_product_family_exhaustive(
                     constraint_options,
                     family_constraint_function,
                     family_constraint_options,
+                    reuse_observations=reuse,
                 )
                 optimization = _solve_bounded_subproblem(
                     optimizer,
@@ -558,7 +623,11 @@ def optimize_box_product_family_exhaustive(
                     inequality,
                     equality,
                     feasibility_tolerance=tolerance,
+                    reuse_observations=reuse,
                 )
+            optimization = _retained(
+                optimization, keep_solver_output=keep_solver_output, keep_evidence=keep_evidence
+            )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(
             ExhaustiveFamilyResult(
@@ -664,9 +733,9 @@ def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int
 
 
 def _box_assignment_bounds(
-    boxes: FloatArray,
-    component: tuple[int, ...],
+    component_boxes: FloatArray,
     assignment: AssignmentScheme,
+    group_boxes: dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None],
 ) -> tuple[FloatArray, FloatArray] | None:
     """Return the concatenated group box intersections of one assignment, or ``None`` if empty.
 
@@ -676,30 +745,33 @@ def _box_assignment_bounds(
 
     Parameters
     ----------
-    boxes : FloatArray, shape (2, n_dimensions, n_variants)
-        Finite ordered variant boxes.
-    component : tuple[int, ...]
-        Zero-based coordinates of the component.
+    component_boxes : FloatArray, shape (2, n_component_variables, n_variants)
+        Finite ordered variant boxes in the component coordinates.
     assignment : AssignmentScheme
         Grouping of the product variants.
+    group_boxes : dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None]
+        Intersections of the member sets met earlier in this component, or ``None`` for an
+        empty one. The function adds the new member sets of ``assignment``.
 
     Returns
     -------
     tuple[FloatArray, FloatArray] | None
-        Lower and upper bounds of length ``len(component) * number_of_groups`` in group
+        Lower and upper bounds of length ``n_component_variables * number_of_groups`` in group
         order, or ``None`` when a group intersection is empty (the assignment is infeasible).
     """
     lower_parts: list[FloatArray] = []
     upper_parts: list[FloatArray] = []
-    dimensions = np.asarray(component, dtype=np.int64)
     for members in assignment.memberships:
-        variants = np.asarray(members, dtype=np.int64)
-        lower = np.max(boxes[0, dimensions][:, variants], axis=1)
-        upper = np.min(boxes[1, dimensions][:, variants], axis=1)
-        if np.any(lower > upper):
+        if members not in group_boxes:
+            variants = np.asarray(members, dtype=np.int64)
+            lower = np.max(component_boxes[0][:, variants], axis=1)
+            upper = np.min(component_boxes[1][:, variants], axis=1)
+            group_boxes[members] = None if np.any(lower > upper) else (lower, upper)
+        group = group_boxes[members]
+        if group is None:
             return None
-        lower_parts.append(np.asarray(lower, dtype=np.float64))
-        upper_parts.append(np.asarray(upper, dtype=np.float64))
+        lower_parts.append(group[0])
+        upper_parts.append(group[1])
     return np.concatenate(lower_parts), np.concatenate(upper_parts)
 
 
@@ -830,12 +902,19 @@ def _box_constraints(
     constraint_options: Mapping[str, object] | None,
     family_constraint_function: FamilyConstraint | None,
     family_constraint_options: Mapping[str, object] | None,
+    *,
+    reuse_observations: bool,
 ) -> tuple[Callable[[FloatArray], FloatArray] | None, Callable[[FloatArray], FloatArray] | None]:
     """Return the raw inequality and equality residual functions of one box assignment.
 
     The inequalities are the per-group residuals of every group block, in group order, then the
     complete-family inequalities. The equalities are the complete-family equalities. No residual
     contains a tolerance; the verification applies it once.
+
+    With ``reuse_observations``, each group keeps the residuals of its recent blocks. A
+    finite-difference step of the solver changes one coordinate, so it repeats every other
+    group block, and a repeated block costs no ``constraint_function`` call (exact observation
+    reuse). The memo keeps ``2 * (dimension + 1)`` blocks per group.
 
     Parameters
     ----------
@@ -851,6 +930,8 @@ def _box_constraints(
         Constraint of the complete packed design and its assignment, or ``None``.
     family_constraint_options : Mapping[str, object] | None
         Keywords passed to ``family_constraint_function``.
+    reuse_observations : bool, keyword-only
+        Whether repeated group blocks reuse their stored residuals.
 
     Returns
     -------
@@ -862,6 +943,54 @@ def _box_constraints(
         return None, None
     constraint_kwargs = dict(constraint_options or {})
     family_kwargs = dict(family_constraint_options or {})
+
+    def group_residuals(block: FloatArray) -> FloatArray:
+        """Return the raw ``constraint_function`` residuals of one group block.
+
+        Parameters
+        ----------
+        block : FloatArray, shape (dimension,)
+            Design of one group.
+
+        Returns
+        -------
+        FloatArray
+            Flat residuals without NaN; nonpositive values satisfy the constraint.
+        """
+        assert constraint_function is not None
+        return _inequality_values(
+            constraint_function(block, **constraint_kwargs), "constraint_function"
+        )
+
+    blocks = tuple(
+        _remembered(group_residuals, 2 * (dimension + 1)) if reuse_observations else group_residuals
+        for _ in range(assignment.number_of_groups)
+    )
+
+    def family_pair(design: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the raw complete-family inequality and equality residuals of one design.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Packed group designs of the checked width.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Flat inequality and equality residuals without NaN.
+        """
+        assert family_constraint_function is not None
+        return _family_constraint_values(
+            family_constraint_function(design, assignment, **family_kwargs)
+        )
+
+    # The inequality and the equality callbacks read one family call per design with reuse.
+    family_values = (
+        _remembered(family_pair, 2 * (dimension * assignment.number_of_groups + 1))
+        if reuse_observations
+        else family_pair
+    )
 
     def packed(design: FloatArray) -> FloatArray:
         """Return the design as a flat vector after its width check.
@@ -901,20 +1030,11 @@ def _box_constraints(
         parts: list[FloatArray] = []
         if constraint_function is not None:
             parts.extend(
-                _inequality_values(
-                    constraint_function(
-                        values[group * dimension : (group + 1) * dimension], **constraint_kwargs
-                    ),
-                    "constraint_function",
-                )
-                for group in range(assignment.number_of_groups)
+                block(values[group * dimension : (group + 1) * dimension])
+                for group, block in enumerate(blocks)
             )
         if family_constraint_function is not None:
-            parts.append(
-                _family_constraint_values(
-                    family_constraint_function(values, assignment, **family_kwargs)
-                )[0]
-            )
+            parts.append(family_values(values)[0])
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
 
     if family_constraint_function is None:
@@ -934,8 +1054,6 @@ def _box_constraints(
             Flat complete-family equality residuals. Zero is exact satisfaction; the
             solver applies its feasibility tolerance separately.
         """
-        return _family_constraint_values(
-            family_constraint_function(packed(design), assignment, **family_kwargs)
-        )[1]
+        return family_values(packed(design))[1]
 
     return inequality, equality

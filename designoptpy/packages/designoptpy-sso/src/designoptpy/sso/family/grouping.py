@@ -110,11 +110,20 @@ class CliqueSearchOptions:
         check runs before each new search. ``None`` means no limit.
     cancellation : callable | None
         Predicate checked before each subset query and search.
+    reuse_search_misses : bool, default=False
+        Whether a repeated query of a subset whose witness search missed returns the stored
+        miss of this run without a new search. Repeat search and the clique fallbacks query
+        missed pairs and subsets again in every pass. The default search is deterministic,
+        so outcomes stay identical, and the repeated searches disappear. A stochastic
+        ``score_optimizer`` or caller finder loses its retries and can find fewer witnesses
+        (a solution-quality tradeoff). A reused miss counts in ``cache_hits`` and is free for
+        ``evaluation_budget``. A miss never prunes a group.
 
     Raises
     ------
     TypeError
-        cancellation is not callable or None, or the budget is not an integer.
+        cancellation is not callable or None, the budget is not an integer, or
+        ``reuse_search_misses`` is not a Boolean.
     ValueError
         The method, thresholds, or budget are invalid.
     """
@@ -124,6 +133,7 @@ class CliqueSearchOptions:
     auto_depth_level_maximum_variants: int = 30
     evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
+    reuse_search_misses: bool = False
 
     def __post_init__(self) -> None:
         """Validate the budget, the method, and the ordered automatic thresholds.
@@ -148,6 +158,8 @@ class CliqueSearchOptions:
         )
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
+        if not isinstance(self.reuse_search_misses, bool):
+            raise TypeError("reuse_search_misses must be a boolean")
         object.__setattr__(self, "method", CliqueSelectionMethod(self.method))
         for name, value in (
             ("auto_repeat_search_maximum_variants", self.auto_repeat_search_maximum_variants),
@@ -336,7 +348,9 @@ def clique_compatible_groups(
     """
     started = perf_counter()
     settings = options or CliqueSearchOptions()
-    search = _SubsetSearch.start(regions, common_design)
+    search = _SubsetSearch.start(
+        regions, common_design, reuse_search_misses=settings.reuse_search_misses
+    )
     diagnostics = search.memo.diagnostics
     if not regions:
         diagnostics.requested_method = settings.method.value
@@ -798,7 +812,9 @@ def random_compatible_groups(
                 or np.any(samples > upper)
             ):
                 raise ValueError("sampler must return number_samples finite in-bounds design rows")
-            classifications = [_region_classification(region, samples) for region in subset]
+            classifications = [
+                _region_classification(region, samples, region.membership_box) for region in subset
+            ]
             inside = np.column_stack([entry[0] for entry in classifications])
             scores = np.column_stack([entry[1] for entry in classifications])
             diagnostics.design_point_evaluations += samples.shape[0] * len(subset)
@@ -821,32 +837,31 @@ def random_compatible_groups(
             if maximum == 0:
                 continue
             candidate_rows = np.flatnonzero(coverage == maximum)
-            ranking = np.asarray(
-                [
-                    _sample_ranking_score(scores[row, inside[row]], sample_ranking)
-                    for row in candidate_rows
-                ],
-                dtype=np.float64,
+            # The membership pattern of a row is its Boolean row of accepting regions. Rows with
+            # one pattern share their member columns, so each pattern ranks its rows at once.
+            patterns, inverse, counts = np.unique(
+                inside[candidate_rows], axis=0, return_inverse=True, return_counts=True
             )
-            pattern_counts: dict[tuple[bool, ...], int] = {}
-            pattern_best_scores: dict[tuple[bool, ...], float] = {}
-            for candidate_row, score in zip(candidate_rows, ranking, strict=True):
-                key = tuple(bool(value) for value in inside[candidate_row])
-                pattern_counts[key] = pattern_counts.get(key, 0) + 1
-                pattern_best_scores[key] = min(pattern_best_scores.get(key, np.inf), float(score))
-            pattern = min(
-                pattern_counts,
-                key=lambda key: (
-                    -pattern_counts[key],
-                    pattern_best_scores[key],
-                    tuple(not value for value in key),
+            inverse = inverse.reshape(-1)
+            ranking = np.empty(candidate_rows.size, dtype=np.float64)
+            for index, member_columns in enumerate(patterns):
+                rows = inverse == index
+                ranking[rows] = _sample_ranking_scores(
+                    scores[candidate_rows[rows]][:, member_columns], sample_ranking
+                )
+            best_scores = np.full(patterns.shape[0], np.inf)
+            np.minimum.at(best_scores, inverse, ranking)
+            chosen = min(
+                range(patterns.shape[0]),
+                key=lambda index: (
+                    -int(counts[index]),
+                    float(best_scores[index]),
+                    tuple(not value for value in patterns[index].tolist()),
                 ),
             )
-            matching = np.flatnonzero(
-                [tuple(inside[candidate_row]) == pattern for candidate_row in candidate_rows]
-            )
+            matching = np.flatnonzero(inverse == chosen)
             selected_row = int(candidate_rows[matching[int(np.argmin(ranking[matching]))]])
-            active = np.asarray(pattern, dtype=np.bool_)
+            active = patterns[chosen]
             selected_members = tuple(remaining[index] for index in np.flatnonzero(active).tolist())
             selected_design = samples[selected_row].copy()
             break
@@ -878,26 +893,26 @@ def random_compatible_groups(
     )
 
 
-def _sample_ranking_score(member_scores: FloatArray, sample_ranking: SampleRanking) -> float:
-    """Return the ranking score of one sample row for the regions that accept it.
+def _sample_ranking_scores(member_scores: FloatArray, sample_ranking: SampleRanking) -> FloatArray:
+    """Return the ranking score of sample rows for the regions that accept them.
 
     Parameters
     ----------
-    member_scores : FloatArray, shape (n_members,)
-        Region scores of the accepting regions, without NaN.
+    member_scores : FloatArray, shape (n_rows, n_members)
+        Region scores of the accepting regions, one row per sample, without NaN.
     sample_ranking : {"worst-case", "cumulative"}
-        ``"worst-case"`` takes the largest score. ``"cumulative"`` takes the variant-score
-        aggregation of :func:`component_cumulative_score`, signed negative because every listed
-        region accepts the row.
+        ``"worst-case"`` takes the largest score of each row. ``"cumulative"`` takes the
+        variant-score aggregation of :func:`component_cumulative_score`, signed negative
+        because every listed region accepts the row.
 
     Returns
     -------
-    float
-        Ranking score; a smaller value is a deeper witness.
+    FloatArray, shape (n_rows,)
+        Ranking scores; a smaller value is a deeper witness. Each row is scored on its own.
     """
     if sample_ranking == "worst-case":
-        return float(np.max(member_scores))
-    return -abs(float(deficit_to_label_score(member_scores[None, :])[1][0]))
+        return np.max(member_scores, axis=1)
+    return -np.abs(deficit_to_label_score(member_scores)[1])
 
 
 def validate_component_commonality(

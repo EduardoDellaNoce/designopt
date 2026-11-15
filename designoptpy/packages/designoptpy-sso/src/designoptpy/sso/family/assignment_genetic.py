@@ -139,9 +139,17 @@ class AssignmentGeneticOptions:
         stopping rule.
     function_tolerance : float
         Nonnegative objective improvement threshold for stall detection.
+    reuse_elite_costs : bool, default=True
+        Whether an elite keeps its cost in the next generation instead of a new objective call.
+        An elite is an unchanged copy, so a deterministic objective returns the same cost:
+        costs, history, selection, and the random stream stay the same, and ``evaluations``
+        falls by ``elite_count`` per generation. Set False for an objective that can change
+        between calls.
 
     Raises
     ------
+    TypeError
+        ``reuse_elite_costs`` is not a Boolean.
     ValueError
         Population, variation, selection, or stopping settings violate their stated ranges.
     """
@@ -154,6 +162,7 @@ class AssignmentGeneticOptions:
     tournament_size: int = 2
     stall_generations: int | None = None
     function_tolerance: float = 0.0
+    reuse_elite_costs: bool = True
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -198,6 +207,8 @@ class AssignmentGeneticOptions:
             or self.stall_generations <= 0
         ):
             raise ValueError("stall_generations must be a positive integer or None")
+        if not isinstance(self.reuse_elite_costs, bool):
+            raise TypeError("reuse_elite_costs must be a boolean")
         if not np.isfinite(self.function_tolerance) or self.function_tolerance < 0.0:
             raise ValueError("function_tolerance must be finite and nonnegative")
 
@@ -211,7 +222,8 @@ class AssignmentGeneticOutput(ImmutableArrayRecord):
     generations : int
         Number of generations completed before termination.
     evaluations : int
-        Number of assignment objective evaluations performed by the genetic search.
+        Number of assignment objective evaluations performed by the genetic search. An elite
+        whose cost is reused (``reuse_elite_costs``) costs no evaluation.
     best_cost : float
         Lowest objective cost found across all evaluated chromosomes.
     best_cost_history : FloatArray
@@ -384,6 +396,8 @@ def genetic_assignment_metaheuristic(
     for generation in range(1, settings.generations + 1):
         order = np.argsort(costs, kind="stable")
         next_population = np.empty_like(population)
+        # Elitism: the best chromosomes move on unchanged, and with reuse their costs too.
+        elite_costs = costs[order[: settings.elite_count]]
         if settings.elite_count:
             next_population[: settings.elite_count] = population[order[: settings.elite_count]]
         row = settings.elite_count
@@ -410,7 +424,10 @@ def genetic_assignment_metaheuristic(
                 next_population[row] = candidate
                 row += 1
         population = next_population
-        costs = evaluate(population)
+        if settings.reuse_elite_costs:
+            costs = np.concatenate((elite_costs, evaluate(population[settings.elite_count :])))
+        else:
+            costs = evaluate(population)
         generation_best_index = int(np.argmin(costs))
         generation_best_cost = float(costs[generation_best_index])
         improvement = best_cost - generation_best_cost

@@ -1428,6 +1428,51 @@ def test_feasible_intermediate_solver_evaluation_is_not_returned() -> None:
     assert result.evidence.candidate.rejection_reason == "nonlinear-inequality"
 
 
+def test_score_reuse_keeps_the_witness_and_counts_only_scored_rows() -> None:
+    """One search scores each distinct row once; the witness and its score do not change.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default score reuse of ``find_common_design`` from changing a
+    witness, and prevents ``evaluations`` from counting rows that were not scored again.
+
+    The two analytical intervals ``[0.2, 0.6]`` and ``[0.4, 0.9]`` share ``[0.4, 0.6]``. The
+    SLSQP score search requests the objective and the inequality at the same points, and the
+    result step scores the returned design again, so reuse scores fewer rows.
+    """
+    regions = [
+        AnalyticalRegion(
+            Box([0.0], [1.0]),
+            score_function=lambda x, low, high: np.maximum(low - x[:, 0], x[:, 0] - high),
+            score_parameters=bounds,
+        )
+        for bounds in ((0.2, 0.6), (0.4, 0.9))
+    ]
+    reused, fresh = (
+        find_common_design(
+            regions,
+            CommonDesignOptions(
+                check_existing_samples=False,
+                initial_design=np.array([0.1]),
+                reuse_observations=reuse,
+            ),
+        )
+        for reuse in (True, False)
+    )
+    assert reused.feasible and fresh.feasible
+    assert reused.reason == fresh.reason
+    assert np.array_equal(reused.design, fresh.design)
+    assert reused.score == fresh.score
+    assert 0 < reused.evaluations < fresh.evaluations
+
+
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
     """Cancellation returns an unresolved result even when known rows are supplied.
 
@@ -3497,6 +3542,81 @@ def test_thin_common_region_is_found_feasible() -> None:
         ),
     )
     assert without.outcome is SearchOutcome.SEARCH_MISS
+
+
+def test_early_linear_program_certifies_without_the_score_search() -> None:
+    """The early test certifies an empty pair with the outcome of the default order, unsearched.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``linear_program_before_score_search`` from changing a certified
+    outcome, and prevents it from running the score search before a certificate.
+
+    The half-planes ``x + y >= 1.2`` and ``x + y <= 0.8`` share the unit square as their box
+    but no design. Without samples, the default order runs the score search first and then
+    certifies emptiness. The early test certifies at once: same outcome, reason, and
+    decision, but no score-search evidence and fewer scored rows.
+    """
+    regions = (_half_plane([0.6, 0.6], [1.0, 1.0]), _half_plane([0.4, 0.4], [-1.0, -1.0]))
+    default, early = (
+        find_common_design(
+            regions,
+            CommonDesignOptions(
+                check_existing_samples=False, linear_program_before_score_search=flag
+            ),
+        )
+        for flag in (False, True)
+    )
+    for result in (default, early):
+        assert result.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
+        assert result.reason == "linear-program-certificate"
+        assert result.linear_program is not None and result.linear_program.decision == "empty"
+    assert default.evidence is not None and early.evidence is None
+    assert early.evaluations == 0 < default.evaluations
+
+
+def test_accepted_linear_program_witness_replaces_the_score_search() -> None:
+    """With the opt-in acceptance, the verified Chebyshev center is the witness.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``accept_linear_program_witness`` from returning an unverified
+    center or from running without the early test.
+
+    The half-planes ``x + y >= 0.8`` and ``x + y <= 1.2`` overlap in a band with no retained
+    sample. The default score search finds its own witness; the accepted center lies inside
+    both regions and carries the reason ``"linear-program"``.
+    """
+    regions = (_half_plane([0.4, 0.4], [1.0, 1.0]), _half_plane([0.6, 0.6], [-1.0, -1.0]))
+    accepted = find_common_design(
+        regions,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            linear_program_before_score_search=True,
+            accept_linear_program_witness=True,
+        ),
+    )
+    default = find_common_design(regions, CommonDesignOptions(check_existing_samples=False))
+    assert default.feasible and default.reason.startswith("score-search")
+    assert accepted.feasible and accepted.reason == "linear-program"
+    assert accepted.design is not None and accepted.evidence is None
+    assert all(region.classify(accepted.design[None, :]).is_inside[0] for region in regions)
+    with pytest.raises(ValueError, match="requires linear_program_before_score_search"):
+        CommonDesignOptions(accept_linear_program_witness=True)
 
 
 def test_only_disjoint_regions_are_certified_infeasible() -> None:

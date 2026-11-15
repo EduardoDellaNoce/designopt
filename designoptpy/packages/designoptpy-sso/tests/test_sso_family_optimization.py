@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
-from designoptpy.sso import AnalyticalRegion, RegionDefinition
+from designoptpy.sso import AnalyticalRegion, PlanarCut, PlanarRegion, RegionDefinition
 from designoptpy.sso.family import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
@@ -32,6 +32,7 @@ from designoptpy.sso.family import (
     CommonDesignOptions,
     CommonDesignResult,
     ExhaustiveFamilyResult,
+    FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
     SearchOutcome,
     SubproblemResult,
@@ -2174,6 +2175,404 @@ def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
     assert result.best.optimization.cost == pytest.approx(0.25, abs=1e-12)
 
 
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_observation_reuse_keeps_family_results_with_fewer_constraint_calls(kind: str) -> None:
+    """Exact observation reuse returns the same verified designs with fewer constraint calls.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow selected by pytest: the box or the component exhaustive route.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default reuse of repeated group blocks from changing a family
+    result, and prevents ``reuse_observations=False`` from skipping solver requests.
+
+    Two variants of two coordinates give the assignments ``(0, 0)`` and ``(0, 1)``. In the
+    two-group assignment, each finite-difference step of SLSQP changes one coordinate, so it
+    repeats the block of the other group. The deterministic constraint then needs fewer calls
+    with reuse, and every cost and design is bit-identical.
+    """
+
+    def solve(reuse: bool) -> tuple[list[tuple[tuple[int, ...], float, FloatArray | None]], int]:
+        """Run the selected route and count the constraint calls.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_observations``.
+
+        Returns
+        -------
+        tuple[list[tuple[tuple[int, ...], float, FloatArray | None]], int]
+            Assignment labels, cost, and design of every candidate, and the call count.
+        """
+        calls = 0
+
+        def constraint(design: FloatArray) -> FloatArray:
+            """Return the linear residual ``x0 + x1 - 1.5`` of one group block and count it.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Group block of two coordinates.
+
+            Returns
+            -------
+            FloatArray
+                One residual; nonpositive values are satisfied.
+            """
+            nonlocal calls
+            calls += 1
+            return np.array([design[0] + design[1] - 1.5])
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return a separable quadratic cost with a distinct target per coordinate.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Packed group design.
+            assignment : AssignmentScheme
+                Grouping of the design; unused by this cost.
+
+            Returns
+            -------
+            float
+                Squared distance to the targets ``0.1 * index``.
+            """
+            del assignment
+            return float(np.sum((design - 0.1 * np.arange(design.size)) ** 2))
+
+        if kind == "box":
+            boxes = np.array([[[0.0, 0.2], [0.0, 0.1]], [[1.0, 1.0], [0.9, 1.0]]])
+            box_result = optimize_box_product_family_exhaustive(
+                cost,
+                boxes,
+                component_indices=((0, 1),),
+                constraint_function=constraint,
+                reuse_observations=reuse,
+            )
+            candidates = box_result.components[0].candidates
+        else:
+            regions = [
+                BoxRegion(np.array([0.0, 0.0]), np.array([1.0, 0.9])),
+                BoxRegion(np.array([0.2, 0.1]), np.array([1.0, 1.0])),
+            ]
+            component_result = optimize_component_product_family_exhaustive(
+                cost, regions, constraint_function=constraint, reuse_observations=reuse
+            )
+            candidates = component_result.candidates
+        rows = [
+            (entry.assignment.groups, entry.optimization.cost, entry.optimization.design)
+            for entry in candidates
+        ]
+        return rows, calls
+
+    reused, reused_calls = solve(True)
+    fresh, fresh_calls = solve(False)
+    assert [row[:2] for row in reused] == [row[:2] for row in fresh]
+    assert all(
+        (first is None and second is None)
+        or (first is not None and second is not None and np.array_equal(first, second))
+        for (_, _, first), (_, _, second) in zip(reused, fresh, strict=True)
+    )
+    assert any(row[2] is not None for row in reused)
+    assert reused_calls < fresh_calls
+
+
+def test_start_and_proposal_checks_are_independent_only_without_observation_reuse() -> None:
+    """With reuse the checks read the solver's observations; without it they call again.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``reuse_observations=False`` from losing the independent checks of
+    the start and the proposal, and prevents the default from calling the cost again.
+
+    The cost model changes after the solver has evaluated the start and its proposal: every
+    later call returns positive infinity. With reuse, the checks read the finite costs that
+    the solver observed and accept the proposal. Without reuse, the checks call the changed
+    model and reject both points with ``"invalid-cost"``.
+    """
+
+    def solve(reuse: bool) -> SubproblemResult:
+        """Run a one-variant box family with a model that changes after the solve.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_observations``.
+
+        Returns
+        -------
+        SubproblemResult
+            Verified result of the only assignment.
+        """
+        changed = False
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return ``(x - 0.3) ** 2`` before the change and positive infinity after it.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Design of one coordinate.
+            assignment : AssignmentScheme
+                Grouping; unused.
+
+            Returns
+            -------
+            float
+                Cost of the current model.
+            """
+            del assignment
+            return np.inf if changed else float((design[0] - 0.3) ** 2)
+
+        def optimizer(
+            objective: Callable[[FloatArray], float],
+            initial: FloatArray,
+            lower: FloatArray,
+            upper: FloatArray,
+            constraint: Callable[[FloatArray], FloatArray] | None,
+            equality_constraint: Callable[[FloatArray], FloatArray] | None,
+        ) -> SubproblemResult:
+            """Evaluate the start and the proposal 0.3, then change the model.
+
+            Parameters
+            ----------
+            objective : callable
+                Raw family cost.
+            initial : FloatArray
+                Start design.
+            lower, upper : FloatArray
+                Bounds; unused.
+            constraint, equality_constraint : callable or None
+                Residual functions; unused.
+
+            Returns
+            -------
+            SubproblemResult
+                The proposal 0.3 with its observed cost.
+            """
+            nonlocal changed
+            del lower, upper, constraint, equality_constraint
+            objective(initial)
+            proposal = np.array([0.3])
+            value = objective(proposal)
+            changed = True
+            return SubproblemResult(proposal, value)
+
+        result = optimize_box_product_family_exhaustive(
+            cost, np.array([[[0.0]], [[1.0]]]), optimizer=optimizer, reuse_observations=reuse
+        )
+        return result.components[0].candidates[0].optimization
+
+    reused = solve(True)
+    assert reused.evidence is not None and reused.evidence.source == "candidate"
+    assert reused.cost == 0.0
+    fresh = solve(False)
+    assert fresh.design is None
+    assert fresh.evidence is not None and fresh.evidence.candidate is not None
+    assert fresh.evidence.candidate.rejection_reason == "invalid-cost"
+
+
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_dropped_diagnostics_keep_every_exhaustive_design_and_cost(kind: str) -> None:
+    """Without solver output and evidence, every candidate keeps its design and cost.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow selected by pytest: the box or the component exhaustive route.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the retention options from changing a result, and prevents them from
+    keeping the diagnostics that they drop.
+
+    The variant intervals ``[0, 0.4]`` and ``[0.6, 1]`` do not intersect, so the assignment
+    ``(0, 0)`` has no solve and the assignment ``(0, 1)`` has one.
+    """
+
+    def run(keep: bool) -> tuple[FamilyOptimizationCandidate, ...]:
+        """Run the selected route with both retention options set to ``keep``.
+
+        Parameters
+        ----------
+        keep : bool
+            Value of ``keep_solver_output`` and ``keep_evidence``.
+
+        Returns
+        -------
+        tuple[FamilyOptimizationCandidate, ...]
+            Candidates in traversal order.
+        """
+        settings = {"keep_solver_output": keep, "keep_evidence": keep}
+        cost = lambda design, assignment: float(np.sum((design - 0.5) ** 2))  # noqa: E731
+        if kind == "box":
+            boxes = np.array([[[0.0, 0.6]], [[0.4, 1.0]]])
+            return (
+                optimize_box_product_family_exhaustive(cost, boxes, **settings)
+                .components[0]
+                .candidates
+            )
+        regions = [
+            BoxRegion(np.array([0.0]), np.array([0.4])),
+            BoxRegion(np.array([0.6]), np.array([1.0])),
+        ]
+        return optimize_component_product_family_exhaustive(cost, regions, **settings).candidates
+
+    kept, dropped = run(True), run(False)
+    assert [entry.assignment for entry in kept] == [entry.assignment for entry in dropped]
+    for full, lean in zip(kept, dropped, strict=True):
+        assert full.optimization.cost == lean.optimization.cost
+        assert (full.optimization.design is None) == (lean.optimization.design is None)
+        if full.optimization.design is not None:
+            assert np.array_equal(full.optimization.design, lean.optimization.design)
+            assert full.optimization.output is not None
+        assert full.optimization.evidence is not None
+        assert lean.optimization.output is None and lean.optimization.evidence is None
+
+
+def test_search_miss_reuse_keeps_outcomes_and_searches_each_missed_group_once() -> None:
+    """With ``reuse_search_misses``, a missed group is searched once per call, not per query.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the opt-in miss reuse from changing exhaustive outcomes, from storing
+    a miss as a conclusive answer, and from searching a missed group again.
+
+    Three variants have five assignments with ten group queries over seven distinct groups.
+    A finder that always misses is searched ten times without reuse and seven times with it.
+    Every assignment still gets its cost solve from the midpoint, so the candidates agree.
+    """
+    regions = [BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)]
+
+    def solve(reuse: bool) -> tuple[ExhaustiveFamilyResult, int]:
+        """Run the exhaustive route with a counting finder that always misses.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_search_misses``.
+
+        Returns
+        -------
+        tuple[ExhaustiveFamilyResult, int]
+            The result and the number of finder calls.
+        """
+        calls = 0
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            """Return a search miss for every subset and count the call.
+
+            Parameters
+            ----------
+            selected : Sequence[BoxRegion]
+                Regions of the queried subset.
+
+            Returns
+            -------
+            CommonDesignResult
+                Search miss without a design.
+            """
+            nonlocal calls
+            calls += 1
+            del selected
+            return CommonDesignResult(False, None, np.inf, 1)
+
+        result = optimize_component_product_family_exhaustive(
+            lambda design, assignment: float(np.sum((design - 0.25) ** 2)),
+            regions,
+            common_design=finder,
+            reuse_search_misses=reuse,
+        )
+        return result, calls
+
+    reused, reused_calls = solve(True)
+    fresh, fresh_calls = solve(False)
+    assert (fresh_calls, reused_calls) == (10, 7)
+    assert [entry.optimization.cost for entry in reused.candidates] == [
+        entry.optimization.cost for entry in fresh.candidates
+    ]
+    assert reused.subset_results == fresh.subset_results == ()
+    assert reused.diagnostics.common_design_evaluations == 7
+    assert reused.diagnostics.cache_hits - fresh.diagnostics.cache_hits == 3
+
+
+def test_certificate_core_prunes_the_other_supersets_of_an_empty_pair() -> None:
+    """A proved certificate core prunes later supersets without changing any outcome.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``store_certificate_core`` from storing an unproved core or from
+    changing a family outcome.
+
+    The half-planes ``x + y >= 1.2`` and ``x + y <= 0.8`` share the unit square as their box
+    but no design; a third region is the unit square. The exhaustive route queries the group of
+    all three first. Its certificate rests on the two half-planes, so the core ``(0, 1)`` is
+    proved and stored, and the later query of that pair needs no search.
+    """
+    square = Box([0.0, 0.0], [1.0, 1.0])
+    regions = [
+        PlanarRegion(square, (PlanarCut([0.6, 0.6], [1.0, 1.0], [1.0, 1.0]),)),
+        PlanarRegion(square, (PlanarCut([0.4, 0.4], [-1.0, -1.0], [1.0, 1.0]),)),
+        BoundingBoxRegion(square),
+    ]
+    results = [
+        optimize_component_product_family_exhaustive(
+            lambda design, assignment: float(np.sum((design - 0.5) ** 2)),
+            regions,
+            common_design=CommonDesignOptions(
+                check_existing_samples=False, store_certificate_core=flag
+            ),
+        )
+        for flag in (False, True)
+    ]
+    default, core = results
+    assert [entry.optimization.cost for entry in core.candidates] == [
+        entry.optimization.cost for entry in default.candidates
+    ]
+    stored = {entry.members: entry.result for entry in core.subset_results}
+    assert stored[(0, 1)].certified_infeasible
+    assert stored[(0, 1)].reason == "linear-program-certificate"
+    assert (
+        core.diagnostics.common_design_evaluations < default.diagnostics.common_design_evaluations
+    )
+
+
 def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
     """Equivalent proposals of one call share one subproblem solve and one recorded answer.
 
@@ -2857,6 +3256,80 @@ def test_native_assignment_ga_reports_observed_objective_work() -> None:
     assert observed > 0
     assert output.evaluations == observed
     assert np.all(np.diff(output.best_cost_history) <= 1e-12)
+
+
+def test_reused_elite_costs_keep_the_genetic_search_and_save_elite_calls() -> None:
+    """An elite keeps its cost: the search is unchanged, with one call less per elite.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default elite-cost reuse from changing the genetic search, and
+    prevents ``evaluations`` from counting calls that did not run.
+
+    The objective is deterministic and draws no random numbers, so both runs see the same
+    costs and the same random stream. Ten generations with two elites save twenty calls.
+    """
+
+    def run(reuse: bool) -> tuple[AssignmentMetaheuristicResult, int]:
+        """Run the seeded genetic search and count the objective calls.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_elite_costs``.
+
+        Returns
+        -------
+        tuple[AssignmentMetaheuristicResult, int]
+            The result and the number of objective calls.
+        """
+        calls = 0
+
+        def objective(values: NDArray[np.int64]) -> float:
+            """Return a separable integer cost and count the call.
+
+            Parameters
+            ----------
+            values : ndarray of int64
+                Chromosome of four genes in ``[0, 3]``.
+
+            Returns
+            -------
+            float
+                Squared distance to ``(1, 2, 0, 3)``.
+            """
+            nonlocal calls
+            calls += 1
+            return float(np.sum((values - np.array([1, 2, 0, 3])) ** 2))
+
+        result = genetic_assignment_metaheuristic(
+            objective,
+            np.zeros(4, dtype=np.int64),
+            np.full(4, 3, dtype=np.int64),
+            options=AssignmentGeneticOptions(
+                population_size=6, generations=10, elite_count=2, reuse_elite_costs=reuse
+            ),
+            rng=7,
+        )
+        return result, calls
+
+    reused, reused_calls = run(True)
+    fresh, fresh_calls = run(False)
+    assert isinstance(reused.output, AssignmentGeneticOutput)
+    assert isinstance(fresh.output, AssignmentGeneticOutput)
+    assert np.array_equal(reused.assignment_values, fresh.assignment_values)
+    assert np.array_equal(reused.output.best_cost_history, fresh.output.best_cost_history)
+    assert np.array_equal(reused.output.final_population, fresh.output.final_population)
+    assert np.array_equal(reused.output.final_costs, fresh.output.final_costs)
+    assert (reused.output.evaluations, fresh.output.evaluations) == (reused_calls, fresh_calls)
+    assert fresh_calls - reused_calls == 20
 
 
 @pytest.mark.parametrize("bounds", [[0.5], [True], [np.nan], [2**63]])
