@@ -26,7 +26,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import BottomUpMapping, coerce_mapping_result
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
 
@@ -431,7 +431,7 @@ def _draw_box_sample(
     )
 
 
-def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
+def _existing_rows(proposed: FloatArray, existing: FloatArray) -> BoolArray:
     """Mark exact repeated designs without allocating an all-pairs comparison.
 
     Parameters
@@ -448,16 +448,78 @@ def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
 
     Notes
     -----
-    The function represents each finite row as a row key and tests membership in the
-    retained design set. Exact matching avoids allocating a candidate-by-training
-    comparison tensor.
+    The test has two steps.
 
-    Each row key represents one coordinate tuple. Set membership identifies exact
-    duplicates without comparing every pair of rows.
-    The comparison tensor would store a candidate-by-training-by-coordinate array.
+    1. A coordinate prefilter keeps only the proposed rows whose value in each column
+       occurs in the same column of ``existing``. Equal rows have equal values in every
+       column, so the prefilter cannot drop a match. ``numpy.isin`` compares by value,
+       so ``0.0`` and ``-0.0`` match, as they do in the exact test. The loop stops when
+       no row remains; for a continuous random pool this usually happens after the
+       first column.
+    2. The exact test represents each remaining row as a tuple key and tests membership
+       in the set of known rows. Set membership identifies exact duplicates without a
+       candidate-by-training-by-coordinate comparison array.
+
+    The prefilter replaces one Python tuple per proposed row by a few vectorized
+    column tests, so the cost no longer grows with Python work per pool row.
     """
-    known = {tuple(row) for row in existing}
-    return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
+    possible = np.arange(proposed.shape[0])
+    for column in range(proposed.shape[1]):
+        if possible.size == 0:
+            break
+        possible = possible[np.isin(proposed[possible, column], existing[:, column])]
+    found = np.zeros(proposed.shape[0], dtype=np.bool_)
+    if possible.size:
+        known = {tuple(row) for row in existing}
+        found[possible] = [tuple(row) in known for row in proposed[possible]]
+    return found
+
+
+def _first_occurrence_mask(values: FloatArray) -> BoolArray:
+    """Mark the first copy of each exactly distinct row.
+
+    Parameters
+    ----------
+    values : ndarray of shape (n_rows, n_dimensions)
+        Finite sample rows.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_rows,)
+        True for the first occurrence of each distinct row in row order. Later exact
+        copies are False.
+
+    Notes
+    -----
+    The test has two steps.
+
+    1. A coordinate prefilter keeps only the rows whose value in each column occurs
+       at least twice among the rows that are still kept. Two equal rows share every
+       coordinate value, so both pass every column and the prefilter cannot drop a
+       repeat. The one-dimensional ``numpy.unique`` compares by value, so ``0.0`` and
+       ``-0.0`` count as one value. The loop stops when fewer than two rows remain;
+       for a continuous random pool this usually happens after the first column.
+    2. A row-wise ``numpy.unique`` with ``return_index=True`` finds the first copy of
+       each distinct row among the remaining rows. All copies of a row remain, so the
+       first copy in this subset is also the first copy in ``values``.
+
+    The prefilter replaces the row-wise sort of all rows by a one-column sort in the
+    common case. Rows that the prefilter drops have no copy and stay True.
+    """
+    candidates = np.arange(values.shape[0])
+    for column in range(values.shape[1]):
+        if candidates.size < 2:
+            break
+        _, inverse, counts = np.unique(
+            values[candidates, column], return_inverse=True, return_counts=True
+        )
+        candidates = candidates[counts[inverse] > 1]
+    first = np.ones(values.shape[0], dtype=np.bool_)
+    if candidates.size >= 2:
+        _, index = np.unique(values[candidates], axis=0, return_index=True)
+        first[candidates] = False
+        first[candidates[index]] = True
+    return first
 
 
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
@@ -471,15 +533,13 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_unique, n_dimensions)
-        The first copy of each distinct row, in the original order.
+        A new array with the first copy of each distinct row, in the original order.
 
     Notes
     -----
-    The function selects the first index for each exact row value and restores original
-    index order.
+    ``_first_occurrence_mask`` states the exact equality rule and its prefilter.
     """
-    _, indices = np.unique(values, axis=0, return_index=True)
-    return values[np.sort(indices)]
+    return values[_first_occurrence_mask(values)]
 
 
 def _validated_evaluation_ledger(value: ArrayLike | None, design_space: Box) -> FloatArray:
@@ -590,8 +650,7 @@ def _rows_to_evaluate(
     """
     rows = np.arange(proposed.shape[0])
     if not allow_repeats:
-        _, first = np.unique(proposed, axis=0, return_index=True)
-        rows = np.sort(first)
+        rows = np.flatnonzero(_first_occurrence_mask(proposed))
     existing = _existing_rows(proposed[rows], known)
     if not allow_repeats:
         return rows[~existing][:remaining_evaluations], int(np.count_nonzero(existing))

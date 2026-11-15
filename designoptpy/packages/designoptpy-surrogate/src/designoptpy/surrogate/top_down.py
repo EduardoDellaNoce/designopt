@@ -54,6 +54,7 @@ from designoptpy.surrogate.learning_boundaries import (
     _evaluate_bottom_up,
     _evaluate_measure,
     _existing_rows,
+    _first_occurrence_mask,
     _initial_evaluation_count,
     _initial_sample,
     _is_final_round,
@@ -883,14 +884,14 @@ def _select_candidates(
         When the request disables repeats, the function removes ledger rows and keeps the
         first copy of each distinct row. Otherwise every row is eligible.
         """
-        eligible = np.ones(designs.shape[0], dtype=bool)
-        if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
-            eligible = ~_existing_rows(designs, request.evaluation_ledger)
-        rows = np.flatnonzero(eligible)
-        if not request.allow_repeated_evaluations:
-            _, unique = np.unique(designs[rows], axis=0, return_index=True)
-            rows = rows[np.sort(unique)]
-        return rows
+        if request.allow_repeated_evaluations:
+            return np.arange(designs.shape[0])
+        # The first copy of a ledger row is removed with all its copies, so taking
+        # first copies before the ledger test keeps the same rows.
+        eligible = _first_occurrence_mask(designs)
+        if request.evaluation_ledger is not None:
+            eligible[eligible] = ~_existing_rows(designs[eligible], request.evaluation_ledger)
+        return np.flatnonzero(eligible)
 
     scores = _real_numeric_array(objective(candidates), "objective").reshape(-1)
     if scores.shape != (candidates.shape[0],) or np.any(~np.isfinite(scores)):

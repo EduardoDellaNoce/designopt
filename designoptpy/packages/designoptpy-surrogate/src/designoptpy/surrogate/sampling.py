@@ -44,6 +44,7 @@ from designoptpy.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _draw_box_sample,
     _existing_rows,
+    _first_occurrence_mask,
     _model_training_data,
     _validated_evaluation_ledger,
 )
@@ -939,10 +940,8 @@ def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
     """
     if known is None:
         return np.ones(designs.shape[0], dtype=bool)
-    novel = ~_existing_rows(designs, known)
-    repeated = np.ones(designs.shape[0], dtype=bool)
-    repeated[np.unique(designs, axis=0, return_index=True)[1]] = False
-    novel[repeated] = False
+    novel = _first_occurrence_mask(designs)
+    novel[novel] = ~_existing_rows(designs[novel], known)
     return novel
 
 

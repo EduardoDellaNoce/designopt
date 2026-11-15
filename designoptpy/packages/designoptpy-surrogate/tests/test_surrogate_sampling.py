@@ -1747,3 +1747,35 @@ def test_novelty_filter_removes_repeats_inside_one_batch() -> None:
     batch = np.array([[2.0], [1.0], [2.0], [3.0], [1.0]])
     assert_array_equal(_novel(batch, np.array([[3.0]])), [True, True, False, False, False])
     assert_array_equal(_novel(batch, None), [True] * 5)
+
+
+def test_novelty_filter_compares_whole_rows_by_value() -> None:
+    """Rows that share some coordinates stay distinct, and ``-0.0`` repeats ``0.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: A coordinate prefilter of the exact-repeat test dropped a repeat, kept a
+    later copy, or treated rows with an equal first coordinate as equal.
+
+    The first column is constant, so the first column alone cannot decide any row. Rows 0
+    and 2 differ only in the second column. Row 3 repeats row 0 with signed zeros, and row
+    4 repeats the ledger row with a signed zero.
+    """
+    batch = np.array(
+        [
+            [1.0, 0.0, 2.0],
+            [1.0, 3.0, 2.0],
+            [1.0, 4.0, 2.0],
+            [1.0, -0.0, 2.0],
+            [1.0, 3.0, -0.0],
+            [1.0, 5.0, 2.0],
+        ]
+    )
+    ledger = np.array([[1.0, 3.0, 0.0], [7.0, 5.0, 2.0]])
+    assert_array_equal(_novel(batch, ledger), [True, True, True, False, False, True])
+    assert_array_equal(_novel(batch, np.empty((0, 3))), [True, True, True, False, True, True])
