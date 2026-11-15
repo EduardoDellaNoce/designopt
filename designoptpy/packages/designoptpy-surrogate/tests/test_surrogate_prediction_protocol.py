@@ -32,6 +32,7 @@ from designoptpy.surrogate import (
     validate_prediction_batch,
 )
 from designoptpy.surrogate.model_protocols import MeasureSelection
+from designoptpy.surrogate.top_down import AcquisitionModel
 
 
 class AffinePredictor:
@@ -432,6 +433,41 @@ def test_predict_selected_supplies_the_selected_outputs() -> None:
 
     selected = predict_measures(SelectingModel(), np.array([[1.0], [2.0]]), [1])
     assert_allclose(selected.mean, [[10.0], [20.0]], atol=1e-12)
+
+
+def test_selected_latent_prediction_matches_the_full_latent_column() -> None:
+    """A one-output latent GP prediction equals that column of the full latent prediction.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: A selected-output acquisition prediction changed the values, or the
+    wrapper of ``train_top_down`` returned response instead of latent uncertainty.
+
+    Each GP output has its own fit and its own arithmetic, so the selected column is
+    bit-identical to the column of the full prediction. The positive fitted noise makes
+    latent and response deviations differ.
+    """
+    x = np.linspace(0.0, 1.0, 7)[:, None]
+    y = np.column_stack((np.sin(3.0 * x[:, 0]), x[:, 0] ** 2))
+    gp = GaussianProcessSurrogate(length_scale=0.4, optimize_hyperparameters=False).fit(x, y)
+    query = np.array([[0.15], [0.55], [0.95]])
+    full = gp.predict_latent(query)
+    assert full.standard_deviation is not None
+    for selected in (
+        gp.predict_latent_selected(query, 1),
+        predict_measures(AcquisitionModel(gp), query, 1),
+    ):
+        assert selected.uncertainty_kind == "latent"
+        assert selected.standard_deviation is not None
+        np.testing.assert_array_equal(selected.mean, full.mean[:, 1:2])
+        np.testing.assert_array_equal(selected.standard_deviation, full.standard_deviation[:, 1:2])
 
 
 @pytest.mark.parametrize(

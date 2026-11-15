@@ -703,7 +703,22 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     ------
     ValueError
         If the prediction is not one finite row per design or has no column ``index``.
+    IndexError
+        If a model with ``predict_selected`` has no output ``index``. The samplers check
+        ``index`` against the training responses first, so a consistent model does not
+        raise it.
+
+    Notes
+    -----
+    A model that provides ``predict_selected(designs, index)`` computes only the
+    requested output, as in ``predict_measures``. Its mean must agree with the same
+    column of ``predict``. Other models predict every output, and the function keeps the
+    requested column.
     """
+    predict_selected = getattr(model, "predict_selected", None)
+    if predict_selected is not None:
+        selected = validate_prediction_batch(predict_selected(designs, index), designs.shape[0], 1)
+        return selected.mean[:, 0]
     prediction = validate_prediction_batch(model.predict(designs), designs.shape[0]).mean
     if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
@@ -1755,15 +1770,26 @@ def _single_measure_prediction(
     ------
     ValueError
         If the prediction has incorrect row alignment or lacks the selected output.
+    IndexError
+        If a model with ``predict_latent_selected`` has no output ``measure_index``. The
+        samplers check the index against the training responses first, so a consistent
+        model does not raise it.
 
     Notes
     -----
     The function requests latent uncertainty only from a model that provides
-    ``predict_latent``. Latent uncertainty describes the underlying response without
-    observation noise. Generic predictors retain their ordinary prediction contract.
-    The function keeps the quantity name so acquisition functions can validate the
-    uncertainty they use.
+    ``predict_latent`` or ``predict_latent_selected``. Latent uncertainty describes the
+    underlying response without observation noise. Generic predictors retain their
+    ordinary prediction contract. The function keeps the quantity name so acquisition
+    functions can validate the uncertainty they use.
+
+    A model that provides ``predict_latent_selected`` computes only the requested output.
+    Other models predict every output, and the function keeps the requested column.
     """
+    if getattr(model, "predict_latent_selected", None) is not None:
+        return validate_prediction_batch(
+            _acquisition_prediction(model, designs, measure_index), designs.shape[0], 1
+        )
     prediction = _acquisition_prediction(model, designs)
     deviation = prediction.standard_deviation
     if prediction.mean.shape[0] != designs.shape[0] or measure_index >= prediction.mean.shape[1]:

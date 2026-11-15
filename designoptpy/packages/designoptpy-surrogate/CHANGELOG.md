@@ -66,3 +66,20 @@ The [README](README.md) states the models, the active-learning rules, the budget
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `GaussianProcessSurrogate.predict_latent_selected(design_samples, measure_index)` predicts only the selected outputs
+  with latent uncertainty. Before, the acquisition routes that score one output (`sample_limit_optimal_acquisition`,
+  `sample_exploration_optimal_acquisition`, `train_bayesian_uncertainty`, and `LimitCandidateStrategy` and
+  `ExplorationCandidateStrategy` with a `measure_index`) predicted every output and kept one column. Now they call this
+  method when the model provides it, through the `AcquisitionModel` wrapper of `train_top_down` too. The mean-only
+  queries of the samplers call `predict_selected` when the model provides it. Reason: a GP with `m` outputs did `m`
+  times the needed covariance and Cholesky-solve work; the Bayesian trainer did `m**2` output predictions per round
+  instead of `m`. Selected values and the selected designs do not change. Measured with an 80-row, 3-output GP:
+  `sample_limit_optimal_acquisition` 0.44 s -> 0.32 s, `LimitCandidateStrategy` with 20,000 candidates 0.29 s -> 0.18 s,
+  `ExplorationCandidateStrategy` with 20,000 candidates 0.64 s -> 0.38 s. A subclass of `GaussianProcessSurrogate`
+  that overrides `predict` without its keywords must also override `predict_latent_selected`.
+- Result-signal change: a selected-output prediction computes only the selected outputs. A nonfinite mean of another
+  output no longer raises `"prediction mean is not finite"`, and a callable kernel or basis of another output is no
+  longer called. On the selected route, the prediction must have one column; the check of the full output width of
+  the request no longer runs. A negative `measure_index` in `ExplorationCandidateStrategy` now raises `IndexError`, as
+  in `LimitCandidateStrategy`; before, NumPy indexing selected an output from the end.

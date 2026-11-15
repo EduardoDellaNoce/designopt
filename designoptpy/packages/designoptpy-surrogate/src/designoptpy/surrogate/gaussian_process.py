@@ -2581,6 +2581,46 @@ class GaussianProcessSurrogate:
         """
         return self.predict(design_samples, uncertainty_kind="latent")
 
+    def predict_latent_selected(
+        self, design_samples: FloatArray, measure_index: MeasureSelection
+    ) -> Prediction:
+        """Predict only the selected outputs with latent standard deviations.
+
+        The method returns
+        ``predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)``.
+        Acquisition routes that score one output call this method, so the outputs that
+        they do not read need no cross-covariance and no Cholesky solve. Each output has
+        its own fit, so a selected column has the same values as the same column of
+        :meth:`predict_latent`.
+        A subclass that overrides ``predict`` without the ``uncertainty_kind`` and
+        ``measure_index`` keywords must also override this method.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Output selection with the rules of :meth:`predict`.
+
+        Returns
+        -------
+        Prediction
+            Mean and latent standard-deviation matrices of shape
+            ``(n_samples, n_selected_measures)`` with ``uncertainty_kind="latent"``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
+            A nonfinite posterior mean of a selected output raises as in :meth:`predict`;
+            the outputs that are not selected are not computed and cannot raise.
+        IndexError
+            If ``measure_index`` names an unavailable output.
+        """
+        return self.predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)
+
     def predict_selected(
         self, design_samples: FloatArray, measure_index: MeasureSelection
     ) -> Prediction:

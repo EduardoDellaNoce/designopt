@@ -77,12 +77,13 @@ from designoptpy.surrogate.learning_snapshots import (
 from designoptpy.surrogate.logging_options import ProgressLog
 from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import (
+    MeasureSelection,
     Prediction,
     RetainedPredictionModel,
     SurrogateModel,
     _acquisition_prediction,
     _real_numeric_array,
-    select_prediction,
+    predict_measures,
     validate_prediction_batch,
 )
 from designoptpy.surrogate.sampling import (
@@ -162,6 +163,9 @@ class AcquisitionModel:
 
     ``predict`` returns latent uncertainty when the wrapped model provides
     ``predict_latent``. Other predictors keep their ordinary prediction.
+    ``predict_latent_selected`` and ``predict_selected`` return the same prediction for
+    selected outputs only; a wrapped model with ``predict_latent_selected`` then computes
+    only those outputs.
     ``design_samples`` and ``measures`` return the retained observations unchanged.
 
     Parameters
@@ -222,6 +226,68 @@ class AcquisitionModel:
             Query-aligned prediction with its uncertainty quantity name.
         """
         return _acquisition_prediction(self.model, designs)
+
+    def predict_latent_selected(
+        self, designs: FloatArray, measure_index: MeasureSelection
+    ) -> Prediction:
+        """Predict only the selected outputs with latent uncertainty when supported.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Sample-major (one row per sample) query designs.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Zero-based output selection with the rules of ``select_prediction``.
+
+        Returns
+        -------
+        Prediction
+            Query-aligned prediction of the selected outputs, with the uncertainty kind
+            of :meth:`predict`.
+
+        Raises
+        ------
+        ValueError
+            If the wrapped model returns a malformed batch or the selection is invalid.
+        IndexError
+            If ``measure_index`` names an unavailable output.
+
+        Notes
+        -----
+        A wrapped model that provides ``predict_latent_selected`` computes only the
+        selected outputs. Other models predict every output, and this method selects the
+        columns. This method lets acquisition routes that score one output skip the work
+        of the other outputs.
+        """
+        return _acquisition_prediction(self.model, designs, measure_index)
+
+    def predict_selected(self, designs: FloatArray, measure_index: MeasureSelection) -> Prediction:
+        """Predict only the selected outputs, as :meth:`predict` would select them.
+
+        ``predict_measures`` and the mean-only sampler queries call this method. It
+        returns the same prediction as :meth:`predict_latent_selected`, because
+        :meth:`predict` of this wrapper already uses latent uncertainty.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Sample-major (one row per sample) query designs.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Zero-based output selection with the rules of ``select_prediction``.
+
+        Returns
+        -------
+        Prediction
+            Query-aligned prediction of the selected outputs.
+
+        Raises
+        ------
+        ValueError
+            If the wrapped model returns a malformed batch or the selection is invalid.
+        IndexError
+            If ``measure_index`` names an unavailable output.
+        """
+        return _acquisition_prediction(self.model, designs, measure_index)
 
 
 class CandidateMode(StrEnum):
@@ -1103,16 +1169,20 @@ class LimitCandidateStrategy:
             ndarray of shape (n_samples,)
                 Gaussian limit-acquisition score for each candidate.
             """
-            prediction = validate_prediction_batch(
-                _acquisition_prediction(request.model, designs),
-                designs.shape[0],
-                request.lower_limits.size,
-            )
             lower = request.lower_limits
             upper = request.upper_limits
-            if request.measure_index is not None:
+            if request.measure_index is None:
+                prediction = validate_prediction_batch(
+                    _acquisition_prediction(request.model, designs),
+                    designs.shape[0],
+                    request.lower_limits.size,
+                )
+            else:
+                # Predict only the requested output when the model supports it.
                 index = request.measure_index
-                prediction = select_prediction(prediction, index)
+                prediction = validate_prediction_batch(
+                    _acquisition_prediction(request.model, designs, index), designs.shape[0], 1
+                )
                 lower = lower[index : index + 1]
                 upper = upper[index : index + 1]
             return self.acquisition_function(
@@ -1269,16 +1339,24 @@ class ExplorationCandidateStrategy:
                 Predictive deviation when available, otherwise distance to the
                 nearest retained training design.
             """
-            prediction = validate_prediction_batch(
-                _acquisition_prediction(request.model, designs),
-                designs.shape[0],
-                request.lower_limits.size,
-            )
+            if request.measure_index is None:
+                prediction = validate_prediction_batch(
+                    _acquisition_prediction(request.model, designs),
+                    designs.shape[0],
+                    request.lower_limits.size,
+                )
+            else:
+                # Predict only the requested output when the model supports it.
+                prediction = validate_prediction_batch(
+                    _acquisition_prediction(request.model, designs, request.measure_index),
+                    designs.shape[0],
+                    1,
+                )
             if prediction.standard_deviation is not None:
                 if request.measure_index is None:
                     scores = np.max(prediction.standard_deviation, axis=1)
                 else:
-                    scores = prediction.standard_deviation[:, request.measure_index].copy()
+                    scores = prediction.standard_deviation[:, 0].copy()
             else:
                 training = request.model.design_samples
                 if training is None or training.shape[0] == 0:
@@ -1293,7 +1371,7 @@ class ExplorationCandidateStrategy:
                     scores = _minimum_scaled_distance(designs, training, scale)
             if request.measure_index is not None:
                 valid, _ = _region_membership_and_margin(
-                    prediction.mean[:, request.measure_index],
+                    prediction.mean[:, 0],
                     request.region_lower,
                     request.region_upper,
                 )
@@ -1327,9 +1405,12 @@ class ExplorationCandidateStrategy:
             This prevents separate refinement batches from activating false fallback.
             """
             assert request.measure_index is not None
+            # Predict only the selected output when the model supports it.
             mean = validate_prediction_batch(
-                request.model.predict(designs), designs.shape[0], request.lower_limits.size
-            ).mean[:, request.measure_index]
+                predict_measures(request.model, designs, request.measure_index),
+                designs.shape[0],
+                1,
+            ).mean[:, 0]
             membership, _ = _region_membership_and_margin(
                 mean, request.region_lower, request.region_upper
             )

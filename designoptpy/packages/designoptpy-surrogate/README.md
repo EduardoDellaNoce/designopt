@@ -165,6 +165,14 @@ Latent and response uncertainty:
 - `GaussianProcessSurrogate.predict_latent` returns `predict(design_samples, uncertainty_kind="latent")`.
 - Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
   An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
+- An acquisition that scores one output calls `predict_latent_selected(design_samples, measure_index)` when the model
+  provides it. `GaussianProcessSurrogate.predict_latent_selected` returns
+  `predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)`, so the other outputs need no
+  covariance work. Each GP output has its own fit, so the selected column has the same values as in the full prediction.
+  A model without the method predicts every output, and the route keeps the requested column.
+- The samplers that read only the predicted mean of one output call `predict_selected` when the model provides it.
+- A subclass of `GaussianProcessSurrogate` that overrides `predict` without the `uncertainty_kind` and `measure_index`
+  keywords must also override `predict_latent`, `predict_latent_selected`, and `predict_selected`.
 
 ### Gaussian-process training
 

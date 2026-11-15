@@ -36,9 +36,11 @@ from designoptpy.surrogate import (
     TopDownActiveLearningResult,
     gaussian_straddle_acquisition,
     sample_limit_random,
+    select_prediction,
     train_top_down,
     train_top_down_mapping,
 )
+from designoptpy.surrogate.model_protocols import MeasureSelection
 
 UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
 
@@ -287,6 +289,25 @@ def test_top_down_orchestrates_injected_limit_and_exploration_strategies() -> No
                 Give acquisition queries the same controlled uncertainty.
             """
             return self.predict(designs)
+
+        def predict_latent_selected(
+            self, designs: FloatArray, measure_index: MeasureSelection
+        ) -> Prediction:
+            """Give single-output acquisition queries the same controlled uncertainty.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+            measure_index : MeasureSelection
+                Zero-based output selection with the rules of ``select_prediction``.
+
+            Returns
+            -------
+            Prediction
+                The selected columns of :meth:`predict`.
+            """
+            return select_prediction(self.predict(designs), measure_index)
 
     result: TopDownActiveLearningResult = train_top_down(
         lambda: RegionalSurrogate(length_scale=0.4, optimize_hyperparameters=False),
