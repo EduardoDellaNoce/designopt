@@ -399,6 +399,31 @@ def test_eager_enumerations_have_no_item_cap() -> None:
     assert all_binary_vectors(20, 10).shape == (184756, 20)
 
 
+@pytest.mark.parametrize("n_variants", [60, 20_000])
+def test_unrepresentable_pattern_counts_raise_memory_error(n_variants: int) -> None:
+    """A pattern matrix that no array can hold raises the documented ``MemoryError``.
+
+    Parameters
+    ----------
+    n_variants : int
+        Variant count selected by pytest: 60 gives more bytes than the largest array index,
+        and 20,000 gives a count with more than 4,300 decimal digits.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevents NumPy's ``ValueError`` for an array larger than the largest index, or
+    the ``ValueError`` of a decimal conversion of a huge count in the error message, from
+    replacing the documented ``MemoryError``.
+    """
+    with pytest.raises(MemoryError, match="do not fit in memory"):
+        all_commonality_patterns(n_variants)
+
+
 @pytest.mark.parametrize("order", ["by_groups", "rgs"])
 def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) -> None:
     """Pairs 01 and 12 each give one partition when their remaining singleton is allowed.
@@ -724,6 +749,33 @@ def test_vectorization_supports_multiple_inputs_and_automatic_schemes() -> None:
         result.values_by_assignment[0][1],
         [11, 22, 33, 44],
     )
+
+
+def test_vector_packing_reads_the_logical_value_of_boolean_patterns() -> None:
+    """A true pattern entry stored as a byte other than 1 matches and repeats by its value.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A NumPy Boolean array can hold any nonzero byte as true, for example after a view of
+    ``uint8`` data. The pattern ``[[255]]`` viewed as Booleans is ``[[True]]``, and the
+    patterns ``[[1], [2]]`` viewed as Booleans are one pattern listed twice.
+
+    Regression: Prevents pattern lookup by raw storage bytes from rejecting a listed membership
+    as absent and from accepting a repeated pattern row as unique.
+    """
+    true_byte = np.array([[255]], dtype=np.uint8).view(np.bool_)
+    single = vectors_for_assignment_scheme(true_byte, AssignmentScheme((0,)), np.array([[7.0]]))
+    np.testing.assert_array_equal(single[0], [7.0])
+    repeated = np.array([[1], [2]], dtype=np.uint8).view(np.bool_)
+    with pytest.raises(ValueError, match="patterns must be unique"):
+        vectors_for_assignment_scheme(repeated, AssignmentScheme((0,)), np.array([[7.0], [8.0]]))
 
 
 def test_vector_packing_supports_multiple_components_and_inputs() -> None:

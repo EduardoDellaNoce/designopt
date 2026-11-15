@@ -283,10 +283,17 @@ def _remembered[T](
     calls. The family workflows therefore expose it through their ``reuse_observations``
     option.
 
+    The store keeps its own copy of every array, also of the arrays inside a tuple. A callback
+    can write each result into one output buffer, so a stored reference would change with the
+    next call and show the residuals of another design. Each stored request also returns a new
+    copy, so a caller that changes the value in place cannot change the store either. Other
+    values, such as floats, are immutable and are stored as given.
+
     Parameters
     ----------
     function : Callable[[FloatArray], T]
-        Function of one finite design vector.
+        Function of one finite design vector. It returns a float, an array, or a tuple of
+        these.
     limit : int | None, default=None
         Positive maximum number of stored designs, or ``None`` for no limit. A store without a
         limit lives as long as the wrapper, so callers create it for one solve.
@@ -294,8 +301,8 @@ def _remembered[T](
     Returns
     -------
     Callable[[FloatArray], T]
-        Function with the same values. It returns the stored object itself; callers must not
-        change it in place.
+        Function with the same values. A first request returns the value of ``function``
+        itself; a stored request returns a copy of the stored value.
     """
     store: dict[bytes, T] = {}
 
@@ -314,15 +321,36 @@ def _remembered[T](
         """
         key = np.ascontiguousarray(design, dtype=np.float64).tobytes()
         if key in store:
-            return store[key]
+            return _owned_copy(store[key])
         value = function(design)
         if limit is not None and len(store) >= limit:
             # A dictionary keeps insertion order, so its first key is the oldest design.
             del store[next(iter(store))]
-        store[key] = value
+        store[key] = _owned_copy(value)
         return value
 
     return evaluate
+
+
+def _owned_copy[T](value: T) -> T:
+    """Return ``value`` with a new copy of every array, also of the arrays inside a tuple.
+
+    Parameters
+    ----------
+    value : T
+        Observation of a family callback: a float, an array, or a tuple of these.
+
+    Returns
+    -------
+    T
+        Equal value that shares no array storage with ``value``. Floats and other values that
+        are not arrays or tuples are returned as given.
+    """
+    if isinstance(value, np.ndarray):
+        return cast(T, value.copy())
+    if isinstance(value, tuple):
+        return cast(T, tuple(_owned_copy(item) for item in value))
+    return value
 
 
 def _validate_reuse_observations(value: object) -> bool:

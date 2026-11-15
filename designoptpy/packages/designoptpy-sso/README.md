@@ -1325,8 +1325,10 @@ Solver choice and ranking:
 - `evaluations` reports scored rows as a diagnostic, and `evidence` records the checks of the score-search start and proposal.
 - With `CommonDesignOptions.reuse_observations=True` (default), one search scores each distinct row once.
   The solver requests the objective and the inequalities at the same points, and the result steps score the returned design again.
-  `evaluations` then counts the rows that were actually scored. The membership check of the verification still classifies again.
-  The reuse assumes deterministic regions and a deterministic `score_function`; set `False` for a model that can change between calls.
+  Within the score solve, `constraint_function` and `membership_residual_function` also run once per distinct design.
+  `evaluations` then counts the rows that were actually scored. The membership check of the verification still classifies again,
+  and `cancellation` is still checked before every request.
+  The reuse assumes deterministic regions and callbacks; set `False` for a model that can change between calls.
 - Product-family results keep a read-only snapshot of the `SearchDiagnostics` counters. Assigning to or deleting a field raises `dataclasses.FrozenInstanceError`.
 
 Feasibility tolerance:
@@ -1386,6 +1388,7 @@ Bounded subproblems:
   With it, each solve keeps the cost and the residuals of every design that the solver requested, keyed by the exact design bits,
   and a check at the same design reads them instead of new calls. Region membership and the tolerance tests still run fresh.
 - The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
+  The memo stores its own copies of the residual arrays, so a callback may write every result into one output buffer.
   Set `reuse_observations=False` for fully independent checks or for a model that can change between calls.
 
 Clique grouping has several candidate searches. `AUTO` selects one by the input variant count:

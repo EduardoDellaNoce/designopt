@@ -955,9 +955,12 @@ def all_commonality_patterns(
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
     if n_variants == 0:
         return np.empty((0, 0), dtype=np.bool_)
-    if n_variants >= 63:
-        # 2**63 rows of 63 bytes exceed every memory, and the row index needs 64 bits.
-        raise MemoryError(f"the {2**n_variants} commonality patterns do not fit in memory")
+    # Each of the 2**n rows needs n bytes for its Booleans and 8 bytes for its uint64 row index,
+    # its row sum, and its sort position. NumPy raises ValueError, not MemoryError, for an array
+    # larger than the largest index, so this size check comes before every allocation. The
+    # first test avoids the integer arithmetic of a huge count.
+    if n_variants >= 63 or 2**n_variants * max(n_variants, 8) > np.iinfo(np.intp).max:
+        raise MemoryError(f"the 2**{n_variants} commonality patterns do not fit in memory")
     rows = np.arange(2**n_variants, dtype=np.uint64)
     patterns = np.empty((rows.size, n_variants), dtype=np.bool_)
     # Bit n - 1 - j of the row index selects variant j. This is the Boolean-product order of
@@ -1674,8 +1677,8 @@ def _pattern_rows(binary: BoolArray) -> dict[bytes, int]:
     Returns
     -------
     dict[bytes, int]
-        Row index of each pattern. The key of a row is ``row.tobytes()``: one byte, 0 or 1,
-        per variant.
+        Row index of each pattern. The key of a row is ``row.tobytes()`` of the canonical
+        Boolean row: one byte, 0 or 1, per variant.
 
     Raises
     ------
@@ -1683,7 +1686,9 @@ def _pattern_rows(binary: BoolArray) -> dict[bytes, int]:
         If a pattern row repeats.
     """
     row_by_pattern: dict[bytes, int] = {}
-    for row, pattern in enumerate(np.ascontiguousarray(binary)):
+    # A NumPy Boolean can store any nonzero byte as true. The comparison stores every true
+    # value as byte 1, so equal patterns have equal keys, also for the lookup of a membership.
+    for row, pattern in enumerate(np.ascontiguousarray(binary != 0)):
         key = pattern.tobytes()
         if key in row_by_pattern:
             raise ValueError("patterns must be unique")
