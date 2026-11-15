@@ -194,3 +194,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   does not use. Now a two-class fit evaluates its kernel once per query, and `decision_function` no longer raises for
   non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
   instead of 542 ms.
+- `scipy_uncertainty_optimizer` and `scipy_internal_acquisition_optimizer` option `batched_gradient` (default False).
+  Before, SciPy estimated every gradient by a forward difference with one one-row acquisition call per moved
+  coordinate, and every call paid the fixed cost of a model prediction. With the option, the optimizer builds the point
+  and its moved rows with SciPy's step rule (the absolute step `eps` of the method and the same bound handling) and
+  predicts them in one call. L-BFGS-B receives the value and the gradient from that call. SLSQP keeps one-row calls for
+  its line-search values; each gradient and each constraint Jacobian is one call. Other methods raise `ValueError` with
+  the option. `predictor_rows` counts every predicted row. Measured with a fitted Gaussian process (80 training rows,
+  6 design variables, 10 starts): `scipy_uncertainty_optimizer` 0.66 s -> 0.14 s, `sample_limit_optimal_acquisition`
+  0.59 s -> 0.26 s, `sample_exploration_optimal_acquisition` 0.57 s -> 0.22 s. Tradeoff: a batched prediction can round
+  differently from a one-row prediction, so designs, iteration counts, and a marginal convergence flag can change in the
+  last digits. With the option, the L-BFGS-B limit `maxfun` counts calls instead of rows.

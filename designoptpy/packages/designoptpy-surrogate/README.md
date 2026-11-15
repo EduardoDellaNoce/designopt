@@ -632,6 +632,11 @@ On a fixed box, whose lower and upper bounds are equal, SciPy skips the optimiza
 The SciPy optimizers then return the only design with `optimizer_iterations=None`.
 With a constraint, `scipy_internal_acquisition_optimizer` accepts only SLSQP (the default), trust-constr, COBYLA, or COBYQA.
 Other SciPy methods ignore constraints with only a warning, so the optimizer rejects them before any acquisition call.
+Without a gradient function, SciPy estimates each gradient by forward differences, with one one-row acquisition call per moved coordinate.
+The optimizer option `batched_gradient=True` (default False; L-BFGS-B and SLSQP only) builds the same rows with SciPy's step and bound rule and predicts them in one call.
+The constraint Jacobian of `scipy_internal_acquisition_optimizer` is batched the same way.
+This removes the fixed cost of most model calls; `predictor_rows` still counts every predicted row.
+The option is off by default, because a batched prediction can round differently from a one-row prediction, so designs and iteration counts can change in the last digits.
 The directional line optimizer divides each direction by its largest coordinate magnitude before its norm.
 This keeps huge and tiny finite directions on the same bounded search ray.
 

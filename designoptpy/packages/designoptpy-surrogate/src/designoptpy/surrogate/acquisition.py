@@ -17,12 +17,13 @@ Useful coordinates can exist before convergence.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.surrogate.model_protocols import _real_numeric_array
 
@@ -287,3 +288,119 @@ def accepted_optimizer_designs(
     ):
         raise RuntimeError(f"acquisition_nonconvergence: {result.termination_reason}")
     return designs
+
+
+# SciPy's default absolute forward-difference step of each method that the batched gradient
+# supports. Both methods estimate a missing gradient with the same bound-aware forward rule.
+_FORWARD_DIFFERENCE_STEPS = {
+    "l-bfgs-b": 1e-8,
+    "slsqp": float(np.sqrt(np.finfo(float).eps)),
+}
+
+
+def _batched_gradient_step(
+    method: str, minimize_options: Mapping[str, object] | None, dimension: int
+) -> FloatArray:
+    """Return the absolute forward-difference step that SciPy would use for ``method``.
+
+    Parameters
+    ----------
+    method : str
+        SciPy ``minimize`` method name, in any letter case. The batched gradient supports
+        L-BFGS-B and SLSQP.
+    minimize_options : mapping or None
+        Nested SciPy ``options`` mapping. Its ``eps`` entry, a real scalar or a vector of
+        length ``dimension``, replaces the default step of the method.
+    dimension : int
+        Number of design coordinates.
+
+    Returns
+    -------
+    numpy.ndarray
+        Step vector with shape ``(dimension,)``. The default step is ``1e-8`` for L-BFGS-B
+        and ``sqrt(numpy.finfo(float).eps)``, about ``1.49e-8``, for SLSQP.
+
+    Raises
+    ------
+    ValueError
+        If ``method`` is not L-BFGS-B or SLSQP. If ``eps`` is not real numeric or does not
+        broadcast to the coordinate count.
+
+    Notes
+    -----
+    Without a gradient function, both methods use this absolute step in a forward
+    difference. A gradient-free method such as COBYLA uses no gradient. trust-constr uses
+    a relative step instead. The batched gradient therefore rejects these methods instead
+    of applying another rule.
+    """
+    default = _FORWARD_DIFFERENCE_STEPS.get(method.casefold())
+    if default is None:
+        raise ValueError(f"batched_gradient supports L-BFGS-B and SLSQP, not method {method!r}")
+    step = default if minimize_options is None else minimize_options.get("eps", default)
+    step_array = _real_numeric_array(np.asarray(step), "optimizer option 'eps'")
+    return np.broadcast_to(step_array, (dimension,))
+
+
+def _forward_difference_rows(
+    point: FloatArray, design_space: Box, step: FloatArray
+) -> tuple[FloatArray, IntArray, FloatArray]:
+    """Build the design rows of one bound-aware forward-difference gradient.
+
+    The first row is ``point``. Each further row moves one free coordinate by its step.
+    One sample-major (one row per design) call of a vectorized function on these rows
+    gives the value at ``point`` and every difference quotient. A coordinate whose lower
+    and upper bounds are equal is fixed; it gets no row and a zero derivative.
+
+    Parameters
+    ----------
+    point : numpy.ndarray
+        Design vector with shape ``(dimension,)``. A coordinate outside the box is first
+        clipped to its bounds, as SciPy does before it differentiates.
+    design_space : Box
+        Bounds that every row must respect.
+    step : numpy.ndarray
+        Requested absolute step of each coordinate, with shape ``(dimension,)``.
+
+    Returns
+    -------
+    rows : numpy.ndarray
+        Matrix with shape ``(1 + n_free, dimension)``: the clipped point, then one moved
+        row per free coordinate.
+    free : numpy.ndarray
+        Indices of the free coordinates, in the order of the moved rows.
+    steps : numpy.ndarray
+        Actual step of each moved row, ``rows[1 + k, free[k]] - point[free[k]]``. The
+        difference quotient of coordinate ``free[k]`` is
+        ``(f(rows[1 + k]) - f(rows[0])) / steps[k]``.
+
+    Notes
+    -----
+    The rule is the two-point rule of SciPy ``approx_derivative`` with an absolute step,
+    which L-BFGS-B and SLSQP use when they receive no gradient function:
+
+    1. A step that leaves the coordinate unchanged in floating point is replaced by the
+       relative step ``sqrt(eps) * sign(x) * max(1, |x|)``, where ``eps`` is the
+       spacing of float64 numbers at 1.0 and ``sign(0) = 1``.
+    2. A step that leaves the box but fits on the other side of the point is reversed,
+       so it becomes a backward difference.
+    3. A step that fits on neither side is replaced by the distance to the farther bound.
+
+    The denominators are the actual steps after rounding, as in SciPy. With the same
+    steps, the forward difference is the same quantity that SciPy computes; only the
+    function values come from one batched call instead of one call per row.
+    """
+    point = np.clip(point, design_space.lower, design_space.upper)
+    lower_distance = point - design_space.lower
+    upper_distance = design_space.upper - point
+    relative_step = np.sqrt(np.finfo(float).eps) * np.where(point >= 0, 1.0, -1.0)
+    relative_step = relative_step * np.maximum(1.0, np.abs(point))
+    step = np.where((point + step) - point == 0, relative_step, step)
+    fits = np.abs(step) <= np.maximum(lower_distance, upper_distance)
+    leaves_box = (point + step < design_space.lower) | (point + step > design_space.upper)
+    step = np.where(leaves_box & fits, -step, step)
+    step = np.where(~fits & (upper_distance >= lower_distance), upper_distance, step)
+    step = np.where(~fits & (upper_distance < lower_distance), -lower_distance, step)
+    free = np.flatnonzero(design_space.lower < design_space.upper)
+    rows = np.repeat(point[None, :], 1 + free.size, axis=0)
+    rows[1 + np.arange(free.size), free] += step[free]
+    return rows, free, rows[1 + np.arange(free.size), free] - point[free]

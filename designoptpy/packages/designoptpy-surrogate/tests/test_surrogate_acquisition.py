@@ -353,6 +353,173 @@ def test_scipy_acquisition_optimizer_projects_a_failed_endpoint_into_the_box() -
     assert result.termination_reason == "nonconvergence"
 
 
+def _row_wise_acquisition(designs: np.ndarray) -> np.ndarray:
+    """Return a smooth acquisition that treats every row independently.
+
+    Parameters
+    ----------
+    designs : np.ndarray
+        Design coordinates with one row per sample and three columns in ``[0, 1]``.
+
+    Returns
+    -------
+    np.ndarray
+        ``sin(3 x0) cos(2 x2) - 0.3 |x|^2`` for each row.
+
+    Notes
+    -----
+    Each value uses only elementwise arithmetic and a sum along its own row. A batch of rows
+    therefore gives the same bits as one call per row.
+    """
+    return np.sin(3.0 * designs[:, 0]) * np.cos(2.0 * designs[:, 2]) - 0.3 * np.sum(
+        designs**2, axis=1
+    )
+
+
+@pytest.mark.parametrize("backend", ["uncertainty", "internal"])
+def test_batched_gradient_reproduces_scipy_forward_differences(backend: str) -> None:
+    """The batched gradient follows SciPy's step rule and needs fewer acquisition calls.
+
+    Parameters
+    ----------
+    backend : str
+        Case value: ``'uncertainty'`` (L-BFGS-B) or ``'internal'`` (SLSQP with a
+        constraint).
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The row-wise acquisition gives the same bits in a batch and in one-row calls. The
+    batched forward difference then gives SciPy's gradient exactly, so the solve takes the
+    same path: equal designs, objective values, iteration counts, and statuses. The starts
+    include bound coordinates, where SciPy reverses or shortens the step. L-BFGS-B predicts
+    the same rows as SciPy's difference. SLSQP predicts one more row per gradient, the
+    point itself. Each batched call holds one row or the point and one moved row per
+    coordinate.
+
+    Regression: Prevent a batched gradient whose step or bound rule differs from SciPy's,
+    or whose row count misses predicted rows.
+    """
+    box = Box(np.zeros(3), np.ones(3))
+    rng = np.random.default_rng(0)
+    starts = np.array([[0.2, 0.7, 0.4], [0.0, 1.0, 0.5], [1.0, 0.3, 1.0]])
+    call_sizes: list[int] = []
+
+    def recorded(designs: np.ndarray) -> np.ndarray:
+        """Record the row count of each call and evaluate the row-wise acquisition.
+
+        Parameters
+        ----------
+        designs : np.ndarray
+            Design coordinates with one row per sample.
+
+        Returns
+        -------
+        np.ndarray
+            Row-wise acquisition values.
+        """
+        call_sizes.append(designs.shape[0])
+        return _row_wise_acquisition(designs)
+
+    def solve(**options: bool) -> list[AcquisitionOptimizationResult]:
+        """Run the selected optimizer from every start.
+
+        Parameters
+        ----------
+        **options : bool
+            Optimizer options, here only ``batched_gradient``.
+
+        Returns
+        -------
+        list of AcquisitionOptimizationResult
+            One result for the uncertainty optimizer, or one result per start for the
+            internal optimizer.
+        """
+        if backend == "uncertainty":
+            return [scipy_uncertainty_optimizer(recorded, box, starts, rng, **options)]
+        return [
+            scipy_internal_acquisition_optimizer(
+                recorded, box, start, lambda designs: designs[:, 1] - 0.6, rng, **options
+            )
+            for start in starts
+        ]
+
+    plain = solve()
+    plain_calls = len(call_sizes)
+    call_sizes.clear()
+    batched = solve(batched_gradient=True)
+    for reference, result in zip(plain, batched, strict=True):
+        assert np.array_equal(reference.designs, result.designs)
+        assert reference.objective is not None and result.objective is not None
+        assert np.array_equal(reference.objective, result.objective)
+        assert reference.optimizer_iterations == result.optimizer_iterations
+        assert reference.status_codes == result.status_codes
+        assert reference.converged == result.converged
+    assert set(call_sizes) <= {1, 4}
+    assert sum(call_sizes) == sum(result.predictor_rows or 0 for result in batched)
+    assert len(call_sizes) < plain_calls
+    if backend == "uncertainty":
+        assert batched[0].predictor_rows == plain[0].predictor_rows
+
+
+def test_batched_gradient_rejects_a_method_with_another_difference_rule() -> None:
+    """Nelder-Mead uses no gradient, so the batched gradient fails before any acquisition.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent the batched gradient from silently applying SciPy's forward rule to
+    a method that does not use it.
+    """
+
+    def acquisition(designs: np.ndarray) -> Never:
+        """Fail if the optimizer evaluates the acquisition.
+
+        Parameters
+        ----------
+        designs : np.ndarray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Never
+            Does not return. Raises AssertionError when invoked.
+
+        Raises
+        ------
+        AssertionError
+            The deliberate failure occurs whenever this callback is invoked.
+        """
+        raise AssertionError("acquisition was evaluated")
+
+    box = Box([0.0], [1.0])
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match="batched_gradient"):
+        scipy_uncertainty_optimizer(
+            acquisition, box, np.array([[0.5]]), rng, method="Nelder-Mead", batched_gradient=True
+        )
+    with pytest.raises(ValueError, match="batched_gradient"):
+        scipy_internal_acquisition_optimizer(
+            acquisition,
+            box,
+            np.array([0.5]),
+            None,
+            rng,
+            method="Nelder-Mead",
+            batched_gradient=True,
+        )
+
+
 def test_directional_line_optimizer_refines_acquisition_starts() -> None:
     """A positive ray from -0.8 reaches the maximum of -(x - 0.3)² at x = 0.3.
 
