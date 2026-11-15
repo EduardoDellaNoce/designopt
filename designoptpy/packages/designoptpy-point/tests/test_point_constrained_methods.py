@@ -1191,6 +1191,56 @@ def _keep_start(subproblem: OptimizationProblem) -> OptimizationResult:
 _keep_start.supports_infinite_objective = True  # type: ignore[attr-defined]
 
 
+def test_stationarity_simplex_controls_reach_the_verification_lp() -> None:
+    """The simplex controls of StationarityOptions set the pivot budget of the check LP.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective ``6e-7 * (x0 + x1)`` at the interior design (0, 0) has the gradient
+    infinity norm 6e-7, below the tolerance 1e-6, so the check passes. Its LP still needs
+    pivots to reach the direction of steepest descent, because the reduced costs ``-6e-7``
+    are material relative to the largest reduced cost. A pivot budget of zero therefore ends
+    the LP before an optimum, and the claim becomes STALLED. Invalid controls raise before
+    any solve.
+
+    Regression: Prevent the stationarity LP from ignoring the simplex controls of its options,
+    or from accepting an invalid pivot budget or pivot rule.
+    """
+    problem = OptimizationProblem(
+        lambda x: 6e-7 * (x[:, 0] + x[:, 1]),
+        [[0.0, 0.0]],
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: np.full((len(x), 1), -1.0)),
+    )
+    statuses = {}
+    for budget in (100, 0):
+        result = penalty_barrier(
+            problem,
+            base_optimizer=_keep_start,
+            options=PenaltyOptions(
+                max_iterations=2,
+                stationarity=StationarityOptions(tolerance=1e-6, simplex_max_iterations=budget),
+            ),
+        )
+        statuses[budget] = result.status
+    assert statuses[100] is OptimizationStatus.CONVERGED
+    assert statuses[0] is OptimizationStatus.STALLED
+    assert "instead of an optimum" in result.message
+    with pytest.raises(ValueError, match="simplex_max_iterations"):
+        StationarityOptions(simplex_max_iterations=-1)
+    with pytest.raises(ValueError, match="simplex_tolerance"):
+        StationarityOptions(simplex_tolerance=0.0)
+    with pytest.raises(ValueError, match="simplex_pivot_rule"):
+        StationarityOptions(simplex_pivot_rule="steepest")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("design", "objective", "lower", "upper", "status"),
     [

@@ -54,12 +54,14 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DerivativePolicy,
     FirstDerivativeStencil,
@@ -149,24 +151,37 @@ class StationarityOptions(ImmutableArrayRecord):
         Positive finite radius of the 1-norm ball of trial directions, default 1. The LP value
         grows in proportion to it, and the test divides it by the radius, so the decision does
         not depend on the radius except through rounding.
-    simplex_options : SimplexOptions
-        Pivot budget, tolerance, and pivot rule of the verification LP. A pivot budget that ends
-        the LP before an optimum gives STALLED. The check reads only the LP status and value
-        and exposes no pivot history, so it always solves the LP with ``save_tableau=False``.
+    simplex_max_iterations : int
+        Nonnegative pivot budget of the verification LP, default 100 (the :class:`SimplexOptions`
+        default). A budget that ends the LP before an optimum gives STALLED.
+    simplex_tolerance : float
+        Positive finite certificate and materiality tolerance of the verification LP, default
+        ``1e-10``; see :class:`SimplexOptions`.
+    simplex_pivot_rule : {'dantzig', 'bland'}
+        Pivot rule of the verification LP, default ``'dantzig'``; see :class:`SimplexOptions`.
+
+    Notes
+    -----
+    The check reads only the status and the value of the LP and exposes no pivot history. It
+    therefore solves the LP with ``SimplexOptions(save_tableau=False)`` and offers only these
+    three simplex controls.
     """
 
     verify: bool = True
     tolerance: float | None = None
     active_set_tolerance: float | None = None
     radius: float = 1.0
-    simplex_options: SimplexOptions = field(default_factory=SimplexOptions)
+    simplex_max_iterations: int = 100
+    simplex_tolerance: float = 1e-10
+    simplex_pivot_rule: Literal["dantzig", "bland"] = "dantzig"
 
     def __post_init__(self) -> None:
         """Validate final first-order descent controls before a verification solve.
 
         The method requires a boolean verify flag, finite nonnegative tolerances or None, a
-        positive finite radius, and SimplexOptions. It normalizes numeric fields and freezes
-        array-record state after validation.
+        positive finite radius, a nonnegative integer pivot budget, a positive finite simplex
+        tolerance, and a listed pivot rule. It normalizes numeric fields and freezes array-record
+        state after validation.
 
         No explicit inputs. The initialized fields are documented on :class:`StationarityOptions`.
 
@@ -179,9 +194,12 @@ class StationarityOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            verify is not a boolean or simplex_options is not SimplexOptions.
+            verify is not a boolean, simplex_max_iterations is not an integer, or
+            simplex_pivot_rule is not a string.
         ValueError
-            A tolerance is negative or not finite, or radius is not positive and finite.
+            A tolerance is negative or not finite, radius or simplex_tolerance is not positive
+            and finite, simplex_max_iterations is negative, or simplex_pivot_rule is not
+            'dantzig' or 'bland'.
         """
         if not isinstance(self.verify, bool):
             raise TypeError("verify must be boolean")
@@ -195,8 +213,19 @@ class StationarityOptions(ImmutableArrayRecord):
             object.__setattr__(self, name, value)
         if self.radius <= 0.0:
             raise ValueError("radius must be positive")
-        if not isinstance(self.simplex_options, SimplexOptions):
-            raise TypeError("simplex_options must be SimplexOptions")
+        object.__setattr__(
+            self,
+            "simplex_max_iterations",
+            validate_integer(self.simplex_max_iterations, "simplex_max_iterations", minimum=0),
+        )
+        simplex_tolerance = _as_real_scalar(self.simplex_tolerance, name="simplex_tolerance")
+        if not np.isfinite(simplex_tolerance) or simplex_tolerance <= 0.0:
+            raise ValueError("simplex_tolerance must be finite and positive")
+        object.__setattr__(self, "simplex_tolerance", simplex_tolerance)
+        if not isinstance(self.simplex_pivot_rule, str):
+            raise TypeError("simplex_pivot_rule must be 'dantzig' or 'bland'")
+        if self.simplex_pivot_rule not in ("dantzig", "bland"):
+            raise ValueError("simplex_pivot_rule must be 'dantzig' or 'bland'")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -868,7 +897,12 @@ def _is_stationary(
         np.zeros(column_count),
         np.full(column_count, options.radius),
         # Only the status and the value are read, so the pivot tableaus are not saved.
-        options=replace(options.simplex_options, save_tableau=False),
+        options=SimplexOptions(
+            max_iterations=options.simplex_max_iterations,
+            tolerance=options.simplex_tolerance,
+            pivot_rule=options.simplex_pivot_rule,
+            save_tableau=False,
+        ),
     )
     slope = float(result.objective_value)
     measure = max(0.0, -slope) / options.radius if np.isfinite(slope) else float("nan")
