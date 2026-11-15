@@ -1794,6 +1794,9 @@ class BoxSsoOptions(CommonSsoOptions):
         lean box without a row has no fraction, so the function receives ``None``. No rows give
         no information, and a zero would state an empty box. The default measure is then
         unweighted.
+        The default :func:`~designoptpy.sso.box_measure_volume` ranks all trimming moves of
+        one step with one array call. Every other function, also a bound or wrapped volume, is
+        called once per allowed trimming move, up to ``2 * n_variables`` calls per step.
     sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional box sampler returning ``(n_samples, n_variables)`` designs;
         ``None`` selects uniform sampling.

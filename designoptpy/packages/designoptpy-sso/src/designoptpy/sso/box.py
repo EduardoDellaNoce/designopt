@@ -813,6 +813,10 @@ def trim_box(
         The viable fraction counts acceptable and useful rows among rows inside the box.
         This cut ranking favored better trimmed boxes in practical studies. Ordinary
         optimizer measurement instead uses the useful fraction, as the problem defines it.
+        Only the built-in :func:`box_measure_volume` itself ranks all moves of one trimming
+        step with one array call. Every other function, also a ``functools.partial`` of
+        :func:`box_measure_volume`, is called once per allowed move, up to
+        ``2 * n_variables`` calls per step, each with a newly built box.
     slack : float, default=0.5
         Interpolation fraction from the nearest viable coordinate toward the
         removed coordinate; must lie in ``[0, 1]``. Every value, such as a NumPy scalar or a
