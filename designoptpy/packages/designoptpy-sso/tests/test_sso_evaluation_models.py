@@ -71,6 +71,34 @@ def test_requirement_space_labels() -> None:
     np.testing.assert_array_equal(omega3.is_physically_feasible, [True, True, False, False])
 
 
+def test_physical_label_needs_no_physical_score() -> None:
+    """Finite physical deficits whose norm overflows give an infeasible label without an error.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``label_evaluation`` from scoring the physical deficits again. The
+    Euclidean norm of two deficits at the largest finite float overflows, and the discarded
+    physical score then raised ``ValueError``.
+
+    Both physical deficits are positive, so the row is physically infeasible. The score
+    ranks performance only, so it equals the score of the same performance row with
+    satisfied physical deficits.
+    """
+    largest = np.finfo(float).max
+    labels = label_evaluation(DesignEvaluation([[-1.0]], [[largest, largest]]))
+    reference = label_evaluation(DesignEvaluation([[-1.0]], [[-1.0, -1.0]]))
+    np.testing.assert_array_equal(labels.is_physically_feasible, [False])
+    np.testing.assert_array_equal(labels.is_good_performance, [True])
+    np.testing.assert_array_equal(labels.score, reference.score)
+
+
 def test_measure_deficit_and_score() -> None:
     """Normalize deficits to -0.5 and 0.5 and preserve their satisfaction signs.
 

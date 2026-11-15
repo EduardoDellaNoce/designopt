@@ -2944,6 +2944,45 @@ def test_compensation_path_search_honors_starts_and_distance_options() -> None:
     assert np.max(all_starts) < np.max(one_start)
 
 
+def test_compensation_path_accepts_a_one_row_distance_output_buffer() -> None:
+    """A caller ``out`` buffer of one distance row gives the nearest-neighbor visit order.
+
+    No call-time inputs.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the A-space path from passing a one-row ``out`` buffer to a
+    full distance-matrix call, which raises ``ValueError``.
+
+    The A rows 0, 0.4, and 1 lie on a line. The path from row 0 visits them in order, with
+    the segment lengths 0.4 and 0.6.
+    """
+    output = (
+        CompensationEvaluator(
+            _constant,
+            [True, False],
+            [0, 0],
+            [1, 1],
+            use_closest_evaluated=False,
+            a_space_normalize_dimensions=False,
+            a_space_distance_options={"out": np.empty((1, 3))},
+            save_a_space_path_order=True,
+            save_a_space_path_distance=True,
+        )
+        .evaluate(np.array([[0.0], [0.4], [1.0]]))
+        .metadata
+    )
+    np.testing.assert_array_equal(output.a_space_path_order, [0, 1, 2])
+    np.testing.assert_allclose(output.a_space_path_distance, [0.0, 0.4, 0.6], rtol=0, atol=1e-12)
+
+
 def test_full_space_rows_keep_paired_starts_during_path_ordering() -> None:
     """Path traversal changes evaluation order without mismatching adjusted B-space values.
 

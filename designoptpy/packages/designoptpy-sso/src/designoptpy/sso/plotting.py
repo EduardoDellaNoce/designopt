@@ -1590,18 +1590,21 @@ def evaluate_selective_projection(
         Whether evaluator batches can span pairs. The default samples, evaluates, and
         classifies one pair at a time, so every pair needs at least one evaluator call. True
         draws the rows of all pairs first, in pair order, evaluates them in batches of
-        ``maximum_evaluation_batch_size`` rows across pairs, classifies them once, and then
-        splits the rows by pair. The evaluator calls drop from at least one per pair to
-        ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which helps an
-        evaluator with a fixed cost per call. The option requires a row-independent
+        ``maximum_evaluation_batch_size`` rows across pairs, splits the evaluated rows by
+        pair, and then classifies each pair by itself. A scoring policy therefore receives
+        the rows of one pair, as in the default. The evaluator calls drop from at least one
+        per pair to ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which
+        helps an evaluator with a fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.
         Tradeoffs: with ``marker_colors_criterion="random"``, the marker draws follow all
         sample draws, so the random stream and the markers change. With the default
         ``"worst"`` and a sampler that only draws from ``rng``, the samples stay the same.
         The retained metadata of a pair is a row slice of the combined evaluation: known
-        numeric arrays are sliced, ``source_row_indices`` gives the rows of the combined
-        batch, and ``source_evaluation_metadata`` keeps the combined metadata. The rows of
-        all pairs are in memory at once. Supplied ``design_samples`` ignore this option.
+        numeric arrays are sliced, and ``source_row_indices`` gives the rows of the combined
+        batch. ``source_evaluation_metadata`` is one read-only record whose ``metadata``
+        field holds the combined metadata. Every pair refers to the same record, so the
+        combined metadata is retained once. The rows of all pairs are in memory at once.
+        Supplied ``design_samples`` ignore this option.
 
     maximum_evaluation_batch_size : int
         Hard rows per evaluator call; configured functions must return one row per input design.
@@ -1646,11 +1649,13 @@ def evaluate_selective_projection(
     """
 
     from ._projection import (
+        SharedEvaluationMetadata,
         classify_projection_evaluation,
         evaluate_projection_batches,
         evaluate_projection_pair,
         projection_row_indices_by_pair,
         projection_samples,
+        select_evaluation_rows,
         select_projection_evidence,
     )
 
@@ -1712,8 +1717,10 @@ def evaluate_selective_projection(
             marker_colors_criterion=marker_colors_criterion,
         )
     combined = None
-    if design_samples is None and batch_across_pairs:
-        # Draw every pair first, evaluate across pairs, classify once, then split by pair.
+    drawn: list[FloatArray] = []
+    shared_metadata: SharedEvaluationMetadata | None = None
+    if design_samples is None and batch_across_pairs and pairs:
+        # Draw every pair first, then evaluate the rows in batches that span pairs.
         drawn = [
             projection_samples(
                 solution_box,
@@ -1726,23 +1733,26 @@ def evaluate_selective_projection(
             )
             for pair in pairs
         ]
-        stacked = np.vstack(drawn) if drawn else np.empty((0, design_space.dimension))
-        combined = classify_projection_evaluation(
-            stacked,
-            evaluate_projection_batches(
-                effective_evaluator, stacked, batch_size=maximum_evaluation_batch_size
-            ),
-            generator,
-            requirement_space=requirement_space,
-            performance_active=performance_active,
-            performance_scoring=performance_scoring,
-            marker_colors_criterion=marker_colors_criterion,
+        combined = evaluate_projection_batches(
+            effective_evaluator, np.vstack(drawn), batch_size=maximum_evaluation_batch_size
         )
+        # Every pair refers to one snapshot of the combined metadata instead of its own copy.
+        shared_metadata = SharedEvaluationMetadata(combined.metadata)
     output: list[ProjectionEvaluation] = []
     for pair_index, pair in enumerate(pairs):
         if combined is not None:
+            # Classify each pair by itself, as the per-pair path does, so a scoring policy
+            # receives only the rows of one pair.
             rows = np.arange(pair_index * number_samples, (pair_index + 1) * number_samples)
-            projection = select_projection_evidence(combined, rows)
+            projection = classify_projection_evaluation(
+                drawn[pair_index],
+                select_evaluation_rows(combined, rows, source_metadata=shared_metadata),
+                generator,
+                requirement_space=requirement_space,
+                performance_active=performance_active,
+                performance_scoring=performance_scoring,
+                marker_colors_criterion=marker_colors_criterion,
+            )
         elif source is None:
             projection = evaluate_projection_pair(
                 effective_evaluator,
@@ -2343,6 +2353,7 @@ def plot_selective_projection(
             "number_samples": number_samples,
             "maximum_total_samples": maximum_total_samples,
             "maximum_evaluation_batch_size": maximum_evaluation_batch_size,
+            "batch_across_pairs": batch_across_pairs,
             "retain_full_evidence": retain_full_evidence,
             "requirement_space": requirement_space,
             "sampling_method": sampling_method,
@@ -3051,11 +3062,15 @@ def plot_component_evolution(
     scatter_options : Mapping[str, Any] | None
         Matplotlib keyword options for the scatter graphics.
     initial_options : Mapping[str, Any] | None
-        Graphics properties for the initial candidate region.
+        Graphics properties for the initial candidate region. A grid key (``step_size``,
+        ``maximum_grid_points``, ``membership_batch_size``, or ``coarse_factor``) raises
+        ``TypeError`` before any figure is made; pass the keyword of this function instead.
     grown_options : Mapping[str, Any] | None
-        Graphics properties for the grown candidate region.
+        Graphics properties for the grown candidate region. A grid key raises ``TypeError``,
+        as for ``initial_options``.
     trimmed_options : Mapping[str, Any] | None
-        Graphics properties for the trimmed candidate region.
+        Graphics properties for the trimmed candidate region. A grid key raises
+        ``TypeError``, as for ``initial_options``.
     step_size : float | None
         Grid step of every drawn region, as a fraction of each plotted interval, in
         ``(0, 1]``. ``None`` selects the :func:`plot_region` default: 0.001 for one or two
@@ -3146,6 +3161,20 @@ def plot_component_evolution(
         raise ValueError("missing_evidence_policy must be error or partial")
     if not isinstance(reuse_trimmed_grid, bool):
         raise TypeError("reuse_trimmed_grid must be bool")
+    # The grid controls are keywords of this function, so a state option mapping holds only
+    # graphics properties. A grid key there is an input error for every region dimension.
+    grid_keys = {"step_size", "maximum_grid_points", "membership_batch_size", "coarse_factor"}
+    for option_name, supplied_options in (
+        ("initial_options", initial_options),
+        ("grown_options", grown_options),
+        ("trimmed_options", trimmed_options),
+    ):
+        misplaced = sorted(grid_keys.intersection(supplied_options or {}))
+        if misplaced:
+            raise TypeError(
+                f"{option_name} must not contain the grid keys {misplaced}; pass them as "
+                "keywords of plot_component_evolution"
+            )
     components = _selected_indices(
         component_indices,
         len(result.component_indices),

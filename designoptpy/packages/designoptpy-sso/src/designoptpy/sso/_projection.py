@@ -668,6 +668,72 @@ def projection_row_indices_by_pair(
     )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SharedEvaluationMetadata(ImmutableArrayRecord):
+    """Hold one read-only snapshot of evaluation metadata that several projection pairs share.
+
+    Cross-pair batching evaluates the rows of all pairs together, so one evaluator metadata
+    object describes the rows of every pair. Each pair keeps a reference to this one record.
+    A projection record copies its metadata mapping, but it keeps a record of this type as the
+    same object. The retained metadata therefore grows with the evaluated rows, not with the
+    number of pairs times the rows.
+
+    Attributes
+    ----------
+    metadata : object
+        Read-only snapshot of the combined evaluator metadata. Supported containers and
+        arrays are copied once. Other objects keep their identity.
+    """
+
+    metadata: object
+
+
+def select_evaluation_rows(
+    evaluation: DesignEvaluation, row_indices: IntArray, *, source_metadata: object
+) -> DesignEvaluation:
+    """Select evaluation rows with their known numeric metadata arrays.
+
+    Parameters
+    ----------
+    evaluation : DesignEvaluation
+        Complete evaluation of the input rows.
+    row_indices : IntArray
+        Zero-based input row indices to select.
+    source_metadata : object
+        Value stored as ``source_evaluation_metadata``. It keeps the opaque metadata of the
+        input rows, whose per-row selection rule is unknown.
+
+    Returns
+    -------
+    DesignEvaluation
+        Selected deficits. The metadata holds ``source_row_indices``, which identifies the
+        input rows, ``source_evaluation_metadata``, and read-only row selections of the known
+        numeric arrays.
+    """
+    original = evaluation.metadata
+    metadata: dict[str, object] = {
+        "source_row_indices": read_only_array(row_indices),
+        "source_evaluation_metadata": source_metadata,
+    }
+    for name in KNOWN_NUMERIC_ARRAYS:
+        value = (
+            original.get(name) if isinstance(original, Mapping) else getattr(original, name, None)
+        )
+        if value is None:
+            continue
+        array = np.asarray(value)
+        if "normalization_factor" in name:
+            array = np.broadcast_to(
+                array, (evaluation.performance_deficit.shape[0], array.shape[-1])
+            )
+        metadata[name] = read_only_array(array[row_indices])
+    return DesignEvaluation(
+        evaluation.performance_deficit[row_indices],
+        evaluation.physical_feasibility_deficit[row_indices],
+        metadata,
+    )
+
+
 def select_projection_evidence(
     source: ProjectionPairEvaluation, row_indices: IntArray
 ) -> ProjectionPairEvaluation:
@@ -687,25 +753,8 @@ def select_projection_evidence(
         ``source_row_indices`` identifies the original rows. ``source_evaluation_metadata``
         retains opaque metadata whose per-row selection rule is unknown.
     """
-    original = source.evaluation.metadata
-    metadata: dict[str, object] = {
-        "source_row_indices": read_only_array(row_indices),
-        "source_evaluation_metadata": original,
-    }
-    for name in KNOWN_NUMERIC_ARRAYS:
-        value = (
-            original.get(name) if isinstance(original, Mapping) else getattr(original, name, None)
-        )
-        if value is None:
-            continue
-        array = np.asarray(value)
-        if "normalization_factor" in name:
-            array = np.broadcast_to(array, (len(source.samples), array.shape[-1]))
-        metadata[name] = read_only_array(array[row_indices])
-    evaluation = DesignEvaluation(
-        source.evaluation.performance_deficit[row_indices],
-        source.evaluation.physical_feasibility_deficit[row_indices],
-        metadata,
+    evaluation = select_evaluation_rows(
+        source.evaluation, row_indices, source_metadata=source.evaluation.metadata
     )
     return ProjectionPairEvaluation(
         source.samples[row_indices],
