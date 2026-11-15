@@ -3065,12 +3065,14 @@ def plot_component_evolution(
         Graphics properties for the initial candidate region. A grid key (``step_size``,
         ``maximum_grid_points``, ``membership_batch_size``, or ``coarse_factor``) raises
         ``TypeError`` before any figure is made; pass the keyword of this function instead.
+        A slice key (``dimensions`` or ``fixed_variables``) also raises ``TypeError`` before
+        any figure is made, because every figure shows all coordinates of the component.
     grown_options : Mapping[str, Any] | None
-        Graphics properties for the grown candidate region. A grid key raises ``TypeError``,
-        as for ``initial_options``.
-    trimmed_options : Mapping[str, Any] | None
-        Graphics properties for the trimmed candidate region. A grid key raises
+        Graphics properties for the grown candidate region. A grid key or a slice key raises
         ``TypeError``, as for ``initial_options``.
+    trimmed_options : Mapping[str, Any] | None
+        Graphics properties for the trimmed candidate region. A grid key or a slice key
+        raises ``TypeError``, as for ``initial_options``.
     step_size : float | None
         Grid step of every drawn region, as a fraction of each plotted interval, in
         ``(0, 1]``. ``None`` selects the :func:`plot_region` default: 0.001 for one or two
@@ -3163,7 +3165,10 @@ def plot_component_evolution(
         raise TypeError("reuse_trimmed_grid must be bool")
     # The grid controls are keywords of this function, so a state option mapping holds only
     # graphics properties. A grid key there is an input error for every region dimension.
+    # A slice key is an input error too. The axes, limits, and labels of every figure show
+    # all component coordinates in component order, so a slice would be drawn on wrong axes.
     grid_keys = {"step_size", "maximum_grid_points", "membership_batch_size", "coarse_factor"}
+    slice_keys = {"dimensions", "fixed_variables"}
     for option_name, supplied_options in (
         ("initial_options", initial_options),
         ("grown_options", grown_options),
@@ -3174,6 +3179,12 @@ def plot_component_evolution(
             raise TypeError(
                 f"{option_name} must not contain the grid keys {misplaced}; pass them as "
                 "keywords of plot_component_evolution"
+            )
+        misplaced = sorted(slice_keys.intersection(supplied_options or {}))
+        if misplaced:
+            raise TypeError(
+                f"{option_name} must not contain the slice keys {misplaced}; "
+                "plot_component_evolution draws every coordinate of the component"
             )
     components = _selected_indices(
         component_indices,
