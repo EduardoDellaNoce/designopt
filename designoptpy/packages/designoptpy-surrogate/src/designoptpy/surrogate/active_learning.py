@@ -1319,7 +1319,9 @@ def train_bayesian_uncertainty(
         Refines each start batch against one output's predictive standard
         deviation.
     optimizer_options : mapping, optional
-        Keyword arguments forwarded to ``optimizer``.
+        Keyword arguments forwarded to ``optimizer``. For the default optimizer,
+        ``{"batched_gradient": True}`` predicts each forward-difference gradient in one
+        call; see :func:`scipy_uncertainty_optimizer` for its rounding tradeoff.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models. The
         default keeps every pre-update model. The cadence counts completed model updates,

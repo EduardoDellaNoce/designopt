@@ -2175,7 +2175,9 @@ def sample_limit_optimal_acquisition(
     optimizer : InternalAcquisitionOptimizer, optional
         Bounded optimizer invoked independently for every trial start.
     optimizer_options : mapping, optional
-        Keyword settings forwarded to ``optimizer``.
+        Keyword settings forwarded to ``optimizer``. For the default optimizer,
+        ``{"batched_gradient": True}`` predicts each forward-difference gradient in one
+        call; see :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
         Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
         Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
@@ -2336,7 +2338,9 @@ def sample_exploration_optimal_acquisition(
     optimizer : InternalAcquisitionOptimizer, optional
         Constrained optimizer invoked independently for every trial start.
     optimizer_options : mapping, optional
-        Keyword settings forwarded to ``optimizer``.
+        Keyword settings forwarded to ``optimizer``. For the default optimizer,
+        ``{"batched_gradient": True}`` predicts each forward-difference gradient in one
+        call; see :func:`scipy_internal_acquisition_optimizer` for its rounding tradeoff.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
         Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
         Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
