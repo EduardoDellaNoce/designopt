@@ -837,32 +837,31 @@ def random_compatible_groups(
             if maximum == 0:
                 continue
             candidate_rows = np.flatnonzero(coverage == maximum)
-            ranking = np.asarray(
-                [
-                    _sample_ranking_score(scores[row, inside[row]], sample_ranking)
-                    for row in candidate_rows
-                ],
-                dtype=np.float64,
+            # The membership pattern of a row is its Boolean row of accepting regions. Rows with
+            # one pattern share their member columns, so each pattern ranks its rows at once.
+            patterns, inverse, counts = np.unique(
+                inside[candidate_rows], axis=0, return_inverse=True, return_counts=True
             )
-            pattern_counts: dict[tuple[bool, ...], int] = {}
-            pattern_best_scores: dict[tuple[bool, ...], float] = {}
-            for candidate_row, score in zip(candidate_rows, ranking, strict=True):
-                key = tuple(bool(value) for value in inside[candidate_row])
-                pattern_counts[key] = pattern_counts.get(key, 0) + 1
-                pattern_best_scores[key] = min(pattern_best_scores.get(key, np.inf), float(score))
-            pattern = min(
-                pattern_counts,
-                key=lambda key: (
-                    -pattern_counts[key],
-                    pattern_best_scores[key],
-                    tuple(not value for value in key),
+            inverse = inverse.reshape(-1)
+            ranking = np.empty(candidate_rows.size, dtype=np.float64)
+            for index, member_columns in enumerate(patterns):
+                rows = inverse == index
+                ranking[rows] = _sample_ranking_scores(
+                    scores[candidate_rows[rows]][:, member_columns], sample_ranking
+                )
+            best_scores = np.full(patterns.shape[0], np.inf)
+            np.minimum.at(best_scores, inverse, ranking)
+            chosen = min(
+                range(patterns.shape[0]),
+                key=lambda index: (
+                    -int(counts[index]),
+                    float(best_scores[index]),
+                    tuple(not value for value in patterns[index].tolist()),
                 ),
             )
-            matching = np.flatnonzero(
-                [tuple(inside[candidate_row]) == pattern for candidate_row in candidate_rows]
-            )
+            matching = np.flatnonzero(inverse == chosen)
             selected_row = int(candidate_rows[matching[int(np.argmin(ranking[matching]))]])
-            active = np.asarray(pattern, dtype=np.bool_)
+            active = patterns[chosen]
             selected_members = tuple(remaining[index] for index in np.flatnonzero(active).tolist())
             selected_design = samples[selected_row].copy()
             break
@@ -894,26 +893,26 @@ def random_compatible_groups(
     )
 
 
-def _sample_ranking_score(member_scores: FloatArray, sample_ranking: SampleRanking) -> float:
-    """Return the ranking score of one sample row for the regions that accept it.
+def _sample_ranking_scores(member_scores: FloatArray, sample_ranking: SampleRanking) -> FloatArray:
+    """Return the ranking score of sample rows for the regions that accept them.
 
     Parameters
     ----------
-    member_scores : FloatArray, shape (n_members,)
-        Region scores of the accepting regions, without NaN.
+    member_scores : FloatArray, shape (n_rows, n_members)
+        Region scores of the accepting regions, one row per sample, without NaN.
     sample_ranking : {"worst-case", "cumulative"}
-        ``"worst-case"`` takes the largest score. ``"cumulative"`` takes the variant-score
-        aggregation of :func:`component_cumulative_score`, signed negative because every listed
-        region accepts the row.
+        ``"worst-case"`` takes the largest score of each row. ``"cumulative"`` takes the
+        variant-score aggregation of :func:`component_cumulative_score`, signed negative
+        because every listed region accepts the row.
 
     Returns
     -------
-    float
-        Ranking score; a smaller value is a deeper witness.
+    FloatArray, shape (n_rows,)
+        Ranking scores; a smaller value is a deeper witness. Each row is scored on its own.
     """
     if sample_ranking == "worst-case":
-        return float(np.max(member_scores))
-    return -abs(float(deficit_to_label_score(member_scores[None, :])[1][0]))
+        return np.max(member_scores, axis=1)
+    return -np.abs(deficit_to_label_score(member_scores)[1])
 
 
 def validate_component_commonality(
