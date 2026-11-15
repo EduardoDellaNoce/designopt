@@ -76,15 +76,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   For 100 rows of a model that waits 2 ms, the evaluation took 299 ms serially and 74 ms with four threads.
   Tradeoff: the values equal the serial values only for a deterministic function without state between calls that is safe to call
   concurrently. A process pool needs a picklable function. After a failing row, later rows can already have run.
-- `integrate_runge_kutta` has a new keyword `reuse_first_stage_outputs` (default `False`).
+- `integrate_runge_kutta` has a new keyword `reuse_first_stage_outputs` (default `True`).
   Before, the auxiliary outputs always came from a separate pass that called the ODE function once more at every stored time.
-  With `True`, the output at each stored time except the last comes from the first stage call of the interval that starts there.
+  Now the output at each stored time except the last comes from the first stage call of the interval that starts there.
   That call already uses the stored state, input row, and time, because every supported tableau has `c[0] = 0` and a zero first row of `A`.
-  With `n` times and `s` stages, the callback count falls from `(n - 1) * s + n` to `(n - 1) * s + 1`.
+  The outputs are bit-identical for a deterministic function, which the reuse assumes.
+  Result-signal change: with `n` times and `s` stages, the callback count falls from `(n - 1) * s + n` to `(n - 1) * s + 1`.
   For 1001 times, forward Euler makes 1001 calls instead of 2001, and the fourth-order method makes 4001 instead of 5001.
-  Tradeoff: the outputs equal the separate pass only for a deterministic function. The call order changes, the first stage passes
-  `y + 0.0` (a stored `-0.0` arrives as `+0.0`) and a NumPy float time, and a nonreal output raises during the integration.
-  The default keeps the separate pass.
+  The time saved is the time of the calls left out, so a costly model function gains most.
+  For a function that is not deterministic, the outputs can differ. The call order also changes, the first stage passes
+  `y + 0.0` (a stored `-0.0` arrives as `+0.0`) and a NumPy float time, and a nonreal output raises during the integration,
+  before a later divergence error. Set `reuse_first_stage_outputs=False` for a function that can change between calls;
+  it restores the separate pass.
 - `FixedVariableMapping` is frozen. Before, a caller could reassign `mapping`, `n_dimension`, `fixed_indices`, or `fixed_values`
   after construction without a new check, and a later write into the caller's index or value array changed the mapping.
   Now a reassignment raises `dataclasses.FrozenInstanceError`, and the mapping stores read-only copies of the index and value vectors.
