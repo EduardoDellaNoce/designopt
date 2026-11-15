@@ -53,6 +53,18 @@ exact method rejects or warns. :func:`analyze_truss` describes both methods.
 CONDITION_METHODS: tuple[ConditionMethod, ...] = ("exact", "hager-higham-estimate")
 """Accepted values of the ``condition_method`` option, the default first."""
 
+# Limits of the equilibrium solve. The per-design solver and the stacked solver both use them.
+_RANK_CONDITION_LIMIT = 1.0 / np.finfo(float).eps
+"""Largest accepted scaled condition number; a larger value rejects the design."""
+_WARNING_CONDITION_LIMIT = 1e12
+"""Condition number of ``K_ff`` above which an accepted solve emits the conditioning warning."""
+_BACKWARD_ERROR_LIMIT = 1e-8
+"""Largest accepted componentwise backward error of the two equilibrium checks."""
+_CONDITIONING_WARNING = "truss conditioning: verified equilibrium has high stiffness sensitivity"
+"""Message of the RuntimeWarning for a condition number above the warning limit."""
+_STACK_ENTRY_LIMIT = 2**20
+"""Largest number of entries of one working array of the stacked solver (8 MiB of floats)."""
+
 
 class TrussDesignRejectedError(ValueError):
     """Report a known geometry or equilibrium failure for a truss design.
@@ -598,7 +610,7 @@ def _solve_truss(
             # Step 2: factor once and solve.
             try:
                 solve: Callable[[FloatArray], FloatArray]
-                if free_stiffness.shape[0] <= (250 if dimension == 3 else 100):
+                if free_stiffness.shape[0] <= _dense_limit(dimension):
                     dense_factor = cho_factor(equilibrated.toarray(), check_finite=False)
 
                     def solve_dense(value: FloatArray) -> FloatArray:
@@ -645,7 +657,7 @@ def _solve_truss(
             scaled_condition, condition_estimate = _condition_numbers(
                 free_stiffness, equilibrated, scale, solve, condition_method
             )
-            if not scaled_condition <= 1.0 / np.finfo(float).eps:
+            if not scaled_condition <= _RANK_CONDITION_LIMIT:
                 raise TrussDesignRejectedError(
                     "scaled free stiffness is numerically singular; rounding decides the response"
                 )
@@ -659,14 +671,10 @@ def _solve_truss(
             raise ValueError("displacement is not finite")
         # Step 4a: componentwise backward error of the solved stiffness equations.
         backward_error = _backward_error(equilibrated, equilibrated_solution, equilibrated_force)
-        if backward_error > 1e-8:
+        if backward_error > _BACKWARD_ERROR_LIMIT:
             raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
-        if condition_estimate > 1e12:
-            warnings.warn(
-                "truss conditioning: verified equilibrium has high stiffness sensitivity",
-                RuntimeWarning,
-                stacklevel=warning_stacklevel,
-            )
+        if condition_estimate > _WARNING_CONDITION_LIMIT:
+            warnings.warn(_CONDITIONING_WARNING, RuntimeWarning, stacklevel=warning_stacklevel)
         displacement[free] = solved
     reaction = np.zeros(n_dof, dtype=np.float64)
     reaction[fixed] = stiffness[fixed] @ displacement - force[fixed]
@@ -695,9 +703,9 @@ def _solve_truss(
             denominator = free_magnitude.T @ recovery_scale + np.abs(force[free])
         if not np.all(np.isfinite(denominator)):
             raise ValueError("recovered equilibrium force scale is not finite")
-        response_error = _relative_residual(internal[free] - force[free], denominator)
+        response_error = float(_relative_residual(internal[free] - force[free], denominator))
         backward_error = max(backward_error, response_error)
-        if response_error > 1e-8:
+        if response_error > _BACKWARD_ERROR_LIMIT:
             raise TrussDesignRejectedError("recovered axial forces did not satisfy equilibrium")
     return TrussResult(
         displacement_matrix,
@@ -709,6 +717,294 @@ def _solve_truss(
         backward_error,
         condition_method,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _StackedSolution:
+    """Hold the equilibrium outcome of designs that share geometry, supports, and loads.
+
+    :func:`_solve_truss_stack` returns this record. Every attribute has one entry per design,
+    in the order of the input rows.
+
+    Attributes
+    ----------
+    displacements : ndarray of shape (n_designs, n_node, dimension)
+        Nodal displacements of each design.
+    axial_force, stress : ndarray of shape (n_designs, n_element)
+        Tension-positive axial forces and stresses of each design.
+    rejected : ndarray of bool, shape (n_designs,)
+        True where a solve step rejects the design, as
+        :class:`TrussDesignRejectedError` does in :func:`_solve_truss`.
+    warns : ndarray of bool, shape (n_designs,)
+        True where :func:`_solve_truss` would emit the conditioning warning. The warning comes
+        before the recovered-equilibrium check, so a design can warn and still be rejected.
+    per_design : ndarray of bool, shape (n_designs,)
+        True where the stack cannot decide the design: its Cholesky factorization failed, or a
+        step gave a value outside the finite range. The caller solves these designs with
+        :func:`_solve_truss`, which raises, rejects, or accepts each one exactly as it does
+        without the stack. The other attributes have no meaning for these designs.
+    """
+
+    displacements: FloatArray
+    axial_force: FloatArray
+    stress: FloatArray
+    rejected: BoolArray
+    warns: BoolArray
+    per_design: BoolArray
+
+
+def _solve_truss_stack(
+    prepared: TrussGeometry,
+    areas: FloatArray,
+    moduli: FloatArray,
+    node_forces: FloatArray,
+    prescribed_displacements: FloatArray,
+) -> _StackedSolution | None:
+    """Run the four solve steps of :func:`analyze_truss` for many designs in one stack.
+
+    Parameters
+    ----------
+    prepared : TrussGeometry
+        Geometry shared by every design, with ``n_node`` nodes in ``dimension`` coordinates.
+    areas, moduli : ndarray of shape (n_designs, n_element)
+        Positive finite cross-section areas and Young's moduli, one row per design.
+    node_forces : ndarray of shape (n_node, dimension)
+        Finite applied nodal loads, shared by every design.
+    prescribed_displacements : ndarray of shape (n_node, dimension)
+        Finite prescribed displacements, with ``NaN`` at the free coordinates.
+
+    Returns
+    -------
+    _StackedSolution or None
+        The outcome of each design. ``None`` when the supports differ from
+        ``prepared.fixed_dofs``, when no coordinate is free, or when the free system is larger
+        than the dense limit of :func:`analyze_truss` (100 free coordinates, 250 in three
+        dimensions). The caller then solves every design with :func:`_solve_truss`.
+
+    Notes
+    -----
+    The function stores the free systems of all designs as one three-dimensional array, a
+    stack. Each NumPy call then treats every design of the stack. This removes the fixed cost
+    of the Python calls and sparse-matrix objects of one solve per design, which dominates
+    the solve of a small system. The steps are those of :func:`_solve_truss` with the exact
+    condition numbers:
+
+    - Assembly forms ``K_ff = C_f^T diag(k) C_f`` from the dense free columns ``C_f`` of the
+      compatibility matrix and the bar stiffness ``k = E A / L``. The right-hand side is
+      ``f_f - C_f^T diag(k) C_p u_p``.
+    - Step 1 equilibrates each matrix with the square roots of its diagonal.
+    - Step 2 factors the stack with Cholesky factorization (LAPACK ``potrf`` through NumPy).
+      Triangular solves of the unit columns give every inverse column, so the condition
+      numbers are exact up to rounding. A scaled condition number above ``1 / eps`` rejects
+      the design.
+    - Step 3 applies one step of iterative refinement with the same factor.
+    - Step 4 checks the two componentwise backward errors against ``1e-8``. Between the two
+      checks it marks the conditioning warning above ``1e12``, where the per-design solver
+      emits it.
+
+    The mathematics is that of the per-design solver, but the summation order and the LAPACK
+    routines differ. Results therefore agree up to rounding error amplified by the condition
+    number of each design, and a design within rounding of a limit (``1 / eps``, ``1e12``, or
+    ``1e-8``) can change its status. The support reactions are not returned; their finiteness
+    check uses the equivalent form ``C_p^T t - f_p``.
+
+    Some designs go to :func:`_solve_truss` instead (``per_design``), so that every error and
+    rejection of that solver keeps its type and message:
+
+    - a design whose bar stiffness exceeds ``max_float / (2 n_element)``, because only the full
+      sparse assembly tells whether one of its stiffness entries overflows;
+    - a design whose stacked step gives a value outside the finite range;
+    - a design whose matrix the Cholesky factorization rejects. One such matrix stops the
+      stacked call, so the function halves the stack until it isolates the failing matrices.
+
+    Chunks of designs bound the working arrays to about ``_STACK_ENTRY_LIMIT`` entries each.
+    No random numbers are drawn.
+    """
+    n_node, dimension = prepared.node_positions.shape
+    prescribed = prescribed_displacements.reshape(-1)
+    fixed = ~np.isnan(prescribed)
+    free = ~fixed
+    n_free = int(np.sum(free))
+    if (
+        prepared.fixed_dofs is None
+        or not np.array_equal(prepared.fixed_dofs, fixed)
+        or n_free == 0
+        or n_free > _dense_limit(dimension)
+    ):
+        return None
+    n_designs, n_element = areas.shape
+    connectivity = prepared.connectivity
+    force = node_forces.reshape(-1)
+    free_force = force[free]
+    free_compatibility = prepared.compatibility[:, free].toarray()
+    free_magnitude = np.abs(free_compatibility)
+    fixed_compatibility = prepared.compatibility[:, fixed]
+    # The prescribed displacements stretch the bars by the same amount in every design.
+    prescribed_extension = fixed_compatibility @ prescribed[fixed]
+    stiffness_limit = np.finfo(float).max / (2 * n_element)
+    identity = np.eye(n_free)
+    displacements = np.empty((n_designs, n_node * dimension))
+    axial_force = np.empty((n_designs, n_element))
+    stress = np.empty((n_designs, n_element))
+    rejected = np.zeros(n_designs, dtype=np.bool_)
+    warns = np.zeros(n_designs, dtype=np.bool_)
+    per_design = np.zeros(n_designs, dtype=np.bool_)
+
+    def solve(lower: FloatArray, value: FloatArray) -> FloatArray:
+        """Solve ``L L^T x = value`` for each design with its lower Cholesky factor ``L``.
+
+        ``lower`` has shape ``(n, n_free, n_free)`` and ``value`` has shape
+        ``(n, n_free, n_columns)``. The function returns ``x`` with the shape of ``value``,
+        from a forward and a backward triangular solve.
+        """
+        return np.asarray(np.linalg.solve(np.swapaxes(lower, 1, 2), np.linalg.solve(lower, value)))
+
+    chunk = max(1, _STACK_ENTRY_LIMIT // (n_free * max(n_free, n_element)))
+    for start in range(0, n_designs, chunk):
+        rows = slice(start, min(start + chunk, n_designs))
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            element_stiffness = moduli[rows] * areas[rows] / prepared.lengths
+            unusual = ~np.all(
+                (element_stiffness > 0.0) & (element_stiffness <= stiffness_limit), axis=1
+            )
+            # Assembly: C_f^T diag(k) for every design, then K_ff and the right-hand side.
+            weighted = free_compatibility.T * element_stiffness[:, None, :]
+            free_stiffness = weighted @ free_compatibility
+            right_hand_side = free_force - weighted @ prescribed_extension
+            # Step 1: equilibrate. A = S^-1 K_ff S^-1 and b = S^-1 (right-hand side).
+            scale = np.sqrt(np.diagonal(free_stiffness, axis1=1, axis2=2))
+            unusual |= ~np.all(np.isfinite(scale) & (scale > 0.0), axis=1)
+            unusual |= ~np.all(np.isfinite(right_hand_side), axis=1)
+            inverse_scale = 1.0 / scale
+            equilibrated = free_stiffness * inverse_scale[:, :, None] * inverse_scale[:, None, :]
+            equilibrated_force = right_hand_side / scale
+            # Step 2: factor, then form the exact condition numbers from every inverse column.
+            # Identity matrices stand in for the designs already sent to the per-design solver.
+            equilibrated[unusual] = identity
+            lower, failed = _stacked_cholesky(equilibrated)
+            unusual |= failed
+            # As in _condition_numbers: A^-1 gives the scaled number, and D^-1 A^-1 D^-1 with
+            # D = S / sqrt(max(abs(K))) gives the number of K divided by its largest entry.
+            inverse = solve(lower, np.broadcast_to(identity, equilibrated.shape))
+            normalization = np.max(np.abs(free_stiffness), axis=(1, 2))
+            diagnostic_scale = scale / np.sqrt(normalization)[:, None]
+            unscaled_inverse = inverse / diagnostic_scale[:, :, None] / diagnostic_scale[:, None, :]
+            scaled_condition = _one_norms(equilibrated) * _one_norms(inverse)
+            condition = (_one_norms(free_stiffness) / normalization) * _one_norms(unscaled_inverse)
+            unusual |= ~np.all(np.isfinite(inverse), axis=(1, 2)) | ~np.isfinite(condition)
+            chunk_rejected = ~(scaled_condition <= _RANK_CONDITION_LIMIT)
+            solution = solve(lower, equilibrated_force[:, :, None])[:, :, 0]
+            # Step 3: one iterative-refinement step with the same factor.
+            residual = equilibrated_force - (equilibrated @ solution[:, :, None])[:, :, 0]
+            solution = solution + solve(lower, residual[:, :, None])[:, :, 0]
+            solved = solution / scale
+            unusual |= ~np.all(np.isfinite(solved), axis=1)
+            # Step 4a: componentwise backward error of the solved stiffness equations.
+            residual = (equilibrated @ solution[:, :, None])[:, :, 0] - equilibrated_force
+            term_magnitude = (np.abs(equilibrated) @ np.abs(solution)[:, :, None])[:, :, 0]
+            magnitude = term_magnitude + np.abs(equilibrated_force)
+            chunk_rejected |= _relative_residual(residual, magnitude) > _BACKWARD_ERROR_LIMIT
+            warns[rows] = ~chunk_rejected & (condition > _WARNING_CONDITION_LIMIT)
+            # Responses, computed as in the per-design solver.
+            displacement = np.tile(prescribed, (len(solved), 1))
+            displacement[:, free] = solved
+            nodal = displacement.reshape(-1, n_node, dimension)
+            relative = nodal[:, connectivity[:, 1]] - nodal[:, connectivity[:, 0]]
+            extension = np.einsum("ed,ned->ne", prepared.directions, relative)
+            chunk_axial = element_stiffness * extension
+            chunk_stress = chunk_axial / areas[rows]
+            strain = chunk_stress / moduli[rows]
+            reaction = (fixed_compatibility.T @ chunk_axial.T).T - force[fixed]
+            for value in (chunk_axial, chunk_stress, strain, reaction):
+                unusual |= ~np.all(np.isfinite(value), axis=1)
+            # Step 4b: equilibrium of the recovered axial forces, C_f^T t = f_f.
+            internal = chunk_axial @ free_compatibility
+            recovery_scale = (
+                element_stiffness * (prepared.compatibility_magnitude @ np.abs(displacement).T).T
+            )
+            denominator = recovery_scale @ free_magnitude + np.abs(free_force)
+            unusual |= ~np.all(np.isfinite(denominator), axis=1)
+            chunk_rejected |= (
+                _relative_residual(internal - free_force, denominator) > _BACKWARD_ERROR_LIMIT
+            )
+        displacements[rows] = displacement
+        axial_force[rows] = chunk_axial
+        stress[rows] = chunk_stress
+        rejected[rows] = chunk_rejected
+        per_design[rows] = unusual
+    return _StackedSolution(
+        displacements.reshape(n_designs, n_node, dimension),
+        axial_force,
+        stress,
+        rejected,
+        warns,
+        per_design,
+    )
+
+
+def _stacked_cholesky(matrices: FloatArray) -> tuple[FloatArray, BoolArray]:
+    """Factor each symmetric matrix of a stack as ``L L^T`` and mark the matrices that fail.
+
+    Parameters
+    ----------
+    matrices : ndarray of shape (n, m, m)
+        Finite symmetric matrices. Only the lower triangle is read.
+
+    Returns
+    -------
+    lower : ndarray of shape (n, m, m)
+        Lower Cholesky factor of each matrix, or the identity for a failed matrix.
+    failed : ndarray of bool, shape (n,)
+        True where the factorization finds the matrix not positive definite.
+
+    Notes
+    -----
+    :func:`numpy.linalg.cholesky` raises for the whole stack when one matrix fails. The
+    function then factors each half of the stack again. The recursion isolates ``f`` failing
+    matrices in about ``2 f log2(n)`` calls, so a stack with few failures stays cheap.
+    """
+    try:
+        return np.linalg.cholesky(matrices), np.zeros(len(matrices), dtype=np.bool_)
+    except np.linalg.LinAlgError:
+        if len(matrices) == 1:
+            return np.eye(matrices.shape[1])[None], np.ones(1, dtype=np.bool_)
+    half = len(matrices) // 2
+    first, first_failed = _stacked_cholesky(matrices[:half])
+    second, second_failed = _stacked_cholesky(matrices[half:])
+    return np.concatenate((first, second)), np.concatenate((first_failed, second_failed))
+
+
+def _one_norms(matrices: FloatArray) -> FloatArray:
+    """Return the one-norm of each matrix of a stack: its largest absolute column sum.
+
+    Parameters
+    ----------
+    matrices : ndarray of shape (n, m, m)
+        Stack of real matrices.
+
+    Returns
+    -------
+    ndarray of shape (n,)
+        One-norm of each matrix, in ``[0, inf]``; a value outside the finite range gives
+        ``inf`` or NaN.
+    """
+    return np.asarray(np.abs(matrices).sum(axis=1).max(axis=1), dtype=np.float64)
+
+
+def _dense_limit(dimension: int) -> int:
+    """Return the largest free-coordinate count that uses the dense Cholesky factorization.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive number of coordinates per node.
+
+    Returns
+    -------
+    int
+        250 in three dimensions, otherwise 100. Larger free systems use sparse factorization.
+    """
+    return 250 if dimension == 3 else 100
 
 
 def truss_strain(
@@ -1117,23 +1413,25 @@ def _validate_condition_method(condition_method: str) -> None:
         raise ValueError("condition_method must be 'exact' or 'hager-higham-estimate'")
 
 
-def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
-    """Return the largest residual divided by its own equation's force scale.
+def _relative_residual(residual: FloatArray, denominator: FloatArray) -> FloatArray:
+    """Return the largest residual divided by its own equation's force scale, per system.
 
     Parameters
     ----------
-    residual : ndarray of shape (n_equations,)
-        Force mismatch of each equilibrium equation.
-    denominator : ndarray of shape (n_equations,)
+    residual : ndarray of shape (..., n_equations)
+        Force mismatch of each equilibrium equation. The last axis holds the equations of one
+        system; leading axes, if any, hold separate systems, such as the designs of a stack.
+    denominator : ndarray of shape (..., n_equations)
         Nonnegative force scale of each equation. The caller passes the sum of the magnitudes
         of the terms that form the equation, which bounds the rounding error of that equation.
 
     Returns
     -------
-    float
-        Largest dimensionless ratio ``|residual| / denominator``, in ``[0, inf]``. A zero scale
+    ndarray of shape (...)
+        Largest dimensionless ratio ``|residual| / denominator`` of each system, in
+        ``[0, inf]``. A one-dimensional input gives a zero-dimensional array. A zero scale
         with a nonzero residual gives infinity; a zero residual and scale gives zero. A value
-        that is not finite in either input gives infinity.
+        that is not finite in either input gives infinity for its system.
 
     Notes
     -----
@@ -1142,12 +1440,11 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
     smallest relative change of those terms that makes the equation exact. A correct
     floating-point evaluation gives a ratio near the unit roundoff, about ``1e-16``.
     """
-    if np.any(~np.isfinite(residual)) or np.any(~np.isfinite(denominator)):
-        return np.inf
-    ratios = np.zeros_like(residual)
-    np.divide(np.abs(residual), denominator, out=ratios, where=denominator != 0.0)
-    ratios[(denominator == 0.0) & (residual != 0.0)] = np.inf
-    return float(np.max(ratios, initial=0.0))
+    finite = np.isfinite(residual) & np.isfinite(denominator)
+    ratios = np.full(residual.shape, np.inf)
+    np.divide(np.abs(residual), denominator, out=ratios, where=finite & (denominator != 0.0))
+    ratios[finite & (denominator == 0.0) & (residual == 0.0)] = 0.0
+    return np.asarray(np.max(ratios, axis=-1, initial=0.0), dtype=np.float64)
 
 
 def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: FloatArray) -> float:
@@ -1171,9 +1468,11 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
     therefore does not change with engineering units or with diagonal equilibration of the
     equations.
     """
-    return _relative_residual(
-        matrix @ solution - right_hand_side,
-        abs(matrix) @ np.abs(solution) + np.abs(right_hand_side),
+    return float(
+        _relative_residual(
+            matrix @ solution - right_hand_side,
+            abs(matrix) @ np.abs(solution) + np.abs(right_hand_side),
+        )
     )
 
 

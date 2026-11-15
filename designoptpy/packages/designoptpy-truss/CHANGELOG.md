@@ -62,3 +62,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   It is called once per batch with the `(n_samples, n_elements)` modulus and density matrices and returns scores of that shape.
   The per-design `material_feasibility_estimator` stays and keeps its contract; supplying both raises `ValueError`.
   Reason: one call replaces one estimator call per design. A batch estimator must score each row as it would score it alone.
+- Add the option `stacked_solve` (default `False`) to `evaluate_truss_bar_properties` and
+  `evaluate_truss_bar_properties_fixed_material`. Before, the evaluators solved the equilibrium of each kept design
+  alone. With `True`, they assemble the free stiffness matrices of all kept designs as one stack and run the four solve
+  steps on it, with the same limits, rejection rule, and per-design conditioning warning. The stack applies to free
+  systems on the dense path (at most 100 free coordinates, 250 in three dimensions). A design that the stack cannot
+  decide is solved alone. The option requires `condition_method="exact"`; a non-Boolean value raises `TypeError`.
+  Reason: for a small truss, one solve per design spends most of its time in Python and sparse-matrix overhead.
+  200 two-bar designs took 323 ms one design at a time and 7.6 ms stacked; 40 free coordinates ran about 10 times faster.
+  Tradeoff: responses change by rounding error amplified by the condition number, and a design within rounding of a
+  rejection or warning limit can change its status.

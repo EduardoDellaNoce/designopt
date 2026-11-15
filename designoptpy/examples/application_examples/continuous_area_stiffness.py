@@ -246,8 +246,13 @@ class ContinuousAreaStudy(ImmutableArrayRecord):
         Figures kept after the study; empty when ``keep_figures`` is False. They hold the
         measure figure and the area figure (``random_truss_count`` above zero) of each division
         count, the tendency figure (only with two or more division counts), and, without a run
-        folder and with ``case_figures`` True, the figures of each run. The figures are
-        unmanaged Matplotlib figures, so no window opens.
+        folder and with ``case_figures`` True, the figures of each run. The summary, region,
+        and comparison figures are unmanaged Matplotlib figures, so no window opens for them.
+        The metric figures of each run come from
+        :func:`designoptpy.sso.plotting.plot_box_metrics` and
+        :func:`designoptpy.sso.plotting.plot_component_metrics`, which create pyplot figures.
+        Pyplot keeps them registered until ``matplotlib.pyplot.close(figure)``, and an
+        interactive backend can show them.
     """
 
     settings: ContinuousAreaSettings = field(metadata={"immutable": "opaque"})
@@ -384,7 +389,9 @@ def run(
     plots the summary figures: one measure figure per division count, the tendency figure, and
     one area figure per division count. With ``case_figures``, it also plots the figures of
     each run: the region of each bar (at most three divisions), the metric figures of each
-    method, and their comparison. The defaults are the full study. ``run(**FAST_FIRST_RUN)``
+    method, and their comparison. Without ``results_folder`` and with ``keep_figures=False``,
+    no file and no returned record can hold a figure, so the function plots none. The defaults
+    are the full study. ``run(**FAST_FIRST_RUN)``
     runs the small settings of :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
 
     The design variables are the cross-sectional areas at ``divisions`` equally spaced points
@@ -439,10 +446,14 @@ def run(
     case_figures : bool or None, default=None
         Also plot the figures of each run. ``None`` means True with a ``results_folder`` and
         False without one. With a run folder, the figures of each run are saved in the
-        subfolder ``Divisions-<n>/Sample-<count>/Seed-<seed>`` and then released.
+        subfolder ``Divisions-<n>/Sample-<count>/Seed-<seed>`` and then released. Without a
+        run folder and with ``keep_figures=False``, they are not plotted.
     keep_figures : bool, default=True
         Keep the summary figures, and the case figures without a run folder, in the returned
-        record. False releases them after they are saved.
+        record. False releases them after they are saved. Without a run folder, False plots
+        no figure at all: no summary figure, no case figure, and no region sampling for the
+        area figures. The console line that reports an area figure without a sampleable
+        region is then not printed either.
     logging_level : int, str, or None, default="debug"
         Lowest severity of the progress records that each search writes (see
         :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label
@@ -574,6 +585,9 @@ def run(
             print(f"Run folder: {run_folder}", flush=True)
         # The default plots the figures of each run only when they are saved.
         settings["case_figures"] = run_folder is not None if case_figures is None else case_figures
+        # A figure is used only when a file or the returned record holds it. Otherwise the
+        # function plots none, which saves the figure work and the area-figure sampling.
+        figures_used = run_folder is not None or settings["keep_figures"]
         kept_figures: list[Figure] = []
 
         # Run every combination of division count, sample count, and seed.
@@ -608,7 +622,7 @@ def run(
                 )
                 _print_run_summary(runs[-1])
                 # The figures of one run repeat for every run, so they appear only on request.
-                if settings["case_figures"]:
+                if settings["case_figures"] and figures_used:
                     case_folder = None
                     if run_folder is not None:
                         case_folder = (
@@ -624,17 +638,19 @@ def run(
                 pool.shutdown(cancel_futures=True)
 
         # Plot the normalized measures and their tendency over the division counts.
-        measure_figures, tendency_figure = plot_normalized_measures(runs)
-        summary_figures: list[tuple[Figure, str, float]] = [
-            (figure, f"NormalizedMeasures-{division:02d}-Divisions", 1.0)
-            for figure, division in zip(measure_figures, settings["divisions"], strict=True)
-        ]
-        if tendency_figure is not None:
-            summary_figures.append((tendency_figure, "NormalizedMeasureTendency", 1.0))
+        summary_figures: list[tuple[Figure, str, float]] = []
+        if figures_used:
+            measure_figures, tendency_figure = plot_normalized_measures(runs)
+            summary_figures.extend(
+                (figure, f"NormalizedMeasures-{division:02d}-Divisions", 1.0)
+                for figure, division in zip(measure_figures, settings["divisions"], strict=True)
+            )
+            if tendency_figure is not None:
+                summary_figures.append((tendency_figure, "NormalizedMeasureTendency", 1.0))
 
         # Draw the area distributions of sampled trusses for each division count.
         # Each figure samples a region of the last run of its division count.
-        if settings["random_truss_count"] > 0:
+        if figures_used and settings["random_truss_count"] > 0:
             for division in settings["divisions"]:
                 last_run = [case for case in runs if case.divisions == division][-1]
                 area_figure = plot_area_distribution(
@@ -660,6 +676,9 @@ def run(
         if run_folder is not None:
             _write_summary_table(run_folder / "Summary.csv", runs)
         if not settings["keep_figures"]:
+            # Only the saved summary figures reach this point, and they are unmanaged, so
+            # clearing them releases them. The case figures of a run folder are released
+            # when they are saved.
             for figure in kept_figures:
                 figure.clear()
             kept_figures = []
@@ -1369,7 +1388,11 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path | None) -> tuple[Fi
     Returns
     -------
     tuple of matplotlib.figure.Figure
-        The unmanaged figures without a folder; an empty tuple with a folder.
+        The figures without a folder; an empty tuple with a folder. The region and comparison
+        figures are unmanaged. The metric figures are pyplot figures, because
+        :func:`designoptpy.sso.plotting.plot_box_metrics` and
+        :func:`designoptpy.sso.plotting.plot_component_metrics` create them with pyplot. With a
+        folder, these functions close them after saving.
 
     Notes
     -----

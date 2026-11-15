@@ -84,17 +84,20 @@ def sampled_purity(
     for index, item in enumerate(result.candidate_regions):
         region = cast(CandidateRegion, item)
         box = region.membership_box if region.membership_box is not None else region.bounds
-        kept = np.empty((0, box.dimension))
+        # Keep each accepted block and stack the blocks once, so no pass copies earlier rows.
+        accepted = []
+        kept = 0
         attempts = 0
-        while len(kept) < number_samples:
+        while kept < number_samples:
             attempts += 1
             if attempts > 100:
                 raise RuntimeError(f"component region {index} accepted too few candidates")
             candidates = generator.uniform(
                 box.lower, box.upper, size=(number_samples, box.dimension)
             )
-            kept = np.vstack((kept, candidates[region.classify(candidates).is_inside]))
-        columns.append(kept[:number_samples])
+            accepted.append(candidates[region.classify(candidates).is_inside])
+            kept += len(accepted[-1])
+        columns.append(np.vstack(accepted)[:number_samples])
     designs = np.hstack(columns)
     return float(np.mean((designs[:, 0] ** 2 <= 1.0) & (designs[:, 1] ** 2 <= 0.25)))
 

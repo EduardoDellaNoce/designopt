@@ -518,16 +518,17 @@ def plot_benchmark_2d_surface(
     figure = Figure(figsize=(6.5, 5.5)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1, projection="3d")
     axes.plot_surface(x1_grid, x2_grid, output_grid, cmap="viridis", edgecolor="none")
-    lower_limit = float(entry.desired_output_lower_limit[0])
-    upper_limit = float(entry.desired_output_upper_limit[0])
-    if np.isfinite(lower_limit):
-        axes.plot_surface(
-            x1_grid, x2_grid, np.full_like(output_grid, lower_limit), color="m", alpha=0.25
-        )
-    if np.isfinite(upper_limit):
-        axes.plot_surface(
-            x1_grid, x2_grid, np.full_like(output_grid, upper_limit), color="c", alpha=0.25
-        )
+    # A limit plane is flat, so its four corners define it: one polygon instead of one per
+    # grid cell. Its extent is the extent of the sampled grid.
+    plane_x1, plane_x2 = np.meshgrid(
+        [x1_grid.min(), x1_grid.max()], [x2_grid.min(), x2_grid.max()], indexing="ij"
+    )
+    for limit, color in (
+        (float(entry.desired_output_lower_limit[0]), "m"),
+        (float(entry.desired_output_upper_limit[0]), "c"),
+    ):
+        if np.isfinite(limit):
+            axes.plot_surface(plane_x1, plane_x2, np.full((2, 2), limit), color=color, alpha=0.25)
     axes.set_xlim(entry.design_space_lower_bound[0], entry.design_space_upper_bound[0])
     axes.set_ylim(entry.design_space_lower_bound[1], entry.design_space_upper_bound[1])
     axes.set_xlabel("$x_1$")

@@ -710,6 +710,65 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
         )
 
 
+def test_stacked_solve_keeps_the_per_design_responses_and_signals() -> None:
+    """Verify that the stacked solve keeps the responses, rejections, and warnings of each design.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The rows are a valid two-bar tube, two walls thicker than their radius, a solve that the
+    moduli 1 and 1e18 make numerically singular, a solve with moduli 1 and 1e13, and a second
+    valid tube. The fifth row has a condition number between the warning limit 1e12 and the
+    rank limit ``1 / eps``, so both modes accept it with one conditioning warning. Both modes
+    must give the same feasibility matrix and the same rejected rows. The valid rows agree up
+    to rounding. The fifth row amplifies rounding by its condition number (about
+    ``1e13 * 1e-16 = 1e-3``), so it gets a looser tolerance. The stacked solve computes exact
+    condition numbers only, so the estimate is an input error.
+
+    Regression: Prevent the stacked solve from changing a rejection, losing or adding a
+    conditioning warning, or moving well-conditioned responses beyond rounding.
+    """
+    designs = [
+        [0.03, 0.003, 210e9] * 2,
+        [0.03, 0.045, 210e9] * 2,
+        [0.03, 0.07, 210e9] * 2,
+        [0.03, 0.003, 1.0, 0.03, 0.003, 1e18],
+        [0.03, 0.003, 1.0, 0.03, 0.003, 1e13],
+        [0.025, 0.004, 150e9, 0.035, 0.002, 250e9],
+    ]
+    results = {}
+    for stacked in (False, True):
+        with pytest.warns(RuntimeWarning, match="conditioning") as record:
+            results[stacked] = evaluate_truss_bar_properties_fixed_material(
+                designs,
+                two_bar_definition(),
+                density=7800.0,
+                yield_strength=250e6,
+                stacked_solve=stacked,
+            )
+        assert sum("conditioning" in str(warning.message) for warning in record) == 1
+    default, stacked_result = results[False], results[True]
+    np.testing.assert_array_equal(stacked_result.physical_feasibility, default.physical_feasibility)
+    np.testing.assert_array_equal(
+        np.isinf(stacked_result.performance), np.isinf(default.performance)
+    )
+    assert_allclose(stacked_result.performance[[0, 5]], default.performance[[0, 5]], rtol=1e-12)
+    assert_allclose(stacked_result.performance[4], default.performance[4], rtol=1e-2)
+    with pytest.raises(ValueError, match="stacked_solve"):
+        evaluate_truss_bar_properties(
+            [[1.0, 1.0, 10.0, 1.0, 10.0]],
+            _definition(),
+            condition_method="hager-higham-estimate",
+            stacked_solve=True,
+        )
+
+
 def test_restored_definition_evaluates_new_design() -> None:
     """Verify serialization retains usable geometry, loading, and material-feasibility evaluation.
 

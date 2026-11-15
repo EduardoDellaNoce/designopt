@@ -20,6 +20,7 @@ that is not finite raises ValueError that names the quantity.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -35,12 +36,14 @@ from designoptpy.core.arrays import (
 )
 from designoptpy.core.mapping import MappingResult
 from designoptpy.truss.analysis import (
+    _CONDITIONING_WARNING,
     ConditionMethod,
     TrussDesignRejectedError,
     TrussGeometry,
     TrussModel,
     _element_values,
     _solve_truss,
+    _solve_truss_stack,
     _validate_condition_method,
     _validate_connectivity,
     prepare_truss_geometry,
@@ -134,6 +137,7 @@ def evaluate_truss_bar_properties(
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
     condition_method: ConditionMethod = "exact",
+    stacked_solve: bool = False,
 ) -> MappingResult:
     """Evaluate variable tube geometry and material properties per truss bar.
 
@@ -162,6 +166,18 @@ def evaluate_truss_bar_properties(
         :func:`~designoptpy.truss.analysis.analyze_truss`. The estimate saves solves on large
         trusses. It is a lower bound, so a design near the rank limit can be accepted where the
         exact method rejects it, and a conditioning warning can be omitted.
+    stacked_solve : bool, default=False
+        Solve the equilibrium of all kept designs together, as one stack of dense systems.
+        ``False`` solves one design at a time. The stack applies to a free system that takes
+        the dense path of :func:`~designoptpy.truss.analysis.analyze_truss` (at most 100 free
+        coordinates, 250 in three dimensions); a larger system is solved one design at a time
+        also with ``True``. The stack removes the fixed cost of one solve per design, so it is
+        much faster for many designs of a small truss. Tradeoff: the summation order and the
+        LAPACK routines differ. Responses therefore change by rounding error amplified by the
+        condition number of the design: a well-conditioned design changes in its last digits,
+        a design with the conditioning warning can change in its fourth digit, and a design
+        within rounding of a rejection or warning limit can change its status. The option
+        requires ``condition_method="exact"``. The Notes describe the mechanism.
 
     Returns
     -------
@@ -186,10 +202,13 @@ def evaluate_truss_bar_properties(
     ValueError
         If the design layout is invalid, a design value is NaN or infinite, both estimator
         forms are supplied, a material estimator returns an invalid result, or
-        ``condition_method`` is not a method name.
+        ``condition_method`` is not a method name. Also if ``stacked_solve`` is true with a
+        condition method other than ``"exact"``.
         Also if the tube section area or second moment of area of an element with a valid
         section is not positive and finite. Also if the Euler load of an evaluated design is not
         positive and finite. Also if a performance value of an evaluated design is not finite.
+    TypeError
+        If ``stacked_solve`` is not a Boolean.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
         This geometry is shared by every design, so the whole call fails.
@@ -243,6 +262,18 @@ def evaluate_truss_bar_properties(
     (nonpositive satisfies), so ``+inf`` rejects the design for every performance-limit
     direction. Evaluated designs use ``-inf``, the neutral value of a satisfied deficit. The
     check has no margin to report, and the value does not change the worst deficit of the row.
+
+    The designs share geometry, supports, and loads; only the bar stiffness ``E A / L``
+    changes. With ``stacked_solve=True``, the function therefore assembles the free stiffness
+    matrices of all kept designs as one three-dimensional array, a stack. It runs the four
+    solve steps of :func:`~designoptpy.truss.analysis.analyze_truss` on the stack, with one
+    NumPy call per operation for a chunk of designs. For a truss with few free coordinates,
+    one solve per design spends most of its time in the fixed cost of Python calls and
+    sparse-matrix objects, not in arithmetic; the stack pays this cost once per chunk. The
+    rejection rule, the limits, and the conditioning warning of each design stay the same.
+    Warnings and errors appear in row order, as without the stack. A design that the stack
+    cannot decide, such as one whose Cholesky factorization fails or whose values leave the
+    finite range, is solved alone. Its error or rejection is then that of the per-design solve.
     """
     _validate_condition_method(condition_method)
     number_elements = _number_elements(definition)
@@ -262,6 +293,7 @@ def evaluate_truss_bar_properties(
         material_feasibility_estimator,
         material_feasibility_estimator_batch,
         condition_method,
+        stacked_solve,
     )
 
 
@@ -274,6 +306,7 @@ def evaluate_truss_bar_properties_fixed_material(
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
     condition_method: ConditionMethod = "exact",
+    stacked_solve: bool = False,
 ) -> MappingResult:
     """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
 
@@ -293,6 +326,9 @@ def evaluate_truss_bar_properties_fixed_material(
         As in :func:`evaluate_truss_bar_properties`.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
+    stacked_solve : bool, default=False
+        As in :func:`evaluate_truss_bar_properties`: solve all kept designs as one stack of
+        dense systems. Responses change by rounding error amplified by the condition number.
 
     Returns
     -------
@@ -304,9 +340,12 @@ def evaluate_truss_bar_properties_fixed_material(
     ------
     ValueError
         If designs, fixed properties, supplied scores, or ``condition_method`` are invalid.
+        Also if ``stacked_solve`` is true with a condition method other than ``"exact"``.
         Also if a section
         quantity or Euler load of an evaluated design is not positive and finite. Also if a
         performance value of an evaluated design is not finite.
+    TypeError
+        If ``stacked_solve`` is not a Boolean.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
 
@@ -329,6 +368,7 @@ def evaluate_truss_bar_properties_fixed_material(
         material_feasibility_estimator,
         material_feasibility_estimator_batch,
         condition_method,
+        stacked_solve,
     )
 
 
@@ -561,6 +601,7 @@ def _evaluate_tubes(
     material_feasibility_estimator: MaterialFeasibilityEstimator | None,
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None,
     condition_method: ConditionMethod,
+    stacked_solve: bool,
 ) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
 
@@ -580,6 +621,9 @@ def _evaluate_tubes(
     condition_method : {"exact", "hager-higham-estimate"}
         Condition-number method of each equilibrium solve (see
         :func:`~designoptpy.truss.analysis.analyze_truss`).
+    stacked_solve : bool
+        Solve the kept designs as one stack of dense systems (see
+        :func:`evaluate_truss_bar_properties`). Requires ``condition_method="exact"``.
 
     Returns
     -------
@@ -589,8 +633,12 @@ def _evaluate_tubes(
 
     Raises
     ------
+    TypeError
+        If ``stacked_solve`` is not a Boolean.
     ValueError
-        If the estimator returns an invalid result. Also if the section area or second moment
+        If ``stacked_solve`` is true with another condition method than ``"exact"``, or if
+        both estimator forms are given. Also if the estimator returns an invalid result. Also
+        if the section area or second moment
         of area of an element with a valid section is not positive and finite. Also if the
         Euler load of a kept design is not positive and finite. Also if a performance value of
         an evaluated design is not finite.
@@ -618,7 +666,10 @@ def _evaluate_tubes(
        - It raises when the Euler load of a kept design leaves the positive finite range.
     4. It solves equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
        Each accepted solve is marked as satisfied (``-inf``) in the structural-rejection
-       column. Every other design keeps ``+inf`` there.
+       column. Every other design keeps ``+inf`` there. With ``stacked_solve``, one stacked
+       solve of the kept designs comes first. The loop then takes each outcome in row order:
+       it emits the conditioning warning of the design, skips a rejected design, and solves a
+       design alone when the stack could not decide it.
     5. It calls the material-feasibility estimator for every design, or the batch estimator
        once for the batch, when one is supplied.
        The estimator depends only on the materials, so it also scores designs with an
@@ -626,6 +677,10 @@ def _evaluate_tubes(
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
+    if not isinstance(stacked_solve, bool):
+        raise TypeError("stacked_solve must be True or False")
+    if stacked_solve and condition_method != "exact":
+        raise ValueError("stacked_solve requires condition_method='exact'")
     if (
         material_feasibility_estimator is not None
         and material_feasibility_estimator_batch is not None
@@ -678,27 +733,51 @@ def _evaluate_tubes(
     _require_positive_finite(euler_load, "Euler load")
     mass = np.sum(density[valid] * area * lengths, axis=1)
     # Step 4: one equilibrium solve per kept design. Step 3 checked that its areas and moduli
-    # are positive and finite, so the solve needs no per-design model.
+    # are positive and finite, so the solve needs no per-design model. The optional stack
+    # solves all kept designs first; the loop then reads each outcome in row order.
+    forces = shared.node_forces
+    prescribed = np.asarray(shared.prescribed_displacements, dtype=np.float64)
+    stack = (
+        _solve_truss_stack(geometry, area, modulus[valid], forces, prescribed)
+        if stacked_solve
+        else None
+    )
     for position, index in enumerate(valid.tolist()):
-        try:
-            result = _solve_truss(
-                geometry,
-                area[position],
-                modulus[index],
-                shared.node_forces,
-                np.asarray(shared.prescribed_displacements, dtype=np.float64),
-                condition_method,
-                warning_stacklevel=2,
+        if stack is None or stack.per_design[position]:
+            try:
+                result = _solve_truss(
+                    geometry,
+                    area[position],
+                    modulus[index],
+                    forces,
+                    prescribed,
+                    condition_method,
+                    warning_stacklevel=2,
+                )
+            except TrussDesignRejectedError:
+                continue
+            displacements, axial_force, stress = (
+                result.displacements,
+                result.axial_force,
+                result.stress,
             )
-        except TrussDesignRejectedError:
-            continue
+        else:
+            if stack.warns[position]:
+                warnings.warn(_CONDITIONING_WARNING, RuntimeWarning, stacklevel=1)
+            if stack.rejected[position]:
+                continue
+            displacements, axial_force, stress = (
+                stack.displacements[position],
+                stack.axial_force[position],
+                stack.stress[position],
+            )
         feasibility[index, -1] = -np.inf
         performance[index] = np.concatenate(
             (
-                [_load_direction_displacement(result.displacements, definition.node_forces)],
+                [_load_direction_displacement(displacements, definition.node_forces)],
                 [mass[position]],
-                np.abs(result.stress) / yield_strength[index],
-                np.maximum(-result.axial_force, 0.0) / euler_load[position],
+                np.abs(stress) / yield_strength[index],
+                np.maximum(-axial_force, 0.0) / euler_load[position],
             )
         )
         _require_finite_performance(performance[index], names)

@@ -201,3 +201,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   its drawn polygons (2-D boundary order or 3-D facet polygons) with it. Before, the summary and the assignment figures reconstructed
   the same regions again, and every drawn hull ran Qhull again for its vertex order or facets. The figures do not change.
   With the one-line boxes above, the 130 figures of a small run with case figures took about 16.7 s instead of 21.5 s.
+- `application_examples.continuous_area_stiffness.run` plots no figure when no file and no returned record can hold one:
+  without `results_folder` and with `keep_figures=False`. Before, it built the summary figures, sampled the regions of the area figures,
+  and, with `case_figures=True`, built the figures of each run, and then discarded them all. The metric figures of each run stayed
+  registered in pyplot (32 per run). Result-signal change: such a call no longer prints the line that reports an area figure without
+  a sampleable region, and an error in the plotting code no longer surfaces there. Numbers, random streams, and the study record do not change.
+  With small settings and `case_figures=True`, a call took 0.22 s instead of 2.8 s and left 0 pyplot figures open instead of 128.
+  The documentation of `ContinuousAreaStudy.figures` now states that the retained metric figures are pyplot figures, not unmanaged ones.

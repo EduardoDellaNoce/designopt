@@ -263,6 +263,32 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
 - Global stiffness assembly remains sparse, even with many prescribed coordinates.
 - These choices change arithmetic at rounding level and keep the same equilibrium checks.
 
+### Stacked solve of tube batches
+
+The option `stacked_solve` of `evaluate_truss_bar_properties` and `evaluate_truss_bar_properties_fixed_material` solves the equilibrium of all kept designs together.
+The default `False` solves one design at a time.
+
+- With `True`, the evaluator stores the free stiffness matrices `K_ff = C_f^T diag(E*A/L) C_f` of all kept designs as one three-dimensional array, a stack.
+  It runs the four solve steps on the stack: equilibration, Cholesky factorization with the exact condition numbers, one refinement step, and the two backward-error checks.
+- The stack applies when the free system takes the dense path (at most 100 free coordinates, 250 in three dimensions).
+  A larger free system is solved one design at a time also with `True`.
+- The rejection rule, the limits `1 / eps`, `1e12`, and `1e-8`, and the conditioning warning of each design stay the same.
+  Warnings and errors appear in row order, as without the stack.
+  A design that the stack cannot decide, such as one whose Cholesky factorization fails or whose values leave the finite range, is solved alone, so its error or rejection is that of the per-design solve.
+- The option requires `condition_method="exact"`; the estimate raises `ValueError`.
+- The movable-node evaluator has no such option, because each of its designs has its own geometry.
+
+The designs of a tube batch share geometry, supports, and loads; only the bar stiffness changes.
+For a truss with few free coordinates, one solve per design spends most of its time in the fixed cost of Python calls and sparse-matrix objects, not in arithmetic.
+The stack pays this cost once per chunk of designs.
+In one measurement, 200 two-bar designs took 323 ms one design at a time and 7.6 ms stacked (2,000 designs: 3.1 s and 56 ms).
+With 40 free coordinates the stack was about 10 times faster, and with 96 free coordinates about 2.7 times faster.
+
+Tradeoff: the stack uses another summation order and other LAPACK routines.
+Responses therefore change by rounding error amplified by the condition number of the design.
+In the measurement above, well-conditioned designs agreed to about `1e-15` (two bars) and `3e-13` (40 free coordinates), relative to the largest value of each response group.
+A design with the conditioning warning can differ in its fourth digit, and a design within rounding of a limit can change its status.
+
 ### Condition number computation
 
 The condition number of a matrix `M` is `norm(M) * norm(inverse(M))`; the one-norm of a matrix is its largest absolute column sum.
