@@ -1328,6 +1328,8 @@ Starting step:
 Acceptance rules:
 
 - Golden-section search always evaluates its returned step and accepts it only when that value is strictly lower than the start value.
+- `GoldenSectionOptions.reuse_bracket_point=True` (default False) keeps the interior middle sample of the bracket as one sectioning point and evaluates only the other, at the golden fraction of the larger subinterval.
+  A search then makes one objective call fewer, but its sampled steps, and so the iterates, counts, and possibly the status of the solver, change.
 - Armijo backtracking accepts a step at exact equality with the sufficient-decrease threshold.
 
 Bounds:

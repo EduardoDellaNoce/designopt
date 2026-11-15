@@ -184,3 +184,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - New option `retain_derivatives` (default True) in `TrustRegionOptions` and `LeastSquaresOptions` (Gauss-Newton and Levenberg-Marquardt).
   Before, every trial record copied the Hessian or the Jacobian, also a rejected trial that reused the matrix of the previous record.
   With the option off, the records keep empty gradient, step, and Hessian or Jacobian arrays. Results, counts, and statuses do not change.
+- New option `GoldenSectionOptions.reuse_bracket_point` (default False).
+  Before, sectioning always evaluated two new interior samples and ignored the interior middle sample of the bracket.
+  With the option, the middle sample is one sectioning point and one new sample divides the larger subinterval at the golden fraction, one objective call fewer per search.
+  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1076 objective rows and quasi-Newton from 564 to 532.
+  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change; in the same comparison, modified Newton ended with `STALLED` instead of `CONVERGED`.

@@ -63,6 +63,13 @@ class GoldenSectionOptions:
     bracketing_update_factor : float
         Factor by which the trial step is expanded or contracted while
         searching for a bracket. Finite and greater than one.
+    reuse_bracket_point : bool
+        False (default) starts sectioning with two new interior samples at the golden
+        fractions of the interval. True keeps the interior middle sample of the bracket as one
+        of them and evaluates one new sample at the golden fraction of the larger
+        subinterval, so a search makes one objective call fewer. Tradeoff: the sampled steps
+        change, so the selected step, the iterates, and the counts of every golden-section
+        solver change; the first interval reduction is no longer exactly 0.618.
     """
 
     max_iterations: int = 20
@@ -70,6 +77,7 @@ class GoldenSectionOptions:
     initial_step: float = 1.0
     initial_step_relative_factor: float = 1e-2
     bracketing_update_factor: float = 2.0
+    reuse_bracket_point: bool = False
 
     def __post_init__(self) -> None:
         """Validate bracketing, sectioning, first-trial, and iteration controls.
@@ -110,6 +118,8 @@ class GoldenSectionOptions:
             raise ValueError("initial_step_relative_factor must lie in (0, 1].")
         if self.bracketing_update_factor <= 1.0 or not np.isfinite(self.bracketing_update_factor):
             raise ValueError("bracketing_update_factor must be finite and greater than one.")
+        if not isinstance(self.reuse_bracket_point, bool):
+            raise TypeError("reuse_bracket_point must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,32 +412,49 @@ def golden_section_search(
         if not initial_step_too_large and right >= maximum:
             break
 
-    intermediary_left = left + sectioning_ratio * (right - left)
-    intermediary_right = right - sectioning_ratio * (right - left)
-    left_point, f_intermediary_left = evaluate(intermediary_left)
-    right_point, f_intermediary_right = evaluate(intermediary_right)
-    records.extend(
-        (
-            _line_search_record(
-                0,
-                "sectioning",
-                intermediary_left,
-                left_point,
-                f_intermediary_left,
-                left,
-                right,
-            ),
-            _line_search_record(
-                0,
-                "sectioning",
-                intermediary_right,
-                right_point,
-                f_intermediary_right,
-                left,
-                right,
-            ),
+    if options.reuse_bracket_point and left < middle < right:
+        # Keep the interior bracket sample. The new sample divides the larger subinterval at the
+        # golden fraction, so the pair has the golden spacing when middle already has it.
+        if middle - left >= right - middle:
+            new_step = middle - sectioning_ratio * (middle - left)
+            new_point, f_new = evaluate(new_step)
+            intermediary_left, f_intermediary_left = new_step, f_new
+            intermediary_right, f_intermediary_right = middle, f_middle
+        else:
+            new_step = middle + sectioning_ratio * (right - middle)
+            new_point, f_new = evaluate(new_step)
+            intermediary_left, f_intermediary_left = middle, f_middle
+            intermediary_right, f_intermediary_right = new_step, f_new
+        records.append(
+            _line_search_record(0, "sectioning", new_step, new_point, f_new, left, right)
         )
-    )
+    else:
+        intermediary_left = left + sectioning_ratio * (right - left)
+        intermediary_right = right - sectioning_ratio * (right - left)
+        left_point, f_intermediary_left = evaluate(intermediary_left)
+        right_point, f_intermediary_right = evaluate(intermediary_right)
+        records.extend(
+            (
+                _line_search_record(
+                    0,
+                    "sectioning",
+                    intermediary_left,
+                    left_point,
+                    f_intermediary_left,
+                    left,
+                    right,
+                ),
+                _line_search_record(
+                    0,
+                    "sectioning",
+                    intermediary_right,
+                    right_point,
+                    f_intermediary_right,
+                    left,
+                    right,
+                ),
+            )
+        )
 
     initial_width = right - left
     sectioning_tolerance = options.sectioning_relative_tolerance * initial_width
