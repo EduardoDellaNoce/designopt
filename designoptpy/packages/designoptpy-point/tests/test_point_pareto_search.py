@@ -30,6 +30,7 @@ from designoptpy.point import (
     solve,
 )
 from designoptpy.point.methods.pareto_search import (
+    HypervolumeOptions,
     _nondominated_ranks,
     nondominated_mask,
     pareto_hypervolume,
@@ -1120,3 +1121,94 @@ def test_final_check_below_the_target_withdraws_the_success() -> None:
     assert result.feasible
     assert result.pareto_designs.shape == (2, 1)
     assert result.final_hypervolume == pytest.approx(1.25, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+        HypervolumeOptions(remove_contained_rows=True, incremental_three_objective_sweep=True),
+    ],
+)
+def test_faster_hypervolume_forms_compute_the_same_measure(options: HypervolumeOptions) -> None:
+    """Contained-row removal and the three-objective sweep give the slicing measure.
+
+    Regression: A faster hypervolume form must not lose or double count covered regions, also
+    with ties, duplicates, dominated rows, and more than three objectives.
+
+    Parameters
+    ----------
+    options : HypervolumeOptions
+        Faster form under test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The hand value 0.625 is the measure of the boxes of (0, 0, 0.5) and (0.5, 0.5, 0) below
+    (1, 1, 1): 0.5 + 0.25 - 0.125. Rounded random rows give ties and duplicates. The forms
+    differ from the default only in the order of the floating-point terms, so the relative
+    difference stays at rounding level.
+    """
+    rows = [[0.0, 0.0, 0.5], [0.5, 0.5, 0.0]]
+    assert pareto_hypervolume(rows, [1, 1, 1], options=options) == pytest.approx(0.625, abs=1e-15)
+    rng = default_rng(11)
+    for objective_count in (3, 4, 5):
+        for _ in range(20):
+            values = np.round(rng.uniform(0.0, 1.0, size=(12, objective_count)), 1)
+            reference = np.full(objective_count, 1.05)
+            expected = pareto_hypervolume(values, reference)
+            assert expected is not None
+            measure = pareto_hypervolume(values, reference, options=options)
+            assert measure == pytest.approx(expected, rel=1e-13)
+
+
+def test_hypervolume_forms_state_their_unavailable_measures() -> None:
+    """Each hypervolume form reports a lost thin term as unavailable by its own rule.
+
+    Regression: A slice or area term below the normal float64 range must give None, and a
+    contained box must not make the contained-row form unavailable.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The reference point is the origin, so each distance is the negated objective. In the first
+    input, the box C with sides 2**-40, 2**-1000, and 0.5 lies inside the cross-section of the
+    box B with sides 2**-30, 0.75, and 0.9. The default slicing measures the slice of C with the
+    cross-section term 2**-1000 * 2**-30, below the normal range, so it gives None. Without the
+    contained box, the measure is about 0.0375 + 0.625 * 2**-30 (boxes B and D, minus their
+    overlap). In the second input, the box with sides 2**-600 and 2**-500 adds the area term
+    2**-1100 in every form, so every form gives None.
+    """
+    contained = -np.array([[2.0**-30, 0.75, 0.9], [2.0**-40, 2.0**-1000, 0.5], [0.75, 0.5, 0.1]])
+    origin = [0.0, 0.0, 0.0]
+    expected = 0.0375 + 0.625 * 2.0**-30
+    assert pareto_hypervolume(contained, origin) is None
+    for options in (
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+    ):
+        assert pareto_hypervolume(contained, origin, options=options) == pytest.approx(
+            expected, rel=1e-12
+        )
+    thin = -np.array([[2.0**-600, 2.0**-500, 0.9], [0.75, 0.75, 0.5]])
+    for options in (
+        HypervolumeOptions(),
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+    ):
+        assert pareto_hypervolume(thin, origin, options=options) is None
+    with pytest.raises(TypeError, match="boolean"):
+        HypervolumeOptions(remove_contained_rows=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="HypervolumeOptions"):
+        ParetoSearchOptions(hypervolume_options=True)  # type: ignore[arg-type]

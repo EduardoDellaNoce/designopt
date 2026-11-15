@@ -63,6 +63,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+import bisect
 import copy
 from dataclasses import dataclass
 
@@ -90,6 +91,66 @@ from designoptpy.point.results import (
     ParetoStopCallback,
     _retain_history,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class HypervolumeOptions:
+    """Select faster forms of the exact hypervolume computation of :func:`pareto_hypervolume`.
+
+    Both options are off by default, and the default computation (hypervolume by slicing
+    objectives) stays bit-identical. Each option computes the same measure in exact arithmetic.
+    Its floating-point value can differ in the last bits, because the terms of the sum and their
+    order change. A value within rounding of a hypervolume target can therefore reach the target
+    with one form and miss it with the other. The forms can also differ in availability (None),
+    as each attribute states.
+
+    Attributes
+    ----------
+    remove_contained_rows : bool
+        Default False. True removes, in every cross-section of the slicing at every depth, the
+        boxes that another box of the same cross-section contains, and reuses the previous
+        cross-section measure when the remaining boxes did not change. A contained box adds no
+        measure, and the cross-sections of successive slices are nested, so a contained box adds
+        nothing to a later slice either. The recursion drops the last coordinate before each
+        cross-section, so rows that are mutually nondominated in all objectives can still be
+        contained there. Availability: a contained box no longer contributes a thin slice, so an
+        input whose only slice below the normal float64 range comes from a contained box gives a
+        value instead of None.
+    incremental_three_objective_sweep : bool
+        Default False. True replaces the slicing of three objectives (also the last three
+        coordinates of the recursion for more objectives) by a dimension sweep: the boxes enter
+        the cross-section in the order of their last extent, and the cross-section area is
+        updated by the newly covered area of each box instead of a new two-dimensional sweep per
+        slice. The cross-section is a staircase, the boxes of the cross-section that no other
+        box contains, sorted by their first extent. The sweep makes ``O(n log n)``
+        comparisons; each staircase insertion into a Python list moves up to ``n`` references,
+        so the worst case is ``O(n**2)`` fast memory moves. Availability: the value is None when
+        an area term of the update has positive factors and a product below the normal float64
+        range, or when a slice product is below that range.
+    """
+
+    remove_contained_rows: bool = False
+    incremental_three_objective_sweep: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate that both options are booleans.
+
+        The method has no explicit inputs. It reads the fields documented on
+        :class:`HypervolumeOptions`.
+
+        Returns
+        -------
+        None
+            The method validates this HypervolumeOptions instance. It returns no value.
+
+        Raises
+        ------
+        TypeError
+            An option is not a boolean.
+        """
+        for name in ("remove_contained_rows", "incremental_three_objective_sweep"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -156,6 +217,10 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         the run with OBJECTIVE_THRESHOLD. The final archive check recomputes the hypervolume, and
         success requires that it still reaches the target. Give it together with
         ``hypervolume_reference_point``. Default None (no target).
+    hypervolume_options : HypervolumeOptions
+        Form of the exact hypervolume computation of the target test. The default keeps the
+        slicing computation bit-identical; see :class:`HypervolumeOptions` for the faster forms
+        and their rounding and availability tradeoffs.
     """
 
     history_stride: int = 1
@@ -173,6 +238,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     stop_callback: ParetoStopCallback | None = None
     hypervolume_reference_point: FloatArray | None = None
     hypervolume_target: float | None = None
+    hypervolume_options: HypervolumeOptions = HypervolumeOptions()
 
     def __post_init__(self) -> None:
         """Validate population, variation, archive, retention, and hypervolume-target controls.
@@ -232,6 +298,8 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             if reference.ndim != 1 or reference.size == 0 or not np.all(np.isfinite(reference)):
                 raise ValueError("hypervolume_reference_point must be a finite nonempty vector.")
             object.__setattr__(self, "hypervolume_reference_point", reference)
+        if not isinstance(self.hypervolume_options, HypervolumeOptions):
+            raise TypeError("hypervolume_options must be a HypervolumeOptions record.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -383,7 +451,7 @@ def pareto_search(
         """
         if reference_point is None:
             return None
-        return pareto_hypervolume(archive, reference_point)
+        return pareto_hypervolume(archive, reference_point, options=options.hypervolume_options)
 
     def reaches_target(hypervolume: float | None) -> bool:
         """Return whether an available hypervolume reaches the configured target.
@@ -676,7 +744,12 @@ _SMALLEST_NORMAL = float(np.finfo(np.float64).tiny)
 """Smallest positive normal float64; a smaller positive value has lost significand bits."""
 
 
-def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> float | None:
+def pareto_hypervolume(
+    objectives: ArrayLike,
+    reference_point: ArrayLike,
+    *,
+    options: HypervolumeOptions | None = None,
+) -> float | None:
     """Return the hypervolume that minimized objective rows dominate up to a reference point.
 
     The hypervolume is the measure (length, area, volume, and so on) of the objective-space region
@@ -696,6 +769,10 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
       like ``n**(m-1) log n`` for ``n`` rows and ``m`` objectives, so it suits small archives
       or few objectives.
 
+    :class:`HypervolumeOptions` selects two faster forms of the same measure: removal of
+    contained boxes from every cross-section, and an incremental dimension sweep for three
+    objectives. Both are off by default.
+
     Parameters
     ----------
     objectives : array_like of shape (n_rows, n_objectives)
@@ -703,6 +780,9 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
         so that its float64 conversion is exact.
     reference_point : array_like of shape (n_objectives,)
         Finite reference point, in the units of the objectives, with the same integer rule.
+    options : HypervolumeOptions | None
+        Form of the computation. None uses the defaults of :class:`HypervolumeOptions`, the
+        slicing computation.
 
     Returns
     -------
@@ -760,7 +840,7 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
         scaled = np.ldexp(distances, -exponents[None, :])
     if np.any(scaled < _SMALLEST_NORMAL):
         return None
-    scaled_measure = _dominated_measure(scaled)
+    scaled_measure = _dominated_measure(scaled, options or HypervolumeOptions())
     if scaled_measure is None:
         return None
     with np.errstate(over="ignore", under="ignore"):
@@ -808,7 +888,7 @@ def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
     return np.array(as_float_array(array, name=name), dtype=np.float64)
 
 
-def _dominated_measure(extents: FloatArray) -> float | None:
+def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> float | None:
     """Return the measure of the union of the origin-anchored boxes ``[0, extents[i]]``.
 
     Parameters
@@ -816,6 +896,9 @@ def _dominated_measure(extents: FloatArray) -> float | None:
     extents : FloatArray
         Positive box extents, shape (n_boxes, n_dimensions), with at least one box and one
         dimension.
+    options : HypervolumeOptions
+        Form of the computation: plain slicing (default), removal of contained boxes from each
+        cross-section, or the incremental sweep for three dimensions.
 
     Returns
     -------
@@ -829,9 +912,19 @@ def _dominated_measure(extents: FloatArray) -> float | None:
     and ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice
     measure is its thickness times the union measure of those boxes in the other coordinates. In
     two dimensions, that cross-section is the running maximum of the first extent.
+
+    With ``options.remove_contained_rows``, the slice loop keeps only the boxes of the
+    cross-section that no other box of the same cross-section contains. Each box enters the
+    cross-section before the slice of its level is measured, also when it ties with the next
+    level. A new box that a kept box contains changes nothing, and the slice reuses the previous
+    cross-section measure. Otherwise the new box removes the kept boxes that it contains. With
+    ``options.incremental_three_objective_sweep``, three dimensions use
+    :func:`_three_dimension_sweep`.
     """
     if extents.shape[1] == 1:
         return float(np.max(extents[:, 0]))
+    if extents.shape[1] == 3 and options.incremental_three_objective_sweep:
+        return _three_dimension_sweep(extents)
     ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
     levels = ordered[:, -1]
     thickness = levels - np.append(levels[1:], 0.0)
@@ -842,14 +935,112 @@ def _dominated_measure(extents: FloatArray) -> float | None:
             return None
         return float(np.sum(slices))
     measure = 0.0
-    for index in np.flatnonzero(thickness > 0.0):
-        section = _dominated_measure(ordered[: index + 1, :-1])
-        if section is None:
-            return None
-        product = float(thickness[index]) * section
-        if product < _SMALLEST_NORMAL:
-            return None
-        measure += product
+    if not options.remove_contained_rows:
+        for index in np.flatnonzero(thickness > 0.0):
+            section = _dominated_measure(ordered[: index + 1, :-1], options)
+            if section is None:
+                return None
+            product = float(thickness[index]) * section
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
+        return measure
+    # The cross-sections are nested: a box that another box contains adds nothing to this
+    # slice or to a later one, so only the uncontained boxes enter the recursion.
+    kept = np.empty((0, extents.shape[1] - 1), dtype=np.float64)
+    kept_section: float | None = None
+    changed = False
+    for index in range(ordered.shape[0]):
+        box = ordered[index, :-1]
+        if not np.any(np.all(kept >= box, axis=1)):
+            kept = np.vstack((kept[~np.all(kept <= box, axis=1)], box))
+            changed = True
+        if thickness[index] > 0.0:
+            if changed:
+                kept_section = _dominated_measure(kept, options)
+                changed = False
+            if kept_section is None:
+                return None
+            product = float(thickness[index]) * kept_section
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
+    return measure
+
+
+def _three_dimension_sweep(extents: FloatArray) -> float | None:
+    """Return the measure of a union of three-dimensional origin-anchored boxes by a sweep.
+
+    Behavior. The function takes positive box extents of shape (n_boxes, 3). It returns the
+    measure of the union of the boxes ``[0, extents[i]]``, or None when a term of the
+    computation falls below the normal float64 range, where measure can be lost.
+
+    Theory. This is the dimension-sweep method for three dimensions. The boxes enter in the
+    descending order of their last extent. The cross-section of the slice below the level of a
+    box is the union of the rectangles ``[0, x] x [0, y]`` of the boxes that entered so far. The
+    function keeps this cross-section as a staircase: the rectangles that no other rectangle
+    contains, sorted by ascending ``x``, which then have descending ``y``. Its area is the sum
+    of ``(x_j - x_previous) * y_j``. A new rectangle ``(a, b)`` that a staircase rectangle
+    contains adds no area. Otherwise it covers the new area ``(x_j - x_previous) * (b - y_j)``
+    above each staircase rectangle that it contains, plus ``(a - x_last) * (b - y_next)`` up to
+    its own ``a``. Here ``x_last`` is the right edge of the last contained rectangle (or of the
+    rectangle before them), and ``y_next`` is the height of the next staircase rectangle (0 when
+    none). The contained rectangles then leave the staircase. Each slice adds its thickness
+    times the current area. The work is ``O(n log n)`` comparisons with binary searches,
+    instead of one two-dimensional sweep per slice.
+
+    Availability. An area term whose two factors are positive but whose product is below the
+    normal float64 range has lost measure, so the function returns None. A slice product below
+    that range also gives None, as in the slicing computation.
+
+    Parameters
+    ----------
+    extents : FloatArray
+        Positive box extents, shape (n_boxes, 3), with at least one box.
+
+    Returns
+    -------
+    float | None
+        Measure of the union of the boxes, or None when a term falls below the normal range.
+    """
+    ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
+    levels = ordered[:, -1]
+    thickness = levels - np.append(levels[1:], 0.0)
+    # The staircase: ascending x with descending y.
+    xs: list[float] = []
+    ys: list[float] = []
+    area = 0.0
+    measure = 0.0
+    for index in range(ordered.shape[0]):
+        a, b = float(ordered[index, 0]), float(ordered[index, 1])
+        first_wider = bisect.bisect_left(xs, a)
+        if not (first_wider < len(xs) and ys[first_wider] >= b):
+            # The new rectangle contains the staircase rectangles with x <= a and y <= b. They
+            # form the index range [first_contained, end), because y descends.
+            end = bisect.bisect_right(xs, a)
+            first_contained = end
+            while first_contained > 0 and ys[first_contained - 1] <= b:
+                first_contained -= 1
+            left = xs[first_contained - 1] if first_contained > 0 else 0.0
+            # Python float products underflow silently, so the test below sees every loss.
+            for position in range(first_contained, end):
+                width, height = xs[position] - left, b - ys[position]
+                if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
+                    return None
+                area += width * height
+                left = xs[position]
+            next_height = ys[end] if end < len(ys) else 0.0
+            width, height = a - left, b - next_height
+            if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
+                return None
+            area += width * height
+            xs[first_contained:end] = [a]
+            ys[first_contained:end] = [b]
+        if thickness[index] > 0.0:
+            product = float(thickness[index]) * area
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
     return measure
 
 

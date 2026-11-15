@@ -1238,6 +1238,17 @@ a sum of rectangles for two objectives, and hypervolume by slicing objectives (H
 It scales each objective by an exact power of two, so an intermediate product of a thin or wide box cannot underflow or overflow.
 A measure beyond the float64 range is unavailable (`None`). Integer inputs beyond `2**53` in magnitude raise `ValueError`, because their float64 conversion is inexact.
 
+`pareto_hypervolume(..., options=HypervolumeOptions(...))` and `ParetoSearchOptions(hypervolume_options=...)` select two faster forms of the same measure. Both are off by default, and the default slicing stays bit-identical.
+
+- `remove_contained_rows=True` removes, in every cross-section at every slicing depth, the boxes that another box of the cross-section contains.
+  It reuses the previous cross-section measure when the remaining boxes did not change. A contained box adds nothing to its slice or to a later slice, because the cross-sections are nested.
+- `incremental_three_objective_sweep=True` computes three objectives (and the last three coordinates of the recursion for more objectives) by a dimension sweep.
+  The cross-section is a staircase of uncontained rectangles, and each new box adds only its newly covered area, so no slice needs a new two-dimensional sweep.
+- Measured on 300 random rows in the unit cube with three objectives: 10 ms by default, 3.5 ms with row removal, 0.4 ms with the sweep. With four objectives and 120 rows: 214 ms, 12 ms, 8 ms, and 2.4 ms with both.
+- Tradeoff: the terms of the floating-point sum change, so the value can differ in the last bits. A value within rounding of a hypervolume target can then reach or miss the target, and the run can stop in another generation.
+- Availability: with row removal, a contained box adds no thin slice, so an input whose only slice below the normal float64 range comes from such a box gives a value instead of `None`.
+  The sweep gives `None` when an area term with positive factors, or a slice product, falls below the normal range (`numpy.finfo(float).tiny`).
+
 `ParetoSearchOptions(hypervolume_reference_point=..., hypervolume_target=...)` sets a target; both default to `None` (no target).
 After each archive update, including the initial archive, a hypervolume at least the target stops the run.
 The final archive check then recomputes the hypervolume:

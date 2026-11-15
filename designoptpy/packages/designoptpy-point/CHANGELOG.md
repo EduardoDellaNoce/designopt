@@ -124,3 +124,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
   In a six-iteration run with 30 trial starts, the run time fell from 1.6 s to 0.84 s for two variables and from 4.0 s to 1.3 s for five variables.
   Tradeoff: candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
+- `pareto_hypervolume` has the new keyword `options` with the new record `HypervolumeOptions`, and `ParetoSearchOptions` has the new
+  field `hypervolume_options`. The mapped Pareto workflow uses the same options for its fresh hypervolume recheck.
+  Before, the exact hypervolume always recomputed every cross-section of the slicing from all rows of its prefix.
+  `remove_contained_rows=True` removes contained boxes from every cross-section and reuses an unchanged cross-section measure.
+  `incremental_three_objective_sweep=True` updates the three-objective cross-section area box by box (dimension sweep).
+  Both are off by default, and the default value stays bit-identical.
+  Measured on random rows in the unit cube: three objectives and 300 rows 10 ms -> 0.4 ms with the sweep;
+  four objectives and 120 rows 214 ms -> 2.4 ms with both options.
+  Tradeoff: the value can differ in the last bits, so a target decision at the boundary can change.
+  With row removal, a contained box adds no thin slice, so such an input can give a value where the default gives `None`.
+  The sweep gives `None` when an area term with positive factors, or a slice product, falls below the normal float64 range.
