@@ -864,6 +864,52 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
     )
 
 
+def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> None:
+    """A genetic generation without a complete parent couple still gets its four stage axes.
+
+    Regression: Genetic stage plots must not fail when a valid run records zero parent couples,
+    for example a population of one member.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A population of one member cannot form a couple, so the solver records parent indices of
+    shape (0, 2). The selection and crossover axes then hold no connector segments. The
+    mutation axis still shows the recorded mutated row.
+    """
+    from designoptpy.point.methods.genetic_algorithm import (
+        GeneticAlgorithmOptions,
+        genetic_algorithm,
+    )
+
+    problem = OptimizationProblem(
+        lambda points: np.sum(points**2, axis=1),
+        np.array([[0.8, 0.7]]),
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+    )
+    result = genetic_algorithm(
+        problem, options=GeneticAlgorithmOptions(population_size=1, max_iterations=1, rng=7)
+    )
+    record = result.history[-1]
+    assert np.asarray(record.parent_indices).shape == (0, 2)
+    plotted = plot_population_progress(
+        result, stage="genetic_algorithm", show_contour=False, style_options=_styles()
+    )
+    assert not isinstance(plotted, AnimationController)
+    assert len(plotted.axes) == 4
+    for axis in plotted.axes[:2]:
+        for lines in axis.collections:
+            if isinstance(lines, LineCollection):
+                assert lines.get_segments() == []
+    assert_xy_data((plotted.axes[2],), "mutation_population_mutated", np.asarray(record.mutated))
+
+
 def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
     """Caller style options control each genetic algorithm stage artist.
 

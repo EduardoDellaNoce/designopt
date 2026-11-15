@@ -905,7 +905,8 @@ def _genetic_algorithm_stage_update(
         selection_segments = current[parent_indices]
         couples = min(parent_indices.shape[0], offspring.shape[0] // 2)
         couple_parents = selection_segments[:couples]
-        children = offspring[: 2 * couples].reshape(couples, 2, -1)
+        # The explicit coordinate count keeps the reshape defined when no couple is complete.
+        children = offspring[: 2 * couples].reshape(couples, 2, current.shape[1])
         crossed = is_offspring[: 2 * couples : 2]
         crossover_segments = np.stack(
             (
