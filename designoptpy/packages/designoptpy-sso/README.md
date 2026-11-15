@@ -990,7 +990,7 @@ Measure estimates:
 
 ### Independent purity estimate
 
-`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000)` checks a returned region with fresh samples that the optimizer did not see.
+`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000, adaptive_batch_size=False)` checks a returned region with fresh samples that the optimizer did not see.
 `region` is a `Box`, or one candidate region per component with the `component_layout` that maps them to design columns.
 
 - Box: the function draws `sample_count` uniform designs from `sampling_box` and keeps the draws inside the box.
@@ -998,6 +998,7 @@ Measure estimates:
   Each component draws batches of `sample_count` proposals from its own `sampling_box` (within the component columns of `sampling_box`) and keeps the first `sample_count` proposals inside its region.
   Every evaluated design therefore lies inside the region, so every method gets all its draws.
   A component that cannot be filled within `maximum_batches` batches leaves the purity unavailable (`None`) and the evaluator uncalled.
+  `adaptive_batch_size=True` sizes each component batch after the first from the need: the missing designs over the observed acceptance fraction, plus ten percent, at most `sample_count`. `maximum_batches * sample_count` is then the proposal budget. The draws stay uniform, but a seeded result and `proposal_count` change.
 
 The function evaluates the in-region designs once and returns a `SolutionSpacePurityEstimate`.
 A design is accepted when every performance and physical deficit is at most zero: it is a valid design. Positive infinity marks an unavailable response and rejects; negative infinity is an inactive limit and accepts.

@@ -12,6 +12,7 @@ see. It reports the observed purity, the fraction of in-region draws that are va
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -114,6 +115,7 @@ def estimate_solution_space_purity(
     component_layout: ComponentLayout | None = None,
     rng: np.random.Generator | int | None = None,
     maximum_batches: int = 1_000,
+    adaptive_batch_size: bool = False,
 ) -> SolutionSpacePurityEstimate | None:
     """Estimate requirement acceptance in a solution space with independent draws.
 
@@ -153,7 +155,18 @@ def estimate_solution_space_purity(
         from the optimizer draws. A Generator is used directly and advances.
     maximum_batches : int, default=1000
         Positive limit on the proposal batches of each component region. Each batch holds
-        ``sample_count`` proposals. A box region does not use it.
+        ``sample_count`` proposals. A box region does not use it. With
+        ``adaptive_batch_size``, ``maximum_batches * sample_count`` is the proposal budget of
+        each component.
+    adaptive_batch_size : bool, default=False
+        Whether each component batch after the first is sized from the need: the missing
+        designs divided by the acceptance fraction observed so far, plus ten percent, at
+        least one and at most ``sample_count`` and the remaining proposal budget. A batch
+        after zero acceptances keeps ``sample_count`` proposals. The default draws
+        ``sample_count`` proposals in every batch. The draws stay uniform in the region in both
+        modes, but the generator consumes a different number of values, so for a given seed
+        the designs, the labels, the purity, its interval, and ``proposal_count`` change.
+        A box region does not use it.
 
     Returns
     -------
@@ -171,8 +184,8 @@ def estimate_solution_space_purity(
         region. If a dimension disagrees. If the evaluator result is not a valid evaluation
         (for example a NaN deficit).
     TypeError
-        If ``region`` is neither a ``Box`` nor a sequence of candidate regions, or
-        ``maximum_batches`` is not an integer.
+        If ``region`` is neither a ``Box`` nor a sequence of candidate regions,
+        ``maximum_batches`` is not an integer, or ``adaptive_batch_size`` is not a bool.
 
     Notes
     -----
@@ -212,6 +225,8 @@ def estimate_solution_space_purity(
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
         raise ValueError("sample_count must be a nonnegative integer")
     maximum_batches = validate_integer(maximum_batches, "maximum_batches", minimum=1)
+    if not isinstance(adaptive_batch_size, bool):
+        raise TypeError("adaptive_batch_size must be bool")
     if isinstance(region, Box):
         if region.dimension != sampling_box.dimension:
             raise ValueError("region and sampling_box dimensions differ")
@@ -236,7 +251,13 @@ def estimate_solution_space_purity(
     else:
         assert component_layout is not None
         filled, proposal_count = _component_region_draws(
-            regions, component_layout, sampling_box, sample_count, generator, maximum_batches
+            regions,
+            component_layout,
+            sampling_box,
+            sample_count,
+            generator,
+            maximum_batches,
+            adaptive_batch_size,
         )
         designs = np.empty((0, sampling_box.dimension)) if filled is None else filled
     in_region_count = designs.shape[0]
@@ -273,6 +294,7 @@ def _component_region_draws(
     sample_count: int,
     generator: np.random.Generator,
     maximum_batches: int,
+    adaptive_batch_size: bool = False,
 ) -> tuple[FloatArray | None, int]:
     """Draw complete designs uniformly inside a Cartesian product of component regions.
 
@@ -290,7 +312,12 @@ def _component_region_draws(
         Generator of the draws. It advances.
     maximum_batches : int
         Positive limit on the proposal batches of each component, ``sample_count`` proposals
-        each.
+        each. With ``adaptive_batch_size``, ``maximum_batches * sample_count`` is the proposal
+        budget of each component.
+    adaptive_batch_size : bool, default=False
+        Whether each batch after the first holds the needed proposals: the missing designs
+        divided by the observed acceptance fraction, plus ten percent, between one and
+        ``sample_count`` and within the remaining budget.
 
     Returns
     -------
@@ -313,13 +340,22 @@ def _component_region_draws(
         proposal_box = Box(lower, upper)
         accepted: list[FloatArray] = []
         accepted_count = 0
-        for _ in range(maximum_batches):
-            batch = sample_box(proposal_box, sample_count, generator)
-            proposals += sample_count
+        component_proposals = 0
+        budget = maximum_batches * sample_count
+        batch_size = sample_count
+        for _ in range(budget if adaptive_batch_size else maximum_batches):
+            if adaptive_batch_size and accepted_count:
+                # Size the batch from the need: missing designs over the acceptance fraction.
+                fraction = accepted_count / component_proposals
+                needed = math.ceil(1.1 * (sample_count - accepted_count) / fraction)
+                batch_size = min(max(needed, 1), sample_count, budget - component_proposals)
+            batch = sample_box(proposal_box, batch_size, generator)
+            proposals += batch_size
+            component_proposals += batch_size
             inside = batch[candidate.classify(batch).is_inside]
             accepted.append(inside)
             accepted_count += inside.shape[0]
-            if accepted_count >= sample_count:
+            if accepted_count >= sample_count or component_proposals >= budget:
                 break
         if accepted_count < sample_count:
             return None, proposals

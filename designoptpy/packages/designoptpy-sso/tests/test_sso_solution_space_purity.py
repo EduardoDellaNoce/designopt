@@ -234,3 +234,49 @@ def test_no_draw_and_no_in_region_draw_report_unavailable_purity() -> None:
     assert estimate.in_region_count == 0
     assert estimate.empirical_purity is None
     assert estimate.purity_interval is None
+
+
+def test_adaptive_component_batches_fill_the_region_with_fewer_proposals() -> None:
+    """Need-sized batches fill every component region with fewer membership tests.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The component region x + y >= 0.2 covers about 98 percent of its unit sampling box. The
+    default draws two full batches of 1,000 proposals per component, because the first batch
+    misses a few designs. The adaptive mode sizes the second batch from the observed
+    acceptance fraction, so it needs far fewer than 2,000 proposals per component. Both modes
+    must return 1,000 designs inside every component region.
+
+    Regression: The adaptive batch size draws full batches again, or returns designs outside
+    a component region.
+    """
+    region = PlanarRegion(Box([0, 0], [1, 1]), cuts=(PlanarCut([0.2, 0], [1, 1], [1, 1]),))
+    layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+    results = {
+        adaptive: estimate_solution_space_purity(
+            _all_accepted,
+            [region, region],
+            Box(np.zeros(4), np.ones(4)),
+            1_000,
+            component_layout=layout,
+            rng=3,
+            adaptive_batch_size=adaptive,
+        )
+        for adaptive in (False, True)
+    }
+    for result in results.values():
+        assert result is not None
+        assert result.design_samples.shape == (1_000, 4)
+        for columns in ((0, 1), (2, 3)):
+            assert np.all(region.classify(result.design_samples[:, columns]).is_inside)
+    default, adaptive = results[False], results[True]
+    assert default is not None and adaptive is not None
+    assert default.proposal_count == 4_000
+    assert adaptive.proposal_count < 2_500

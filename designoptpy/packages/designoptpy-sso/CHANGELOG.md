@@ -299,3 +299,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: an invalid physical weight or scorer, a raising physical scorer, or a nonfinite physical score
   no longer raises an error in labeling, because no physical score is computed. `CompensationScoring` keeps its
   physical weights for the solver constraints, and `score_threshold_decision` keeps its physical scoring.
+- Add `adaptive_batch_size` (default `False`) to `estimate_solution_space_purity`. Before, every component batch held
+  `sample_count` proposals, also when few designs were missing. Now `True` sizes each batch after the first from the
+  missing designs over the observed acceptance fraction, plus ten percent, at most `sample_count`; a batch after zero
+  acceptances keeps `sample_count`. `maximum_batches * sample_count` is then the proposal budget of each component.
+  Tradeoff: the draws stay uniform in the region, but the generator consumes other values, so a seeded result and
+  `proposal_count` change. Measured with two components at about 98 percent acceptance and 2,000 designs: 8,000
+  proposals become 4,086.
