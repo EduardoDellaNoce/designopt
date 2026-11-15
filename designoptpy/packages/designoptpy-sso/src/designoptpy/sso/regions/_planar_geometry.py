@@ -369,13 +369,17 @@ def cuts_restrict_box(anchors: FloatArray, directions: FloatArray, box: Box) -> 
     ``(width * w) @ u >= (anchor - lower) @ w`` on the unit box. A cut constant on the box
     excludes every point when its threshold is positive and no point otherwise. Any other cut
     excludes no point exactly when its smallest box projection, the sum of its negative
-    coefficients, reaches its threshold. The row sums use the same reduction as one-row sums,
-    so each answer is the one-cut answer.
+    coefficients, reaches its threshold. Each row is contiguous in memory before its sum, so
+    NumPy adds its entries in the order of a one-row sum, and each answer is the one-cut
+    answer bit for bit. A column-indexed matrix is column-major; its row sums would add the
+    entries in another order and could change a tie between the projection and the threshold.
     """
     active = np.flatnonzero(box.lower < box.upper)
     widths = box.upper - box.lower
+    anchors = np.ascontiguousarray(anchors)
+    directions = np.ascontiguousarray(directions)
     with np.errstate(over="ignore", invalid="ignore"):
-        coefficients = (widths * directions)[:, active]
+        coefficients = np.ascontiguousarray((widths * directions)[:, active])
         thresholds = np.sum((anchors - box.lower) * directions, axis=1)
         reference = np.sum(np.abs(widths * directions), axis=1)
     if not (

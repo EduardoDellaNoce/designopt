@@ -1060,6 +1060,35 @@ def test_growth_moves_the_cuts_of_a_region_without_evidence(
     assert grown.definition is not None
 
 
+def test_growth_drops_moved_cuts_that_touch_the_domain_only_at_a_corner() -> None:
+    """Growth drops every moved cut that keeps the whole domain, also at an exact tie.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Both cuts have nonpositive normals and their anchor at the upper domain corner. Each cut
+    therefore holds on the whole unit box, and it touches the box only at that corner. Growth
+    clips the moved anchors to the same corner. The smallest box projection of each cut then
+    equals its threshold, and the exact one-cut test of the box drops both cuts. The region has
+    no evidence, so the grown region has no cuts and no definition.
+
+    Regression: Prevents a batched box test that sums the coefficients of the first cut in
+    another order. That sum missed the tie by rounding and kept a cut that removes no point.
+    """
+    domain = Box(np.zeros(8), np.ones(8))
+    cuts = (
+        PlanarCut(np.ones(8), [-1.0] + [-0.1] * 7, np.ones(8)),
+        PlanarCut(np.ones(8), -np.ones(8), np.ones(8)),
+    )
+    grown = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain).expanded(0.01)
+    assert grown.cuts == ()
+    assert grown.definition is None
+
+
 def test_cheap_planar_pruning_has_only_the_equal_normal_rule() -> None:
     """Cuts that retain or exclude the domain stay, and a stronger cut keeps its own position.
 

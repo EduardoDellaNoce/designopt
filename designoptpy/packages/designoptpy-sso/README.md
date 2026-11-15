@@ -449,7 +449,12 @@ Corner pruning:
   Small row sets test several cuts in one comparison; large row sets test one cut at a time.
   Membership work grows with rows times cuts, and both grow during consolidation, so skipping removed rows saves the most on grids where most rows lie in removed orthants.
 - Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
-- The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
+- The complete partition proof classifies the whole product grid at once, without batches.
+  It compares each axis vector with the anchor coordinate of each cut and combines the axis results, so it forms no coordinate matrix.
+  It holds one Boolean per representative and cut, for at most `redundancy_maximum_cells` representatives.
+  The local neighbor proof classifies its representatives in batches of 1024 and stops at the first batch with an uncovered point.
+  The exact face search of the corner sampling box classifies its grid points in batches of 16384.
+  These batch sizes change only time and memory.
 
 Planar pruning:
 
