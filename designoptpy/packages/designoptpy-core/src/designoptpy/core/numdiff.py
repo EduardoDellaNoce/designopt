@@ -51,6 +51,7 @@ from numpy.typing import ArrayLike, NDArray
 from designoptpy.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
+    IntArray,
     as_float_array,
     as_samples,
     as_vector,
@@ -229,6 +230,11 @@ def signal_derivative(
     response offset before the summation, which prevents the cancellation of large terms.
     The weighted sum is then divided by the step once per derivative order. A product such as
     ``step**2`` is never formed, so it cannot underflow or overflow by itself.
+
+    All interior samples use the same centered stencil. Their weighted sums are computed
+    together, as one array statement per stencil offset, in the offset order of the sum of one
+    sample. Only the ``n_point - 1`` samples near the two ends need their own shifted
+    stencils, one sample at a time.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -262,18 +268,48 @@ def signal_derivative(
     result = np.empty_like(signal)
     half = n_point // 2
     coefficient_cache: dict[tuple[int, ...], FloatArray] = {}
-    for index in range(signal.size):
+
+    def stencil_weights(relative: IntArray) -> FloatArray:
+        """Return the weights of one stencil, solved at its first use in this call.
+
+        Parameters
+        ----------
+        relative : numpy.ndarray
+            Integer offsets of the stencil samples from the derivative sample.
+
+        Returns
+        -------
+        numpy.ndarray
+            Weights from :func:`finite_difference_coefficients`. It warns once for each
+            ill-conditioned stencil.
+        """
+        stencil = tuple(int(item) for item in relative)
+        if stencil not in coefficient_cache:
+            coefficient_cache[stencil] = finite_difference_coefficients(relative, derivative_order)
+        return coefficient_cache[stencil]
+
+    # Interior samples: the centered stencil, offsets -half to half. Each weighted sum
+    # subtracts the value at its own sample, the stencil offset zero.
+    centered = stencil_weights(np.arange(-half, half + 1))
+    n_interior = signal.size - n_point + 1
+    reference = signal[half : half + n_interior]
+    interior = np.zeros(n_interior, dtype=np.float64)
+    # Out-of-range sums give infinity or NaN; the check below raises ValueError for them.
+    with np.errstate(over="ignore", invalid="ignore"):
+        for offset, weight in enumerate(centered):
+            interior += weight * (signal[offset : offset + n_interior] - reference)
+        for step_value in steps:
+            interior = interior / step_value
+    result[half : half + n_interior] = interior
+    # Samples within half a stencil of an end: shifted one-sided stencils.
+    for index in (*range(half), *range(signal.size - half, signal.size)):
         start = min(max(index - half, 0), signal.size - n_point)
         sample_indices = np.arange(start, start + n_point)
-        relative = sample_indices - index
-        stencil = tuple(int(item) for item in relative)
-        coefficients = coefficient_cache.get(stencil)
-        if coefficients is None:
-            coefficients = finite_difference_coefficients(relative, derivative_order)
-            coefficient_cache[stencil] = coefficients
-        # Subtract the value at the derivative sample, the stencil offset zero.
         result[index] = _weighted_derivative(
-            signal[sample_indices, None], coefficients, steps, reference_row=index - start
+            signal[sample_indices, None],
+            stencil_weights(sample_indices - index),
+            steps,
+            reference_row=index - start,
         )[0]
     nonfinite = np.flatnonzero(~np.isfinite(result))
     if nonfinite.size:
