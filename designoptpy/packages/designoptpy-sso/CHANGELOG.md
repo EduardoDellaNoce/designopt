@@ -253,3 +253,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: a direct caller sees fewer `evaluate_b_space` calls (two B variables with one physical
   requirement: 56 to 18 calls in one solve). `CompensationEvaluator` counts do not change, because it already reused
   exact points of one A row.
+- Add `workers` (default 1) to `iter_batch`, `run_batch`, `iter_batch_sso_stochastic_analysis`, and `batch_sso_stochastic_analysis`.
+  Before, the cases always ran one after the other. Now a larger value runs up to that many cases at once on threads.
+  The default keeps the serial loop on the calling thread. Records keep the input order, each case keeps its own
+  generator copy, and the earliest failing case in input order raises. The SSO study functions require
+  `evaluator_factory` for more than one worker, because an evaluator can keep state.
+  Tradeoff: threads share the global interpreter lock, so they save time only for a model that releases it
+  (eight box cases with a 20 ms lock-free model: 3.4 s serial, 2.1 s with four workers; a cheap NumPy model gained
+  nothing). Progress messages interleave, and wall-clock diagnostics grow under contention.

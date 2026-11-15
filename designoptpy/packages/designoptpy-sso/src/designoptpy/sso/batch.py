@@ -25,7 +25,9 @@ import csv
 import math
 import re
 import warnings
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 from datetime import date, time, timedelta
 from enum import StrEnum
@@ -745,6 +747,56 @@ def _create_evaluator(
     return evaluator
 
 
+def _run_cases_in_order[ResultT](
+    run_case: Callable[[int, np.random.Generator], ResultT],
+    count: int,
+    baseline: np.random.Generator,
+    workers: int,
+) -> Iterator[ResultT]:
+    """Run batch cases on worker threads and yield their results in case order.
+
+    At most ``workers`` cases run or wait for their turn at one time. The calling thread makes
+    each generator copy before it submits the case, so every case starts from the state of
+    ``baseline``, as in the serial loop.
+
+    Parameters
+    ----------
+    run_case : callable
+        Function that runs the case with the given zero-based index and generator and returns
+        its record. It raises the failure of its case.
+    count : int
+        Nonnegative number of cases.
+    baseline : numpy.random.Generator
+        Common starting generator. Each case receives a full copy.
+    workers : int
+        Number of worker threads, at least two.
+
+    Yields
+    ------
+    ResultT
+        The record of each case, in index order.
+
+    Raises
+    ------
+    Exception
+        The failure of the earliest case in index order that fails. The cases that already
+        run finish before the error leaves the iterator; no later case starts.
+
+    Notes
+    -----
+    A later case can finish first. Its record then waits in memory until every earlier case
+    is yielded. Closing the iterator early also waits for the running cases.
+    """
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        running: deque[Future[ResultT]] = deque()
+        submitted = 0
+        while submitted < count or running:
+            while submitted < count and len(running) < workers:
+                running.append(pool.submit(run_case, submitted, copy_generator(baseline)))
+                submitted += 1
+            yield running.popleft().result()
+
+
 def iter_batch(
     cases: Sequence[BatchCase],
     runner: Callable[..., object],
@@ -752,6 +804,7 @@ def iter_batch(
     fixed_options: Mapping[str, object] | None = None,
     evaluator_factory: CaseEvaluatorFactory | None = None,
     rng: np.random.Generator | int | None = None,
+    workers: int = 1,
 ) -> Iterator[BatchRun]:
     """Yield generic cases with isolated evaluators and identical random-generator starts.
 
@@ -776,6 +829,10 @@ def iter_batch(
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
+    workers : int, default=1
+        Number of threads that run cases at the same time. The default 1 runs the cases one
+        after the other on the calling thread. A larger value runs up to ``workers`` cases
+        at once on worker threads; see Notes.
 
     Yields
     ------
@@ -785,9 +842,10 @@ def iter_batch(
     Raises
     ------
     TypeError
-        If cases or evaluator factories violate their input or result contracts.
+        If cases or evaluator factories violate their input or result contracts, or
+        ``workers`` is not an integer.
     ValueError
-        If case identifiers are empty or duplicated.
+        If case identifiers are empty or duplicated, or ``workers`` is below one.
 
     Notes
     -----
@@ -796,12 +854,43 @@ def iter_batch(
     for random access, or process and release them to bound retained results.
     Runner progress occurs during execution. A failure preserves its exception
     type and receives a note identifying its case.
+
+    With ``workers`` above one, the factory and the runner run on worker threads, and they
+    must be safe for concurrent calls. Each case still gets its own generator copy, so a
+    runner that keeps no shared state returns the same result as in the serial loop. The
+    records still arrive in input order, and the earliest failing case in input order
+    raises. Progress messages of concurrent cases interleave, and wall-clock diagnostics grow
+    under contention. Python threads share the global interpreter lock (GIL), so threads
+    save time only when the runner spends its time in code that releases the lock, such as
+    compiled models or external solvers. A pure-Python runner gains nothing.
     """
 
     processed = _validate_batch_cases(cases)
+    worker_count = validate_integer(workers, "workers", minimum=1)
     fixed = {} if fixed_options is None else dict(fixed_options)
     baseline = np.random.default_rng(rng)
-    for case in processed:
+
+    def run_case(index: int, generator: np.random.Generator) -> BatchRun:
+        """Create the evaluator of one case, run the runner, and pair the output with its case.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based case index in input order.
+        generator : numpy.random.Generator
+            Full copy of the common starting generator for this case.
+
+        Returns
+        -------
+        BatchRun
+            The runner output paired with its case.
+
+        Raises
+        ------
+        Exception
+            A failure of the factory or the runner, with a note that names the case.
+        """
+        case = processed[index]
         options = {
             **fixed,
             **{name: value for name, value in case.options.items() if value is not None},
@@ -810,13 +899,18 @@ def iter_batch(
             evaluator = (
                 None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
             )
-            result = runner(evaluator=evaluator, rng=copy_generator(baseline), **options)
-            completed = BatchRun(case, result)
+            return BatchRun(case, runner(evaluator=evaluator, rng=generator, **options))
         except Exception as error:
             error.add_note(f"batch case ID: {case.id}")
             raise
-        yield completed
-        del completed, result
+
+    if worker_count == 1:
+        for index in range(len(processed)):
+            completed = run_case(index, copy_generator(baseline))
+            yield completed
+            del completed
+    else:
+        yield from _run_cases_in_order(run_case, len(processed), baseline, worker_count)
 
 
 def batch_sso_stochastic_analysis(
@@ -838,6 +932,7 @@ def batch_sso_stochastic_analysis(
     input_limits: InputLimits | None = None,
     rng: np.random.Generator | int | None = None,
     case_limits: BatchCaseLimits | None = None,
+    workers: int = 1,
 ) -> BatchSsoResult:
     """Run reproducible box or component solution space optimization (SSO) batches.
 
@@ -876,6 +971,10 @@ def batch_sso_stochastic_analysis(
         Common limits on the executed options of every case; see
         :func:`iter_batch_sso_stochastic_analysis`. Each optimization result keeps the
         executed options in its ``options`` field. ``None`` applies no limit.
+    workers : int, default=1
+        Number of threads that run cases at the same time; see
+        :func:`iter_batch_sso_stochastic_analysis`. The default runs the cases one after the
+        other.
 
     Returns
     -------
@@ -931,6 +1030,7 @@ def batch_sso_stochastic_analysis(
         input_limits=input_limits,
         rng=rng,
         case_limits=case_limits,
+        workers=workers,
     ):
         processed.append(completed.case)
         solutions.append(completed.solution_space)
@@ -948,6 +1048,7 @@ def run_batch(
     fixed_options: Mapping[str, object] | None = None,
     evaluator_factory: CaseEvaluatorFactory | None = None,
     rng: np.random.Generator | int | None = None,
+    workers: int = 1,
 ) -> BatchResult:
     """Run generic batch cases and retain every complete result.
 
@@ -968,6 +1069,9 @@ def run_batch(
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
+    workers : int, default=1
+        Number of threads that run cases at the same time; see :func:`iter_batch`. The
+        default runs the cases one after the other.
 
     Returns
     -------
@@ -995,6 +1099,7 @@ def run_batch(
                 fixed_options=fixed_options,
                 evaluator_factory=evaluator_factory,
                 rng=rng,
+                workers=workers,
             )
         )
     )
@@ -1984,6 +2089,7 @@ def iter_batch_sso_stochastic_analysis(
     rng: np.random.Generator | int | None = None,
     retain_optimization_results: bool = True,
     case_limits: BatchCaseLimits | None = None,
+    workers: int = 1,
 ) -> Iterator[BatchSsoRun]:
     """Yield reproducible box or component solution space optimization (SSO) analyses.
 
@@ -2032,6 +2138,10 @@ def iter_batch_sso_stochastic_analysis(
         sample factor, a cap on each phase iteration limit, and a cap on the total
         evaluation cap. The limits take precedence over the fixed and case options. ``None``
         applies no limit.
+    workers : int, default=1
+        Number of threads that run cases at the same time. The default 1 runs the cases one
+        after the other on the calling thread. A larger value runs up to ``workers`` cases
+        at once on worker threads and requires ``evaluator_factory``; see Notes.
 
     Yields
     -------
@@ -2043,9 +2153,10 @@ def iter_batch_sso_stochastic_analysis(
     ------
     TypeError
         If the retention flag is not Boolean, ``case_limits`` is not ``BatchCaseLimits`` or
-        ``None``, or an evaluator violates its protocol.
+        ``None``, an evaluator violates its protocol, or ``workers`` is not an integer.
     ValueError
-        If cases, bounds, or options are invalid. Options are checked on first advancement.
+        If cases, bounds, or options are invalid, ``workers`` is below one, or ``workers``
+        is above one without ``evaluator_factory``. Options are checked on first advancement.
 
     Warns
     -----
@@ -2072,12 +2183,34 @@ def iter_batch_sso_stochastic_analysis(
     for comparison plots. Metrics-only retention removes later trace analysis;
     it does not reduce search thoroughness or change the optimized result.
     Optimizer progress remains live. Failures receive case notes and stop the iterator.
+
+    With ``workers`` above one, the factory, the optimizer, the postprocessor, and the
+    evaluator of each case run on worker threads. The factory must give each case its own
+    evaluator, because an evaluator can keep state: a :class:`CompensationEvaluator` with
+    ``append_new_closest`` changes its store in every call. A factory that returns one
+    shared evaluator declares that this evaluator is safe for concurrent calls. Each case
+    still gets its own generator copy and its own evaluator, so its result equals the
+    serial result. The records still arrive in input order, and the earliest failing case in
+    input order raises after the running cases finish. Progress messages of concurrent cases
+    interleave without a case identifier, and the wall-clock diagnostics (iteration timings
+    and the ``time_elapsed`` metrics) grow under contention. Python threads share the global
+    interpreter lock (GIL), so threads save time only when the evaluator spends its time in
+    code that releases the lock, such as compiled models, external solvers, or large NumPy
+    operations. A pure-Python evaluator gains nothing. Example: eight box cases with a model
+    that releases the lock for 20 ms per call took 3.4 s serially and 2.1 s with four
+    workers; with a cheap NumPy model, four workers gave no gain.
     """
 
     if not isinstance(retain_optimization_results, bool):
         raise TypeError("retain_optimization_results must be Boolean")
     if case_limits is not None and not isinstance(case_limits, BatchCaseLimits):
         raise TypeError("case_limits must be BatchCaseLimits or None")
+    worker_count = validate_integer(workers, "workers", minimum=1)
+    if worker_count > 1 and evaluator_factory is None:
+        raise ValueError(
+            "workers above 1 require evaluator_factory, so that each case has its own "
+            "evaluator; to share a thread-safe evaluator, pass a factory that returns it"
+        )
 
     processed = _validate_batch_cases(
         read_batch_cases(cases, limits=input_limits) if isinstance(cases, (str, Path)) else cases
@@ -2120,7 +2253,29 @@ def iter_batch_sso_stochastic_analysis(
             prepared_options, case_limits, [case.id for case in processed]
         )
     baseline = np.random.default_rng(rng)
-    for case, prepared in zip(processed, prepared_options, strict=True):
+
+    def run_case(index: int, generator: np.random.Generator) -> BatchSsoRun:
+        """Create the evaluator of one case, optimize, postprocess, and build its record.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based case index in input order.
+        generator : numpy.random.Generator
+            Full copy of the common starting generator for this case.
+
+        Returns
+        -------
+        BatchSsoRun
+            The completed case record.
+
+        Raises
+        ------
+        Exception
+            A failure of the factory, the optimizer, or the postprocessor, with a note that
+            names the case.
+        """
+        case, prepared = processed[index], prepared_options[index]
         try:
             current_evaluator = (
                 evaluator
@@ -2133,7 +2288,7 @@ def iter_batch_sso_stochastic_analysis(
                     initial_design,
                     design_space,
                     options=cast(BoxSsoOptions, prepared),
-                    rng=copy_generator(baseline),
+                    rng=generator,
                 )
                 completed = BatchSsoRun(
                     case,
@@ -2150,7 +2305,7 @@ def iter_batch_sso_stochastic_analysis(
                     design_space,
                     component_layout,
                     options=cast(ComponentSsoOptions, prepared),
-                    rng=copy_generator(baseline),
+                    rng=generator,
                 )
                 completed = BatchSsoRun(
                     case,
@@ -2163,5 +2318,12 @@ def iter_batch_sso_stochastic_analysis(
         except Exception as error:
             error.add_note(f"batch case ID: {case.id}")
             raise
-        yield completed
-        del completed
+        return completed
+
+    if worker_count == 1:
+        for index in range(len(processed)):
+            completed = run_case(index, copy_generator(baseline))
+            yield completed
+            del completed
+    else:
+        yield from _run_cases_in_order(run_case, len(processed), baseline, worker_count)

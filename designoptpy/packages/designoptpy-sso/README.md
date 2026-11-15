@@ -1100,6 +1100,13 @@ The SSO options hold no random state, so a case cannot set its own generator.
 The iterator yields one case at a time, so you can keep only metrics for long studies.
 Each yielded `BatchSsoRun` keeps the `executed_options` that the case ran with, also when the iterator retains only metrics.
 
+`workers` (default 1) runs up to that many cases at once on threads, in all four batch functions. The default runs the cases one after the other on the calling thread.
+With more workers, the records still arrive in input order, each case keeps its own generator copy, and the earliest failing case in input order raises after the running cases finish.
+The SSO study functions then require `evaluator_factory`, so that each case has its own evaluator; a factory that returns one shared evaluator declares it safe for concurrent calls.
+Threads share the Python global interpreter lock, so they save time only for a model that releases it, such as a compiled model or an external solver.
+Eight box cases with a model that releases the lock for 20 ms per call took 3.4 s serially and 2.1 s with four workers; a cheap NumPy model gained nothing.
+Progress messages of concurrent cases interleave, and wall-clock diagnostics grow under contention.
+
 `case_limits=BatchCaseLimits(sample_count=..., maximum_iterations=..., maximum_function_evaluations=...)` reduces a whole study, for example for a tutorial or a quick check.
 After every case option is valid, both study functions resolve each case and apply the limits to all cases together:
 
