@@ -1656,9 +1656,11 @@ def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArr
         raise FloatingPointError("The selected simplex pivot is numerically zero.")
     result = tableau.copy()
     result[leaving] /= pivot
-    for row in range(result.shape[0]):
-        if row != leaving:
-            result[row] -= result[row, entering] * result[leaving]
+    # Gauss--Jordan elimination of the entering column from all other rows at once: each row r
+    # loses result[r, entering] times the normalized pivot row. This is one rank-one update with
+    # the same product and subtraction per entry as a loop over the rows.
+    others = np.arange(result.shape[0]) != leaving
+    result[others] -= np.outer(result[others, entering], result[leaving])
     if not np.all(np.isfinite(result)):
         raise FloatingPointError("The simplex pivot produced nonfinite values.")
     return result
