@@ -2286,6 +2286,79 @@ def test_observation_reuse_keeps_family_results_with_fewer_constraint_calls(kind
     assert reused_calls < fresh_calls
 
 
+def test_search_miss_reuse_keeps_outcomes_and_searches_each_missed_group_once() -> None:
+    """With ``reuse_search_misses``, a missed group is searched once per call, not per query.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the opt-in miss reuse from changing exhaustive outcomes, from storing
+    a miss as a conclusive answer, and from searching a missed group again.
+
+    Three variants have five assignments with ten group queries over seven distinct groups.
+    A finder that always misses is searched ten times without reuse and seven times with it.
+    Every assignment still gets its cost solve from the midpoint, so the candidates agree.
+    """
+    regions = [BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)]
+
+    def solve(reuse: bool) -> tuple[ExhaustiveFamilyResult, int]:
+        """Run the exhaustive route with a counting finder that always misses.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_search_misses``.
+
+        Returns
+        -------
+        tuple[ExhaustiveFamilyResult, int]
+            The result and the number of finder calls.
+        """
+        calls = 0
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            """Return a search miss for every subset and count the call.
+
+            Parameters
+            ----------
+            selected : Sequence[BoxRegion]
+                Regions of the queried subset.
+
+            Returns
+            -------
+            CommonDesignResult
+                Search miss without a design.
+            """
+            nonlocal calls
+            calls += 1
+            del selected
+            return CommonDesignResult(False, None, np.inf, 1)
+
+        result = optimize_component_product_family_exhaustive(
+            lambda design, assignment: float(np.sum((design - 0.25) ** 2)),
+            regions,
+            common_design=finder,
+            reuse_search_misses=reuse,
+        )
+        return result, calls
+
+    reused, reused_calls = solve(True)
+    fresh, fresh_calls = solve(False)
+    assert (fresh_calls, reused_calls) == (10, 7)
+    assert [entry.optimization.cost for entry in reused.candidates] == [
+        entry.optimization.cost for entry in fresh.candidates
+    ]
+    assert reused.subset_results == fresh.subset_results == ()
+    assert reused.diagnostics.common_design_evaluations == 7
+    assert reused.diagnostics.cache_hits - fresh.diagnostics.cache_hits == 3
+
+
 def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
     """Equivalent proposals of one call share one subproblem solve and one recorded answer.
 

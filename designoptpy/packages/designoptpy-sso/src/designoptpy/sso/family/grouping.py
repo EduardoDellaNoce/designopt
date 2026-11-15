@@ -110,11 +110,20 @@ class CliqueSearchOptions:
         check runs before each new search. ``None`` means no limit.
     cancellation : callable | None
         Predicate checked before each subset query and search.
+    reuse_search_misses : bool, default=False
+        Whether a repeated query of a subset whose witness search missed returns the stored
+        miss of this run without a new search. Repeat search and the clique fallbacks query
+        missed pairs and subsets again in every pass. The default search is deterministic,
+        so outcomes stay identical, and the repeated searches disappear. A stochastic
+        ``score_optimizer`` or caller finder loses its retries and can find fewer witnesses
+        (a solution-quality tradeoff). A reused miss counts in ``cache_hits`` and is free for
+        ``evaluation_budget``. A miss never prunes a group.
 
     Raises
     ------
     TypeError
-        cancellation is not callable or None, or the budget is not an integer.
+        cancellation is not callable or None, the budget is not an integer, or
+        ``reuse_search_misses`` is not a Boolean.
     ValueError
         The method, thresholds, or budget are invalid.
     """
@@ -124,6 +133,7 @@ class CliqueSearchOptions:
     auto_depth_level_maximum_variants: int = 30
     evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
+    reuse_search_misses: bool = False
 
     def __post_init__(self) -> None:
         """Validate the budget, the method, and the ordered automatic thresholds.
@@ -148,6 +158,8 @@ class CliqueSearchOptions:
         )
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
+        if not isinstance(self.reuse_search_misses, bool):
+            raise TypeError("reuse_search_misses must be a boolean")
         object.__setattr__(self, "method", CliqueSelectionMethod(self.method))
         for name, value in (
             ("auto_repeat_search_maximum_variants", self.auto_repeat_search_maximum_variants),
@@ -336,7 +348,9 @@ def clique_compatible_groups(
     """
     started = perf_counter()
     settings = options or CliqueSearchOptions()
-    search = _SubsetSearch.start(regions, common_design)
+    search = _SubsetSearch.start(
+        regions, common_design, reuse_search_misses=settings.reuse_search_misses
+    )
     diagnostics = search.memo.diagnostics
     if not regions:
         diagnostics.requested_method = settings.method.value

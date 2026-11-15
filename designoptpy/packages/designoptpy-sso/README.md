@@ -1287,7 +1287,11 @@ Memoization:
 - Within one call, the grouping and optimization functions store verified shared designs and certified infeasibility in a memo and reuse them for repeated subsets and equivalent assignments.
   Reusing a completed solve for the same canonical group or assignment key is memoization.
 - Stored infeasibility proofs also prune larger groups.
-- A bounded search that finds no design is not stored, so a later query searches again.
+- A bounded search that finds no design is not stored as an answer, so a later query searches again.
+  The repeated search reuses the linear-program test of the miss, because that test depends only on the regions, their common bounds, and the caller rows.
+- `reuse_search_misses=True` (default `False`) on the component optimizers and on `CliqueSearchOptions` returns the stored miss of the call instead of a new search.
+  The default search is deterministic, so outcomes stay identical. A stochastic score optimizer or a caller finder loses its retries and can find fewer witnesses.
+  A reused miss counts in `cache_hits`. It never prunes a group and never enters `subset_results`.
 - Nothing is reused across calls: a second call on the same problem repeats its numerical work, and a changed problem never meets an obsolete answer.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).

@@ -249,3 +249,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: `constraint_function` and `classify` run fewer times. For `G` groups of `d` coordinates, one finite-difference
   constraint Jacobian evaluates each group block about `d + 1` times instead of `G * d + 1` times.
   Set `reuse_observations=False` for a model that can change between calls.
+- Add `reuse_search_misses: bool = False` to `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `CliqueSearchOptions`.
+  Before, every query of a group whose witness search missed ran the complete search again, also when the search is deterministic.
+  With the option, a later query in the same call returns the stored miss. A cancelled search is never reused.
+  The miss still prunes nothing and stays out of `subset_results`. It counts in `cache_hits`, so `common_design_evaluations`
+  and `design_point_evaluations` fall. Tradeoff: a stochastic score optimizer or caller finder loses its retries and can find fewer
+  witnesses, so the default stays off.

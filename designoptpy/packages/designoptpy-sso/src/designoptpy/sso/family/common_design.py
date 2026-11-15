@@ -42,7 +42,7 @@ Every family workflow accepts regions that implement
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
 import numpy as np
@@ -52,7 +52,7 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 from designoptpy.core.evaluation import deficit_to_label_score
 from designoptpy.core.geometry import Box
 from designoptpy.sso._sample_contracts import _binary_labels
-from designoptpy.sso.family.polyhedral import polyhedral_intersection
+from designoptpy.sso.family.polyhedral import PolyhedralIntersection, polyhedral_intersection
 from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
@@ -63,8 +63,10 @@ from designoptpy.sso.family.search_adapters import (
 )
 from designoptpy.sso.family.search_state import (
     CommonDesignResult,
+    PatternKey,
     SearchOutcome,
     SubproblemResult,
+    _pattern_key,
     _SearchMemo,
 )
 from designoptpy.sso.regions import RegionClassification, RegionQuery
@@ -812,6 +814,37 @@ def find_common_design(
     boundaries, can stall on them. Disjoint regions with overlapping boxes are not proved
     empty by the bounds. The linear-program step decides both cases for planar and box regions.
     """
+    return _find_common_design(regions, options)
+
+
+def _find_common_design(
+    regions: Sequence[RegionQuery],
+    options: CommonDesignOptions | None,
+    *,
+    linear_program: PolyhedralIntersection | None = None,
+) -> CommonDesignResult:
+    """Run :func:`find_common_design`, optionally with a stored linear-program test.
+
+    The steps, inputs, results, and errors are those of :func:`find_common_design`.
+
+    Parameters
+    ----------
+    regions : Sequence[RegionQuery]
+        Regions with one shared coordinate dimension.
+    options : CommonDesignOptions | None
+        Search settings; ``None`` uses the defaults.
+    linear_program : PolyhedralIntersection | None, keyword-only
+        Test of step 5 that an earlier search of the same regions returned in this call, or
+        ``None``. The test depends only on the regions, their common bounds, and
+        ``physical_linear_inequalities``, so step 5 uses it instead of a new linear program. Step 5
+        still checks an interior center again, because ``score_function`` and
+        ``constraint_function`` can keep state.
+
+    Returns
+    -------
+    CommonDesignResult
+        Result of the search, as in :func:`find_common_design`.
+    """
     settings = CommonDesignOptions() if options is None else options
     if not isinstance(settings, CommonDesignOptions):
         raise TypeError("options must be CommonDesignOptions or None")
@@ -983,11 +1016,15 @@ def find_common_design(
         """
         if not settings.check_with_linear_program:
             return miss
-        test = polyhedral_intersection(
-            selected,
-            lower,
-            upper,
-            physical_inequalities=settings.physical_linear_inequalities,
+        test = (
+            polyhedral_intersection(
+                selected,
+                lower,
+                upper,
+                physical_inequalities=settings.physical_linear_inequalities,
+            )
+            if linear_program is None
+            else linear_program
         )
         if test.decision == "interior" and test.point is not None:
             design = test.point
@@ -1272,6 +1309,17 @@ class _SubsetSearch:
     with every call, so nothing is reused across calls. An optional evaluation budget counts
     actual searches only; stored answers are free. Cancellation is checked before each query.
 
+    A search miss is not a conclusive answer, so the memo does not store it. The search keeps
+    two records of misses outside the memo, so that they never prune a group or appear in
+    ``subset_results``:
+
+    - ``linear_programs`` keeps the linear-program test of each missed subset of the built-in
+      search. A later search of the same subset reuses it: the test depends only on the regions,
+      their common bounds, and the caller rows, so it gives the same decision. This reuse is
+      exact and always on.
+    - ``search_misses`` keeps the missed result itself when ``reuse_search_misses`` is set. A
+      later query of the same subset then returns it without a new search.
+
     Attributes
     ----------
     regions : tuple[RegionQuery, ...]
@@ -1292,6 +1340,13 @@ class _SubsetSearch:
         such a search is not evidence about the subset. Grouping sets this flag.
     pattern_checks, common_design_evaluations : int
         Subset queries (including stored answers) and actual searches in this call.
+    reuse_search_misses : bool
+        Whether a repeated query of a missed subset returns the stored miss without a new
+        search. A cancelled search is never reused.
+    search_misses : dict[PatternKey, CommonDesignResult]
+        Missed results of this call, kept only with ``reuse_search_misses``.
+    linear_programs : dict[PatternKey, PolyhedralIntersection]
+        Linear-program tests of the missed subsets of this call.
     """
 
     regions: tuple[RegionQuery, ...]
@@ -1303,12 +1358,17 @@ class _SubsetSearch:
     stop_on_inner_cancellation: bool = False
     pattern_checks: int = 0
     common_design_evaluations: int = 0
+    reuse_search_misses: bool = False
+    search_misses: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
+    linear_programs: dict[PatternKey, PolyhedralIntersection] = field(default_factory=dict)
 
     @classmethod
     def start(
         cls,
         regions: Sequence[RegionQuery],
         common_design: CommonDesignOptions | CommonDesignFinder | None,
+        *,
+        reuse_search_misses: bool = False,
     ) -> _SubsetSearch:
         """Resolve the single common-design argument of a family workflow.
 
@@ -1323,6 +1383,8 @@ class _SubsetSearch:
             Candidate regions, one per product variant.
         common_design : CommonDesignOptions | CommonDesignFinder | None
             Search settings, a caller finder, or ``None`` for the defaults.
+        reuse_search_misses : bool, default=False, keyword-only
+            Whether a repeated query of a missed subset reuses the stored miss.
 
         Returns
         -------
@@ -1332,7 +1394,8 @@ class _SubsetSearch:
         Raises
         ------
         TypeError
-            If ``common_design`` has none of the three forms, or a region is invalid.
+            If ``common_design`` has none of the three forms, a region is invalid, or
+            ``reuse_search_misses`` is not a Boolean.
         ValueError
             If the region dimensions differ.
         """
@@ -1345,9 +1408,13 @@ class _SubsetSearch:
             options, finder = None, common_design
         else:
             raise TypeError("common_design must be CommonDesignOptions, a finder, or None")
+        if not isinstance(reuse_search_misses, bool):
+            raise TypeError("reuse_search_misses must be a boolean")
         if regions:
             _validate_regions(regions)
-        return cls(tuple(regions), _SearchMemo(), options, finder)
+        return cls(
+            tuple(regions), _SearchMemo(), options, finder, reuse_search_misses=reuse_search_misses
+        )
 
     def _check_stop(self, *, before_search: bool) -> None:
         """Raise GroupingLimitReachedError on cancellation or an exhausted evaluation budget.
@@ -1382,8 +1449,10 @@ class _SubsetSearch:
         A feasible result always carries the common bounds of its members. A stored conclusive
         answer is returned without a new search. A subset that contains a certified-infeasible
         subset is also certified infeasible, because a design shared by every member would also
-        be shared by the smaller subset. A search miss is not stored, so a later query searches
-        again.
+        be shared by the smaller subset. A search miss is not stored in the memo, so a later
+        query searches again, with the stored linear-program test of the miss. With
+        ``reuse_search_misses``, a later query returns the stored miss instead and counts as a
+        cache hit.
 
         Parameters
         ----------
@@ -1421,11 +1490,17 @@ class _SubsetSearch:
             )
             memo.store_common_design(members, result)
             return result
+        key = _pattern_key(members)
+        if key in self.search_misses:
+            memo.diagnostics.cache_hits += 1
+            return self.search_misses[key]
         self._check_stop(before_search=True)
         self.common_design_evaluations += 1
         selected = [self.regions[index] for index in members]
         if self.finder is None:
-            result = find_common_design(selected, self.options)
+            result = _find_common_design(
+                selected, self.options, linear_program=self.linear_programs.get(key)
+            )
         else:
             result = self.finder(selected)
         memo.diagnostics.common_design_evaluations += 1
@@ -1434,6 +1509,11 @@ class _SubsetSearch:
             raise GroupingLimitReachedError("cancelled")
         if result.feasible:
             result = self._verified_witness(selected, result)
+        if result.search_miss and result.reason != "cancelled":
+            if self.finder is None and result.linear_program is not None:
+                self.linear_programs[key] = result.linear_program
+            if self.reuse_search_misses:
+                self.search_misses[key] = result
         memo.store_common_design(members, result)
         return result
 

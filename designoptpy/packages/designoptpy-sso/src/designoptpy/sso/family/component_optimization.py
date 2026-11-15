@@ -16,7 +16,8 @@ by default the genetic algorithm of :mod:`.assignment_genetic`, choose assignmen
 inner problem for each proposal. Without supplied bounds, both prepare each group with its common
 bounds and a common-design witness as the start. The exhaustive route cost-solves every
 assignment whose groups are not certified infeasible; the metaheuristic gives an assignment with
-a failed group search infinite cost. Both verify the start and every solver
+a failed group search infinite cost. A failed group search runs again at a later query, unless
+``reuse_search_misses`` is set. Both verify the start and every solver
 proposal against the exact bounds, region membership, the per-group and complete-family
 constraints, and a finite recomputed cost. Canonical assignment labels make equivalent labelings
 share one inner solution within a call.
@@ -186,6 +187,7 @@ def optimize_component_product_family_exhaustive(
     cancellation_function: Callable[[], bool] | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
+    reuse_search_misses: bool = False,
 ) -> ExhaustiveFamilyResult:
     """Solve the shared-design subproblem of every requested component-family assignment.
 
@@ -271,6 +273,14 @@ def optimize_component_product_family_exhaustive(
         callbacks whose values depend on the design alone. Results are then identical, and
         only the callback calls drop. Set False for a model that can change between calls, or
         for a callback that must see every request.
+    reuse_search_misses : bool, default=False
+        Whether a repeated query of a group whose witness search missed returns the stored
+        miss of this call without a new search. The default search is deterministic, so it
+        gives the same miss again: outcomes stay identical, and the repeated searches
+        disappear. A stochastic ``score_optimizer`` or caller finder loses its retries and can
+        find fewer witnesses (a solution-quality tradeoff). A reused miss counts in
+        ``cache_hits``, so ``common_design_evaluations`` and ``design_point_evaluations``
+        fall. A miss never prunes a group and never enters ``subset_results``.
 
     Returns
     -------
@@ -315,6 +325,7 @@ def optimize_component_product_family_exhaustive(
         common_design,
         feasibility_tolerance,
         reuse_observations,
+        reuse_search_misses,
     )
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     if assignment_bounds is not None and assignment_schemes is None:
@@ -374,6 +385,7 @@ def optimize_component_product_family_metaheuristic(
     rng: np.random.Generator | int | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
+    reuse_search_misses: bool = False,
 ) -> MetaheuristicFamilyResult:
     """Search assignments with an integer metaheuristic over shared-design subproblems.
 
@@ -382,8 +394,8 @@ def optimize_component_product_family_metaheuristic(
     answer within the call. The objective of a proposal is the verified cost of its continuous
     subproblem, as in :func:`optimize_component_product_family_exhaustive`. A group without a
     common-design witness gives the proposal positive infinity without a cost solve. A later
-    proposal of the same assignment searches again. Finally, the selected assignment is
-    solved (or read from this call's memo) and returned.
+    proposal of the same assignment searches again, unless ``reuse_search_misses`` is set.
+    Finally, the selected assignment is solved (or read from this call's memo) and returned.
 
     Without ``metaheuristic``, the built-in genetic algorithm runs with its default options of
     ten candidates and one hundred generations. A metaheuristic finds useful assignments within
@@ -433,6 +445,11 @@ def optimize_component_product_family_metaheuristic(
         Whether a cost subproblem reuses an exact observation at the same design, as in
         :func:`optimize_component_product_family_exhaustive`. The reuse assumes deterministic
         regions and callbacks. Set False for a model that can change between calls.
+    reuse_search_misses : bool, default=False
+        Whether a later proposal that contains a group whose witness search missed reuses the
+        stored miss of this call instead of a new search, as in
+        :func:`optimize_component_product_family_exhaustive`. The proposal still costs
+        infinity. A stochastic ``score_optimizer`` or caller finder loses its retries.
 
     Returns
     -------
@@ -464,6 +481,7 @@ def optimize_component_product_family_metaheuristic(
         common_design,
         feasibility_tolerance,
         reuse_observations,
+        reuse_search_misses,
     )
     lower = np.zeros(len(regions) - 1, dtype=np.int64)
     upper = np.arange(1, len(regions), dtype=np.int64)
@@ -555,6 +573,7 @@ class _ComponentFamilyProblem:
         common_design: CommonDesignOptions | CommonDesignFinder | None,
         feasibility_tolerance: float,
         reuse_observations: bool,
+        reuse_search_misses: bool,
     ) -> _ComponentFamilyProblem:
         """Give the built-in witness search the family constraints, score, and tolerance.
 
@@ -596,6 +615,8 @@ class _ComponentFamilyProblem:
         reuse_observations : bool
             Whether the cost subproblems reuse exact observations; see
             :func:`optimize_component_product_family_exhaustive`.
+        reuse_search_misses : bool
+            Whether repeated queries of a missed group reuse the stored miss.
 
         Returns
         -------
@@ -635,7 +656,9 @@ class _ComponentFamilyProblem:
                 constraint_options=constraint_options,
                 feasibility_tolerance=tolerance,
             )
-        search = _SubsetSearch.start(regions, common_design)
+        search = _SubsetSearch.start(
+            regions, common_design, reuse_search_misses=reuse_search_misses
+        )
         return cls(
             search,
             cost_function,
