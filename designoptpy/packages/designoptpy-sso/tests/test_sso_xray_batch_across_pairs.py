@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 from numpy.testing import assert_array_equal
 
+from designoptpy.core import DesignEvaluation
 from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
@@ -96,3 +99,40 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
     for projection, value in zip(result.projections, (0.3, 0.4, 0.5), strict=True):
         assert_array_equal(projection.samples, np.full((4, 3), value))
         assert_array_equal(projection.is_good, np.full(4, value < 0.45))
+
+
+def test_batches_across_pairs_accept_a_scalar_normalization_factor_in_attribute_metadata() -> None:
+    """Accept one scalar performance normalization factor held as a metadata attribute.
+
+    Returns
+    -------
+    None
+        Assertions protect the three panels and the factor of one column per row.
+
+    Regression: cross-pair batching that reads a column axis of a scalar normalization
+    factor and raises ``IndexError``, although the per-pair loop accepts the factor.
+    """
+
+    class ScalarFactor:
+        """Return the deficit ``x - 0.5`` with a scalar factor in attribute metadata."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return one performance column, no physical column, and the factor 1.0."""
+            return DesignEvaluation(
+                samples[:, :1] - 0.5,
+                np.empty((len(samples), 0)),
+                SimpleNamespace(performance_normalization_factor=1.0),
+            )
+
+    domain = XRayDomain(
+        ScalarFactor(),
+        tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=4,
+        batch_across_pairs=True,
+    )
+    result = XRaySession(domain).compute_projections(rng=1)
+    assert len(result.projections) == 3
+    for projection in result.projections:
+        factor = projection.evaluation_metadata["performance_normalization_factor"]
+        assert_array_equal(factor, np.ones((4, 1)))

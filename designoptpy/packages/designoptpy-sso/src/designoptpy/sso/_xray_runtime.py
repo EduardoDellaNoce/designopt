@@ -566,7 +566,7 @@ def _evaluate_across_pairs(
         performance_active=performance_active,
         marker_colors_criterion=marker_colors_criterion,
     )
-    arrays = row_aligned_metadata(evaluation.metadata, len(stacked))
+    arrays = row_aligned_metadata(evaluation)
     split: dict[tuple[int, int], ProjectionPairEvaluation] = {}
     for index, pair in enumerate(pairs):
         rows = np.arange(index * number_samples, (index + 1) * number_samples)
@@ -1268,7 +1268,7 @@ class XRaySession:
             source.model_rejected,
             evaluation.performance_deficit,
             evaluation.physical_feasibility_deficit,
-            row_aligned_metadata(evaluation.metadata, data.number_rows),
+            row_aligned_metadata(evaluation),
             source.performance_active,
         )
         design_space, solution_box = domain.design_space, domain.solution_box

@@ -702,23 +702,30 @@ def projection_row_indices_by_pair(
     )
 
 
-def row_aligned_metadata(metadata: object, number_rows: int) -> dict[str, np.ndarray]:
-    """Return the known numeric metadata arrays with one row per evaluated row.
+def row_aligned_metadata(evaluation: DesignEvaluation) -> dict[str, np.ndarray]:
+    """Return the known numeric metadata arrays of an evaluation with one row per evaluated row.
 
     Parameters
     ----------
-    metadata : object
-        Evaluator metadata: a mapping, an object with attributes, or None.
-    number_rows : int
-        Nonnegative number of evaluated rows.
+    evaluation : DesignEvaluation
+        Evaluated rows. Its metadata can be a mapping, an object with attributes, or None.
 
     Returns
     -------
     dict[str, numpy.ndarray]
         Each present entry of ``KNOWN_NUMERIC_ARRAYS``, in that order. A normalization
-        factor is broadcast to ``(number_rows, n_columns)``, a read-only view; the other
-        arrays are returned as given. An absent entry is left out.
+        factor is broadcast to ``(n_rows, n_columns)``, a read-only view; the other arrays
+        are returned as given. An absent entry is left out.
+
+    Notes
+    -----
+    A normalization factor can be one scalar for every column and row. A scalar has no column
+    axis, so it takes the column count of its deficit matrix, as in
+    :func:`evaluate_projection_batches`.
     """
+    metadata = evaluation.metadata
+    number_rows, performance_columns = evaluation.performance_deficit.shape
+    physical_columns = evaluation.physical_feasibility_deficit.shape[1]
     arrays: dict[str, np.ndarray] = {}
     for name in KNOWN_NUMERIC_ARRAYS:
         value = (
@@ -728,7 +735,12 @@ def row_aligned_metadata(metadata: object, number_rows: int) -> dict[str, np.nda
             continue
         array = np.asarray(value)
         if "normalization_factor" in name:
-            array = np.broadcast_to(array, (number_rows, array.shape[-1]))
+            width = (
+                array.shape[-1]
+                if array.ndim
+                else (physical_columns if name.startswith("physical") else performance_columns)
+            )
+            array = np.broadcast_to(array, (number_rows, width))
         arrays[name] = array
     return arrays
 
@@ -775,13 +787,11 @@ def select_evaluation_rows(
         input rows, ``source_evaluation_metadata``, and read-only row selections of the known
         numeric arrays.
     """
-    original = evaluation.metadata
     metadata: dict[str, object] = {
         "source_row_indices": read_only_array(row_indices),
         "source_evaluation_metadata": source_metadata,
     }
-    number_rows = evaluation.performance_deficit.shape[0]
-    for name, array in row_aligned_metadata(original, number_rows).items():
+    for name, array in row_aligned_metadata(evaluation).items():
         metadata[name] = read_only_array(array[row_indices])
     return DesignEvaluation(
         evaluation.performance_deficit[row_indices],

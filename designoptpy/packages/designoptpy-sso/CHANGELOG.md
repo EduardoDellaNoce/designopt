@@ -652,6 +652,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
   pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
   one update from 1.44 s to 0.65 s.
+- Fix a scalar normalization factor in evaluator metadata that is neither a mapping nor a data class, for example
+  `SimpleNamespace(performance_normalization_factor=1.0)`. Before, the X-Ray option `batch_across_pairs`, the
+  `batch_across_pairs` keyword of `evaluate_selective_projection`, and its `design_samples` mode raised `IndexError`
+  when they selected the rows of a pair. Now the factor takes the column count of its deficit matrix and repeats on
+  each row, as in the per-pair loop.
 - Add `optimize_component_product_family_metaheuristic_runs`. It repeats the metaheuristic search of one component family in one call,
   one run per generator of `rngs`, in order, and returns one `MetaheuristicFamilyResult` per run. `diagnostics.elapsed_seconds` of each run
   holds its run time, and the optional `run_started` callback reports each run as it starts.
