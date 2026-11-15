@@ -101,3 +101,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   its remaining iterations, and the job discarded the proposal afterwards. The final event type stays the same; only its
   time changes. A request during the trimming or the final steps of one iteration takes effect at the next batch or at
   the end. The window then unlocks earlier, and a closed window no longer waits for the rest of the optimization.
+- After a background optimization, the controller moves the box overlays of the shown samples and starts the projection
+  job, instead of rebuilding the whole figure first. The projection job redraws the figure with the new samples, as
+  before. With 15 projections of 500 samples, the step between the two jobs takes 4 ms instead of 1.7 s.

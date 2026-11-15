@@ -2446,6 +2446,10 @@ class XRayController:
         The outcome of a model optimization waits until the plot update that follows it
         completes. The status then reports both, so the redraw does not hide the termination
         reason of the optimization.
+
+        An optimization changes only the solution box, and the projection job that follows it
+        redraws the figure with new samples. The method therefore moves the box overlays of the
+        shown samples and does not rebuild the figure in between.
         """
         before = self._box_coverage()
         shown = self.runtime.projection_result
@@ -2467,7 +2471,10 @@ class XRayController:
             self._show_stored_optimization_outcome()
             return
         self._pending_optimization_outcome = self._optimization_outcome(seconds, before)
-        self.refresh(evaluate=False)
+        self.last_error = None
+        self.window.show_domain(self.domain)
+        self._update_optimization_state()
+        self._move_boundaries()
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _show_stored_optimization_outcome(self) -> None:
