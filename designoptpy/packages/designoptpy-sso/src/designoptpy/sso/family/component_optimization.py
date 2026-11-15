@@ -20,7 +20,9 @@ a failed group search infinite cost. A failed group search runs again at a later
 ``reuse_search_misses`` is set. Both verify the start and every solver
 proposal against the exact bounds, region membership, the per-group and complete-family
 constraints, and a finite recomputed cost. Canonical assignment labels make equivalent labelings
-share one inner solution within a call.
+share one inner solution within a call. :func:`optimize_component_product_family_metaheuristic_runs`
+repeats the metaheuristic search with one generator per run, and its runs share their solved
+assignments within that call.
 
 Neither route proves a global optimum: a bounded common-design search can miss a feasible group,
 and the default inner solver (SLSQP) is local.
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from time import perf_counter
 from typing import Any, cast
 
 import numpy as np
@@ -76,6 +79,7 @@ from designoptpy.sso.family.search_state import (
     FamilyOptimizationCandidate,
     FamilyStopReason,
     MetaheuristicFamilyResult,
+    PatternKey,
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
@@ -502,8 +506,238 @@ def optimize_component_product_family_metaheuristic(
         reuse_observations,
         reuse_search_misses,
     )
-    lower = np.zeros(len(regions) - 1, dtype=np.int64)
-    upper = np.arange(1, len(regions), dtype=np.int64)
+    return _metaheuristic_run(problem, metaheuristic, metaheuristic_options, generator)
+
+
+def optimize_component_product_family_metaheuristic_runs(
+    cost_function: FamilyCostFunction,
+    regions: Sequence[RegionQuery],
+    *,
+    rngs: Sequence[np.random.Generator | int | None],
+    share_solved_assignments: bool = False,
+    metaheuristic: AssignmentMetaheuristic
+    | Callable[..., AssignmentMetaheuristicResult]
+    | None = None,
+    metaheuristic_options: AssignmentGeneticOptions | Mapping[str, object] | None = None,
+    optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
+    constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    family_constraint_function: FamilyConstraint | None = None,
+    family_constraint_options: Mapping[str, object] | None = None,
+    use_variant_score: bool = True,
+    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
+    feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = True,
+    reuse_search_misses: bool = False,
+    run_started: Callable[[int], None] | None = None,
+) -> tuple[MetaheuristicFamilyResult, ...]:
+    """Repeat the metaheuristic search of one component family, one run per generator.
+
+    The function runs one search of :func:`optimize_component_product_family_metaheuristic`
+    per generator in ``rngs``, in order, on the calling thread. Each run has its own
+    generator, its own common-design memo, its own diagnostics, and its own result. By
+    default, each run equals a separate call with its generator. With
+    ``share_solved_assignments``, one store of solved assignments, created by this call,
+    serves every run: a run that requests an assignment that an earlier run solved reads the
+    stored answer instead of a new cost solve. Repeated runs show how reproducible a random
+    search is, and the store removes the repeated cost solves of such a study.
+
+    Parameters
+    ----------
+    cost_function : FamilyCostFunction
+        ``cost_function(design, assignment)`` returns the scalar family cost, as in
+        :func:`optimize_component_product_family_metaheuristic`.
+    regions : Sequence[RegionQuery]
+        One region per product variant, with one shared variable order and width.
+    rngs : Sequence[numpy.random.Generator | int | None]
+        Generator of each run, in run order; the number of entries is the number of runs.
+        Each entry is converted once with ``numpy.random.default_rng``. An empty sequence
+        validates the inputs and returns an empty tuple.
+    share_solved_assignments : bool, default=False
+        Whether the runs share their solved assignments (see Notes). The genetic decisions,
+        the selected assignments, the designs, and the costs stay the same for deterministic
+        callbacks, optimizer, and witness search. Tradeoff: the run times and the work
+        counters of the later runs then no longer describe independent runs, so the default
+        is off.
+    metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
+        Outer search of every run, as in
+        :func:`optimize_component_product_family_metaheuristic`.
+    metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
+        Options of the built-in genetic algorithm, or keyword arguments of ``metaheuristic``.
+    optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
+        Continuous optimizer of the family cost; default SciPy SLSQP. With
+        ``share_solved_assignments``, it must be deterministic (see Notes).
+    optimizer_options : Mapping[str, object] | None
+        Keyword arguments of ``optimizer``.
+    constraint_function : VariantConstraint | None
+        Inequality residual array for one group block. A tuple raises ``TypeError``.
+    constraint_options : Mapping[str, object] | None
+        Keyword arguments of ``constraint_function``.
+    family_constraint_function : FamilyConstraint | None, default=None
+        Constraint of the complete packed design, as in
+        :func:`optimize_component_product_family_exhaustive`.
+    family_constraint_options : Mapping[str, object] | None, default=None
+        Keyword arguments of ``family_constraint_function``.
+    use_variant_score : bool, default=True
+        Whether region scores use the variant-score transform. Membership is checked regardless.
+    common_design : CommonDesignOptions | CommonDesignFinder | None
+        Witness search of every run, as in
+        :func:`optimize_component_product_family_metaheuristic`. With
+        ``share_solved_assignments``, a caller finder must be deterministic (see Notes).
+    feasibility_tolerance : float, default=1e-6
+        Absolute residual allowance of the verification. Bounds and membership have none.
+    reuse_observations : bool, default=True
+        Whether a cost subproblem reuses an exact observation at the same design, as in
+        :func:`optimize_component_product_family_exhaustive`.
+    reuse_search_misses : bool, default=False
+        Whether a later proposal of a run reuses a stored miss of the same run, as in
+        :func:`optimize_component_product_family_metaheuristic`. A search miss is not a
+        conclusive answer, so it never enters the store of solved assignments.
+    run_started : Callable[[int], None] | None, default=None
+        Function called with the zero-based run index before each run starts, so a caller
+        can report each run as it occurs. ``None`` reports nothing.
+
+    Returns
+    -------
+    tuple[MetaheuristicFamilyResult, ...]
+        One result per generator, in run order. ``diagnostics.elapsed_seconds`` of each run
+        holds its wall-clock time in seconds, from the start of its search to its selected
+        assignment.
+
+    Raises
+    ------
+    TypeError
+        If ``share_solved_assignments`` is not a Boolean, or as
+        :func:`optimize_component_product_family_metaheuristic`.
+    ValueError
+        As :func:`optimize_component_product_family_metaheuristic`.
+
+    Notes
+    -----
+    The store holds conclusive answers only: verified results with a design and results of a
+    certified-infeasible group. A stored answer counts as one cache hit and no assignment
+    evaluation of the run that reads it. The memo of that run also stores it, so its
+    ``assignment_results`` lists every conclusive assignment that it requested, and the
+    finite-cost assignments of a run keep their count.
+
+    The solve of one assignment depends only on the regions, the cost, the constraints, the
+    optimizer and its options, the witness search, and the tolerance, and these are fixed
+    during the call. The store lives only during the call, so no caller can pass it with other
+    inputs. For deterministic callbacks, optimizer, and witness search, a new solve gives the
+    stored design and cost again. The defaults (SLSQP and :func:`find_common_design`) are
+    deterministic. The genetic search reads only these costs and its own generator, and a cost
+    solve draws nothing from that generator. A stored answer therefore changes no draw and no
+    cost: the genetic decisions, the selected assignments, the designs, and the costs are those
+    of separate calls with the same generators. Reusing a completed solve for the same input
+    key is memoization. An optimizer or finder that draws random numbers, or a model that
+    changes between calls, breaks this equality; keep the store off for them.
+
+    Tradeoff: the work records of later runs show fewer assignment evaluations, more cache
+    hits, fewer common-design searches and ``subset_results``, and a smaller
+    ``elapsed_seconds``, so the run times no longer describe independent runs. A run that reads
+    stored answers also searches fewer groups, so its memo can lack a certified-infeasible
+    group that a separate call would hold. A larger group that contains it is then searched
+    instead of pruned. If that search ends as a search miss, the assignment is missing from
+    ``assignment_results`` instead of listed as certified infeasible. Its cost is positive
+    infinity in both cases, so the genetic decisions do not change.
+    """
+    if not regions:
+        raise ValueError("at least one component candidate region is required")
+    if not isinstance(share_solved_assignments, bool):
+        raise TypeError("share_solved_assignments must be a boolean")
+    generators = [np.random.default_rng(rng) for rng in rngs]
+    shared: dict[PatternKey, SubproblemResult] | None = {} if share_solved_assignments else None
+
+    def start_run() -> _ComponentFamilyProblem:
+        """Return a new problem of one run with an empty memo.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        _ComponentFamilyProblem
+            Problem of the enclosing inputs. With sharing, its requests read, and its solved
+            assignments join, the store ``shared`` of this call.
+        """
+        problem = _ComponentFamilyProblem.start(
+            regions,
+            cost_function,
+            optimizer,
+            optimizer_options,
+            constraint_function,
+            constraint_options,
+            family_constraint_function,
+            family_constraint_options,
+            use_variant_score,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
+        )
+        problem.shared_subproblems = shared
+        return problem
+
+    if not generators:
+        start_run()  # Validate the inputs; no run follows.
+        return ()
+    results: list[MetaheuristicFamilyResult] = []
+    for run, generator in enumerate(generators):
+        problem = start_run()
+        if run_started is not None:
+            run_started(run)
+        results.append(
+            _metaheuristic_run(
+                problem,
+                metaheuristic,
+                metaheuristic_options,
+                generator,
+                started=perf_counter(),
+            )
+        )
+    return tuple(results)
+
+
+def _metaheuristic_run(
+    problem: _ComponentFamilyProblem,
+    metaheuristic: AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None,
+    metaheuristic_options: AssignmentGeneticOptions | Mapping[str, object] | None,
+    generator: np.random.Generator,
+    *,
+    started: float | None = None,
+) -> MetaheuristicFamilyResult:
+    """Run one metaheuristic search of a prepared problem and solve its selected assignment.
+
+    Parameters
+    ----------
+    problem : _ComponentFamilyProblem
+        Prepared problem with its memo; its regions fix the number of variants.
+    metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
+        Outer search, or ``None`` for :func:`genetic_assignment_metaheuristic`.
+    metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
+        Options of the built-in genetic algorithm, or keyword arguments of ``metaheuristic``.
+    generator : numpy.random.Generator
+        Generator of the built-in genetic algorithm.
+    started : float | None, default=None, keyword-only
+        ``time.perf_counter`` value at the start of the run. With a value, the diagnostics
+        record the elapsed seconds; ``None`` leaves ``elapsed_seconds`` unset.
+
+    Returns
+    -------
+    MetaheuristicFamilyResult
+        Selected assignment, its verified design, the outer output, and the memo records.
+
+    Raises
+    ------
+    TypeError
+        If typed genetic options go to a supplied metaheuristic, or the metaheuristic returns
+        the wrong type.
+    ValueError
+        If labels, residuals, or solver proposals are invalid.
+    """
+    number_variants = len(problem.search.regions)
+    lower = np.zeros(number_variants - 1, dtype=np.int64)
+    upper = np.arange(1, number_variants, dtype=np.int64)
 
     def objective(values: NDArray[np.int64]) -> float:
         """Return the verified subproblem cost of one reduced or full label vector.
@@ -520,7 +754,7 @@ def optimize_component_product_family_metaheuristic(
             the assignment problem's evaluation and cache contract. It does not turn a failed
             subproblem into a feasible design.
         """
-        return problem.optimize(_assignment_from_labels(values, len(regions), lower, upper)).cost
+        return problem.optimize(_assignment_from_labels(values, number_variants, lower, upper)).cost
 
     if metaheuristic is None:
         if metaheuristic_options is None:
@@ -544,9 +778,13 @@ def optimize_component_product_family_metaheuristic(
         if not isinstance(raw_outer_result, AssignmentMetaheuristicResult):
             raise TypeError("metaheuristic must return AssignmentMetaheuristicResult")
         outer_result = raw_outer_result
-    assignment = _assignment_from_labels(outer_result.assignment_values, len(regions), lower, upper)
+    assignment = _assignment_from_labels(
+        outer_result.assignment_values, number_variants, lower, upper
+    )
     selected = problem.optimize(assignment)
     memo = problem.search.memo
+    if started is not None:
+        memo.diagnostics.elapsed_seconds = perf_counter() - started
     return MetaheuristicFamilyResult(
         FamilyOptimizationCandidate(assignment, selected),
         outer_result.output,
@@ -561,7 +799,10 @@ class _ComponentFamilyProblem:
     """One component-family problem: regions, cost, solver, constraints, and the call's memo.
 
     ``optimize`` solves the shared-design subproblem of one assignment. The memo of
-    :attr:`search` lives for one call, so nothing is reused across calls.
+    :attr:`search` lives for one call (or one run), so nothing is reused across calls.
+    :attr:`shared_subproblems` is the one exception: the runs of one call of
+    :func:`optimize_component_product_family_metaheuristic_runs` share their solved
+    assignments through it. That store, too, lives only during its call.
     """
 
     search: _SubsetSearch
@@ -578,6 +819,7 @@ class _ComponentFamilyProblem:
     reuse_observations: bool
     keep_solver_output: bool = True
     keep_evidence: bool = True
+    shared_subproblems: dict[PatternKey, SubproblemResult] | None = None
 
     @classmethod
     def start(
@@ -712,7 +954,10 @@ class _ComponentFamilyProblem:
         Group ``g`` owns entries ``g * dimension`` through ``(g + 1) * dimension - 1`` of the
         design. A result stored earlier in this call for the same canonical assignment is
         reused. Only results with a design, and certified-infeasible groups, are stored; a
-        search miss can be retried.
+        search miss can be retried. With :attr:`shared_subproblems`, a result that an earlier
+        run of the same call stored there is reused next. It counts as one cache hit, and the
+        memo of this run stores it, so ``assignment_results`` lists every conclusive
+        assignment that this run requested.
 
         Parameters
         ----------
@@ -749,6 +994,12 @@ class _ComponentFamilyProblem:
         stored = memo.get_subproblem(assignment)
         if stored is not None:
             return stored
+        shared = self.shared_subproblems
+        if shared is not None and assignment.groups in shared:
+            # An earlier run of this call solved the same problem for this assignment.
+            memo.diagnostics.cache_hits += 1
+            memo.store_subproblem(assignment, shared[assignment.groups])
+            return shared[assignment.groups]
         memo.diagnostics.assignment_evaluations += 1
         if prepared_bounds is None:
             lower_parts: list[FloatArray] = []
@@ -763,7 +1014,7 @@ class _ComponentFamilyProblem:
                         keep_solver_output=self.keep_solver_output,
                         keep_evidence=self.keep_evidence,
                     )
-                    memo.store_subproblem(assignment, result)
+                    self._store(assignment, result)
                     return result
                 if common.design is None or not common.feasible:
                     if not solve_after_search_miss:
@@ -857,8 +1108,27 @@ class _ComponentFamilyProblem:
             keep_evidence=self.keep_evidence,
         )
         if result.design is not None:
-            memo.store_subproblem(assignment, result)
+            self._store(assignment, result)
         return result
+
+    def _store(self, assignment: AssignmentScheme, result: SubproblemResult) -> None:
+        """Store a conclusive assignment result in the memo and in the shared store.
+
+        Parameters
+        ----------
+        assignment : AssignmentScheme
+            Canonical assignment of the result.
+        result : SubproblemResult
+            Verified result, or the unavailable result of a certified-infeasible group.
+
+        Returns
+        -------
+        None
+            No return value. Without :attr:`shared_subproblems`, only the memo stores it.
+        """
+        self.search.memo.store_subproblem(assignment, result)
+        if self.shared_subproblems is not None:
+            self.shared_subproblems[assignment.groups] = result
 
     def _inequality(
         self,

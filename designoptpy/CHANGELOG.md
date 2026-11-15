@@ -167,3 +167,37 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
   per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.
   Each run line reports the time that its run took in its worker process, not the wait of the parent process.
+- `UavFamilyOptions.share_metaheuristic_answers=True` now also shares the solved assignments between the genetic runs of one component in step 6
+  (`optimize_component_product_family_metaheuristic_runs` with `share_solved_assignments=True`). Before, the flag shared only the commonality
+  searches, and every run solved each assignment again. Assignments, designs, and costs do not change. Tradeoff, as before: the run times and the
+  work counters of the later runs no longer describe independent runs, so the default stays off. Step 6 now runs the runs of each component in one
+  library call with either setting, and the run time of each run is the time that the library records (`diagnostics.elapsed_seconds`).
+  With five runs per component on regions of 10 iterations with 100 samples and 50 evaluations per cost search, step 6 with the flag made
+  226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.
+- Add `UavFamilyOptions.separable_group_searches` (default `False`) to the product-family study. By default, steps 3 and 4 minimize the cost
+  of each assignment in one joint search over all its groups, so every assignment that holds a group searches that group again.
+  With the option, each group with a witness (component route) or a nonempty box intersection (box route) gets one search of its own width,
+  and every assignment starts from, and is checked at, the joined group designs (`separable_box_family`, `separable_group_starts`,
+  `assembled_group_designs`). The cost is a sum of group costs with per-group constraints, so the cheapest block of a group does not depend on
+  the other groups. Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search
+  tolerances, and the candidate records hold the check of the assembled design instead of a joint search output. Step 6 keeps the joint search.
+  On regions of 10 iterations with 100 samples, the component cost searches of step 3 took about 22 s instead of 47 s with equal or lower costs,
+  and the box family about 2.5 s instead of 4.3 s with equal costs.
+- `uav_seed_search.repair_seed` keeps the deficits of the last `d + 2` distinct rows of its phase I repair, keyed by their exact bits.
+  Before, it kept only the last row, so the forward-difference step in the margin `s`, which leaves the design unchanged,
+  evaluated the base design again in every iteration. The repaired designs, margins, and solver statuses do not change.
+  Result-signal change: the repair makes about one model evaluation fewer per iteration; on the five stored starts,
+  755 to 1017 instead of 799 to 1078 model evaluations.
+- Add `UavFamilyOptions.search_history_limit` (default `None`) and the keyword `history_limit` of `hybrid_family_optimizer`.
+  Before, every pattern search of the study (cost searches, recoveries, and independent-design searches) kept one record per iteration
+  with its poll matrix in the result. A positive limit keeps only the latest records (`PatternSearchOptions.history_limit`).
+  Designs, costs, and evaluation counts do not change; only the stored diagnostics are shorter. The default keeps every record.
+  In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records.
+- `uav_product_family_figures` draws each box as one line artist: the edges of a box share one line, separated by NaN rows,
+  and the corner pairs of the edges are computed once per width. Before, each box was 4 (2-D) or 12 (3-D) line artists,
+  each found by testing all 16 or 64 corner pairs. The drawn edges and the axis limits do not change; a dash pattern can
+  start an edge at another phase.
+- `uav_product_family_figures.draw_family_figures` reconstructs each planar region and the catalogue hull once per call and keeps
+  its drawn polygons (2-D boundary order or 3-D facet polygons) with it. Before, the summary and the assignment figures reconstructed
+  the same regions again, and every drawn hull ran Qhull again for its vertex order or facets. The figures do not change.
+  With the one-line boxes above, the 130 figures of a small run with case figures took about 16.7 s instead of 21.5 s.

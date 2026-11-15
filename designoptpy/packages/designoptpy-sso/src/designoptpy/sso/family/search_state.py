@@ -450,14 +450,18 @@ class SearchDiagnostics:
     Attributes
     ----------
     assignment_evaluations : int
-        Assignment subproblems evaluated, excluding answers reused within the call.
+        Assignment subproblems evaluated, excluding answers reused within the call and, in
+        runs that share solved assignments
+        (:func:`~designoptpy.sso.family.optimize_component_product_family_metaheuristic_runs`),
+        answers of earlier runs.
     common_design_evaluations : int
         Common-design searches performed.
     design_point_evaluations : int
         Scored design rows in common-design searches. Random grouping instead counts row-region
         classification cells.
     cache_hits : int
-        Conclusive answers reused from the per-call memo.
+        Conclusive answers reused from the per-call memo, or from the solved assignments of
+        earlier runs when runs share them.
     failed_superset_prunes : int
         Superset queries rejected by an infeasibility proof found earlier in the call.
     backtracking_steps : int

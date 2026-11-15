@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -40,8 +41,10 @@ from examples.application_examples.uav_product_family import (
     FAST_FIRST_RUN,
     METAHEURISTIC_STREAM,
     SOLUTION_SPACE_STREAM,
+    HybridSearchOutput,
     UavFamilyOptions,
     UavFamilyResult,
+    _cost_function,
     assignment_cost,
     candidate_regions,
     component_hull_rows,
@@ -51,6 +54,7 @@ from examples.application_examples.uav_product_family import (
     memoized_common_design,
     metaheuristic_study,
     run,
+    separable_box_family,
     unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
@@ -255,6 +259,56 @@ def test_hybrid_search_returns_a_boundary_optimum_inside_the_constraint() -> Non
     assert result.cost <= -1.0 + 3e-4
     output = result.output
     assert getattr(output, "returned_phase", None) in ("search", "refinement")
+
+
+def test_search_history_limit_keeps_the_search_and_shortens_its_record() -> None:
+    """A history limit keeps the design, cost, and iterations, and stores the latest records.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The pattern search reads no stored record, so the limit changes only what the result
+    keeps. Minimizing the squared distance from ``(0.3, 0.7)`` in the unit square takes many
+    iterations, so a limit of two drops records.
+
+    Regression: a history limit that changes a search decision or keeps every record.
+    """
+
+    def objective(design: np.ndarray) -> float:
+        """Return the squared distance of one design from (0.3, 0.7).
+
+        Parameters
+        ----------
+        design : np.ndarray
+            Design of shape (2,) inside the unit square.
+
+        Returns
+        -------
+        float
+            Squared Euclidean distance from (0.3, 0.7).
+        """
+        return float(np.sum((design - np.array([0.3, 0.7])) ** 2))
+
+    results = [
+        hybrid_family_optimizer(
+            objective, np.array([0.9, 0.1]), np.zeros(2), np.ones(2), None, history_limit=limit
+        )
+        for limit in (None, 2)
+    ]
+    outputs = [result.output for result in results]
+    assert all(isinstance(output, HybridSearchOutput) for output in outputs)
+    full, short = (cast(HybridSearchOutput, output).search for output in outputs)
+    assert full.n_iterations == short.n_iterations > 2
+    assert len(full.history) > 2 and len(short.history) == 2
+    assert results[1].cost == results[0].cost
+    np.testing.assert_array_equal(results[1].design, results[0].design)
+    np.testing.assert_array_equal(short.history[-1].point, full.history[-1].point)
 
 
 def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
@@ -503,6 +557,116 @@ def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamily
             np.asarray(pooled.component.final_component_measure),
             np.asarray(serial.component.final_component_measure),
         )
+
+
+def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """Step 6 with shared answers selects the same assignments at the same costs.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study; its regions and component family feed step 6.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The commonality and cost searches of step 6 are deterministic, and each run draws from
+    its own stream. A run that reads the answers of an earlier run therefore makes the
+    genetic decisions of an independent run. Both genetic runs of a component start with
+    the all-shared and the all-unshared assignment, so the second run reuses at least these
+    answers and makes fewer assignment evaluations.
+
+    Regression: a study flag that changes a selected assignment or cost of step 6, or that
+    does not reach the shared store of solved assignments.
+    """
+    assert tiny_study.solution_spaces is not None and tiny_study.component_family is not None
+    regions = [
+        tuple(candidate_regions(space.component)[index] for space in tiny_study.solution_spaces)
+        for index in range(len(QUADROTOR_COMPONENTS))
+    ]
+    studies = [
+        metaheuristic_study(
+            tiny_study.problem,
+            regions,
+            tiny_study.component_family,
+            replace(_TINY_STUDY, number_metaheuristic_runs=2, share_metaheuristic_answers=share),
+            4,
+        )
+        for share in (False, True)
+    ]
+    independent, shared = studies
+    for alone, together in zip(independent, shared, strict=True):
+        for first, reused in zip(alone.runs, together.runs, strict=True):
+            assert reused.candidate.assignment == first.candidate.assignment
+            assert reused.candidate.optimization.cost == first.candidate.optimization.cost
+        np.testing.assert_array_equal(
+            together.finite_cost_assignments, alone.finite_cost_assignments
+        )
+        assert (
+            together.runs[1].diagnostics.assignment_evaluations
+            < alone.runs[1].diagnostics.assignment_evaluations
+        )
+
+
+def test_separable_group_searches_give_each_group_one_checked_design(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """With separable group searches, every assignment uses the one design of each group.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study; the box of its first product forms every product box.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Five equal ESC boxes make every group intersection nonempty, so all 52 assignments are
+    available and the 31 groups occur in 1 to 15 assignments each. The family cost is a sum of
+    group costs, so one search per group serves all of them: each group must have the same
+    block in every checked assembled design. The family check verified every returned design
+    against its box and the hull, and the recomputed cost must match the assignment cost.
+
+    Regression: a separable route that searches a group again per assignment, mixes the
+    blocks of different groups, or returns an unchecked design.
+    """
+    assert tiny_study.solution_spaces is not None
+    name = "esc"
+    columns = list(QUADROTOR_COMPONENTS[name].indices)
+    box = tiny_study.solution_spaces[0].box.candidate_box.as_array()[:, columns]
+    component_boxes = np.repeat(box[:, :, None], 5, axis=2)
+    family = separable_box_family(
+        tiny_study.problem,
+        name,
+        component_boxes,
+        {"max_evaluations": 60, "refinement_iterations": 10},
+        hull_constraint(name),
+    )
+    assert len(family.candidates) == 52
+    blocks: dict[tuple[int, ...], np.ndarray] = {}
+    checked = 0
+    for candidate in family.candidates:
+        design = candidate.optimization.design
+        if design is None:
+            continue
+        checked += 1
+        assert candidate.optimization.cost == pytest.approx(
+            _cost_function(tiny_study.problem, name)(design, candidate.assignment), rel=1e-12
+        )
+        for group, members in enumerate(candidate.assignment.memberships):
+            block = design[group * len(columns) : (group + 1) * len(columns)]
+            np.testing.assert_array_equal(blocks.setdefault(members, block), block)
+    assert checked == 52 and len(blocks) == 31
 
 
 def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:

@@ -43,6 +43,7 @@ from designoptpy.sso.family import (
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
+    optimize_component_product_family_metaheuristic_runs,
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.regions import BoundingBoxRegion, RegionClassification
@@ -2799,6 +2800,130 @@ def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
         assert region.classify(result.candidate.optimization.design[None, :]).is_inside[0]
     assert result.assignment_results == (
         AssignmentResult(AssignmentScheme((0, 0, 0)), 1.0, SearchOutcome.FEASIBLE),
+    )
+
+
+@pytest.mark.parametrize("share", [False, True])
+def test_repeated_metaheuristic_runs_return_the_results_of_separate_calls(share: bool) -> None:
+    """Repeated runs equal separate calls; with sharing, each assignment is solved once.
+
+    Parameters
+    ----------
+    share : bool
+        Value of ``share_solved_assignments``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents repeated runs from changing a genetic decision, a cost, or the list of
+    answers of a run, and prevents a shared run from solving an assignment again.
+
+    The four interval regions [0, 1], [0.5, 2], [1.5, 3], and [0, 3] make every group that
+    holds variants 0 and 2 certified infeasible. The cost search (SLSQP) and the witness search
+    are deterministic, so a stored answer equals a new solve. Every genetic run starts with
+    the all-shared and the all-unshared assignment, so the three runs request at least the
+    all-unshared assignment three times. Without sharing, the runs solve as often as separate
+    calls; with sharing, each finite-cost assignment is solved once.
+    """
+    regions = tuple(
+        BoxRegion(np.array([lower]), np.array([upper]))
+        for lower, upper in ((0.0, 1.0), (0.5, 2.0), (1.5, 3.0), (0.0, 3.0))
+    )
+    solves = 0
+
+    def counting_optimizer(*args: object, **kwargs: object) -> SubproblemResult:
+        """Count the cost solves and run the default SciPy optimizer.
+
+        Parameters
+        ----------
+        *args : object
+            Inputs forwarded unchanged to scipy_bounded_optimizer.
+        **kwargs : object
+            Inputs forwarded unchanged to scipy_bounded_optimizer.
+
+        Returns
+        -------
+        SubproblemResult
+            Proposal of scipy_bounded_optimizer; the family workflow verifies it.
+        """
+        nonlocal solves
+        solves += 1
+        return scipy_bounded_optimizer(*args, **kwargs)
+
+    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+        """Add one complexity cost per group to the squared distance of each block from 1.2.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Finite packed vector containing one design block per assignment group.
+        assignment : AssignmentScheme
+            Assignment scheme that groups product variants into shared designs.
+
+        Returns
+        -------
+        float
+            Group count plus the sum of squared coordinate distances from 1.2.
+        """
+        return float(assignment.number_of_groups + np.sum((design - 1.2) ** 2))
+
+    options = AssignmentGeneticOptions(population_size=4, generations=3)
+    seeds = (1, 2, 3)
+    separate = []
+    for seed in seeds:
+        separate.append(
+            optimize_component_product_family_metaheuristic(
+                cost,
+                regions,
+                metaheuristic_options=options,
+                optimizer=counting_optimizer,
+                rng=seed,
+            )
+        )
+    separate_solves, solves = solves, 0
+    started: list[int] = []
+    repeated = optimize_component_product_family_metaheuristic_runs(
+        cost,
+        regions,
+        rngs=seeds,
+        share_solved_assignments=share,
+        metaheuristic_options=options,
+        optimizer=counting_optimizer,
+        run_started=started.append,
+    )
+    assert started == [0, 1, 2]
+    assert len(repeated) == len(seeds)
+    for alone, together in zip(separate, repeated, strict=True):
+        assert together.candidate.assignment == alone.candidate.assignment
+        assert together.candidate.optimization.cost == alone.candidate.optimization.cost
+        np.testing.assert_array_equal(
+            together.candidate.optimization.design, alone.candidate.optimization.design
+        )
+        assert isinstance(together.metaheuristic_output, AssignmentGeneticOutput)
+        assert isinstance(alone.metaheuristic_output, AssignmentGeneticOutput)
+        np.testing.assert_array_equal(
+            together.metaheuristic_output.best_cost_history,
+            alone.metaheuristic_output.best_cost_history,
+        )
+        assert together.assignment_results == alone.assignment_results
+        elapsed = together.diagnostics.elapsed_seconds
+        assert elapsed is not None and elapsed >= 0.0
+    if not share:
+        assert solves == separate_solves
+        return
+    solved = {
+        answer.assignment
+        for run in repeated
+        for answer in run.assignment_results
+        if np.isfinite(answer.cost)
+    }
+    assert solves == len(solved) < separate_solves
+    assert sum(run.diagnostics.assignment_evaluations for run in repeated) < sum(
+        run.diagnostics.assignment_evaluations for run in separate
     )
 
 

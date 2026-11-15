@@ -223,7 +223,8 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 - The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
   This is the phase I feasibility problem of constrained optimization.
 - SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
-- On the five stored starts, the repair used 815 to 1094 model evaluations and qualified every start.
+- On the five stored starts, the repair used 755 to 1017 model evaluations and qualified every start.
+  The repair keeps the deficits of the last `d + 2` rows, so the difference step in the margin `s` reuses the unchanged design instead of a new model call.
 - Only the independent check qualifies a design. The solver status never does.
 - `uav_problem()` also holds the production volumes, the economies-of-scale exponent `-0.01`, and the complexity cost 3,500,000 per distinct component design.
 - The racer needs at least 60 m/s and the surveyor at least 50 min of hover time.
@@ -269,10 +270,22 @@ Cost searches:
 - The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
   Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
   In a small run, step 5 took 0.02 s instead of 5.6 s.
-- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder.
-  Their assignments and costs do not change, but the run times of the later runs then no longer describe independent runs.
+- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder and their solved assignments
+  (`optimize_component_product_family_metaheuristic_runs` with `share_solved_assignments=True`).
+  Their assignments and costs do not change, but the run times and work counters of the later runs then no longer describe independent runs.
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
+  With five runs per component (population 5, 20 generations, 50 evaluations per cost search) on regions of 10 iterations with 100 samples,
+  step 6 with the shared finder alone made 631 assignment evaluations in about 37 s; with the shared solved assignments too, 226 in about 14 s.
+- `separable_group_searches=True` (default off) searches each group of steps 3 and 4 once and assembles every assignment from these group designs (`separable_box_family`, `separable_group_starts`).
+  The family cost is a sum of group costs, and the bounds, regions, and hull act on each group alone, so the cheapest design of a group does not depend on the other groups (memoization over groups).
+  Each assembled design still gets the family check. A group search has the width of one component, 2 or 3 coordinates, instead of up to 15.
+  Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search tolerances; a nonconvex group can end in another local minimum.
+  The genetic runs of step 6 keep the joint search, because the library optimizer does not receive the assignment.
+  On regions of 10 iterations with 100 samples (11 component assignments), the component cost searches of step 3 took about 22 s instead of 47 s, with equal or lower costs.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
+- `search_history_limit=None` (default) keeps every iteration record of each pattern search in the result: the poll designs, objectives, and violations.
+  A positive value keeps only the latest records. Designs, costs, and evaluation counts do not change, and no step reads the history.
+  In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records (3,327 of 252,890 floats).
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 
 Defaults and run time:

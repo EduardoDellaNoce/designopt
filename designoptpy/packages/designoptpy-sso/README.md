@@ -1389,6 +1389,14 @@ Memoization:
   The default search is deterministic, so outcomes stay identical. A stochastic score optimizer or a caller finder loses its retries and can find fewer witnesses.
   A reused miss counts in `cache_hits`. It never prunes a group and never enters `subset_results`.
 - Nothing is reused across calls: a second call on the same problem repeats its numerical work, and a changed problem never meets an obsolete answer.
+- `optimize_component_product_family_metaheuristic_runs` repeats the metaheuristic search in one call, one run per generator of `rngs`, in order.
+  Each run has its own common-design memo, diagnostics, and result, and `diagnostics.elapsed_seconds` holds its run time.
+  By default each run equals a separate call with its generator.
+- With `share_solved_assignments=True` (default `False`), one store of solved assignments, created by the call, serves all its runs.
+  A run reads the verified or certified-infeasible answer of an earlier run instead of a new cost solve; the answer counts as a cache hit, not as an assignment evaluation, and joins the `assignment_results` of the run.
+  For deterministic callbacks, optimizer, and witness search, a stored answer equals a new solve and draws no random number, so the genetic decisions, designs, and costs stay those of separate calls.
+  Tradeoff: the run times and work counters of the later runs no longer describe independent runs.
+  A run with fewer own group searches can also report an assignment with an infeasible group as a search miss instead of certified infeasible; its cost is infinite either way.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).
 

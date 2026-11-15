@@ -16,8 +16,10 @@ imports Matplotlib.
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -58,7 +60,7 @@ else:
     )
 
 type FloatArray = NDArray[np.float64]
-type Hull = FloatArray | None
+type Hull = _DrawableHull | None
 type Color = tuple[float, float, float] | str
 
 #: Axis labels of each component, in component column order.
@@ -186,23 +188,26 @@ def draw_family_figures(
     -----
     A planar region is drawn from its vertices: the region enumerates the intersections of
     its planes (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these
-    vertices gives the drawn facets. Each region is reconstructed once per summary figure. The
-    catalogue hull (black) is reconstructed from its facets by half-space intersection.
+    vertices gives the drawn facets. Each region and the catalogue hull (black, from its facets
+    by half-space intersection) are reconstructed once per call, together with their drawn
+    polygons; every figure of the call reuses them.
     """
     if result.status != "complete" or result.component_family is None:
         raise ValueError("draw_family_figures needs a complete study result")
     sink = _FigureSink(save_folder, keep_figures)
+    # Drawable region hulls of this call, keyed by region identity (see _cached_region_hull).
+    hulls: dict[int, Hull] = {}
     data_folder = result.options.feasibility_data_folder
     for index, name in enumerate(COMPONENT_NAMES):
         started = time.perf_counter()
         print(f"Drawing the figures of component {name}.", flush=True)
         folder = f"component-{index + 1}-{name}"
         catalogue = _catalogue_hull(name, data_folder)
-        _draw_solution_spaces(sink, result, index, name, catalogue, folder)
+        _draw_solution_spaces(sink, result, index, name, catalogue, hulls, folder)
         _draw_cost_comparison(sink, result, index, name, folder)
         if case_figures:
             for family in result.families:
-                _draw_assignments(sink, result, family, index, name, catalogue, folder)
+                _draw_assignments(sink, result, family, index, name, catalogue, hulls, folder)
         if result.metaheuristic is not None:
             _draw_run_distributions(sink, result.metaheuristic[index], folder)
         print(f"Figures of component {name}: {time.perf_counter() - started:.1f} s.", flush=True)
@@ -213,8 +218,60 @@ def draw_family_figures(
     return tuple(sink.kept)
 
 
+@dataclass(frozen=True, slots=True)
+class _DrawableHull:
+    """Store a convex polytope in the form that the figures draw.
+
+    Attributes
+    ----------
+    vertices : ndarray of shape (n, width)
+        Extreme points of the polytope; they set the limits of 3-D axes.
+    polygons : tuple of ndarray
+        In two dimensions, one closed polygon of shape ``(n + 1, 2)`` in boundary order. In
+        three dimensions, one ordered polygon of shape ``(k, 3)`` per facet. The arrays are
+        read-only, because the artists of every figure of the call share them.
+    """
+
+    vertices: FloatArray
+    polygons: tuple[FloatArray, ...]
+
+
+def _drawable(points: FloatArray) -> Hull:
+    """Return the drawable form of the convex hull of 2-D or 3-D points.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n, width)
+        Points whose convex hull is drawn; ``width`` is 2 or 3.
+
+    Returns
+    -------
+    _DrawableHull or None
+        Extreme points and drawn polygons; ``None`` for a degenerate hull without area or
+        volume.
+
+    Notes
+    -----
+    One Qhull run gives both forms. In two dimensions, the hull lists its vertices in boundary
+    order. In three dimensions, :func:`_facet_polygons` joins its triangles into facets.
+    """
+    try:
+        hull = ConvexHull(points)
+    except QhullError:
+        return None
+    vertices = np.array(points[hull.vertices], dtype=np.float64)
+    polygons: tuple[FloatArray, ...]
+    if points.shape[1] == 2:
+        polygons = (np.array(points[np.append(hull.vertices, hull.vertices[0])], dtype=np.float64),)
+    else:
+        polygons = tuple(_facet_polygons(points, hull))
+    for array in (vertices, *polygons):
+        array.setflags(write=False)
+    return _DrawableHull(vertices, polygons)
+
+
 def _catalogue_hull(name: ComponentName, data_folder: Path | None) -> Hull:
-    """Reconstruct the vertices and the facets of a component catalogue hull.
+    """Reconstruct the drawable hull of a component catalogue.
 
     Parameters
     ----------
@@ -225,8 +282,8 @@ def _catalogue_hull(name: ComponentName, data_folder: Path | None) -> Hull:
 
     Returns
     -------
-    ndarray or None
-        Hull vertices of shape ``(n, width)``; ``None`` when the reconstruction fails.
+    _DrawableHull or None
+        Drawable catalogue hull; ``None`` when the reconstruction fails.
 
     Notes
     -----
@@ -249,13 +306,13 @@ def _catalogue_hull(name: ComponentName, data_folder: Path | None) -> Hull:
         return None
     try:
         vertices = HalfspaceIntersection(halfspaces, center.x[:width]).intersections
-        return np.asarray(vertices[ConvexHull(vertices).vertices], dtype=np.float64)
     except QhullError:
         return None
+    return _drawable(np.asarray(vertices, dtype=np.float64))
 
 
 def _region_hull(region: object) -> Hull:
-    """Reconstruct the vertices and the facets of one planar region.
+    """Reconstruct the drawable hull of one planar region.
 
     Parameters
     ----------
@@ -264,19 +321,37 @@ def _region_hull(region: object) -> Hull:
 
     Returns
     -------
-    ndarray or None
-        Region vertices of shape ``(n, width)``; ``None`` for another region type or a
-        degenerate region.
+    _DrawableHull or None
+        Drawable region hull; ``None`` for another region type or a degenerate region.
     """
     if not isinstance(region, PlanarRegion):
         return None
     vertices, _, _ = region.convex_hull(1e-9, maximum_candidates=None)
     if vertices.shape[0] <= vertices.shape[1]:
         return None
-    try:
-        return np.asarray(vertices[ConvexHull(vertices).vertices], dtype=np.float64)
-    except QhullError:
-        return None
+    return _drawable(np.asarray(vertices, dtype=np.float64))
+
+
+def _cached_region_hull(hulls: dict[int, Hull], region: object) -> Hull:
+    """Return the drawable hull of a region, reconstructed once per drawing call.
+
+    Parameters
+    ----------
+    hulls : dict of int to _DrawableHull or None
+        Hulls of the call, keyed by the identity of the region object. The result holds the
+        regions during the call, so no identity is reused.
+    region : object
+        Candidate region.
+
+    Returns
+    -------
+    _DrawableHull or None
+        Stored or new result of :func:`_region_hull`.
+    """
+    key = id(region)
+    if key not in hulls:
+        hulls[key] = _region_hull(region)
+    return hulls[key]
 
 
 def _draw_hull(
@@ -288,8 +363,8 @@ def _draw_hull(
     ----------
     axes : Axes
         Target axes; 3-D axes for three coordinates.
-    hull : ndarray or None
-        Vertices of a convex polytope; ``None`` draws nothing.
+    hull : _DrawableHull or None
+        Drawable convex polytope; ``None`` draws nothing.
     color : str
         Edge and face color.
     fill : float
@@ -306,16 +381,15 @@ def _draw_hull(
     """
     if hull is None:
         return
-    vertices = hull
+    vertices = hull.vertices
     if vertices.shape[1] == 2:
-        order = ConvexHull(vertices).vertices
-        polygon = vertices[np.append(order, order[0])]
+        polygon = hull.polygons[0]
         if fill > 0.0:
             axes.fill(polygon[:, 0], polygon[:, 1], color=color, alpha=fill, linewidth=0)
         axes.plot(polygon[:, 0], polygon[:, 1], color=color, linestyle=line_style, lw=line_width)
         return
     collection = Poly3DCollection(
-        _facet_polygons(vertices),
+        list(hull.polygons),
         facecolor=color if fill > 0.0 else "none",
         edgecolor=color,
         alpha=None,
@@ -331,13 +405,15 @@ def _draw_hull(
         axes.auto_scale_xyz(vertices[:, 0], vertices[:, 1], vertices[:, 2], had_data=True)
 
 
-def _facet_polygons(vertices: FloatArray) -> list[FloatArray]:
-    """Return one ordered polygon per facet of the convex hull of 3-D vertices.
+def _facet_polygons(points: FloatArray, hull: ConvexHull) -> list[FloatArray]:
+    """Return one ordered polygon per facet of the convex hull of 3-D points.
 
     Parameters
     ----------
-    vertices : ndarray of shape (n, 3)
-        Vertices of a convex polytope with a nonzero volume.
+    points : ndarray of shape (n, 3)
+        Points of a convex polytope with a nonzero volume.
+    hull : scipy.spatial.ConvexHull
+        Convex hull of ``points``.
 
     Returns
     -------
@@ -349,7 +425,6 @@ def _facet_polygons(vertices: FloatArray) -> list[FloatArray]:
     The convex hull triangulates every facet. Triangles with the same plane equation form one
     facet, so the figure draws the facet edges without the inner triangulation edges.
     """
-    hull = ConvexHull(vertices)
     groups: dict[tuple[float, ...], set[int]] = {}
     scale = float(np.max(np.abs(hull.equations[:, -1]))) or 1.0
     for simplex, equation in zip(hull.simplices, hull.equations, strict=True):
@@ -357,14 +432,14 @@ def _facet_polygons(vertices: FloatArray) -> list[FloatArray]:
         groups.setdefault(key, set()).update(int(index) for index in simplex)
     polygons: list[FloatArray] = []
     for key, members in groups.items():
-        points = vertices[sorted(members)]
-        center = np.mean(points, axis=0)
+        facet = points[sorted(members)]
+        center = np.mean(facet, axis=0)
         normal = np.asarray(key[:3])
-        axis = points[0] - center
+        axis = facet[0] - center
         axis = axis / (np.linalg.norm(axis) or 1.0)
         other = np.cross(normal, axis)
-        angles = np.arctan2((points - center) @ other, (points - center) @ axis)
-        polygons.append(points[np.argsort(angles)])
+        angles = np.arctan2((facet - center) @ other, (facet - center) @ axis)
+        polygons.append(facet[np.argsort(angles)])
     return polygons
 
 
@@ -421,7 +496,7 @@ def _rgb(color: Color) -> tuple[float, float, float]:
 
 
 def _draw_box(axes: Axes, lower: FloatArray, upper: FloatArray, color: Color, style: str) -> None:
-    """Draw the edges of an axis-aligned box into 2-D or 3-D axes.
+    """Draw the edges of an axis-aligned box into 2-D or 3-D axes as one line artist.
 
     Parameters
     ----------
@@ -440,17 +515,50 @@ def _draw_box(axes: Axes, lower: FloatArray, upper: FloatArray, color: Color, st
         No return value.
     """
     width = lower.size
+    corners, edges = _box_edges(width)
+    points = np.where(corners == 1, upper, lower)
+    # One line holds every edge: the two end corners of each edge, then a NaN row. Matplotlib
+    # draws no segment to or from a NaN row, so the edges stay separate. A dash pattern can
+    # start each edge at another phase than a separate line would.
+    segments = np.full((len(edges), 3, width), np.nan)
+    segments[:, 0] = points[edges[:, 0]]
+    segments[:, 1] = points[edges[:, 1]]
+    path = segments.reshape(-1, width)
+    if width == 3 and isinstance(axes, Axes3D):
+        axes.plot(path[:, 0], path[:, 1], path[:, 2], color=color, ls=style)
+    else:
+        axes.plot(path[:, 0], path[:, 1], color=color, ls=style)
+
+
+@functools.cache
+def _box_edges(width: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """Return the corners and the edges of a box with ``width`` coordinates.
+
+    Parameters
+    ----------
+    width : int
+        Number of box coordinates, 2 or 3 in the figures.
+
+    Returns
+    -------
+    corners : ndarray of shape (2**width, width)
+        One row per corner: 0 selects the lower bound of a coordinate, 1 the upper bound.
+    edges : ndarray of shape (width * 2**(width - 1), 2)
+        Corner index pairs that differ in exactly one coordinate: 4 edges in two dimensions,
+        12 in three. The function computes them once per width (read-only arrays).
+    """
     corners = np.array(np.meshgrid(*[(0, 1)] * width, indexing="ij")).reshape(width, -1).T
-    for first in corners:
-        for second in corners:
-            if np.sum(first != second) == 1 and tuple(first) < tuple(second):
-                points = np.vstack(
-                    [np.where(corner == 1, upper, lower) for corner in (first, second)]
-                )
-                if width == 3 and isinstance(axes, Axes3D):
-                    axes.plot(points[:, 0], points[:, 1], points[:, 2], color=color, ls=style)
-                else:
-                    axes.plot(points[:, 0], points[:, 1], color=color, ls=style)
+    edges = [
+        (first, second)
+        for first in range(len(corners))
+        for second in range(first + 1, len(corners))
+        if np.sum(corners[first] != corners[second]) == 1
+    ]
+    pairs = np.array(edges, dtype=np.int64)
+    # The cache shares these arrays between calls, so they are read-only.
+    corners.setflags(write=False)
+    pairs.setflags(write=False)
+    return corners, pairs
 
 
 def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -> Axes:
@@ -506,6 +614,7 @@ def _draw_solution_spaces(
     index: int,
     name: ComponentName,
     catalogue: Hull,
+    hulls: dict[int, Hull],
     folder: str,
 ) -> None:
     """Draw the solution spaces of one component: all products, then each product.
@@ -520,8 +629,10 @@ def _draw_solution_spaces(
         Zero-based component index.
     name : ComponentName
         Component type.
-    catalogue : ndarray or None
-        Vertices of the catalogue hull.
+    catalogue : _DrawableHull or None
+        Drawable catalogue hull.
+    hulls : dict of int to _DrawableHull or None
+        Drawable region hulls of the call (:func:`_cached_region_hull`); filled on first use.
     folder : str
         Relative output folder of the component.
 
@@ -542,13 +653,15 @@ def _draw_solution_spaces(
     products = result.problem.variant_names
     colors = [_tol(product) for product in range(len(products))]
     regions = [
-        _region_hull(space.component.candidate_regions[index]) for space in result.solution_spaces
+        _cached_region_hull(hulls, space.component.candidate_regions[index])
+        for space in result.solution_spaces
     ]
     compensation = (
         None
         if result.compensation is None
         else [
-            _region_hull(region) for region in result.compensation.family.components[index].regions
+            _cached_region_hull(hulls, region)
+            for region in result.compensation.family.components[index].regions
         ]
     )
     tile_columns = 3 if width == 2 else 2
@@ -662,6 +775,7 @@ def _draw_assignments(
     index: int,
     name: ComponentName,
     catalogue: Hull,
+    hulls: dict[int, Hull],
     folder: str,
 ) -> None:
     """Draw one figure per solved assignment of one component of one family search.
@@ -678,8 +792,10 @@ def _draw_assignments(
         Zero-based component index.
     name : ComponentName
         Component type.
-    catalogue : ndarray or None
-        Vertices of the catalogue hull.
+    catalogue : _DrawableHull or None
+        Drawable catalogue hull.
+    hulls : dict of int to _DrawableHull or None
+        Drawable region hulls of the call (:func:`_cached_region_hull`); filled on first use.
     folder : str
         Relative output folder of the component.
 
@@ -697,10 +813,10 @@ def _draw_assignments(
     component = family.components[index]
     width = len(QUADROTOR_COMPONENTS[name].indices)
     products = result.problem.variant_names
-    hulls = (
+    product_hulls = (
         None
         if component.validation is None
-        else [_region_hull(region) for region in component.regions]
+        else [_cached_region_hull(hulls, region) for region in component.regions]
     )
     for number, candidate in enumerate(component.result.candidates, start=1):
         evidence = candidate.optimization.evidence
@@ -710,11 +826,13 @@ def _draw_assignments(
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = _tol(product)
-            if hulls is None:
+            if product_hulls is None:
                 boxes = np.asarray(component.regions)
                 _draw_box(axes, boxes[0, :, product], boxes[1, :, product], color, "-")
             else:
-                _draw_hull(axes, hulls[product], color, fill=0.1, line_style="-", line_width=1.0)
+                _draw_hull(
+                    axes, product_hulls[product], color, fill=0.1, line_style="-", line_width=1.0
+                )
         _draw_hull(axes, catalogue, "black", fill=0.0, line_style="-", line_width=1.5)
         for group, (lower, upper, start) in enumerate(
             _group_bounds(component, candidate.assignment.groups)

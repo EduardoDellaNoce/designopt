@@ -650,3 +650,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
   pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
   one update from 1.44 s to 0.65 s.
+- Add `optimize_component_product_family_metaheuristic_runs`. It repeats the metaheuristic search of one component family in one call,
+  one run per generator of `rngs`, in order, and returns one `MetaheuristicFamilyResult` per run. `diagnostics.elapsed_seconds` of each run
+  holds its run time, and the optional `run_started` callback reports each run as it starts.
+  The single-run `optimize_component_product_family_metaheuristic` stays; its results do not change.
+  With `share_solved_assignments=True` (default `False`), one store of solved assignments, created by the call and never an input,
+  serves all its runs. Before, each run solved again every assignment that an earlier run had solved with the same inputs.
+  A stored answer counts as one cache hit and not as an assignment evaluation, and the memo of the run also stores it,
+  so `assignment_results` lists every conclusive assignment that the run requested.
+  For deterministic callbacks, optimizer, and witness search, the genetic decisions, designs, and costs are those of separate calls.
+  Tradeoff: the run times and the work counters of the later runs no longer describe independent runs, and a run with fewer own group
+  searches can report an assignment with an infeasible group as a search miss instead of certified infeasible (its cost is infinite either way).
+  In the drone family study (five runs per component), step 6 made 226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.
