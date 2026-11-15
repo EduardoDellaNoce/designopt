@@ -435,6 +435,61 @@ def test_callable_kernel_uses_its_nonstationary_self_diagonal() -> None:
     assert prediction.standard_deviation[0, 0] ** 2 == pytest.approx(404.0, abs=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("defect", "message"), [("asymmetric", "symmetric"), ("negative", "nonnegative")]
+)
+def test_callable_kernel_self_covariance_is_checked(defect: str, message: str) -> None:
+    """A callable kernel with an invalid self-covariance is rejected at fitting.
+
+    Parameters
+    ----------
+    defect : str
+        ``"asymmetric"`` changes one off-diagonal entry; ``"negative"`` makes one diagonal entry
+        negative.
+    message : str
+        Expected part of the ``ValueError`` message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A covariance is symmetric and has nonnegative variances on its diagonal. A native kernel has
+    both properties by construction, so only a callable kernel needs the checks.
+
+    Regression: Prevent the symmetry and diagonal checks of a caller kernel from being skipped.
+    """
+
+    def covariance(left: np.ndarray, right: np.ndarray, length: np.ndarray) -> np.ndarray:
+        """Return a squared-exponential covariance with one defect.
+
+        Parameters
+        ----------
+        left : np.ndarray
+            Finite left designs.
+        right : np.ndarray
+            Finite right designs with the width of ``left``.
+        length : np.ndarray
+            Positive length scales, one per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            The covariance with entry ``[0, 1]`` raised by 0.5, or entry ``[0, 0]`` set to -1.
+        """
+        matrix = np.exp(-0.5 * np.sum(((left[:, None, :] - right[None, :, :]) / length) ** 2, 2))
+        if defect == "asymmetric":
+            matrix[0, 1] += 0.5
+        else:
+            matrix[0, 0] = -1.0
+        return matrix
+
+    with pytest.raises(ValueError, match=message):
+        fixed_gp(kernel=covariance).fit(np.array([[0.0], [1.0], [2.0]]), np.array([1.0, 2.0, 0.5]))
+
+
 def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
     """Response variance exceeds latent variance by the observation-noise variance of 0.25.
 

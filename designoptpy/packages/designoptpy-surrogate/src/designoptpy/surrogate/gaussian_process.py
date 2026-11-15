@@ -530,8 +530,8 @@ def _covariance_matrix(
     Raises
     ------
     ValueError
-        If the matrix is not finite or has another shape, or a self-covariance is not
-        symmetric or has a negative diagonal.
+        If the matrix is not finite or has another shape, or the self-covariance of a
+        callable kernel is not symmetric or has a negative diagonal.
 
     Notes
     -----
@@ -539,6 +539,11 @@ def _covariance_matrix(
     callable kernel returns the complete covariance, including its own scale. The model
     copies the callable's matrix, because fitting adds noise to it in place, and a
     callable can return a cached or read-only array that must stay unchanged.
+
+    Only the self-covariance of a callable kernel gets the symmetry and diagonal checks.
+    A native self-covariance has both properties by construction: each entry is an
+    elementwise function of the pair distance, the direct and the logarithmic distance
+    are exactly symmetric in IEEE arithmetic, and a coincident pair has correlation 1.
     """
     if callable(kernel):
         matrix = _real_numeric_array(kernel(left, right, length_scale), "kernel").copy()
@@ -549,7 +554,7 @@ def _covariance_matrix(
         matrix *= signal_standard_deviation**2
     if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
         raise ValueError("kernel must return a finite left-sample by right-sample matrix")
-    if left is right:
+    if left is right and callable(kernel):
         magnitude = float(np.max(np.abs(matrix), initial=0.0))
         if not np.allclose(matrix, matrix.T, rtol=1e-10, atol=1e-12 * magnitude):
             raise ValueError("kernel self-covariance must be symmetric")
@@ -848,9 +853,7 @@ def _native_kernel_log_gradient(
                 factor[decay == 0.0] = 0.0
             elif kernel == "rational_quadratic":
                 assert rational_quadratic_alpha is not None
-                log_u = np.log(squared_distance) - (
-                    np.log(2.0) + np.log(rational_quadratic_alpha)
-                )
+                log_u = np.log(squared_distance) - (np.log(2.0) + np.log(rational_quadratic_alpha))
                 log_one_plus_u = np.logaddexp(log_u, 0.0)
                 factor = prior_covariance * np.exp(-log_one_plus_u)
             else:
