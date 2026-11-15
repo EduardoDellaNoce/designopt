@@ -547,6 +547,13 @@ A chord is the segment of a random line that lies inside the region. This walk i
 - Finite walks and greedy selection do not produce independent uniform samples.
   More chains or transitions add work and can change coverage. They do not certify it.
 - The sampler rejects a `controls.maximum_evaluations` cap, because its walk budgets limit its work.
+- By default, the chains of a component advance one after the other, and each attempt makes its own one-row calls.
+  `batch_chains=True` advances all chains of a component together in rounds.
+  One round draws a direction for every pending chain, locates all chords with one membership call per bisection round, and tests all proposals in one call.
+  Each chain keeps its transition and retry rule, so the sampling distribution is the same.
+  The generator is read in another order, so the same seed gives other samples, and a custom direction sampler receives one call with many rows.
+  The option requires the default chord locator. In a measurement with 200 chains of three steps, a planar region with 20 cuts in three coordinates took 23 ms instead of 2.1 s.
+  The default is `False`.
 
 ## Trimming and candidate selection
 

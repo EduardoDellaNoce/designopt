@@ -22,6 +22,8 @@ from designoptpy.sso import (
     BoundingBoxRegion,
     CandidateRegion,
     ComponentLayout,
+    PlanarCut,
+    PlanarRegion,
     RegionDefinition,
     SamplingControls,
     SamplingResult,
@@ -1253,3 +1255,84 @@ def test_adaptive_batch_size_sizes_later_batches_by_the_remaining_need() -> None
         assert np.all(high.contains(result.samples[:, :2]))
     for result in joint:
         assert np.all(low.contains(result.samples[:, :2]) & low.contains(result.samples[:, 2:]))
+
+
+def test_batch_chains_walks_all_chains_together_with_the_same_counts() -> None:
+    """Check that ``batch_chains`` returns feasible walks with the counts of the default walk.
+
+    Regression: the batched walk returns rows outside a region, changes the meaning of
+    ``attempted_count`` or ``batches``, is not reproducible from a seed, or accepts a custom
+    boundary locator that takes one point per call.
+
+    Notes
+    -----
+    In the box region, every chord lies inside the region, so every proposal is accepted. Each
+    of the 40 chains then makes its 3 transitions with one direction each: 120 attempts and
+    40 chains in both modes. The octagon of eight planar cuts in the unit square has chords
+    that end inside the box, so its walks also bisect toward the cut planes. Equal seeds give
+    equal batched walks, and every returned row lies inside its region.
+    """
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+    box_region = BoundingBoxRegion(Box(np.zeros(2), np.ones(2))).generated([[0.1, 0.2], [0.4, 0.9]])
+    counts = [
+        sample_set_hit_and_run(
+            (box_region,),
+            layout,
+            4,
+            np.random.default_rng(3),
+            batch_chains=flag,
+        )
+        for flag in (False, True)
+    ]
+    for result in counts:
+        assert (result.attempted_count, result.batches) == (120, 40)
+        assert np.all(box_region.contains(result.samples))
+
+    angles = np.arange(8) * np.pi / 4
+    outward = np.column_stack((np.cos(angles), np.sin(angles)))
+    octagon = PlanarRegion(Box(np.zeros(2), np.ones(2))).generated(
+        [[0.5, 0.5], [0.4, 0.6]],
+        tuple(PlanarCut(0.5 + 0.3 * row, -row, np.ones(2)) for row in outward),
+        envelope=Box(np.zeros(2), np.ones(2)),
+    )
+    first, second = (
+        sample_set_hit_and_run((octagon,), layout, 10, np.random.default_rng(5), batch_chains=True)
+        for _ in range(2)
+    )
+    np.testing.assert_array_equal(first.samples, second.samples)
+    assert np.all(octagon.contains(first.samples))
+    assert first.batches == 100
+
+    def fixed_chord(
+        region: CandidateRegion, point: FloatArray, direction: FloatArray, box: Box, steps: int
+    ) -> tuple[float, float]:
+        """Return a fixed chord; the batched walk must reject this locator before a call.
+
+        Parameters
+        ----------
+        region : CandidateRegion
+            Region of the chord; unused.
+        point, direction : FloatArray
+            Chain point and unit direction; unused.
+        box : Box
+            Proposal bounds; unused.
+        steps : int
+            Bisection depth; unused.
+
+        Returns
+        -------
+        tuple of float and float
+            The chord limits ``(0, 0)``.
+        """
+        del region, point, direction, box, steps
+        return 0.0, 0.0
+
+    with pytest.raises(ValueError, match="batch_chains"):
+        sample_set_hit_and_run(
+            (box_region,),
+            layout,
+            2,
+            np.random.default_rng(1),
+            boundary_locator=fixed_chord,
+            batch_chains=True,
+        )

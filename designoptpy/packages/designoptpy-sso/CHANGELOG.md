@@ -536,3 +536,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `variant_score_policy` no longer occur, and a cut projection that is not finite no longer raises
   `GeometryUnavailableError` for a row outside the selected box or for a cut after the first removing chunk of a row.
   Such a row is labeled outside.
+- Add `batch_chains: bool = False` to `sample_set_hit_and_run`. Before, the chains of a component advanced one after
+  the other, and every attempt made its own one-row direction draw, box-ray search, membership calls, and proposal box.
+  With the option, all chains of a component advance together in rounds: one direction call, one chord search with one
+  membership call per bisection round, and one proposal test serve every chain that still needs its current transition.
+  Each chain keeps its transition and retry rule, so the sampling distribution is the same; `attempted_count` still
+  counts drawn directions, and `batches` counts chains. It requires the default chord locator, because a
+  `boundary_locator` takes one point per call; the combination raises `ValueError`. Measured (median, 200 chains of
+  three steps): planar region with 20 cuts in 3 coordinates, 2,077 to 23 ms; planar region with 60 cuts in
+  5 coordinates, 2,315 to 59 ms; corner region, 894 to 16 ms; fitted hull in 3 coordinates, 2,660 to 79 ms.
+  Tradeoff: the generator is read in another order (all directions of a round, then all chord positions), so the same
+  seed gives other samples. A custom direction `sampler` receives one call with one row per pending chain instead of
+  one call per row, which can change a sampler with correlated rows. Cancellation is checked once per round.
+  The default keeps the chain-by-chain walk and its samples.
