@@ -1323,7 +1323,33 @@ class XRayController:
         scale = np.ptp([self.axes[pair].get_xlim(), self.axes[pair].get_ylim()], axis=1)
         target = np.asarray([x, y])
         distance = np.linalg.norm((projection.samples[:, dimensions] - target) / scale, axis=1)
-        row = int(np.argmin(distance))
+        return self._select_row(pair, projection, int(np.argmin(distance)))
+
+    def _select_row(
+        self, pair: tuple[int, int], projection: ProjectionEvaluation, row: int
+    ) -> np.ndarray:
+        """Select one sample row of a shown projection and report it.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Design-variable dimensions of the projection.
+        projection : ProjectionEvaluation
+            Retained projection of ``pair`` with at least one sample.
+        row : int
+            Zero-based sample row in ``projection``.
+
+        Returns
+        -------
+        ndarray of shape (n_variables,)
+            Defensive copy of the selected full design.
+
+        Notes
+        -----
+        The method retains the row and its quantities, updates the Inspect tab, places the
+        selection rings, and calls each function in ``selection_callbacks`` with its own copy.
+        The caller checks that selection is available; see :meth:`select_nearest`.
+        """
         selected = cast(np.ndarray, projection.samples[row].copy())
         self.runtime.selected_values = selected.copy()
         metadata = projection.evaluation_metadata
@@ -1443,9 +1469,10 @@ class XRayController:
             np.flatnonzero(along > 0),
         ):
             if candidates.size:
-                row = int(candidates[np.argmin(distance[candidates])])
-                x, y = projection.samples[row, dimensions]
-                self.select_nearest(pair, float(x), float(y))
+                # The availability check above holds for the whole step, so the found row is
+                # selected directly. It is the first row with the smallest step distance, which
+                # is also the row that a click on its coordinates selects.
+                self._select_row(pair, projection, int(candidates[np.argmin(distance[candidates])]))
                 return
 
     def _select_first_sample(self) -> None:
