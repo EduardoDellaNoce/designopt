@@ -24,6 +24,7 @@ from designoptpy.sso import (
     planar_trimming_candidates,
     prune_planar_cuts,
 )
+from designoptpy.sso.geometry_policy import GeometryUnavailableError
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
@@ -466,3 +467,36 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
     assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
     assert len(screened) == 60
     assert len(calls) == 1
+
+
+def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only_arrays() -> None:
+    """A repeated reconstruction returns the same geometry and still reports the work limit.
+
+    Returns
+    -------
+    None
+        Assertions compare a repeated reconstruction with the first one and check the limit.
+
+    Notes
+    -----
+    The octagon in the unit square has 8 cut planes and 4 box faces, so the enumeration
+    compares ``comb(12, 2) = 66`` plane choices with the cap. A first call without a cap
+    completes. A second call with a cap of 65 must report ``work-limit``, as a new
+    enumeration would, although the region kept the first result.
+
+    Regression: Prevents a kept reconstruction from hiding the work-limit signal of a smaller
+    cap, and prevents callers from changing the kept arrays.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    region = PlanarRegion(domain, cuts=_octagon_cuts(0.3), sampling_bounds=domain)
+    vertices, facets, area = region.convex_hull(maximum_candidates=None)
+    assert vertices.shape == (8, 2)
+    assert not vertices.flags.writeable
+    assert not facets.flags.writeable
+    again, again_facets, again_area = region.convex_hull(maximum_candidates=66)
+    np.testing.assert_array_equal(again, vertices)
+    np.testing.assert_array_equal(again_facets, facets)
+    assert again_area == area
+    assert region.convex_hull_evidence(maximum_candidates=65).status == "work-limit"
+    with pytest.raises(GeometryUnavailableError, match="maximum_candidates"):
+        region.convex_hull(maximum_candidates=65)

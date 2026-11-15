@@ -988,6 +988,11 @@ class PlanarRegion(ImmutableArrayRecord):
     _redundancy_witnesses: tuple[FloatArray | None, ...] = field(
         default=(), init=False, repr=False, compare=False
     )
+    # The last convex_hull reconstruction: its tolerance and fixed-value bytes, its plane-choice
+    # count, and its read-only result.
+    _hull_cache: (
+        tuple[tuple[float, bytes], int, tuple[FloatArray, IntArray, float | None]] | None
+    ) = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -2090,7 +2095,7 @@ class PlanarRegion(ImmutableArrayRecord):
             uninitialized region, without ``sampling_bounds``, has ``None`` measure.
             Candidate-budget or arithmetic limits raise :class:`GeometryUnavailableError`;
             :meth:`convex_hull_evidence` reports limits without discarding the
-            candidate.
+            candidate. The arrays are read-only and can be shared with later calls.
 
         Notes
         -----
@@ -2109,6 +2114,13 @@ class PlanarRegion(ImmutableArrayRecord):
         A feasible fully fixed slice returns one point with zero coordinates
         and measure one, the zero-dimensional counting convention. An infeasible
         fixed slice remains empty with measure zero.
+
+        The region is immutable, so it keeps its last completed reconstruction, keyed by
+        ``tolerance`` and the bytes of the fixed values. A repeated call, such as the next
+        geometry comparison of the same region, returns it without a new enumeration. Every
+        call still validates its arguments, and a cap below the stored plane-choice count
+        still raises the ``work-limit`` error. A limit that stopped a reconstruction is not
+        kept, so the next call tries again.
         """
 
         # A pending region is its envelope box; only an uninitialized region has none.
@@ -2139,6 +2151,61 @@ class PlanarRegion(ImmutableArrayRecord):
             fixed[fixed_mask] > self.bounds.upper[fixed_mask]
         ):
             raise ValueError("fixed variables must lie inside candidate-region bounds")
+        # Validation runs on every call; only the reconstruction is reused. A smaller cap than
+        # the stored plane-choice count still reports the work limit.
+        key = (float(tolerance), fixed.tobytes())
+        cached = self._hull_cache
+        if cached is None or cached[0] != key:
+            candidates, (vertices, facets, measure) = self._reconstructed_hull(
+                envelope, float(tolerance), fixed, maximum_candidates
+            )
+            vertices.setflags(write=False)
+            facets.setflags(write=False)
+            cached = (key, candidates, (vertices, facets, measure))
+            object.__setattr__(self, "_hull_cache", cached)
+        _, candidates, result = cached
+        if maximum_candidates is not None and candidates > maximum_candidates:
+            raise GeometryUnavailableError(
+                "convex hull exceeds maximum_candidates", status="work-limit"
+            )
+        return result
+
+    def _reconstructed_hull(
+        self,
+        envelope: Box,
+        tolerance: float,
+        fixed: FloatArray,
+        maximum_candidates: int | None,
+    ) -> tuple[int, tuple[FloatArray, IntArray, float]]:
+        """Enumerate the vertices of :meth:`convex_hull` for checked inputs.
+
+        Parameters
+        ----------
+        envelope : Box
+            Envelope of this region; it defines the unit coordinates.
+        tolerance : float
+            Checked nonnegative plane tolerance after unit-box normalization.
+        fixed : FloatArray, shape (dimension,)
+            Checked fixed values inside the bounds; NaN marks a free coordinate.
+        maximum_candidates : int or None
+            Checked cap on the plane choices; ``None`` sets no cap.
+
+        Returns
+        -------
+        candidates : int
+            Number of plane choices that the cap is compared with; zero when the result needs
+            no enumeration.
+        result : tuple of FloatArray, IntArray, and float
+            Free-coordinate vertices, facet indices, and measure, as :meth:`convex_hull`
+            describes them.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The plane choices exceed ``maximum_candidates`` (status ``work-limit``), or the
+            intersection or hull arithmetic is unavailable (status ``arithmetic-unavailable``).
+        """
+        fixed_mask = ~np.isnan(fixed)
         free = np.flatnonzero(~fixed_mask)
         effective_bounds = envelope
         empty_points = np.empty((0, free.size), dtype=float)
@@ -2146,7 +2213,7 @@ class PlanarRegion(ImmutableArrayRecord):
         if np.any(fixed[fixed_mask] < effective_bounds.lower[fixed_mask]) or np.any(
             fixed[fixed_mask] > effective_bounds.upper[fixed_mask]
         ):
-            return empty_points, empty_facets, 0.0
+            return 0, (empty_points, empty_facets, 0.0)
         origin = effective_bounds.lower.copy()
         origin[fixed_mask] = fixed[fixed_mask]
         active = np.flatnonzero(~fixed_mask & (effective_bounds.lower < effective_bounds.upper))
@@ -2154,17 +2221,15 @@ class PlanarRegion(ImmutableArrayRecord):
             self.cuts, effective_bounds, origin, active, tolerance, self.bounds
         )
         if empty:
-            return empty_points, empty_facets, 0.0
+            return 0, (empty_points, empty_facets, 0.0)
         if active.size == 0:
-            return origin[free][None, :], empty_facets, 1.0 if free.size == 0 else 0.0
+            return 0, (origin[free][None, :], empty_facets, 1.0 if free.size == 0 else 0.0)
         number_planes = reduced.shape[0]
         matrix = np.vstack((reduced, np.eye(active.size), -np.eye(active.size)))
         rhs = np.r_[values, np.zeros(active.size), -np.ones(active.size)]
         vertices: list[FloatArray] = []
-        if (
-            maximum_candidates is not None
-            and comb(matrix.shape[0], active.size) > maximum_candidates
-        ):
+        candidates = comb(matrix.shape[0], active.size)
+        if maximum_candidates is not None and candidates > maximum_candidates:
             raise GeometryUnavailableError(
                 "convex hull exceeds maximum_candidates", status="work-limit"
             )
@@ -2179,7 +2244,7 @@ class PlanarRegion(ImmutableArrayRecord):
         # exactly singular systems before the stacked solve. Only feasible intersections need
         # the more expensive numerical-rank check; infeasible ones cannot become vertices.
         # The batch length bounds the temporary memory to 4096 * d * d values.
-        for _ in range(0, comb(matrix.shape[0], active.size), 4096):
+        for _ in range(0, candidates, 4096):
             selected = np.fromiter(
                 chain.from_iterable(islice(selections, 4096)), dtype=np.intp
             ).reshape(-1, active.size)
@@ -2215,7 +2280,7 @@ class PlanarRegion(ImmutableArrayRecord):
             vertices.append(np.clip(point[feasible_indices[stable]], 0.0, 1.0))
         unit = np.unique(np.vstack(vertices), axis=0)
         if not unit.shape[0]:
-            return empty_points, empty_facets, 0.0
+            return candidates, (empty_points, empty_facets, 0.0)
         full_unit = np.zeros((unit.shape[0], self.bounds.dimension))
         full_unit[:, active] = unit
         physical = effective_bounds.interpolate(full_unit)
@@ -2226,9 +2291,9 @@ class PlanarRegion(ImmutableArrayRecord):
             points, unit = points[order], unit[order]
             index = np.arange(points.shape[0], dtype=int).reshape(-1, 1)
             length = Box(points[0], points[-1]).measure if free.size == 1 else 0.0
-            return points, index, length
+            return candidates, (points, index, length)
         if unit.shape[0] <= active.size or np.linalg.matrix_rank(unit - unit[0]) < active.size:
-            return points, empty_facets, 0.0
+            return candidates, (points, empty_facets, 0.0)
         try:
             hull = ConvexHull(unit)
         except QhullError as error:
@@ -2242,7 +2307,7 @@ class PlanarRegion(ImmutableArrayRecord):
         measure = float(
             hull.volume * Box(effective_bounds.lower[free], effective_bounds.upper[free]).measure
         )
-        return hull_points, remap[hull.simplices], measure
+        return candidates, (hull_points, remap[hull.simplices], measure)
 
     def convex_hull_evidence(
         self,

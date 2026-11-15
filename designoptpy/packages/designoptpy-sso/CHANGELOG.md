@@ -262,3 +262,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and calls no solver. The bounds are the same values.
   Result-signal change: a solver failure on this program, which made every screen bound unavailable, can no longer occur.
   Such a failure is not expected for a program with only box bounds.
+- `PlanarRegion.convex_hull` keeps its last completed reconstruction, keyed by `tolerance` and the fixed values, and returns it on a repeated call.
+  The region that is current in one geometry comparison is the prior region of the next, so consecutive comparisons reconstruct it once.
+  Every call still validates its arguments, and a cap below the stored plane-choice count still reports `work-limit`.
+  The returned vertex and facet arrays are now read-only and can be shared between calls; before, each call returned new writable arrays.
+  The values are the same. Measured: a repeated reconstruction of 15 cuts in 5 coordinates, 110 ms to 0.04 ms.
