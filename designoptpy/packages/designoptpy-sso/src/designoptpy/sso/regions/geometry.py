@@ -25,7 +25,7 @@ from designoptpy.core.validation import validate_integer
 from ..geometry_policy import GeometryEvidence as GeometryEvidence
 from ..geometry_policy import GeometryUnavailableError as GeometryUnavailableError
 from ..geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
-from .base import CandidateRegion, GeometryComparable
+from .base import CandidateRegion, GeometryComparable, _inside_labels
 from .bounding_box import BoundingBoxRegion
 from .convex_hull import ConvexHullRegion
 from .corner import CornerRemovalRegion, _corner_partition_axes
@@ -303,7 +303,7 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
         [axes[d][np.minimum(cells[:, d] + 1, axes[d].size - 1)] for d in range(dimension)]
     )
     centers = (cell_lows + cell_highs) / 2
-    occupied = region.classify(domain.interpolate(centers)).is_inside.reshape(shape)
+    occupied = _inside_labels(region, domain.interpolate(centers)).reshape(shape)
     faces: list[np.ndarray] = []
     # An occupied cell exposes a face on each side whose neighbor is empty or outside the grid.
     for axis in range(dimension):
@@ -329,9 +329,7 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
     # pieces already represented by full-dimensional exposed faces.
     strata = _grid_rows(tuple(np.arange(size) for size in strata_shape))
     strata_points = np.column_stack([strata_axes[d][strata[:, d]] for d in range(dimension)])
-    strata_inside = region.classify(domain.interpolate(strata_points)).is_inside.reshape(
-        strata_shape
-    )
+    strata_inside = _inside_labels(region, domain.interpolate(strata_points)).reshape(strata_shape)
     # Even strata indices are partition knots, so these axes are fixed for the piece.
     fixed = strata % 2 == 0
     covered = np.zeros(strata_shape, dtype=bool)
@@ -502,17 +500,21 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
         (np.c_[target.T, -np.ones(dimension)], np.c_[-target.T, -np.ones(dimension)])
     )
     objective = np.r_[np.zeros(n), 1.0]
+    # Only the right-hand side of the inequalities depends on the source vertex.
+    weights_sum = np.r_[np.ones(n), 0.0][None, :]
+    variable_bounds = [(0.0, None)] * (n + 1)
+    solver_options = {"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9}
     distance = 0.0
     for point in source:
         result = linprog(
             objective,
             A_ub=matrix,
             b_ub=np.r_[point, -point],
-            A_eq=np.r_[np.ones(n), 0.0][None, :],
+            A_eq=weights_sum,
             b_eq=[1.0],
-            bounds=[(0.0, None)] * (n + 1),
+            bounds=variable_bounds,
             method="highs",
-            options={"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9},
+            options=solver_options,
         )
         if not result.success:
             raise GeometryUnavailableError(
@@ -645,13 +647,17 @@ def geometry_change(
             )
         )
     if isinstance(prior, CornerRemovalRegion) and isinstance(current, CornerRemovalRegion):
-        first, second = _corner_faces(prior, policy), _corner_faces(current, policy)
+        first = _corner_faces(prior, policy)
+        second = first if current is prior else _corner_faces(current, policy)
         if first.shape != second.shape or not np.array_equal(first[:, 0], second[:, 0]):
             return 1.0
         return float(np.max(np.abs(first[:, 1:] - second[:, 1:]))) if first.size else 0.0
     if isinstance(prior, CornerRemovalRegion) or isinstance(current, CornerRemovalRegion):
         raise ValueError("unsupported mixed candidate geometry comparison")
-    first, second = _convex_vertices(prior, policy), _convex_vertices(current, policy)
+    first = _convex_vertices(prior, policy)
+    # A region compared with itself, as for the final geometry evidence of a run, needs its
+    # description once; the description is a pure function of the region and the policy.
+    second = first if current is prior else _convex_vertices(current, policy)
     _preflight_convex_distance(first, second, policy, symmetric=True)
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
@@ -768,7 +774,7 @@ def geometry_is_subset(
             )
         points = _grid_rows(tuple(axes))
         return not bool(
-            np.any(proposed.classify(points).is_inside & ~container.classify(points).is_inside)
+            np.any(_inside_labels(proposed, points) & ~_inside_labels(container, points))
         )
     if isinstance(proposed, CornerRemovalRegion) or isinstance(container, CornerRemovalRegion):
         raise ValueError("unsupported mixed trimmer geometry containment")

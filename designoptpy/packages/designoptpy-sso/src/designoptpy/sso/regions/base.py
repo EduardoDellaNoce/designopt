@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from statistics import NormalDist
-from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast, runtime_checkable
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -218,6 +218,8 @@ def _merge_labeled_evidence(
     Labels alone do not establish membership between the sampled points.
     The region's ``_fitted_membership`` performs this fit and test. A built-in box region fits
     only its box; hull regions and box subclasses fit a complete region and classify with it.
+    A built-in box or hull region tests only the prior rows that are still labeled inside,
+    because a row labeled outside stays outside; other regions test every prior row.
     """
     points = _points(samples, region.bounds.dimension)
     labels = (
@@ -228,7 +230,16 @@ def _merge_labeled_evidence(
     if region.definition is not None:
         prior_labels = region.definition.is_inside.copy()
         if np.any(labels) and np.any(~labels):
-            prior_labels &= region._fitted_membership(points, labels, region.definition.samples)
+            if _labels_are_row_independent(region):
+                # A prior row labeled outside stays outside, so only the prior inside rows need
+                # the fitted test. A built-in region labels each row alone, so the labels of
+                # these rows are the same as in a test of every prior row.
+                inside_rows = np.flatnonzero(prior_labels)
+                prior_labels[inside_rows] = region._fitted_membership(
+                    points, labels, region.definition.samples[inside_rows]
+                )
+            else:
+                prior_labels &= region._fitted_membership(points, labels, region.definition.samples)
         points = np.vstack((region.definition.samples, points))
         labels = np.r_[prior_labels, labels]
     if points.shape[0]:
@@ -305,6 +316,11 @@ def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, B
     )
 
 
+#: Most row-anchor-coordinate comparisons in one block of :func:`_shape_definition`. The limit
+#: bounds the temporary Boolean array; it changes only time and memory, not a shape row.
+_SHAPE_BLOCK_ENTRIES = 2**20
+
+
 def _shape_definition(
     samples: FloatArray,
     is_inside: BoolArray,
@@ -346,9 +362,16 @@ def _shape_definition(
         inside = samples[inside_indices]
         shape[inside_indices[np.argmin(inside, axis=0)]] = True
         shape[inside_indices[np.argmax(inside, axis=0)]] = True
-    if include_anchors:
-        for anchor in anchors:
-            shape[np.all(samples == anchor, axis=1)] = True
+    if include_anchors and len(anchors):
+        anchor_rows = np.stack(anchors)
+        # Rows equal to any anchor, in row blocks that bound the rows-by-anchors-by-coordinates
+        # comparison. The comparison is numeric, so -0.0 matches 0.0, as one anchor at a time.
+        step = max(1, _SHAPE_BLOCK_ENTRIES // anchor_rows.size)
+        for start in range(0, samples.shape[0], step):
+            block = samples[start : start + step]
+            shape[start : start + step] |= np.any(
+                np.all(block[:, None, :] == anchor_rows[None, :, :], axis=2), axis=1
+            )
     return shape
 
 
@@ -374,6 +397,70 @@ def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
     """
     keep = _shape_definition(definition.samples, definition.is_inside, include_anchors=False)
     return np.asarray(definition.samples[keep], dtype=np.float64)
+
+
+def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
+    """Return the inside labels of ``region.classify(samples)``, without scores where possible.
+
+    Parameters
+    ----------
+    region : RegionQuery
+        Region that labels the rows.
+    samples : array_like
+        Rows with one column per region coordinate.
+
+    Returns
+    -------
+    BoolArray, shape (n_samples,)
+        The labels of ``region.classify(samples).is_inside``.
+
+    Raises
+    ------
+    ValueError
+        As for the label query of ``region``.
+
+    Notes
+    -----
+    Most callers read only the labels. A built-in box, hull, or corner region answers with
+    its label-only ``contains`` method, which gives the labels of ``classify`` without the
+    score arithmetic. Errors that only that score arithmetic raises therefore do not occur
+    for these regions. Every other region answers with ``classify``. This includes a
+    subclass of a built-in class, because a subclass can change ``classify``.
+    """
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
+    from .corner import CornerRemovalRegion
+
+    if type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion):
+        return cast("BoundingBoxRegion | ConvexHullRegion | CornerRemovalRegion", region).contains(
+            samples
+        )
+    return region.classify(samples).is_inside
+
+
+def _labels_are_row_independent(region: RegionQuery) -> bool:
+    """Return whether the label of each row of ``region`` is independent of the other rows.
+
+    Parameters
+    ----------
+    region : RegionQuery
+        Region whose label queries a caller wants to group.
+
+    Returns
+    -------
+    bool
+        True for the exact built-in box, hull, corner, and planar classes. Their labels are
+        comparisons and deficits of one row, summed in a fixed coordinate order, so a row gets
+        the same label in any call. False for every other region, also a subclass, because the
+        region protocol does not promise it. A caller may then group rows into one call only
+        when the result cannot depend on the grouping.
+    """
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
+    from .corner import CornerRemovalRegion
+    from .planar import PlanarRegion
+
+    return type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion)
 
 
 def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
@@ -423,9 +510,11 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     Notes
     -----
     Planar and corner membership is a geometric rule. Supplied labels cannot define membership
-    between sampled rows, so these regions recompute every label from their cuts. The first
-    definition labels every row inside only so that the region counts as generated while it
-    classifies its own evidence.
+    between sampled rows, so these regions recompute every label from their cuts. Without an
+    explicit envelope, the first definition labels every row inside only so that the region
+    counts as generated while it classifies its own evidence; its inside rows then give the
+    provisional envelope. With an explicit envelope, membership reads only that envelope and
+    the cuts, so the provisional region has no definition.
 
     The labels use the same test as :meth:`classify` with its default
     ``include_bounding_box=True``, so every row labeled inside is a member. A row outside the
@@ -435,14 +524,19 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     is the box of every in-domain row; the returned envelope is the box of the inside rows,
     which contains every inside row.
     """
+    # With an explicit envelope, membership reads only the envelope and the cuts, so the
+    # provisional region needs no evidence record. Without one, the provisional record of every
+    # row defines the envelope.
     provisional = replace(
         region,
         cuts=cuts,
-        definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
+        definition=None
+        if sampling_bounds is not None
+        else RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
         sampling_bounds=sampling_bounds,
         redundancy_check_count=redundancy_check_count,
     )
-    labels = provisional.classify(evidence).is_inside
+    labels = _inside_labels(provisional, evidence)
     if sampling_bounds is None and not np.any(labels):
         raise ValueError("cut region needs an envelope or inside evidence")
     shape = (
@@ -685,7 +779,7 @@ def _estimate_measure(
         accepted = cache[key]
     else:
         points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
-        accepted = int(np.count_nonzero(region.classify(points).is_inside))
+        accepted = int(np.count_nonzero(_inside_labels(region, points)))
         cache[key] = accepted
     fraction = accepted / count
     lower, upper = _wilson_interval(accepted, count, confidence_level)

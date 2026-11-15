@@ -1201,3 +1201,55 @@ def test_padding_count_does_not_depend_on_the_batch_size(batch_size: int) -> Non
     )
     np.testing.assert_array_equal(result.samples[:, 0], [0.1, 0.2, 0.3])
     np.testing.assert_array_equal(result.padding_samples[:, 0], [0.7, 0.8, 0.9])
+
+
+def test_adaptive_batch_size_sizes_later_batches_by_the_remaining_need() -> None:
+    """Check that ``adaptive_batch_size`` sizes later rejection batches from the observed need.
+
+    Regression: the option leaves the batch sizes unchanged, returns rows outside a region,
+    or lets a later batch exceed the first batch.
+
+    Notes
+    -----
+    The individual sampler draws from the unit square, and its box region accepts 90 percent.
+    The default refill batch holds all 1000 requested rows again, so about 2000 rows are tested.
+    The adaptive batch holds about the 100 rows still missing divided by 0.9, so far fewer rows
+    are tested. The joint sampler has two components that each accept 9 percent of the square,
+    so the joint acceptance is about 0.8 percent. Its default batches hold only the designs
+    still needed, so many small batches follow; the adaptive batches hold the designs expected
+    to fill the need, up to ``number_samples``, so fewer batches are needed.
+    """
+    bounds = Box(np.zeros(2), np.ones(2))
+    high = BoundingBoxRegion(bounds, Box(np.zeros(2), np.array([1.0, 0.9])))
+    low = BoundingBoxRegion(bounds, Box(np.zeros(2), np.array([0.3, 0.3])))
+    one = ComponentLayout((np.array([0, 1]),), 2)
+    two = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+    individual = [
+        sample_individual_feasible(
+            (high,),
+            one,
+            1000,
+            np.random.default_rng(1),
+            sample_design_space=True,
+            adaptive_batch_size=flag,
+        )
+        for flag in (False, True)
+    ]
+    joint = [
+        sample_all_feasible(
+            (low, low),
+            two,
+            200,
+            np.random.default_rng(1),
+            sample_design_space=True,
+            adaptive_batch_size=flag,
+        )
+        for flag in (False, True)
+    ]
+    assert individual[0].attempted_count == 2000
+    assert individual[1].attempted_count < 1500
+    assert joint[1].batches < joint[0].batches / 2
+    for result in (*individual, *joint):
+        assert np.all(high.contains(result.samples[:, :2]))
+    for result in joint:
+        assert np.all(low.contains(result.samples[:, :2]) & low.contains(result.samples[:, 2:]))

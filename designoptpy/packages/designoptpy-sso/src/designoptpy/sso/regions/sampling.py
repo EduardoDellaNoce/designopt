@@ -32,7 +32,13 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
 
-from .base import CandidateRegion, SamplingMethod, _strict_logical
+from .base import (
+    CandidateRegion,
+    SamplingMethod,
+    _inside_labels,
+    _labels_are_row_independent,
+    _strict_logical,
+)
 from .layout import ComponentLayout
 
 
@@ -403,6 +409,39 @@ def _sample_from_method(
     return points
 
 
+def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
+    """Return the need-sized rows of a later rejection batch for ``adaptive_batch_size``.
+
+    Parameters
+    ----------
+    need : int
+        Positive number of accepted rows still missing.
+    full : int
+        Positive size of the first batch, the largest batch of the rule.
+    tested : int
+        Proposals that this sampler tested so far for the same request.
+    accepted : int
+        Proposals among ``tested`` that were accepted.
+
+    Returns
+    -------
+    int
+        ``ceil(need * tested / accepted)``, the proposals that fill the need at the observed
+        acceptance fraction, clipped to ``[1, full]``. ``full`` when no proposal was accepted
+        yet, so a sampler without acceptance evidence keeps its first batch size.
+
+    Notes
+    -----
+    The expected acceptance of a batch of this size equals the need. A batch therefore fills
+    the need in about half of the cases, and the rows after the last needed accepted row stay
+    few. A low acceptance fraction gives the full batch, so the rule never makes a batch larger
+    than the first one. The integer form avoids rounding of the fraction.
+    """
+    if accepted == 0:
+        return full
+    return max(1, min(full, -(-need * tested // accepted)))
+
+
 def sample_all_feasible(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
@@ -415,6 +454,7 @@ def sample_all_feasible(
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
     cancellation: Callable[[], bool] | None = None,
+    adaptive_batch_size: bool = False,
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
 
@@ -447,6 +487,13 @@ def sample_all_feasible(
         Hard proposal-batch limit.
     sample_design_space : bool, default=False
         Sample full region bounds instead of tighter sampling boxes.
+    adaptive_batch_size : bool, default=False
+        If false, every batch holds the designs still needed. If true, a later batch holds
+        the designs expected to fill the need at the joint acceptance fraction observed so
+        far, at most ``number_samples`` (see :func:`_adaptive_batch_rows`). At low joint
+        acceptance this needs fewer batches. Tradeoff: more designs are drawn after the
+        last needed one, so the generator ends in another state and later seeded draws,
+        ``attempted_count``, ``batches``, and the point of a sampling limit change.
     sampler : callable, optional
         Proposal sampler returning ``(batch_size, layout.dimension)``.
     sampling_method_options : mapping, optional
@@ -478,6 +525,7 @@ def sample_all_feasible(
     if not layout.require_complete:
         raise ValueError("all-feasible sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    adaptive_batch_size = _strict_logical(adaptive_batch_size, "adaptive_batch_size")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
     number_samples, maximum_batches, _ = _validate_sampling_limits(number_samples, maximum_batches)
@@ -510,6 +558,10 @@ def sample_all_feasible(
     limit = "maximum_batches"
     while need > 0 and batches < maximum_batches:
         batch_size = need
+        if adaptive_batch_size and batches:
+            batch_size = _adaptive_batch_rows(
+                need, number_samples, attempted // tests_per_proposal, number_samples - need
+            )
         if maximum_evaluations is not None:
             batch_size = min(batch_size, (maximum_evaluations - attempted) // tests_per_proposal)
         if batch_size <= 0:
@@ -525,7 +577,7 @@ def sample_all_feasible(
         )
         inside = np.ones(batch_size, dtype=bool)
         for region, indices in zip(regions, layout.indices, strict=True):
-            inside &= region.classify(points[:, indices]).is_inside
+            inside &= _inside_labels(region, points[:, indices])
         kept, kept_inside = _needed_prefix(points, inside, need)
         take = int(np.count_nonzero(kept_inside))
         if take:
@@ -568,6 +620,7 @@ def sample_individual_feasible(
     sampling_method_options: Mapping[str, object] | None = None,
     cancellation: Callable[[], bool] | None = None,
     require_complete_component_partition: bool = True,
+    adaptive_batch_size: bool = False,
 ) -> SamplingResult:
     """Sample each component independently, then assemble complete design rows.
 
@@ -615,6 +668,15 @@ def sample_individual_feasible(
         Optional positive cap on the proposals of one batch. A smaller cap saves membership
         tests at high acceptance and needs more batches at low acceptance. ``None`` sets no
         cap, so one batch holds ``number_samples`` proposals.
+    adaptive_batch_size : bool, default=False
+        If false, every batch holds the full batch size. If true, the first batch of a
+        component keeps that size, and a later batch holds the proposals expected to fill
+        the remaining need at the acceptance fraction observed in that component, at most the
+        full size (see :func:`_adaptive_batch_rows`). At high acceptance this tests fewer
+        proposals that are not used. Tradeoff: fewer proposals are drawn, so the generator
+        ends in another state and later seeded draws, ``attempted_count``, ``batches``, and the
+        work charged to the caps change. More batches can be needed, so ``maximum_batches``
+        can stop a request that the default fills.
     sample_design_space : bool
         Sample each outer design box instead of its current proposal box. Region membership still
         determines accepted rows.
@@ -662,6 +724,7 @@ def sample_individual_feasible(
     if require_complete_component_partition and not complete:
         raise ValueError("components must form a complete zero-based partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    adaptive_batch_size = _strict_logical(adaptive_batch_size, "adaptive_batch_size")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
     number_samples, maximum_batches, maximum_evaluations_per_component = _validate_sampling_limits(
@@ -702,6 +765,10 @@ def sample_individual_feasible(
         limit = "maximum_batches"
         while need and batches < maximum_batches:
             batch_size = requested_batch_size
+            if adaptive_batch_size and batches:
+                batch_size = _adaptive_batch_rows(
+                    need, requested_batch_size, attempted, number_samples - need
+                )
             if maximum_evaluations is not None:
                 batch_size = min(batch_size, maximum_evaluations - attempted_total - attempted)
                 if batch_size <= 0:
@@ -721,7 +788,7 @@ def sample_individual_feasible(
                 rng,
                 sampler_options,
             )
-            inside = region.classify(points).is_inside
+            inside = _inside_labels(region, points)
             kept, kept_inside = _needed_prefix(points, inside, need)
             take = int(np.count_nonzero(kept_inside))
             if take:
@@ -1077,9 +1144,7 @@ def sample_set_hit_and_run(
             else np.empty((0, indices.size), dtype=float)
         )
         seeds = (
-            active[region.classify(active).is_inside]
-            if active.size
-            else np.empty((0, indices.size))
+            active[_inside_labels(region, active)] if active.size else np.empty((0, indices.size))
         )
         if seeds.shape[0] == 0:
             for _ in range(maximum_direction_attempts):
@@ -1087,7 +1152,7 @@ def sample_set_hit_and_run(
                 count = max(chain_count * 2, 16)
                 candidates = box.interpolate(rng.random((count, indices.size)))
                 attempted += candidates.shape[0]
-                inside = candidates[region.classify(candidates).is_inside]
+                inside = candidates[_inside_labels(region, candidates)]
                 if inside.shape[0]:
                     seeds = inside
                     break
@@ -1144,7 +1209,7 @@ def sample_set_hit_and_run(
                     chord_box = Box(np.minimum(left, right), np.maximum(left, right))
                     fractions = np.where(left <= right, fraction, 1.0 - fraction)[None, :]
                     proposal = chord_box.interpolate(fractions)[0]
-                    if region.classify(proposal[None, :]).is_inside[0]:
+                    if _inside_labels(region, proposal[None, :])[0]:
                         current = proposal
                         moved = True
                         break
@@ -1241,6 +1306,12 @@ def _region_chord(
     between the endpoint and the inside seed. It keeps the inside half after each membership
     query. For a nonconvex region, this search does not enumerate every disconnected interval
     on the line. Each sampled proposal is checked again.
+
+    A built-in region labels each row independently of the other rows of a call (see
+    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`). For such a region the
+    search queries both endpoints in one call and then bisects both sides in lockstep, with one
+    call per bisection round. Each side receives the same midpoints and labels as alone, so
+    the limits are the same. Every other region receives one row per call, side after side.
     """
     if not np.any(direction) or np.any(~np.isfinite(direction)):
         raise ValueError("direction must be finite and nonzero")
@@ -1268,20 +1339,33 @@ def _region_chord(
             Signed scalar distance to the active region boundary.
         """
         endpoint = current + limit * direction
-        if region.classify(endpoint[None, :]).is_inside[0]:
+        if _inside_labels(region, endpoint[None, :])[0]:
             return limit
         inside_t = 0.0
         outside_t = limit
         for _ in range(refinement_steps):
             midpoint = inside_t / 2.0 + outside_t / 2.0
             point = current + midpoint * direction
-            if region.classify(point[None, :]).is_inside[0]:
+            if _inside_labels(region, point[None, :])[0]:
                 inside_t = midpoint
             else:
                 outside_t = midpoint
         return inside_t
 
-    return inside_limit(chord_lower), inside_limit(chord_upper)
+    if not _labels_are_row_independent(region):
+        return inside_limit(chord_lower), inside_limit(chord_upper)
+    limit_pair = np.array([chord_lower, chord_upper])
+    endpoint_inside = _inside_labels(region, current + limit_pair[:, None] * direction)
+    inside_pair = np.where(endpoint_inside, limit_pair, 0.0)
+    outside_pair = limit_pair.copy()
+    # Sides whose endpoint is outside; they bisect between the seed and the endpoint.
+    sides = np.flatnonzero(~endpoint_inside)
+    for _ in range(refinement_steps if sides.size else 0):
+        midpoints = inside_pair[sides] / 2.0 + outside_pair[sides] / 2.0
+        inside = _inside_labels(region, current + midpoints[:, None] * direction)
+        inside_pair[sides[inside]] = midpoints[inside]
+        outside_pair[sides[~inside]] = midpoints[~inside]
+    return float(inside_pair[0]), float(inside_pair[1])
 
 
 def _selection_distance_config(

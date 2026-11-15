@@ -353,6 +353,13 @@ Retained labels and geometry determine membership within that domain.
 Zero uses the tight box around inside evidence. One uses the relaxed evidence box, which need not reach the full domain.
 Without evidence, one uses the outer bounds. A different proposal box can change sampling work and later trimming evidence.
 
+Bounding-box and hull regions keep every evidence row by default, so their evidence grows with every update.
+`keep_only_defining_evidence=True` makes each full update keep only the rows that define the fit:
+the inside coordinate extrema and face-support rows of a box, and the vertices of a hull.
+The cost of an update then stops growing with the iteration count; in a 30-update example with 200 rows per update, a box update fell from 2.5 ms to 0.8 ms and a hull update from 32 ms to 5 ms.
+The option trades solution quality for speed: a later mixed-label update can no longer keep an earlier interior row, so a box can shrink and hull facets can move,
+and the relaxed box of a positive `sampling_box_slack` sees fewer outside rows. It is off by default.
+
 A `CornerCut` with direction `True` removes points strictly above its anchor in that coordinate; `False` removes points strictly below.
 A point is removed only when every coordinate condition holds. A point equal to an anchor coordinate stays.
 This set is an open orthant: one direction from the anchor on every axis.
@@ -360,6 +367,11 @@ This set is an open orthant: one direction from the anchor on every axis.
 ### Membership and ranking scores
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
+
+`BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion` also have `contains`, which returns the mask of `classify` without any score.
+The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these three classes.
+Planar regions, subclasses, and custom regions keep `classify`, because a subclass can change it.
+The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
 
 Planar and corner scores:
 
@@ -429,7 +441,8 @@ Corner pruning:
 - If the partition exceeds `redundancy_maximum_cells` representatives (default 100000), a local proof uses overlapping retained cuts.
   `redundancy_neighbor_count`, default 24, bounds that subset. Zero disables the local proof.
 - The proofs and the exact face search of the corner sampling box need only labels, so they compare coordinates (`x > a` or `x < a`) instead of forming directed differences.
-  They group the cuts by direction pattern and test each cut only on the rows that no earlier cut removed. The labels equal the scored labels of `classify` bit for bit.
+  They group the cuts by direction pattern and test the cuts only on the rows that no earlier cut removed. The labels equal the scored labels of `classify` bit for bit.
+  Small row sets test several cuts in one comparison; large row sets test one cut at a time.
   Membership work grows with rows times cuts, and both grow during consolidation, so skipping removed rows saves the most on grids where most rows lie in removed orthants.
 - Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
 - The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
@@ -494,6 +507,10 @@ Proposal limits:
 
 - `sample_all_feasible` requests only the remaining rows and unused proposal allowance.
 - Each `sample_individual_feasible` batch holds `number_samples` proposals, limited by the optional `maximum_refill_batch_size` and the unused allowance. This tolerates acceptance near `1/1000` with the default 1000 batches, instead of near `ln(number_samples)/1000`. The tradeoff is more membership tests per filled sample at high acceptance.
+- `adaptive_batch_size=True` (default `False`) in `sample_individual_feasible` and `sample_all_feasible` uses one rule for later batches: the proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch, which holds `number_samples` proposals.
+  The individual sampler then tests fewer unused proposals at high acceptance; in an example at 90 percent acceptance, 1134 instead of 2000.
+  The joint sampler, whose default batches hold only the designs still needed, then needs fewer batches at low acceptance; in an example at 0.8 percent joint acceptance, 115 instead of 694.
+  Seeded draws, `attempted_count`, `batches`, and the point of a sampling limit change, so the option is off by default.
 - Accepted rows and padding are a prefix of the proposal stream: rows after the last needed accepted row are tested and not used. The padding count does not depend on the batch size.
 - For both samplers, `controls.maximum_evaluations` limits all generated proposals in the operation.
   `controls` is a `SamplingControls` record. See [Custom callbacks](#custom-callbacks).
@@ -535,8 +552,9 @@ Each region owns its proposal options and interprets its selected proposal descr
 
 Vectorized corner operations:
 
-- `CornerTrimmingOptions.use_vectorized_operations` and the direct `corner_removal_candidates` helper default to `False`, so they process one corner at a time.
-  This reduces coordinate workspace.
+- `CornerTrimmingOptions.use_vectorized_operations` and the direct `corner_removal_candidates` helper default to `False`.
+  They then loop over the coordinates and keep a running maximum of the sample-by-corner distances.
+  No temporary array has a coordinate axis, which reduces the workspace.
 - `True` uses sample-by-corner-by-coordinate temporary arrays.
 - Both modes give the same masks and cuts and retain sample-by-corner distances and removal masks.
 

@@ -276,3 +276,34 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Every call still validates its arguments, and a cap below the stored plane-choice count still reports `work-limit`.
   The returned vertex and facet arrays are now read-only and can be shared between calls; before, each call returned new writable arrays.
   The values are the same. Measured: a repeated reconstruction of 15 cuts in 5 coordinates, 110 ms to 0.04 ms.
+- Add the label-only query `contains(samples)` to `BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion`
+  (the corner query also takes `include_bounding_box`). It returns the labels of `classify(samples).is_inside` without
+  any score. The rejection samplers, the hit-and-run sampler, the Monte Carlo measure, the evidence labels of cut
+  regions, the hull evidence merge, and the geometry descriptions now read labels through it for these three exact
+  classes. Planar regions, subclasses, and custom regions keep `classify`. Labels do not change. A one-row corner query
+  takes about one sixth of the time of `classify`.
+  Result-signal change: on this label path, errors that only the score arithmetic raises no longer occur. A row far
+  outside a box no longer raises the score-range error of `Box.classify` (a normalized violation that is not finite);
+  it is labeled outside. The errors of a hull `variant_score_policy` no longer occur when only labels are read.
+- Add `keep_only_defining_evidence: bool = False` to `BoundingBoxRegion` and `ConvexHullRegion` (fields and `fit`
+  keywords). Before, a full update of these regions kept every earlier evidence row, so the merge, the refit, and the
+  record grew with every iteration. With the option, a full update keeps only the rows that define the fit: the inside
+  coordinate extrema and the face-support rows of a box, and the vertices of a hull. In a 30-update example with
+  200 rows per update, the evidence fell from 6040 rows to 12 (box) and 42 (hull), and one update from 2.5 ms to
+  0.8 ms (box) and from 32 ms to 5 ms (hull). Tradeoff (solution quality): a later mixed-label update can no longer
+  keep an earlier interior row, so a box can shrink and hull facets can move, and the relaxed sampling box of a
+  positive `sampling_box_slack` and `plot_envelope` see fewer outside rows. The default keeps every row.
+- Add `adaptive_batch_size: bool = False` to `sample_individual_feasible` and `sample_all_feasible`. Before, every
+  batch of the individual sampler held the full request, and every batch of the joint sampler held only the designs
+  still needed. With the option, both samplers keep their first batch and size each later batch by one rule: the
+  proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch.
+  In examples, the individual sampler at 90 percent acceptance tested 1134 instead of 2000 proposals, and the joint
+  sampler at 0.8 percent joint acceptance needed 115 instead of 694 batches. Tradeoff: seeded draws,
+  `attempted_count`, `batches`, and the point of a sampling limit change; the individual sampler can need more
+  batches. The default keeps the present batches. The `random_sample` function of `designoptpy.core` has no such
+  option yet.
+- The evidence merge of a built-in box or hull region tests only the earlier rows that are still labeled inside
+  against the new mixed-label fit. Before, it tested every earlier row, although a row labeled outside stays outside.
+  Merged rows and labels do not change. In a hull example with 1540 evidence rows and 77 inside rows, one trial
+  membership fell from 14 ms to 5 ms.
+  Result-signal change: a facet-projection error on an earlier row labeled outside no longer occurs.

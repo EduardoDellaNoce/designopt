@@ -29,6 +29,7 @@ from designoptpy.sso import (
     RegionDefinition,
 )
 from designoptpy.sso.regions.base import RankDeficientEvidenceError
+from designoptpy.sso.regions.corner import CornerCut
 from designoptpy.sso.regions.geometry import (
     GeometryUnavailableError,
 )
@@ -1308,3 +1309,90 @@ def test_hull_rank_overflow_is_reported_as_unavailable_not_rank_deficient() -> N
         with pytest.raises(GeometryUnavailableError) as unavailable:
             region.apply_trimming(np.array(case_rows), np.ones(3, dtype=bool), (), trial=True)
         assert not isinstance(unavailable.value, RankDeficientEvidenceError)
+
+
+def test_label_query_returns_classify_labels_without_score_errors() -> None:
+    """Check that the label-only query of box, hull, and corner regions labels as classify does.
+
+    Regression: ``contains`` returns other labels than ``classify``, or raises the score-range
+    error of the box score for a row that it can label from comparisons alone.
+
+    Notes
+    -----
+    The unit square holds a fitted box, a triangle hull, and a corner region with one removed
+    orthant above ``(0.5, 0.5)``. The query grid holds rows on every boundary and outside the
+    domain, so it tests ties and hard bounds. In the tiny domain ``[0, 1e-300]**2``, the row
+    ``(1e300, 0)`` has a normalized box violation that overflows, so ``classify`` raises; its
+    label from comparisons is outside.
+    """
+    bounds = Box(np.zeros(2), np.ones(2))
+    samples = np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.9, 0.9]])
+    labels = np.array([True, True, True, False])
+    corner = CornerRemovalRegion(bounds).generated(
+        samples,
+        (CornerCut(np.array([0.5, 0.5]), np.array([True, True])),),
+        envelope=bounds,
+    )
+    regions = [
+        BoundingBoxRegion.fit(bounds, samples, labels),
+        ConvexHullRegion.fit(bounds, samples, labels),
+        ConvexHullRegion.fit(bounds, samples, labels, compute_variant_score=True),
+        corner,
+        replace(corner, compute_variant_score=True),
+    ]
+    axis = np.linspace(-0.25, 1.25, 13)
+    queries = np.column_stack([np.repeat(axis, axis.size), np.tile(axis, axis.size)])
+    for region in regions:
+        np.testing.assert_array_equal(region.contains(queries), region.classify(queries).is_inside)
+    np.testing.assert_array_equal(
+        corner.contains(queries, include_bounding_box=False),
+        corner.classify(queries, include_bounding_box=False).is_inside,
+    )
+
+    tiny = Box(np.zeros(2), np.full(2, 1e-300))
+    far = np.array([[1e300, 0.0]])
+    box_region = BoundingBoxRegion.fit(tiny, tiny.as_array(), np.ones(2, dtype=bool))
+    with pytest.raises(ValueError, match="not finite"):
+        box_region.classify(far)
+    np.testing.assert_array_equal(box_region.contains(far), [False])
+
+
+@pytest.mark.parametrize("region_type", [BoundingBoxRegion, ConvexHullRegion])
+def test_defining_evidence_option_bounds_evidence_and_keeps_the_fit(
+    region_type: type[BoundingBoxRegion] | type[ConvexHullRegion],
+) -> None:
+    """Check that the box and hull option keeps only defining rows and the same fitted region.
+
+    Regression: ``keep_only_defining_evidence`` changes the default growth of the evidence, keeps
+    rows that do not define the fit, or drops a row that the next fit needs.
+
+    Parameters
+    ----------
+    region_type : type
+        Box or hull region class under test.
+
+    Notes
+    -----
+    Every update adds 50 rows of the unit square and labels inside the rows in the disk of
+    radius 0.3 around the center. The new inside rows lie inside the earlier fit, so a mixed
+    update restricts no earlier vertex or extremum that defines the fit. Without the option the
+    evidence holds every distinct row. With the option it holds the rows that define the fit,
+    and the measure stays that of the default within rounding.
+    """
+    rng = np.random.default_rng(5)
+    bounds = Box(np.zeros(2), np.ones(2))
+    start = np.array([[0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]])
+    regions = [
+        region_type.fit(bounds, start, np.ones(4, dtype=bool), keep_only_defining_evidence=flag)
+        for flag in (False, True)
+    ]
+    for _ in range(5):
+        rows = rng.uniform(0.0, 1.0, (50, 2))
+        labels = np.linalg.norm(rows - 0.5, axis=1) < 0.3
+        regions = [region.apply_trimming(rows, labels, ()) for region in regions]
+    full, compact = regions
+    assert full.definition is not None and compact.definition is not None
+    assert full.definition.samples.shape[0] == 4 + 5 * 50
+    assert compact.definition.samples.shape[0] < 30
+    assert full.measure is not None and compact.measure is not None
+    assert compact.measure == pytest.approx(full.measure, rel=1e-12)
