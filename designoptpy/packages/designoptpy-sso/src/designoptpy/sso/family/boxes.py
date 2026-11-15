@@ -111,9 +111,10 @@ def interval_commonality(
     """Decide which sharing patterns have a nonempty interval intersection.
 
     For each pattern, the intersection runs from the largest selected lower bound to the
-    smallest selected upper bound. It is empty when the lower end exceeds the upper end.
-    Patterns are tested from fewest to most members. An empty intersection proves every
-    superset empty too, so those supersets are skipped.
+    smallest selected upper bound. It is empty when the lower end exceeds the upper end. The
+    function computes both ends of every pattern at once, with masked maxima and minima over
+    the selected variants. Adding a variant can only raise the lower end and lower the upper
+    end, so every superset of an empty intersection is empty too (monotonicity).
 
     Parameters
     ----------
@@ -140,23 +141,56 @@ def interval_commonality(
     query = (
         all_commonality_patterns(values.shape[1]) if patterns is None else _pattern_matrix(patterns)
     )
-    if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
+    _check_interval_patterns(query, values.shape[1])
+    return _interval_intersections(values, query)
+
+
+def _check_interval_patterns(query: BoolArray, n_variants: int) -> None:
+    """Require nonempty Boolean pattern rows with one column per variant.
+
+    Parameters
+    ----------
+    query : BoolArray
+        Pattern matrix.
+    n_variants : int
+        Number of variants.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not two-dimensional, has another width, or has an empty row.
+    """
+    if query.ndim != 2 or query.shape[1] != n_variants or np.any(np.sum(query, axis=1) == 0):
         raise ValueError("patterns must be nonempty binary rows matching the variants")
-    intersections = np.full((query.shape[0], 2), np.nan)
-    valid = np.zeros(query.shape[0], dtype=np.bool_)
-    order = np.argsort(np.sum(query, axis=1), kind="stable")
-    failed: list[BoolArray] = []
-    for row in order:
-        pattern = query[row]
-        if any(np.all(previous <= pattern) for previous in failed):
-            continue
-        lower = float(np.max(values[0, pattern]))
-        upper = float(np.min(values[1, pattern]))
-        if lower <= upper:
-            valid[row] = True
-            intersections[row] = (lower, upper)
-        else:
-            failed.append(pattern.copy())
+
+
+def _interval_intersections(values: FloatArray, query: BoolArray) -> tuple[BoolArray, FloatArray]:
+    """Return the feasibility mask and the intersections of checked patterns.
+
+    Parameters
+    ----------
+    values : FloatArray, shape (2, n_variants)
+        Finite ordered interval bounds.
+    query : BoolArray, shape (n_patterns, n_variants)
+        Checked nonempty pattern rows.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Feasibility mask, and intersections of shape ``(n_patterns, 2)`` with ``NaN`` rows for
+        infeasible patterns. Maxima and minima are exact, so the ends are input values.
+    """
+    # The masked reductions read the selected bounds of each row without a float copy of the
+    # pattern matrix. A pattern has at least one selected variant, so no initial value remains.
+    lower = np.max(np.broadcast_to(values[0], query.shape), axis=1, where=query, initial=-np.inf)
+    upper = np.min(np.broadcast_to(values[1], query.shape), axis=1, where=query, initial=np.inf)
+    valid = lower <= upper
+    intersections = np.where(valid[:, None], np.column_stack((lower, upper)), np.nan)
     return valid, intersections
 
 
@@ -332,11 +366,14 @@ def box_commonality(
     for component in components:
         if not component or any(index < 0 or index >= values.shape[1] for index in component):
             raise ValueError("component indices must be nonempty and in range")
+        # The pattern check is the same for every coordinate, so it runs once, at the first one.
+        if not output:
+            _check_interval_patterns(query, values.shape[2])
         lowers = np.full((query.shape[0], len(component)), np.nan)
         uppers = np.full_like(lowers, np.nan)
         valid = np.ones(query.shape[0], dtype=np.bool_)
         for local, dimension in enumerate(component):
-            interval_valid, intersections = interval_commonality(values[:, dimension, :], query)
+            interval_valid, intersections = _interval_intersections(values[:, dimension, :], query)
             valid &= interval_valid
             lowers[:, local] = intersections[:, 0]
             uppers[:, local] = intersections[:, 1]
