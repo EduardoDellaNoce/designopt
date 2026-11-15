@@ -66,6 +66,7 @@ from __future__ import annotations
 import bisect
 import copy
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
@@ -237,6 +238,15 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         design, the objective column count is unknown, so the objective matrices then have zero
         columns. In the mapped Pareto workflow, the objective and the constraints share one
         cached model response, so the option adds model rows there; keep it off.
+    offspring_sampling : {'per_child', 'batched'}
+        Order of the random draws of the offspring. The default ``'per_child'`` builds one child
+        at a time and draws a crossover factor, a tie break, or a mutation step only when the
+        child needs it. ``'batched'`` draws the tournaments, tie breaks, crossover decisions and
+        factors, mutation masks, and normal steps of all children as arrays, and discards the
+        draws that a child does not need. Both give the same offspring distribution; the
+        batched form makes about ten array operations per generation instead of about ten
+        small calls per child. Tradeoff: the random stream changes, so a seeded run and an
+        ``initial_rng_state`` replay give another run than with the default.
     """
 
     history_stride: int = 1
@@ -256,6 +266,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     hypervolume_target: float | None = None
     hypervolume_options: HypervolumeOptions = HypervolumeOptions()
     skip_infeasible_objectives: bool = False
+    offspring_sampling: Literal["per_child", "batched"] = "per_child"
 
     def __post_init__(self) -> None:
         """Validate population, variation, archive, retention, and hypervolume-target controls.
@@ -319,6 +330,8 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             raise TypeError("hypervolume_options must be a HypervolumeOptions record.")
         if not isinstance(self.skip_infeasible_objectives, bool):
             raise TypeError("skip_infeasible_objectives must be a boolean.")
+        if self.offspring_sampling not in ("per_child", "batched"):
+            raise ValueError("offspring_sampling must be 'per_child' or 'batched'.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -527,15 +540,9 @@ def pareto_search(
                     None,  # Preserve source tolerances when ranking feasible members.
                     options.front_tolerance,
                 )
-            offspring = _offspring(
-                problem,
-                population,
-                ranks,
-                crowding,
-                offspring_size,
-                options,
-                generator,
-            )
+            offspring = (
+                _offspring if options.offspring_sampling == "per_child" else _batched_offspring
+            )(problem, population, ranks, crowding, offspring_size, options, generator)
             if skip_infeasible:
                 offspring_constraints = _constraint_values(problem, offspring)
                 offspring_objectives = _feasible_objective_values(
@@ -1315,6 +1322,73 @@ def _offspring(
             )
         children[index] = child
     return problem.project(children)
+
+
+def _batched_offspring(
+    problem: OptimizationProblem,
+    population: FloatArray,
+    ranks: np.ndarray,
+    crowding: FloatArray,
+    offspring_size: int,
+    options: ParetoSearchOptions,
+    generator: Generator,
+) -> FloatArray:
+    """Generate projected offspring with array draws for all children at once.
+
+    The function applies the rules of :func:`_offspring` to every child: two tournaments of
+    two members drawn with replacement, the lower rank and then the larger crowding winning, a
+    fair tie break; convex crossover with probability ``crossover_rate``; and Gaussian mutation
+    of each coordinate with probability ``mutation_rate``. It draws every random value for
+    every child in fixed array calls and discards the values that a child does not use, for
+    example the crossover factors of a copied child. The offspring distribution is the same as
+    with :func:`_offspring`; the random stream is different.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds.
+    population : FloatArray
+        Current population, shape (n_population, n_variables).
+    ranks : np.ndarray
+        Integer rank per member, shape (n_population,); lower is better.
+    crowding : FloatArray
+        Crowding value per member, shape (n_population,); larger is better within a rank.
+    offspring_size : int
+        Nonnegative number of children.
+    options : ParetoSearchOptions
+        Crossover rate, mutation rate, and mutation scale.
+    generator : Generator
+        Random generator of every draw.
+
+    Returns
+    -------
+    FloatArray
+        Projected children, shape (offspring_size, n_variables).
+    """
+    dimension = problem.bounds.dimension
+    # Axis 1 is the tournament (parent a or b), axis 2 the two sampled members.
+    candidates = generator.integers(0, ranks.size, size=(offspring_size, 2, 2))
+    tie_breaks = generator.random((offspring_size, 2))
+    member, rival = candidates[..., 0], candidates[..., 1]
+    member_wins = np.where(
+        ranks[member] != ranks[rival],
+        ranks[member] < ranks[rival],
+        np.where(
+            crowding[member] != crowding[rival],
+            crowding[member] > crowding[rival],
+            tie_breaks < 0.5,
+        ),
+    )
+    parents = np.where(member_wins, member, rival)
+    first, second = population[parents[:, 0]], population[parents[:, 1]]
+    crossover = generator.random(offspring_size) < options.crossover_rate
+    factor = generator.random((offspring_size, dimension))
+    children = np.where(crossover[:, None], factor * first + (1.0 - factor) * second, first)
+    mutate = generator.random((offspring_size, dimension)) < options.mutation_rate
+    steps = generator.normal(
+        0.0, options.mutation_scale * problem.bounds.width, size=(offspring_size, dimension)
+    )
+    return problem.project(np.where(mutate, children + steps, children))
 
 
 def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:

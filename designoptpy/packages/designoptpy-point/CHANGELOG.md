@@ -154,3 +154,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   computed its floored eigenpairs. With `True`, the generation reuses these eigenpairs and saves one `O(d**3)` decomposition.
   Measured in 300 generations: 50 variables 1.15 s -> 0.72 s; 10 variables 0.13 s -> 0.12 s.
   Tradeoff: the offspring change at rounding level, so a seeded run can follow another path after many generations.
+- `ParetoSearchOptions` has the new option `offspring_sampling` (default `"per_child"`, the old behavior).
+  Before, Pareto search built one child at a time with about ten small random and array calls per child.
+  With `"batched"`, it draws the tournaments, tie breaks, crossover decisions and factors, mutation masks, and normal steps of all
+  children as arrays. The offspring distribution is the same. Measured for 100 children of six variables: 4.9 ms -> 0.14 ms per
+  generation; a 25-generation run fell from 200 ms to 86 ms with a similar archive hypervolume.
+  Tradeoff: the random stream changes, so seeded runs and `initial_rng_state` replays differ from the default.

@@ -1277,6 +1277,10 @@ Other signals change: a budget can deny another batch, a non-finite objective at
 Until the first feasible design, the objective matrices have zero columns, because the column count is not known yet.
 Keep it off in the mapped Pareto workflow: its objective and constraints share one cached model response, so the option adds model rows there.
 
+`ParetoSearchOptions(offspring_sampling="batched")` draws the tournaments, crossover decisions and factors, mutation masks, and normal steps of all children as arrays (default `"per_child"`).
+The offspring distribution is the same, and the draws take about 0.14 ms instead of 4.9 ms for 100 children of six variables.
+Tradeoff: the random stream changes, so a seeded run or an `initial_rng_state` replay gives another run than the default.
+
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
 The first step calls the coefficient function with a zero previous projected gradient and always uses the effective coefficient zero.
 BFGS records contain `update_applied`: `None` before an update attempt, `False` when skipped, and `True` when applied.

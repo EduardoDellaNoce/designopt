@@ -1298,3 +1298,50 @@ def test_skipped_infeasible_objectives_keep_the_search_and_save_objective_rows(
             record_full.population_objectives[~infeasible],
         )
         np.testing.assert_array_equal(record_skipped.nondominated, record_full.nondominated)
+
+
+@pytest.mark.parametrize("offspring_sampling", ["per_child", "batched"])
+def test_both_offspring_samplings_approximate_the_exact_front(offspring_sampling: str) -> None:
+    """Per-child and batched offspring draws both approximate the known Pareto front.
+
+    Regression: ``offspring_sampling='batched'`` must apply the same tournament, crossover, and
+    mutation rules as the per-child draws, so that the search quality stays the same.
+
+    Parameters
+    ----------
+    offspring_sampling : str
+        ``"per_child"`` (default) or ``"batched"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objectives ``x**2`` and ``(x - 1)**2`` on ``[0, 1]`` have the front
+    ``f2 = (1 - sqrt(f1))**2``. Up to the reference point (1, 1), it dominates the area
+    ``integral of 2 * sqrt(f1) - f1`` over ``[0, 1]``, which is 5/6. A dense archive of 20
+    generations covers it within 0.005 in seeded runs of both samplings.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2)),
+        [[0.5]],
+        [0.0],
+        [1.0],
+    )
+    for seed in range(3):
+        result = pareto_search(
+            problem,
+            options=ParetoSearchOptions(
+                population_size=20,
+                max_iterations=20,
+                rng=seed,
+                offspring_sampling=offspring_sampling,  # type: ignore[arg-type]
+            ),
+        )
+        # The archive is nondominated under the default front_tolerance of the search.
+        assert np.all(nondominated_mask(result.pareto_objectives, tolerance=1e-6))
+        measure = pareto_hypervolume(result.pareto_objectives, [1.0, 1.0])
+        assert measure is not None
+        assert 5.0 / 6.0 - 0.005 < measure <= 5.0 / 6.0
