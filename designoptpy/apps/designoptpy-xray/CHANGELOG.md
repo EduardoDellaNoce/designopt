@@ -109,3 +109,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   rows. The saved `data.npz` of a stored-data session uses session schema version 3: the observations and their labels are
   written once as `stored_<name>` members, and each panel as its dimensions and source row indices. The drawn points,
   classes, and counts do not change.
+- Add the Update Options menu beside Samples per projection, for a model source. Its first choice, "Reuse unchanged
+  projections after a bound edit", sets `XRayDomain.reuse_unchanged_projections` (default off). With it, Update Plot after
+  a bound edit copies each projection whose sampling box did not change and evaluates only the other pairs; the status
+  states how many projections keep the samples of the last update. The worker of a projection job now holds the retained
+  projection result of the session, an immutable record, so that it can copy these pairs.

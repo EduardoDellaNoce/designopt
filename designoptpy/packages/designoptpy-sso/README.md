@@ -1721,6 +1721,13 @@ Stored observations enter a capture as their row and column counts, their column
 An array whose write flag was enabled again is hashed again at each check. An accidental digest collision is negligible.
 `projection_rows_current()` is the weaker check for one retained row: it ignores the design-space and solution-box bounds.
 A bound decides only where samples are drawn, so after a bound edit each retained row still holds the model values of its design.
+The domain option `reuse_unchanged_projections` (default `False`) uses this fact to save model work after a bound edit.
+A pair samples its two variables over the design space and the others inside the solution box (`projection_box`), so a box edit of variable `k` leaves the sampling box of every pair that shows `k` unchanged.
+With the option, `compute_projections` copies each such retained model pair with the current bounds and evaluates only the other pairs.
+It copies nothing without a bound edit, after any other declared input edit, or with other evaluation options.
+Turning the option on declares that the model responses do not depend on the bounds; the evaluator receives the whole configuration, so the computation cannot check this.
+A copied pair draws nothing from the generator, so a seeded result differs from a full recomputation, and a stateful custom sampler gets fewer calls.
+`XRayProjectionResult.reused` names the copied pairs and the generator state and producing inputs of the runs that drew them, `XRayWorkPlan.copied_pair_count` counts them, and `session_record()` writes them as `projection_reused`.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 

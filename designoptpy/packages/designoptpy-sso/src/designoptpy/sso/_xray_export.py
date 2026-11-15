@@ -77,7 +77,9 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     Notes
     -----
     A result is current when ``session.is_current`` accepts it, stale otherwise, and
-    unavailable when absent. The producing configuration records how the results arose
+    unavailable when absent. ``projection_reused`` lists the pairs that the retained
+    projections copy from earlier model runs, with the generator state and the producing
+    inputs of each such run; it is empty when the computation drew every pair. The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
     All four freshness entries compare one capture of the current inputs, because the record
@@ -137,6 +139,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "projection_work_plan": _portable_value(
             None if projection is None else projection.work_plan
         ),
+        "projection_reused": _portable_value(() if projection is None else projection.reused),
         "optimization_work_plan": _portable_value(
             None if optimization is None else optimization.work_plan
         ),

@@ -14,6 +14,7 @@ from ._xray_domain import XRayDomain
 from ._xray_runtime import (
     XRayOptimizationResult,
     XRayProjectionResult,
+    XRayReuseSource,
     XRaySession,
 )
 from ._xray_stored import XRayStoredBoxResult
@@ -38,6 +39,7 @@ __all__ = [
     "XRayOptimizationWorkPlan",
     "XRayProjectionResult",
     "XRayResourceLimits",
+    "XRayReuseSource",
     "XRaySampleData",
     "XRaySession",
     "XRayStoredBoxResult",

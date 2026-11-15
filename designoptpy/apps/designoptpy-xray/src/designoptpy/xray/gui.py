@@ -838,13 +838,14 @@ class XRayController:
         duration = "" if seconds is None else f" in {_duration(seconds)}"
         result = self.runtime.projection_result
         reused = 0 if result is None else result.work_plan.reused_pair_count
-        # Transposed pairs show the samples of their pair, so the text states that they needed
+        copied = 0 if result is None else result.work_plan.copied_pair_count
+        # Transposed and copied pairs show earlier samples, so the text states that they needed
         # no model evaluation.
-        shared = (
-            f" ({reused} show the samples of their transposed pair)"
-            if reused and not self._stored_source
-            else ""
-        )
+        notes = [
+            *([f"{reused} show the samples of their transposed pair"] if reused else []),
+            *([f"{copied} keep the samples of the last update"] if copied else []),
+        ]
+        shared = f" ({'; '.join(notes)})" if notes and not self._stored_source else ""
         message = (
             f"Plot completed{duration}: {count} projections ready{shared}. "
             f"{self._inside_box_summary()}"
@@ -2584,6 +2585,7 @@ class XRayController:
         window.active_toggled.connect(self._on_active_toggled)
         window.color_edited.connect(self._on_color_edited)
         window.samples_edited.connect(self._on_samples_edited)
+        window.update_option_toggled.connect(self._on_update_option_toggled)
         window.save_path_edited.connect(self._on_save_path_edited)
         window.closing.connect(self._on_window_closing)
         window.buttons["update"].clicked.connect(self._on_update)
@@ -4279,6 +4281,36 @@ class XRayController:
                 self.domain.configure(number_samples_per_plot=count)
 
         self._apply_user_edit(edit, "Samples per projection", self.window.samples_field)
+
+    def _on_update_option_toggled(self, name: str, checked: bool) -> None:
+        """Install one choice of the Update Options menu in the domain.
+
+        Parameters
+        ----------
+        name : str
+            Domain option name, such as ``"reuse_unchanged_projections"``.
+        checked : bool
+            New option value.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The option changes how the next Update Plot computes, not a declared input, so the
+        shown projections stay current. During a job the menu is locked; a toggle that still
+        arrives is undone, because the job uses a copy of the earlier domain.
+        """
+        if self._closed:
+            return
+        if self._active_job is not None:
+            self.window.show_domain(self.domain)
+            return
+        self.domain.configure(**{name: checked})
+        text = self.window.update_options[name].text()
+        self._set_status(f"{text}: {'on' if checked else 'off'}. The next Update Plot uses it.")
 
     def _on_save_path_edited(self, text: str) -> None:
         """Store the parent folder of exports. This edit does not change any model input.

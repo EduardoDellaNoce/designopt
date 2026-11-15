@@ -11,6 +11,7 @@ Mouse gestures use canvas events at data coordinates, so the tests do not depend
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -1485,5 +1486,62 @@ def test_reverted_bound_returns_the_notice_to_unchanged_inputs(tmp_path: Path) -
         controller.window.row_revert_requested.emit(0, True)
         assert "Inputs unchanged since the last plot update" in displayed_text(controller)
         assert controller.runtime.is_current("projection")
+    finally:
+        controller.close()
+
+
+def test_update_option_reuses_the_unchanged_pairs_after_a_box_edit(tmp_path: Path) -> None:
+    """The Update Options menu turns on the copy of projections whose sampling box is unchanged.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The window shows the pairs ``(0, 1)`` and ``(0, 2)``. A box edit of variable ``a`` leaves
+    the sampling box of both pairs unchanged, because each samples ``a`` over the design space.
+    With the option, the next update therefore copies both pairs and evaluates no model row.
+
+    Regression: a menu toggle that does not reach the domain, marks the samples historical, or
+    an update that ignores the option.
+    """
+    variables = tuple(DesignVariable(name, 0, 1, 0.2, 0.8) for name in ("a", "b", "c"))
+    domain = XRayDomain(
+        RadialDeficits(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        desired_pairs=((0, 1), (0, 2)),
+        number_samples_per_plot=12,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(5))
+    try:
+        first = controller.runtime.projection_result
+        assert first is not None
+        action = controller.window.update_options["reuse_unchanged_projections"]
+        action.trigger()
+        assert controller.domain.reuse_unchanged_projections
+        assert controller.runtime.is_current("projection")
+        records = list(controller.domain.variables)
+        records[0] = replace(records[0], box_upper=0.7)
+        controller.domain.set_design_variables(records)
+        controller.window.buttons["update"].click()
+        handle = controller.active_job
+        assert handle is not None
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
+        second = controller.runtime.projection_result
+        assert second is not None and second is not first
+        assert second.work_plan.copied_pair_count == 2
+        assert second.work_plan.evaluation_count == 0
+        assert second.reused[0].pairs == ((0, 1), (0, 2))
+        assert "keep the samples of the last update" in displayed_text(controller)
     finally:
         controller.close()

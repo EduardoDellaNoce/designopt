@@ -264,6 +264,10 @@ The lower row holds these controls:
 
 - The status area shows the outcome of the last operation, and during a job its progress. The application opens no outcome dialogs.
 - **Samples per projection** sets the samples of each projection. An empty field selects the automatic count. With stored data, **Data points: N** replaces it.
+- **Update Options** (model sources only) chooses how Update Plot computes.
+  **Reuse unchanged projections after a bound edit** (default off) copies each projection whose sampling box did not change, instead of drawing and evaluating it again.
+  A projection samples its two variables over the design space, so a box edit of a shown variable leaves it unchanged.
+  Turn it on only when the model responses do not depend on the bounds. Copied projections keep their earlier samples, so a seeded update differs from a full update.
 - **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.
 - **Save (S)** writes the exports. It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
   The S key then writes the reason to the status as a warning.

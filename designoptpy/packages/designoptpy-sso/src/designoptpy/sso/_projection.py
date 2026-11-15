@@ -360,23 +360,50 @@ def projection_samples(
         If a custom sampler returns a wrong shape, non-finite values, or rows outside the
         projection box.
     """
-    lower = solution_box.lower.copy()
-    upper = solution_box.upper.copy()
-    lower[list(pair)] = design_space.lower[list(pair)]
-    upper[list(pair)] = design_space.upper[list(pair)]
+    bounds = projection_box(solution_box, design_space, pair)
     if sampling_method is None:
-        return rng.uniform(lower, upper, (number_samples, design_space.dimension))
-    projection_box = Box(lower, upper)
+        return rng.uniform(bounds.lower, bounds.upper, (number_samples, design_space.dimension))
     samples = as_float_array(
-        sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
+        sampling_method(bounds, number_samples, rng, **dict(sampling_options or {})),
         name="sampling_method samples",
         ndim=2,
     )
     if samples.shape != (number_samples, design_space.dimension) or np.any(~np.isfinite(samples)):
         raise ValueError("sampling_method must return the requested finite sample-major array")
-    if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
+    if np.any(samples < bounds.lower) or np.any(samples > bounds.upper):
         raise ValueError("sampling_method samples must lie within projection bounds")
     return samples
+
+
+def projection_box(solution_box: Box, design_space: Box, pair: tuple[int, int]) -> Box:
+    """Return the sampling box of one two-variable projection.
+
+    Parameters
+    ----------
+    solution_box : Box
+        Finite box that bounds every coordinate outside ``pair``.
+    design_space : Box
+        Finite box of the same dimension that bounds the two ``pair`` coordinates.
+    pair : tuple[int, int]
+        Two distinct zero-based coordinate indices shown on the axes.
+
+    Returns
+    -------
+    Box
+        The design-space bounds in the two ``pair`` coordinates and the solution-box bounds
+        in every other coordinate.
+
+    Notes
+    -----
+    A projection shows how the classes change across the whole design space in its two
+    coordinates, while every other coordinate stays inside the solution box. An edit of the
+    solution-box bounds of a coordinate in ``pair`` therefore leaves this box unchanged.
+    """
+    lower = solution_box.lower.copy()
+    upper = solution_box.upper.copy()
+    lower[list(pair)] = design_space.lower[list(pair)]
+    upper[list(pair)] = design_space.upper[list(pair)]
+    return Box(lower, upper)
 
 
 def evaluate_projection_pair(

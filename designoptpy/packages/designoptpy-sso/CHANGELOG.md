@@ -521,3 +521,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `projection_<index>_source_row_indices` only. Model archives do not change. Old session files need no compatibility path.
   For 50,000 observations of 8 variables and all 28 pairs, the retained arrays fall from 229.4 MB to 19.0 MB, the
   uncompressed archive from 232.8 MB to 19.1 MB, and the projection computation from 0.150 s to 0.037 s.
+- Add the X-Ray domain option `reuse_unchanged_projections: bool = False`. Before, every model update drew and evaluated
+  every pair again, except a transposed pair. With the option, `XRaySession.compute_projections` copies each retained
+  model pair whose sampling box did not change after a bound edit, with the current bounds, and calls neither the sampler
+  nor the model for it. A pair samples its two variables over the design space, so a box edit of variable `k` leaves
+  every pair that shows `k` unchanged. Copies need at least one bound edit, equal evaluation options, and equal declared
+  inputs other than the bounds; otherwise every pair draws new samples. Turning the option on declares that the model
+  responses do not depend on the bounds; the computation cannot check this. Result-signal change with the option: the new
+  `XRayProjectionResult.reused` names the copied pairs and the generator state and producing inputs of the runs that drew
+  them; the new `XRayWorkPlan.copied_pair_count` counts them, and `evaluation_count` drops. Copied pairs draw nothing from
+  the generator, so a seeded result differs from a full recomputation, and a stateful custom sampler gets fewer calls.
+  `session_record()` gains `projection_reused`. The option is a computation choice, not a declared input, so a change of it
+  leaves every result current. The new `projection_box` function states the sampling box of one pair. With 3,000 samples
+  per pair and an edit of one box bound, one update evaluates 9,000 instead of 18,000 model rows for 4 variables (0.070 s
+  instead of 0.110 s), and 63,000 instead of 84,000 for 8 variables (0.433 s instead of 0.702 s).

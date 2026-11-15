@@ -254,9 +254,12 @@ class XRayJobService:
         -----
         The copy isolates the configuration and the result arrays. An evaluator without
         ``clone_configuration`` stays shared, so its hidden state is the caller's concern.
+        The worker session holds the retained ``projection_result`` of ``session``, an
+        immutable record, so that ``reuse_unchanged_projections`` can copy its unchanged pairs.
         """
         work_plan = session.domain.plan_workload(number_samples, pairs)
         domain = session.domain.snapshot()
+        retained = session.projection_result
         worker_rng = np.random.default_rng() if rng is None else rng
 
         def operation(
@@ -282,7 +285,7 @@ class XRayJobService:
                 Isolated projection result. Cancellation propagates as XRayEvaluationCancelledError
                 to the worker wrapper.
             """
-            return XRaySession(domain).compute_projections(
+            return XRaySession(domain, projection_result=retained).compute_projections(
                 number_samples=number_samples,
                 requirement_space=requirement_space,
                 rng=worker_rng,

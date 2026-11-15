@@ -34,6 +34,7 @@ from ._projection import (
     _raise_if_cancelled,
     classify_projection_evaluation,
     evaluate_projection_pair,
+    projection_box,
     row_aligned_metadata,
 )
 from ._xray_domain import (
@@ -217,6 +218,32 @@ def transposed_projection(projection: ProjectionPanel) -> ProjectionPanel:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class XRayReuseSource(ImmutableArrayRecord):
+    """Name the earlier model run that drew some copied pairs of a projection result.
+
+    With ``XRayDomain.reuse_unchanged_projections``, a computation copies a retained pair
+    whose sampling box did not change, instead of drawing and evaluating it again. The copied
+    pair keeps the samples, the model output, and the labels of the run that drew it. This
+    record names that run.
+
+    Attributes
+    ----------
+    pairs : tuple[tuple[int, int], ...]
+        Pairs of the result whose samples that run drew, in result pair order. A pair that
+        takes the transposed samples of such a pair is listed too.
+    initial_rng_state : Mapping[str, object]
+        State of the generator of that run before its first draw.
+    producing_configuration : ConfigurationCapture
+        Declared domain and model inputs of that run. Its bounds can differ from those of the
+        result; every other declared input matched the inputs of the result.
+    """
+
+    pairs: tuple[tuple[int, int], ...]
+    initial_rng_state: Mapping[str, object]
+    producing_configuration: ConfigurationCapture
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class XRayProjectionResult(ImmutableArrayRecord):
     """Store complete projection results and the inputs that produced them.
 
@@ -249,6 +276,13 @@ class XRayProjectionResult(ImmutableArrayRecord):
         (``"worst"`` or ``"random"``) of this computation.
     producing_configuration : ConfigurationCapture
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
+    reused : tuple[XRayReuseSource, ...], default=()
+        Empty when this computation drew every pair, directly or through its transposed pair.
+        Otherwise one entry per earlier model run whose draws the result copies, in the order
+        of their first pair (``XRayDomain.reuse_unchanged_projections``). ``initial_rng_state``,
+        the evaluation counts of ``work_plan``, and the sampler calls then describe only the
+        pairs that this computation drew. A seeded result with copied pairs differs from a
+        full recomputation with the same seed.
     """
 
     projections: tuple[ProjectionPanel, ...]
@@ -258,6 +292,7 @@ class XRayProjectionResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, object]
     evaluation_options: Mapping[str, object]
     producing_configuration: ConfigurationCapture
+    reused: tuple[XRayReuseSource, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -284,6 +319,142 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     domain_identity: str
     domain_revision: int
     producing_configuration: ConfigurationCapture
+
+
+def _inputs_match_except_bounds(domain: XRayDomain, result: XRayProjectionResult) -> bool:
+    """Return whether every declared input except the bounds matches the producing inputs.
+
+    Parameters
+    ----------
+    domain : XRayDomain
+        Domain with the current inputs. It does not change.
+    result : XRayProjectionResult
+        Result with at least one projection, whose first record holds the bounds of its rows.
+
+    Returns
+    -------
+    bool
+        True when a copy of ``domain`` with the design-space and solution-box bounds of
+        ``result`` has the producing inputs of ``result``. False after any other declared
+        input edit, and after a variable is renamed, added, removed, or reordered.
+
+    Notes
+    -----
+    The comparison uses declared input values, so hidden model state stays unverifiable, as
+    in every freshness check.
+    """
+    space, box = result.projections[0].design_space, result.projections[0].solution_box
+    variables = domain.variables
+    if len(variables) != space.dimension:
+        return False
+    shown = domain.snapshot()
+    shown.set_design_variables(
+        [
+            replace(
+                variable,
+                lower=float(space.lower[index]),
+                upper=float(space.upper[index]),
+                box_lower=float(box.lower[index]),
+                box_upper=float(box.upper[index]),
+            )
+            for index, variable in enumerate(variables)
+        ]
+    )
+    status = configuration_status(capture_configuration(shown), result.producing_configuration)
+    return bool(status["inputs_match"])
+
+
+def _unchanged_projections(
+    domain: XRayDomain,
+    retained: XRayProjectionResult | None,
+    evaluation_options: Mapping[str, object],
+) -> dict[tuple[int, int], ProjectionEvaluation]:
+    """Return the retained model projections whose sampling box did not change.
+
+    Parameters
+    ----------
+    domain : XRayDomain
+        Snapshot with the current inputs of a model computation.
+    retained : XRayProjectionResult or None
+        Retained projection result of the session, or None.
+    evaluation_options : Mapping[str, object]
+        Resolved sample count, batch size, requirement space, and marker criterion of the
+        computation.
+
+    Returns
+    -------
+    dict[tuple[int, int], ProjectionEvaluation]
+        The retained projection of each pair whose sampling box equals the current sampling
+        box of that pair. Empty when no retained model result of this domain exists, when an
+        evaluation option differs, when no bound changed, or when another declared input
+        changed.
+
+    Notes
+    -----
+    A pair samples its two coordinates over the design space and the others inside the
+    solution box (:func:`designoptpy.sso._projection.projection_box`). A solution-box edit of
+    variable ``k`` therefore leaves the sampling box of each pair that shows ``k`` unchanged.
+    Such a retained draw is a valid draw of the current inputs when the model responses do not
+    depend on the bounds. Without a bound edit, the caller draws new samples, so a plot update
+    without an edit still refreshes every pair.
+    """
+    if (
+        retained is None
+        or retained.domain_identity != domain.identity
+        or retained.work_plan.source_mode != "model"
+        or not retained.projections
+        or any(
+            retained.evaluation_options.get(key) != value
+            for key, value in evaluation_options.items()
+        )
+    ):
+        return {}
+    space, box = retained.projections[0].design_space, retained.projections[0].solution_box
+    design_space, solution_box = domain.design_space, domain.solution_box
+    if space == design_space and box == solution_box:
+        return {}
+    if not _inputs_match_except_bounds(domain, retained):
+        return {}
+    return {
+        item.dimensions: item
+        for item in retained.projections
+        if isinstance(item, ProjectionEvaluation)
+        and not item.samples_are_projected
+        and projection_box(item.solution_box, item.design_space, item.dimensions)
+        == projection_box(solution_box, design_space, item.dimensions)
+    }
+
+
+def _reuse_sources(
+    retained: XRayProjectionResult, copied: Sequence[tuple[tuple[int, int], tuple[int, int]]]
+) -> tuple[XRayReuseSource, ...]:
+    """Name the earlier run of each copied pair of a new result.
+
+    Parameters
+    ----------
+    retained : XRayProjectionResult
+        Result from which the new result copies pairs.
+    copied : Sequence of (pair, drawn pair)
+        Each copied pair of the new result, in pair order, with the pair of ``retained``
+        whose draw it holds: the pair itself, or its transpose for a transposed copy.
+
+    Returns
+    -------
+    tuple[XRayReuseSource, ...]
+        One entry per run, in the order of its first pair. A pair that ``retained`` drew names
+        ``retained``. A pair that ``retained`` copied itself keeps the run that drew it, so a
+        chain of bound edits still names the run of every copied draw.
+    """
+    groups: dict[int, tuple[list[tuple[int, int]], XRayReuseSource | XRayProjectionResult]] = {}
+    for pair, drawn in copied:
+        run: XRayReuseSource | XRayProjectionResult = next(
+            (source for source in retained.reused if drawn in source.pairs), retained
+        )
+        groups.setdefault(id(run), ([], run))[0].append(pair)
+    return tuple(
+        XRayReuseSource(tuple(pairs), run.initial_rng_state, run.producing_configuration)
+        for pairs, run in groups.values()
+    )
 
 
 @dataclass(slots=True, eq=False, weakref_slot=True)
@@ -606,6 +777,18 @@ class XRaySession:
         design space and the others inside the box, so the samples have the same
         distribution; the reuse saves the model evaluations of the second pair.
 
+        With ``reuse_unchanged_projections``, the computation reads the retained
+        ``projection_result`` of this session. When at least one bound changed since that
+        result, every declared input other than the bounds matches its producing input, and the
+        resolved evaluation options are equal, each retained pair whose sampling box
+        (:func:`designoptpy.sso._projection.projection_box`) equals its current sampling box is
+        copied with the current bounds. Such a pair calls neither the sampler nor the model and
+        draws nothing from ``rng``, so the later pairs take other values of the stream than in a
+        full run. ``reused`` of the result names the copied pairs and the runs that drew them,
+        and ``work_plan.copied_pair_count`` counts them. The copy is valid only when the model
+        responses do not depend on the bounds; turning the option on declares this. Without a
+        bound edit, every pair draws new samples.
+
         A stored session converts its direct measures once with the current limits and
         labels every observation once, in one :class:`StoredRowsEvaluation`. Each panel then
         selects the rows inside the same coordinate bounds used by a sampled panel. The panel,
@@ -643,6 +826,32 @@ class XRaySession:
         base_plan = domain.plan_workload(count, pairs)
         work_pairs = base_plan.pairs
         reuse = domain.reuse_transposed_pair_samples
+        evaluation_options: dict[str, object] = {
+            "number_samples": count,
+            "maximum_evaluation_batch_size": batch_size,
+            "requirement_space": str(requirement_space),
+            "marker_colors_criterion": marker_colors_criterion,
+        }
+        retained = self.projection_result
+        unchanged = (
+            _unchanged_projections(domain, retained, evaluation_options)
+            if domain.reuse_unchanged_projections
+            else {}
+        )
+        transposed = transposed_earlier(work_pairs) if reuse else (False,) * len(work_pairs)
+        # A pair that takes the samples of its transpose is never copied itself.
+        copied = {
+            pair
+            for pair, is_transposed in zip(work_pairs, transposed, strict=True)
+            if pair in unchanged and not is_transposed
+        }
+        if copied:
+            base_plan = replace(
+                base_plan,
+                evaluation_count=count
+                * (len(work_pairs) - base_plan.reused_pair_count - len(copied)),
+                copied_pair_count=len(copied),
+            )
         generator = np.random.default_rng(rng)
         initial_rng_state = cast(
             Mapping[str, object], snapshot_value(generator.bit_generator.state)
@@ -653,6 +862,16 @@ class XRaySession:
         design_space = domain.design_space
         work_plan = base_plan
         array_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
+        copied_layout: tuple[tuple[str, int, int], ...] | None = None
+        if copied and retained is not None:
+            # Copied pairs keep the array layout of their run; evaluated pairs must match it.
+            copied_layout = retained.work_plan.numeric_array_layout
+            per_row = sum(width * itemsize for _, width, itemsize in copied_layout)
+            work_plan = replace(
+                base_plan,
+                numeric_array_layout=copied_layout,
+                retained_numeric_bytes=per_row * base_plan.sample_count,
+            )
 
         def admit_arrays(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
             """Record the first numeric array layout and require it in every later batch.
@@ -670,20 +889,22 @@ class XRaySession:
             -------
             None
                 No return value. The function saves the first layout and its planned retained
-                bytes. It raises ValueError when a later batch changes the schema.
+                bytes. It raises ValueError when a later batch changes the schema, or when the
+                first layout differs from the layout of the copied pairs.
             """
             nonlocal work_plan, array_schema
             if array_schema is not None:
                 if schema != array_schema:
                     raise ValueError("evaluator numeric array schema must remain consistent")
                 return
+            layout = tuple((name, width, dtype.itemsize) for name, (width, dtype) in schema.items())
+            if copied_layout is not None and layout != copied_layout:
+                raise ValueError("evaluator numeric array schema must remain consistent")
             array_schema = dict(schema)
-            numeric_per_row = sum(width * dtype.itemsize for width, dtype in schema.values())
+            numeric_per_row = sum(width * itemsize for _, width, itemsize in layout)
             work_plan = replace(
                 base_plan,
-                numeric_array_layout=tuple(
-                    (name, width, dtype.itemsize) for name, (width, dtype) in schema.items()
-                ),
+                numeric_array_layout=layout,
                 retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
             )
 
@@ -694,6 +915,16 @@ class XRaySession:
             source = evaluated.get((pair[1], pair[0])) if reuse else None
             if source is not None:
                 projections.append(transposed_projection(source))
+                if progress_callback is not None:
+                    progress_callback(pair_index + 1, len(work_pairs))
+                continue
+            if pair in copied:
+                # The sampling box of this pair did not change, so its retained draw is a valid
+                # draw for the current inputs. The copy carries the current bounds.
+                evaluated[pair] = replace(
+                    unchanged[pair], design_space=design_space, solution_box=solution_box
+                )
+                projections.append(evaluated[pair])
                 if progress_callback is not None:
                     progress_callback(pair_index + 1, len(work_pairs))
                 continue
@@ -738,24 +969,25 @@ class XRaySession:
             "inputs_changed"
         ]:
             raise ValueError("stale XRay result: declared inputs changed during evaluation")
+        # A transposed pair of a copied pair holds the same earlier draw, so it is listed too.
+        drawn_by = {
+            pair: (pair[1], pair[0]) if is_transposed else pair
+            for pair, is_transposed in zip(work_pairs, transposed, strict=True)
+        }
         return XRayProjectionResult(
             tuple(projections),
             work_plan,
             domain.identity,
             domain.revision,
             initial_rng_state,
-            cast(
-                Mapping[str, object],
-                snapshot_value(
-                    {
-                        "number_samples": count,
-                        "maximum_evaluation_batch_size": batch_size,
-                        "requirement_space": str(requirement_space),
-                        "marker_colors_criterion": marker_colors_criterion,
-                    }
-                ),
-            ),
+            cast(Mapping[str, object], snapshot_value(evaluation_options)),
             producing_configuration,
+            ()
+            if retained is None or not copied
+            else _reuse_sources(
+                retained,
+                [(pair, drawn_by[pair]) for pair in work_pairs if drawn_by[pair] in copied],
+            ),
         )
 
     def _compute_stored_projections(
@@ -1112,6 +1344,8 @@ class XRaySession:
         ``reuse_transposed_pair_samples``, a missing pair whose transpose is present gets the
         transposed projection, as a computation would give it. The work plan counts the new
         pairs and keeps the sample count per pair, the array layout, and the source mode.
+        ``reused`` keeps the earlier run of each copied pair of the new arrangement, and of each
+        pair that takes the transposed samples of such a pair.
         No model runs, so the arrangement is as current as ``result``.
         """
         # An empty request holds no pairs, as in compute_projections.
@@ -1126,6 +1360,18 @@ class XRaySession:
                 projections.append(transposed_projection(lookup[(pair[1], pair[0])]))
             else:
                 return None
+        # A pair keeps the run of its own draw, or of its transposed source pair.
+        sources = tuple(
+            replace(source, pairs=kept)
+            for source in result.reused
+            if (
+                kept := tuple(
+                    pair
+                    for pair in normalized
+                    if (pair if pair in lookup else (pair[1], pair[0])) in source.pairs
+                )
+            )
+        )
         plan = result.work_plan
         if plan.source_mode == "stored":
             counts = tuple(
@@ -1145,18 +1391,25 @@ class XRaySession:
             )
         else:
             per_row = plan.retained_numeric_bytes // plan.sample_count if plan.sample_count else 0
-            reused = sum(transposed_earlier(normalized)) if reuse else 0
+            transposed = transposed_earlier(normalized) if reuse else (False,) * len(normalized)
+            listed = {pair for source in sources for pair in source.pairs}
+            copied = sum(
+                pair in listed and not is_transposed
+                for pair, is_transposed in zip(normalized, transposed, strict=True)
+            )
             sample_count = plan.samples_per_pair * len(normalized)
             work_plan = replace(
                 plan,
                 pairs=normalized,
                 sample_count=sample_count,
-                evaluation_count=plan.samples_per_pair * (len(normalized) - reused),
+                evaluation_count=plan.samples_per_pair
+                * (len(normalized) - sum(transposed) - copied),
                 figure_count=len(normalized),
-                reused_pair_count=reused,
+                reused_pair_count=sum(transposed),
+                copied_pair_count=copied,
                 retained_numeric_bytes=per_row * sample_count,
             )
-        return replace(result, projections=tuple(projections), work_plan=work_plan)
+        return replace(result, projections=tuple(projections), work_plan=work_plan, reused=sources)
 
     def is_current(
         self, kind: str = "projection", *, current: ConfigurationCapture | None = None
@@ -1274,25 +1527,7 @@ class XRaySession:
         result = self.projection_result
         if result is None or not result.projections:
             return False
-        space, box = result.projections[0].design_space, result.projections[0].solution_box
-        variables = self.domain.variables
-        if len(variables) != space.dimension:
-            return False
-        shown = self.domain.snapshot()
-        shown.set_design_variables(
-            [
-                replace(
-                    variable,
-                    lower=float(space.lower[index]),
-                    upper=float(space.upper[index]),
-                    box_lower=float(box.lower[index]),
-                    box_upper=float(box.upper[index]),
-                )
-                for index, variable in enumerate(variables)
-            ]
-        )
-        status = configuration_status(capture_configuration(shown), result.producing_configuration)
-        return bool(status["inputs_match"])
+        return _inputs_match_except_bounds(self.domain, result)
 
     def plan_optimization(
         self,
