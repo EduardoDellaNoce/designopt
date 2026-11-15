@@ -1580,7 +1580,9 @@ class XRayWindow(QMainWindow):
         self._row_reverts: dict[tuple[int, bool], QToolButton] = {}
         self._error_actions: dict[QLineEdit, QAction] = {}
         self._notice_texts: list[str] = []
-        self._reserved: tuple[object, ...] = ()
+        # The last measured state of each reserved label, and one hidden measuring label each.
+        self._reserved: dict[QLabel, tuple[object, ...]] = {}
+        self._probes: dict[QLabel, QLabel] = {}
         self._invalid_field: QLineEdit | None = None
         # The view that the plots show, and the layout of the normal view. The Layout box can
         # name the matrix view before the plots show it, while its projections are evaluated.
@@ -3457,24 +3459,25 @@ class XRayWindow(QMainWindow):
         -----
         A label with word wrap takes the height of its current text, so a longer text would push
         the projections down. The method measures every text that the label can show, at the
-        current width, and keeps the largest height. It measures again only after the width or
-        the texts changed, because each measurement lays out text.
+        current width, and keeps the largest height. It measures a label again only after its
+        width, its style sheet, or its texts changed, because each measurement lays out text. A
+        step in the single-projection view changes only the hint texts, so only the hint is
+        measured again. Each label has one hidden measuring label, which takes the font and the
+        style sheet once per measurement.
         """
         targets = (
             (self.freshness_label, self._notice_texts or [self.freshness_label.text()]),
             (self.hint_label, self._hint_texts()),
         )
-        key = tuple(
-            (label.width(), label.isVisible(), label.styleSheet(), tuple(texts))
-            for label, texts in targets
-        )
-        if key == self._reserved:
-            return
-        self._reserved = key
         for label, texts in targets:
+            key = (label.width(), label.isVisible(), label.styleSheet(), tuple(texts))
+            if key == self._reserved.get(label):
+                continue
+            self._reserved[label] = key
             if not label.isVisible() or label.width() < 50:
                 continue
-            height = max(_text_height(label, text, label.width()) for text in texts)
+            probe = self._probes.setdefault(label, QLabel())
+            height = _text_height(probe, label, texts, label.width())
             if label.minimumHeight() != height:
                 label.setMinimumHeight(height)
 
@@ -3975,31 +3978,42 @@ def _align_decimals(labels: list[QLabel]) -> None:
         label.setFixedWidth(column + 4)
 
 
-def _text_height(template: QLabel, text: str, width: int) -> int:
-    """Return the height that a word-wrapped label needs for a text at a width.
+def _text_height(probe: QLabel, template: QLabel, texts: Sequence[str], width: int) -> int:
+    """Return the largest height that a word-wrapped label needs for its texts at a width.
 
     Parameters
     ----------
+    probe : QLabel
+        Hidden label that performs the measurement. It takes the settings of ``template``.
     template : QLabel
         Label whose font, style sheet, and text format the measurement uses.
-    text : str
-        Text to measure.
+    texts : Sequence[str]
+        Nonempty texts to measure.
     width : int
         Label width in pixels.
 
     Returns
     -------
     int
-        Height in pixels, including the padding and the border of the style sheet.
+        Largest height in pixels, including the padding and the border of the style sheet.
+
+    Notes
+    -----
+    The probe takes the font and the style sheet once, so only the text layout repeats for
+    each text. An unchanged style sheet is not assigned again, because each assignment
+    polishes the label again.
     """
-    probe = QLabel()
     probe.setTextFormat(template.textFormat())
     probe.setWordWrap(True)
     probe.setFont(template.font())
-    probe.setStyleSheet(template.styleSheet())
-    probe.setText(text)
+    if probe.styleSheet() != template.styleSheet():
+        probe.setStyleSheet(template.styleSheet())
     probe.ensurePolished()
-    return probe.heightForWidth(width)
+    heights = []
+    for text in texts:
+        probe.setText(text)
+        heights.append(probe.heightForWidth(width))
+    return max(heights)
 
 
 def _show_text(field: QLineEdit, text: str) -> None:
