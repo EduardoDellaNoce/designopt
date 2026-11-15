@@ -1928,6 +1928,72 @@ def test_evolution_rejects_grid_keys_in_state_options_of_a_planar_component(
     assert plt.get_fignums() == open_figures
 
 
+@pytest.mark.parametrize("key", ["dimensions", "fixed_variables"])
+@pytest.mark.parametrize("dimension", [1, 2, 3])
+def test_evolution_rejects_slice_keys_in_state_options(key: str, dimension: int) -> None:
+    """A slice key in a state option mapping raises ``TypeError`` before any figure is made.
+
+    Parameters
+    ----------
+    key : str
+        Slice key of :func:`plot_region` that the state option mapping receives.
+    dimension : int
+        Number of coordinates of the retained component.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the two- and three-dimensional evolution paths from passing
+    ``dimensions`` or ``fixed_variables`` to Matplotlib, which raises ``AttributeError``.
+
+    The supplied value selects every coordinate in component order, which :func:`plot_region`
+    accepts. Every figure shows all coordinates of the component, so a state option mapping
+    holds only graphics properties in every dimension.
+    """
+    lower, upper = [0.0] * dimension, [1.0] * dimension
+    inner = [[0.2] * dimension, [0.7] * dimension]
+    region = PlanarRegion(Box(lower, upper)).generated(inner)
+    record = ComponentIterationRecord(
+        phase=OptimizationPhase.EXPLORATION,
+        growth_rate=0.1,
+        number_evaluated_samples=0,
+        number_good_designs=0,
+        number_physically_feasible_designs=0,
+        number_acceptable_and_useful_designs=0,
+        number_acceptable_designs=0,
+        number_useful_designs=0,
+        measure_before_trim=1,
+        measure_after_trim=1,
+        purity=None,
+        candidate_regions_before_trim=(region,),
+        candidate_regions_after_trim=(region,),
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box(*inner),
+        design_space=Box(lower, upper),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=(record, record),
+        candidate_regions=(region,),
+        component_indices=(np.arange(dimension),),
+    )
+    value = tuple(range(dimension)) if key == "dimensions" else [np.nan] * dimension
+    open_figures = plt.get_fignums()
+    with pytest.raises(TypeError, match=key):
+        plot_component_evolution(
+            result,
+            step_size=0.25,
+            plot_evaluated_points=False,
+            plot_legend=False,
+            grown_options={key: value},
+        )
+    assert plt.get_fignums() == open_figures
+
+
 def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
     """The next initial region draws the previous trimmed grid without a new classification.
 

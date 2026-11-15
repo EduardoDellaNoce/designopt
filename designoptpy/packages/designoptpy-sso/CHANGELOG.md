@@ -398,6 +398,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `False` classifies every state again, for a region whose classification can change between calls.
   Measured: two 2-D components, three iterations: 3.23 s without reuse, 2.28 s with reuse.
   The 2-D and 3-D renderers now run as two private steps, grid classification and drawing.
+  A slice key (`dimensions` or `fixed_variables`) in a state option mapping now raises `TypeError` before any figure
+  is made, for every region dimension. Before, `plot_region` drew the requested slice, but the axes, limits, and
+  labels of the figure still showed every component coordinate in component order.
 - Add `batch_across_pairs` (default `False`) to `evaluate_selective_projection` and `plot_selective_projection`.
   Before, every pair made at least one evaluator call. Now `True` draws the rows of all pairs first, in pair order,
   evaluates them in batches that span pairs, splits the evaluated rows by pair, and classifies each pair by itself,
