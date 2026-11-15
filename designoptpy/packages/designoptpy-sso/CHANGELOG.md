@@ -279,3 +279,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   It returns the verified Chebyshev center of the early test with reason `"linear-program"` instead of running the score search.
   Tradeoff: the witness is the center of the largest inscribed ball, not the design with the best score, so witnesses, scores,
   and the starts of later cost solves change.
+- Add `PolyhedralIntersection.core`: for an empty decision, the positions of the regions that carry the certificate.
+- Add `CommonDesignOptions.store_certificate_core: bool = False`.
+  Before, a linear-program certificate was stored for the queried subset only, so another superset of the same small empty core
+  still ran a complete search. With the option, a family subset search proves the core again with its own common bounds and the
+  same caller rows, and stores a checked core certificate, which prunes every superset of the core.
+  Result-signal change with the option: a superset whose own search would end as a search miss is reported certified infeasible
+  (`"certified-infeasible-subset"`), so an exhaustive assignment can lose its cost solve from the midpoint; `subset_results` and
+  `cache_entries` gain cores that no traversal requested; `failed_superset_prunes` rises; and `common_design_evaluations` and
+  `design_point_evaluations` fall. A core whose new test does not certify it costs one linear program and stores nothing.

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy.optimize import linprog
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
@@ -58,6 +59,12 @@ class PolyhedralIntersection(ImmutableArrayRecord):
     certificate_residual : float | None
         Checked certificate value ``R - M + rounding``; negative proves emptiness. ``None`` when
         no multipliers were checked.
+    core : tuple[int, ...] | None
+        For ``"empty"``, the positions in ``regions`` of the regions that carry the certificate:
+        each region that owns a plane row with a positive multiplier, and a region that sets
+        each common bound that the check uses. This is a candidate infeasible core, not a proof:
+        the core has a larger common box, so only a new test of the core can prove it empty.
+        ``None`` for the other decisions.
     """
 
     decision: IntersectionDecision
@@ -66,6 +73,7 @@ class PolyhedralIntersection(ImmutableArrayRecord):
     solver_status: int | None = None
     largest_normalized_residual: float | None = None
     certificate_residual: float | None = None
+    core: tuple[int, ...] | None = None
 
 
 def polyhedral_intersection(
@@ -139,12 +147,14 @@ def polyhedral_intersection(
     """
     dimension = lower.size
     rows: list[FloatArray] = []
+    # Position of the region that owns each row; caller rows have the owner -1.
+    owners: list[int] = []
     rhs: list[float] = []
     allowances: list[float] = []
     # Magnitude of the terms that define each right-hand side, for the rounding allowance.
     definitions: list[float] = []
     epsilon = np.finfo(float).eps
-    for region in regions:
+    for position, region in enumerate(regions):
         if isinstance(region, BoundingBoxRegion):
             continue
         if not isinstance(region, PlanarRegion):
@@ -157,6 +167,7 @@ def polyhedral_intersection(
             magnitude = float(np.abs(direction) @ reach)
             # Inside means (a - x) @ w <= allowance, that is -w @ x <= -w @ a + allowance.
             rows.append(-direction)
+            owners.append(position)
             rhs.append(-float(direction @ cut.anchor))
             allowances.append(tolerance + 2.0 * factor * epsilon * magnitude)
             definitions.append(float(np.abs(direction) @ np.abs(cut.anchor)))
@@ -168,6 +179,7 @@ def polyhedral_intersection(
         if not (np.all(np.isfinite(matrix)) and np.all(np.isfinite(vector))):
             raise ValueError("physical inequality rows must be finite")
         rows.extend(matrix)
+        owners.extend([-1] * vector.size)
         rhs.extend(vector.tolist())
         allowances.extend([0.0] * vector.size)
         definitions.extend(np.abs(vector).tolist())
@@ -244,8 +256,73 @@ def polyhedral_intersection(
     residual = float(combined_rhs - minimum + rounding)
     if not np.isfinite(residual):
         return PolyhedralIntersection("undecided", None, count, status, value)
-    decision: IntersectionDecision = "empty" if residual < 0.0 else "undecided"
-    return PolyhedralIntersection(decision, None, count, status, value, residual)
+    if residual >= 0.0:
+        return PolyhedralIntersection("undecided", None, count, status, value, residual)
+    return PolyhedralIntersection(
+        "empty",
+        None,
+        count,
+        status,
+        value,
+        residual,
+        _certificate_core(regions, lower, upper, np.asarray(owners), multipliers, combined),
+    )
+
+
+def _certificate_core(
+    regions: Sequence[RegionQuery],
+    lower: FloatArray,
+    upper: FloatArray,
+    owners: NDArray[np.int64],
+    multipliers: FloatArray,
+    combined: FloatArray,
+) -> tuple[int, ...]:
+    """Return the positions of the regions that carry a checked emptiness certificate.
+
+    The certificate combines the rows with a positive multiplier, and it bounds the combined
+    row ``g @ x`` from below over the common box with the lower bound of each coordinate where
+    ``g_j > 0`` and the upper bound where ``g_j < 0``. The regions that own those rows and one
+    region that sets each such bound therefore give the same combination. This is the
+    infeasible core of the certificate. It is a candidate only: the core has a larger common
+    box, so the rounding allowances of its rows grow, and a new test must prove it.
+
+    Parameters
+    ----------
+    regions : Sequence[RegionQuery]
+        Planar and bounding-box regions of the test.
+    lower, upper : FloatArray, shape (n_variables,)
+        Common bounds of the test.
+    owners : NDArray[np.int64], shape (n_rows,)
+        Position of the region that owns each row; ``-1`` for a caller row.
+    multipliers : FloatArray, shape (n_rows,)
+        Nonnegative multipliers of the rows.
+    combined : FloatArray, shape (n_variables,)
+        Combined row ``g`` of the certificate.
+
+    Returns
+    -------
+    tuple[int, ...]
+        Sorted region positions; can be empty when only caller rows and bounds that no region
+        sets exactly carry the certificate.
+    """
+    core = set(owners[(multipliers > 0.0) & (owners >= 0)].tolist())
+    boxes = []
+    for region in regions:
+        region_lower, region_upper = region.bounds.lower, region.bounds.upper
+        if (box := region.membership_box) is not None:
+            region_lower = np.maximum(region_lower, box.lower)
+            region_upper = np.minimum(region_upper, box.upper)
+        boxes.append((region_lower, region_upper))
+    for coordinate in np.flatnonzero(combined != 0.0).tolist():
+        side, bound = (0, lower) if combined[coordinate] > 0.0 else (1, upper)
+        setters = [
+            position
+            for position, box in enumerate(boxes)
+            if box[side][coordinate] == bound[coordinate]
+        ]
+        if setters and not core.intersection(setters):
+            core.add(setters[0])
+    return tuple(sorted(core))
 
 
 __all__ = ["PolyhedralIntersection", "polyhedral_intersection"]

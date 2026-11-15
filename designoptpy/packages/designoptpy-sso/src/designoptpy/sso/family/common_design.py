@@ -666,6 +666,17 @@ class CommonDesignOptions(ImmutableArrayRecord):
         ``linear_program_before_score_search``. This reduces search thoroughness: the
         returned design is the center of the largest inscribed ball, not the design with the
         best score, so witness designs, scores, and the starts of later cost solves change.
+    store_certificate_core : bool, default=False
+        Whether a family subset search also proves the infeasible core of a linear-program
+        certificate. The certificate of a subset often rests on a few of its regions. After such
+        a certificate, the search tests that smaller core again with its own common bounds. A
+        checked certificate of the core is stored, so every later superset of the core is
+        pruned as certified infeasible without a search; otherwise nothing is stored. Each
+        stored core is a checked proof, but result signals change: a superset whose own search
+        would end as a search miss is reported certified infeasible
+        (``"certified-infeasible-subset"``), ``subset_results`` gains cores that no traversal
+        requested, ``failed_superset_prunes`` rises, and the search counters fall. A failed
+        core test costs one linear program. :func:`find_common_design` alone ignores it.
 
     Raises
     ------
@@ -703,6 +714,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
     reuse_observations: bool = True
     linear_program_before_score_search: bool = False
     accept_linear_program_witness: bool = False
+    store_certificate_core: bool = False
 
     def __post_init__(self) -> None:
         """Validate the search controls and store read-only copies of option data.
@@ -739,6 +751,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
             "reuse_observations",
             "linear_program_before_score_search",
             "accept_linear_program_witness",
+            "store_certificate_core",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean")
@@ -1609,7 +1622,70 @@ class _SubsetSearch:
             if self.reuse_search_misses:
                 self.search_misses[key] = result
         memo.store_common_design(members, result)
+        if (
+            self.options is not None
+            and self.options.store_certificate_core
+            and result.reason == "linear-program-certificate"
+        ):
+            self._store_certificate_core(members, result)
         return result
+
+    def _store_certificate_core(self, members: tuple[int, ...], result: CommonDesignResult) -> None:
+        """Prove the infeasible core of a linear-program certificate again and store it.
+
+        The core holds the regions that carry the certificate (see
+        :class:`~designoptpy.sso.family.polyhedral.PolyhedralIntersection`). The first
+        certificate does not transfer, because the common box of the core is larger. A new test
+        with the core's own common bounds and the same caller rows decides. Only a checked
+        certificate is stored; it then prunes every superset of the core.
+
+        Parameters
+        ----------
+        members : tuple[int, ...]
+            Members of the certified subset, in the order of its search.
+        result : CommonDesignResult
+            Certified-infeasible result whose ``linear_program`` holds the candidate core.
+
+        Returns
+        -------
+        None
+            No return value; the memo gains the core when its test certifies it.
+        """
+        test = result.linear_program
+        if test is None or not test.core or len(test.core) >= len(members):
+            return
+        # The test ran on the regions in member order, so its positions index ``members``.
+        core = tuple(sorted(members[position] for position in test.core))
+        if core in self.memo.common_designs:
+            return
+        regions = [self.regions[index] for index in core]
+        bounds = _bound_intersection(regions)
+        if bounds is None:
+            return
+        assert self.options is not None
+        check = polyhedral_intersection(
+            regions,
+            bounds[0],
+            bounds[1],
+            physical_inequalities=self.options.physical_linear_inequalities,
+        )
+        if check.decision != "empty":
+            return
+        self.memo.store_common_design(
+            core,
+            CommonDesignResult(
+                False,
+                None,
+                np.inf,
+                0,
+                bounds[0],
+                bounds[1],
+                outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
+                reason="linear-program-certificate",
+                certificate=check,
+                linear_program=check,
+            ),
+        )
 
     def _verified_witness(
         self, selected: list[RegionQuery], result: CommonDesignResult

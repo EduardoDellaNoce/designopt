@@ -1237,7 +1237,12 @@ Certificates of `find_common_design`:
 - An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
   `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
-  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, and the certificate residual.
+  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, the certificate residual,
+  and for an empty decision the candidate infeasible `core`: the regions that own a row with a positive multiplier or set a bound that the check uses.
+- `store_certificate_core` (default `False`) makes a family subset search prove that core again with its own common bounds.
+  A checked core certificate is stored, so it prunes every later superset of the core, for example in the top-down exhaustive traversal.
+  Every stored core is a proof, but signals change: a superset whose own search would miss is reported certified infeasible,
+  `subset_results` gains cores that no traversal requested, and the search counters fall.
 - `linear_program_before_score_search` (default `False`) runs the LP before the score search when no retained witness exists.
   A certificate then ends the search without the score solve; other decisions continue as before, and step 5 reuses the test.
   It needs the default `score_optimizer` and no `cancellation`. Certified outcomes stay the same, but `evaluations` fall and `evidence` is `None`.

@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
-from designoptpy.sso import AnalyticalRegion, RegionDefinition
+from designoptpy.sso import AnalyticalRegion, PlanarCut, PlanarRegion, RegionDefinition
 from designoptpy.sso.family import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
@@ -2357,6 +2357,54 @@ def test_search_miss_reuse_keeps_outcomes_and_searches_each_missed_group_once() 
     assert reused.subset_results == fresh.subset_results == ()
     assert reused.diagnostics.common_design_evaluations == 7
     assert reused.diagnostics.cache_hits - fresh.diagnostics.cache_hits == 3
+
+
+def test_certificate_core_prunes_the_other_supersets_of_an_empty_pair() -> None:
+    """A proved certificate core prunes later supersets without changing any outcome.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``store_certificate_core`` from storing an unproved core or from
+    changing a family outcome.
+
+    The half-planes ``x + y >= 1.2`` and ``x + y <= 0.8`` share the unit square as their box
+    but no design; a third region is the unit square. The exhaustive route queries the group of
+    all three first. Its certificate rests on the two half-planes, so the core ``(0, 1)`` is
+    proved and stored, and the later query of that pair needs no search.
+    """
+    square = Box([0.0, 0.0], [1.0, 1.0])
+    regions = [
+        PlanarRegion(square, (PlanarCut([0.6, 0.6], [1.0, 1.0], [1.0, 1.0]),)),
+        PlanarRegion(square, (PlanarCut([0.4, 0.4], [-1.0, -1.0], [1.0, 1.0]),)),
+        BoundingBoxRegion(square),
+    ]
+    results = [
+        optimize_component_product_family_exhaustive(
+            lambda design, assignment: float(np.sum((design - 0.5) ** 2)),
+            regions,
+            common_design=CommonDesignOptions(
+                check_existing_samples=False, store_certificate_core=flag
+            ),
+        )
+        for flag in (False, True)
+    ]
+    default, core = results
+    assert [entry.optimization.cost for entry in core.candidates] == [
+        entry.optimization.cost for entry in default.candidates
+    ]
+    stored = {entry.members: entry.result for entry in core.subset_results}
+    assert stored[(0, 1)].certified_infeasible
+    assert stored[(0, 1)].reason == "linear-program-certificate"
+    assert (
+        core.diagnostics.common_design_evaluations < default.diagnostics.common_design_evaluations
+    )
 
 
 def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
