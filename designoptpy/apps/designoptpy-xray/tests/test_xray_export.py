@@ -6,7 +6,8 @@
 A save writes a combined figure, one image per projection, a results table, and a numeric
 archive into a new timestamped folder. Archived numbers must equal the current session
 evidence. Variable names become portable file-name parts. Staged output is committed only when
-complete, and a failed save keeps the controller usable.
+complete, and a failed save keeps the controller usable. The Save button writes the same files
+on the background worker.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from PIL import Image
 from xray_domains import (
     RadialDeficits,
     constant_measure_domain,
+    displayed_text,
     editing_controller,
     finish_field_edit,
     metadata_variables,
@@ -30,6 +32,7 @@ from designoptpy.sso import BoxSsoOptions
 from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui
 from designoptpy.xray._export import _staged_export
+from designoptpy.xray._jobs import XRayJobKind
 
 
 class _SwitchableDeficits(RadialDeficits):
@@ -467,6 +470,93 @@ def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
         assert blocked_directory.read_bytes() == prior_bytes
         controller.set_solution_box(0, 3.0, 7.0)
         assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3.0, 7.0])
+    finally:
+        controller.close()
+
+
+def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path) -> None:
+    """The Save button locks the controls and writes the evidence of the click on the worker.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The click renders the images and submits an export job. The test then edits the live
+    domain, so the retained projections become stale. The worker writes from a copy of the
+    session, so the save still succeeds with the evidence of the click. A synchronous save
+    after the edit is undone writes the same images, the same table, and the same archive
+    arrays. Only the session record differs, because it records the domain revision.
+
+    Regression: a background save that writes edited or stale evidence, or loses its status.
+    """
+    controller = editing_controller(tmp_path / "button")
+    try:
+        controller.window.buttons["save"].click()
+        handle = controller.active_job
+        assert handle is not None and handle.kind is XRayJobKind.EXPORT
+        assert not controller.window.buttons["update"].isEnabled()
+        controller.domain.configure(number_samples_per_plot=13)
+        _finish(controller)
+        assert controller.last_error is None
+        (folder,) = (tmp_path / "button").iterdir()
+        assert f"Saved to {folder}" in displayed_text(controller)
+        assert controller.window.buttons["update"].isEnabled()
+        controller.domain.configure(number_samples_per_plot=12)
+        reference = controller.save(tmp_path / "direct")
+        names = sorted(path.name for path in folder.iterdir())
+        assert names == sorted(path.name for path in reference.iterdir())
+        for name in names:
+            if name != "data.npz":
+                assert (folder / name).read_bytes() == (reference / name).read_bytes()
+        with np.load(folder / "data.npz") as archive, np.load(reference / "data.npz") as direct:
+            assert sorted(archive.files) == sorted(direct.files)
+            for key in archive.files:
+                if key != "session_record_json":
+                    np.testing.assert_array_equal(archive[key], direct[key])
+    finally:
+        controller.close()
+
+
+def test_save_button_write_failure_reaches_last_error(tmp_path: Path) -> None:
+    """A background save that cannot write reports its error and publishes no folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A regular file blocks the save directory, so the worker cannot create the staged folder.
+    The error must reach ``last_error`` and the status, and the controls must unlock.
+
+    Regression: a failed background save that reports success or keeps the controls locked.
+    """
+    blocked = tmp_path / "blocked"
+    blocked.write_bytes(b"not a folder")
+    controller = editing_controller(blocked)
+    try:
+        controller.window.buttons["save"].click()
+        assert controller.active_job is not None
+        _finish(controller)
+        assert isinstance(controller.last_error, OSError)
+        assert "Saved to" not in displayed_text(controller)
+        assert blocked.read_bytes() == b"not a folder"
+        assert list(tmp_path.iterdir()) == [blocked]
+        assert controller.window.buttons["update"].isEnabled()
     finally:
         controller.close()
 

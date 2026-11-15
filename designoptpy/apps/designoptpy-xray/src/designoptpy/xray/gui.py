@@ -239,6 +239,114 @@ class _Freshness:
     optimization_current: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedExport:
+    """Hold every input of the file writes of one save, so that any thread can write them.
+
+    The controller renders the figure on its own thread. The files then need only these inputs
+    and no figure, so the background worker can encode and write them.
+
+    Attributes
+    ----------
+    pixels : ndarray of shape (rows, columns, 4)
+        Red, green, blue, and alpha (RGBA) bytes of the whole figure at the export resolution.
+    dpi : float
+        Export resolution in dots per inch (DPI). Each image file records it.
+    images : tuple of tuple[str, tuple[int, int, int, int] | bytes]
+        File name of each image and its source: the ``(top, left, height, width)`` pixel box of
+        a crop of ``pixels``, or the Portable Network Graphics (PNG) bytes of a separate render.
+    session : XRaySession
+        Session whose current results the table and the archive store.
+    """
+
+    pixels: np.ndarray
+    dpi: float
+    images: tuple[tuple[str, tuple[int, int, int, int] | bytes], ...]
+    session: XRaySession
+
+    @property
+    def file_count(self) -> int:
+        """Return the number of files: the images, the table with projections, and the archive.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        int
+            Positive number of files that :func:`_write_export_files` writes.
+        """
+        return len(self.images) + (2 if self.session.projections else 1)
+
+
+def _write_export_files(
+    staging: Path,
+    export: _PreparedExport,
+    progress: Callable[[int, int], None] | None = None,
+) -> None:
+    """Write the images, the results table, and the archive of one save into a folder.
+
+    The function encodes each image as Portable Network Graphics (PNG). It writes the
+    comma-separated values (CSV) table when the session holds projections, and then the NumPy
+    archive (NPZ). It reads only ``export`` and uses no figure, so the background worker can
+    run it while the window stays responsive.
+
+    Parameters
+    ----------
+    staging : pathlib.Path
+        Existing staging folder of the save.
+    export : _PreparedExport
+        Rendered pixels, image sources, and session of the save.
+    progress : Callable[[int, int], None] or None, default=None
+        Callback that receives the written and the total file counts after each file. None
+        reports nothing.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    OSError
+        If a file cannot be written.
+    ValueError
+        If a retained result of the session is stale.
+    TypeError
+        If an archive member has an object data type.
+
+    Notes
+    -----
+    A crop of the whole-figure pixels and the whole figure use the same encoder call, so a
+    save gives the same image bytes on the controller thread and on the worker.
+    """
+    total = export.file_count
+    written = 0
+    for filename, source in export.images:
+        if isinstance(source, bytes):
+            (staging / filename).write_bytes(source)
+        else:
+            top, left, height, width = source
+            crop = export.pixels[top : top + height, left : left + width]
+            mpimg.imsave(
+                staging / filename,
+                np.ascontiguousarray(crop),
+                format="png",
+                origin="upper",
+                dpi=export.dpi,
+            )
+        written += 1
+        if progress is not None:
+            progress(written, total)
+    if export.session.projections:
+        export.session.export_results_table(staging / "results.csv")
+        written += 1
+        if progress is not None:
+            progress(written, total)
+    export.session.export_npz(staging / "data.npz")
+    if progress is not None:
+        progress(total, total)
+
+
 @dataclass(eq=False, slots=True, weakref_slot=True)
 class XRayController:
     """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
@@ -313,7 +421,9 @@ class XRayController:
     methods that edit model inputs or evaluate (the ``set_*`` methods, ``refresh`` with
     evaluation, and ``optimize``) work synchronously and raise ``RuntimeError`` while a
     background job runs. The job evaluates a copy of the earlier inputs with the same model
-    object, so a second evaluation would call that model from two threads at once.
+    object, so a second evaluation would call that model from two threads at once. The Save
+    button and the S key render the images on the controller thread and write the files in a
+    background job; :meth:`save` writes them before it returns.
 
     A session owns one controller at a time. Reusing a session closes its previous
     controller before binding the new domain. Earlier windows and worker events
@@ -463,14 +573,15 @@ class XRayController:
         TypeError
             If ``render_policy`` is not an ``XRayRenderPolicy``.
         RuntimeError
-            If the worker of an earlier controller of the same session still runs. The
-            earlier controller and the session stay unchanged.
+            If the worker of an earlier controller of the same session still runs its model.
+            The earlier controller and the session stay unchanged.
 
         Notes
         -----
         The session check uses ``_SESSION_JOB_SERVICES``, not the earlier controller. A
         closed controller leaves the controller registry at once, but its worker can still be
-        inside a model call; the job service records that call until it returns.
+        inside a model call; the job service records that call until it returns. A save job
+        of the earlier controller does not block: it writes from a copy and calls no model.
         """
 
         if not self.domain.variables:
@@ -483,7 +594,7 @@ class XRayController:
         self._ui_thread_identifier = get_ident()
         previous_reference = _SESSION_JOB_SERVICES.get(self.runtime)
         previous_service = None if previous_reference is None else previous_reference()
-        if previous_service is not None and previous_service.is_running():
+        if previous_service is not None and previous_service.runs_model():
             # Release only this controller's own worker. A service shared with the earlier
             # controller belongs to its running job, so this refusal must not cancel it.
             if self.job_service is not previous_service:
@@ -1811,8 +1922,42 @@ class XRayController:
         staged folder. The folder is renamed into the destination only when every writer
         finished. Failed writers remove their staging folder and do not publish an
         incomplete export.
+
+        This method does all the work before it returns, so a caller without an event loop
+        can use it. The Save button and the S key run the same steps, but they write the files
+        on the background worker; see :meth:`_start_save`.
         """
 
+        root, folder = self._export_destination(directory)
+        with self._export_layout():
+            extents = self._admit_save_canvases()
+            self._write_export(folder, extents)
+        self.runtime.save_directory = root
+        self._set_status(f"Saved to {folder}")
+        return folder
+
+    def _export_destination(self, directory: str | Path | None) -> tuple[Path, Path]:
+        """Check that the retained evidence can be saved and name the new export folder.
+
+        Parameters
+        ----------
+        directory : str or pathlib.Path or None
+            Parent output directory. None selects ``RESULTS/XRay`` below the current working
+            directory.
+
+        Returns
+        -------
+        tuple[pathlib.Path, pathlib.Path]
+            The parent directory and the new timestamped folder below it. Neither is created.
+
+        Raises
+        ------
+        ValueError
+            If retained evidence is stale, or the figure does not show the retained projection
+            result.
+        FileExistsError
+            If the timestamped folder already exists.
+        """
         self.runtime.validate_export()
         if not self._figure_shows_retained_projections():
             raise ValueError(
@@ -1823,12 +1968,84 @@ class XRayController:
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
-        with self._export_layout():
-            extents = self._admit_save_canvases()
-            self._write_export(folder, extents)
-        self.runtime.save_directory = root
-        self._set_status(f"Saved to {folder}")
-        return folder
+        return root, folder
+
+    def _start_save(self, directory: str | Path | None) -> None:
+        """Render a save on the controller thread and write its files on the background worker.
+
+        The Save button and the S key call this method. It runs the checks of :meth:`save` and
+        renders the images with Matplotlib, which must stay on the controller thread. The worker
+        then encodes the Portable Network Graphics (PNG) images and writes the table and the
+        archive, so the window stays responsive. The controls stay locked as during other jobs,
+        and the progress row counts the written files. :meth:`poll_jobs` reports
+        ``Saved to ...`` when the folder is published, or stores the write error in
+        :attr:`last_error` and the status, as :meth:`save_safely` does. A request while a job
+        runs or after closure is ignored.
+
+        Parameters
+        ----------
+        directory : str or pathlib.Path or None
+            Parent output directory, as for :meth:`save`.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The worker reads only inputs that no other thread changes: the rendered pixels, the
+        image file names and crop boxes, and a copy of the session with a snapshot of the
+        domain. A domain edit during the write therefore cannot change the saved evidence. As
+        in :meth:`save`, the staged folder is renamed into the destination only after every
+        file is written. An export job cannot be cancelled; see
+        :class:`~designoptpy.xray._jobs.XRayJobService`. The total work equals that of
+        :meth:`save`; only its place changes.
+        """
+        if self._active_job is not None or self._closed:
+            return
+        try:
+            # poll_jobs records the parent of the published folder as the save directory.
+            _, folder = self._export_destination(directory)
+            # A copy with the same results and a snapshot of the domain (same identity and
+            # revision), so the worker reads evidence that later edits cannot change.
+            session = XRaySession(
+                self.domain.snapshot(),
+                projection_result=self.runtime.projection_result,
+                optimization_result=self.runtime.optimization_result,
+                optimization_configuration=self.runtime.optimization_configuration,
+            )
+            with self._export_layout():
+                export = self._prepare_export(self._admit_save_canvases(), session)
+
+            def write(progress: Callable[[int, int], None]) -> Path:
+                """Write the prepared files into a staged folder and publish it, on the worker.
+
+                Parameters
+                ----------
+                progress : Callable[[int, int], None]
+                    Callback that receives the written and total file counts.
+
+                Returns
+                -------
+                pathlib.Path
+                    The published export folder.
+                """
+                with _staged_export(folder) as staging:
+                    _write_export_files(staging, export, progress)
+                return folder
+
+            handle = self.job_service.submit_export(write, export.file_count)
+        except Exception as error:
+            self.last_error = error
+            self._set_status(str(error), error=True)
+            return
+        self._active_job = handle
+        self._job_started = time.perf_counter()
+        self._set_background_controls(False)
+        self.window.show_progress(0, export.file_count)
+        self._update_freshness_notice()
+        self._set_status("Saving…")
 
     @contextmanager
     def _export_layout(self) -> Iterator[None]:
@@ -1898,19 +2115,7 @@ class XRayController:
             No return value.
         """
         with _staged_export(folder) as staging:
-            # The selection ring marks an interactive choice, not a result, so images omit it.
-            markers = [ring for pair in self._selection_markers.values() for ring in pair]
-            shown = [ring.get_visible() for ring in markers]
-            for ring in markers:
-                ring.set_visible(False)
-            try:
-                self._save_images(staging, extents)
-            finally:
-                for ring, visible in zip(markers, shown, strict=True):
-                    ring.set_visible(visible)
-            if self.runtime.projections:
-                self.runtime.export_results_table(staging / "results.csv")
-            self.runtime.export_npz(staging / "data.npz")
+            _write_export_files(staging, self._prepare_export(extents, self.runtime))
 
     def save_safely(self, directory: str | Path | None = None) -> Path | None:
         """Save outputs while retaining write failures as controller state.
@@ -2008,39 +2213,41 @@ class XRayController:
                 extents[pair] = extent
         return extents
 
-    def _save_images(self, folder: Path, extents: Mapping[tuple[int, int], Bbox]) -> None:
-        """Save the combined figure and one cropped Portable Network Graphics (PNG) image per axes.
+    def _prepare_export(
+        self, extents: Mapping[tuple[int, int], Bbox], session: XRaySession
+    ) -> _PreparedExport:
+        """Render the figure once for a save and plan one cropped image per projection axes.
 
         The method renders the whole figure once at ``render_policy.export_dpi``, which
-        defaults to 300 dots per inch (DPI), and writes it as ``projections.png``. Then it
-        crops one image for each projection from that render and writes it. Files are named
-        after their variable pairs. The method filters invalid filename characters. When names
-        would collide without regard to letter case, it adds the pair indices, then a
-        counter.
+        defaults to 300 dots per inch (DPI). The render becomes ``projections.png``, and each
+        projection image is a crop of it. Files are named after their variable pairs. The
+        method filters invalid filename characters. When names would collide without regard
+        to letter case, it adds the pair indices, then a counter. The method encodes and
+        writes no file; :func:`_write_export_files` does that from the returned record.
 
         Parameters
         ----------
-        folder : pathlib.Path
-            Existing staging folder that receives the images.
         extents : Mapping[tuple[int, int], Bbox]
             Tight bounding box of each projection in inches, from
             :meth:`_admit_save_canvases`. A pair without a box gets no image.
+        session : XRaySession
+            Session whose results the table and the archive of the save store: the live
+            session for :meth:`save`, or a copy for :meth:`_start_save`.
 
         Returns
         -------
-        None
-            No return value.
+        _PreparedExport
+            Whole-figure pixels, the source of each image file, and ``session``.
 
         Raises
         ------
-        OSError
-            If an image cannot be written.
         RuntimeError
             If the render does not have the pixel size of the figure at the export resolution.
 
         Notes
         -----
-        :meth:`save` validates every image size first, in ``_admit_save_canvases``.
+        :meth:`save` validates every image size first, in ``_admit_save_canvases``. The
+        selection ring marks an interactive choice, not a result, so the render omits it.
 
         Each projection image holds the pixels of the render inside the tight bounding box of
         its axes. This box is the smallest rectangle around the axes, its labels, and its tick
@@ -2051,64 +2258,74 @@ class XRayController:
         matches a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel
         of position, and it costs no second render.
 
-        Two cases keep a separate render. In the first case, a box extends outside the figure,
-        for example with a long axis label at the figure edge. The figure render does not hold
-        the pixels outside the figure, so that projection image is rendered with
-        ``bbox_inches=extent``. In the second case, the Matplotlib setting
-        ``savefig.bbox="tight"`` crops a saved figure. Then ``projections.png`` comes from its
-        own ``savefig`` call, and the crops still come from the whole-figure render.
+        Two cases keep a separate render, which the method encodes at once. In the first case,
+        a box extends outside the figure, for example with a long axis label at the figure
+        edge. The figure render does not hold the pixels outside the figure, so that
+        projection image is rendered with ``bbox_inches=extent``. In the second case, the
+        Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure. Then
+        ``projections.png`` comes from its own ``savefig`` call, and the crops still come from
+        the whole-figure render.
         """
 
         dpi = self.render_policy.export_dpi
-        buffer = io.BytesIO()
-        # The crops need the whole figure, whatever the savefig.bbox setting. The explicit
-        # figure bounds override that setting for this call only.
-        self.figure.savefig(buffer, format="rgba", dpi=dpi, bbox_inches=self.figure.bbox_inches)
-        width_inches, height_inches = self.figure.get_size_inches()
-        # Matplotlib truncates the render size, but it rounds up a size within 1e-8 pixel below
-        # an integer, so that a floating-point error does not lose a pixel row. The check uses
-        # the same rule; plain truncation rejected sizes such as 902.9999999999999 pixels.
-        rows, columns = (int(size * dpi + 1e-8) for size in (height_inches, width_inches))
-        if buffer.getbuffer().nbytes != rows * columns * 4:
-            raise RuntimeError("the export render does not have the expected pixel size")
-        image = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
-        if mpl.rcParams["savefig.bbox"] is None:
-            mpimg.imsave(folder / "projections.png", image, format="png", origin="upper", dpi=dpi)
-        else:
-            self.figure.savefig(folder / "projections.png", dpi=dpi)
-        names = tuple(item.name for item in self.domain.variables)
-        used_filenames: set[str] = set()
-        for pair in self.axes:
-            extent = extents.get(pair)
-            if extent is None:
-                continue
-            x_name = _filename_component(names[pair[0]])
-            y_name = _filename_component(names[pair[1]])
-            stem = f"plot_axis_x-{x_name}_y-{y_name}"
-            filename = f"{stem}.png"
-            if filename.casefold() in used_filenames:
-                candidate = f"{stem}_x-{pair[0]}_y-{pair[1]}"
-                filename = f"{candidate}.png"
-                suffix = 1
-                while filename.casefold() in used_filenames:
-                    filename = f"{candidate}_{suffix}.png"
-                    suffix += 1
-            used_filenames.add(filename.casefold())
-            left = round(extent.x0 * dpi)
-            width = int(extent.width * dpi)
-            height = int(extent.height * dpi)
-            top = rows - round(extent.y0 * dpi) - height
-            if left < 0 or top < 0 or left + width > columns or top + height > rows:
-                # Part of the box lies outside the figure, so only its own render draws it.
-                self.figure.savefig(folder / filename, dpi=dpi, bbox_inches=extent)
-                continue
-            mpimg.imsave(
-                folder / filename,
-                np.ascontiguousarray(image[top : top + height, left : left + width]),
-                format="png",
-                origin="upper",
-                dpi=dpi,
-            )
+        markers = [ring for pair in self._selection_markers.values() for ring in pair]
+        shown = [ring.get_visible() for ring in markers]
+        for ring in markers:
+            ring.set_visible(False)
+        try:
+            buffer = io.BytesIO()
+            # The crops need the whole figure, whatever the savefig.bbox setting. The explicit
+            # figure bounds override that setting for this call only.
+            self.figure.savefig(buffer, format="rgba", dpi=dpi, bbox_inches=self.figure.bbox_inches)
+            width_inches, height_inches = self.figure.get_size_inches()
+            # Matplotlib truncates the render size, but it rounds up a size within 1e-8 pixel
+            # below an integer, so that a floating-point error does not lose a pixel row. The
+            # check uses the same rule; plain truncation rejected sizes such as
+            # 902.9999999999999 pixels.
+            rows, columns = (int(size * dpi + 1e-8) for size in (height_inches, width_inches))
+            if buffer.getbuffer().nbytes != rows * columns * 4:
+                raise RuntimeError("the export render does not have the expected pixel size")
+            pixels = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
+            images: list[tuple[str, tuple[int, int, int, int] | bytes]] = []
+            if mpl.rcParams["savefig.bbox"] is None:
+                images.append(("projections.png", (0, 0, rows, columns)))
+            else:
+                stream = io.BytesIO()
+                self.figure.savefig(stream, format="png", dpi=dpi)
+                images.append(("projections.png", stream.getvalue()))
+            names = tuple(item.name for item in self.domain.variables)
+            used_filenames: set[str] = set()
+            for pair in self.axes:
+                extent = extents.get(pair)
+                if extent is None:
+                    continue
+                x_name = _filename_component(names[pair[0]])
+                y_name = _filename_component(names[pair[1]])
+                stem = f"plot_axis_x-{x_name}_y-{y_name}"
+                filename = f"{stem}.png"
+                if filename.casefold() in used_filenames:
+                    candidate = f"{stem}_x-{pair[0]}_y-{pair[1]}"
+                    filename = f"{candidate}.png"
+                    suffix = 1
+                    while filename.casefold() in used_filenames:
+                        filename = f"{candidate}_{suffix}.png"
+                        suffix += 1
+                used_filenames.add(filename.casefold())
+                left = round(extent.x0 * dpi)
+                width = int(extent.width * dpi)
+                height = int(extent.height * dpi)
+                top = rows - round(extent.y0 * dpi) - height
+                if left < 0 or top < 0 or left + width > columns or top + height > rows:
+                    # Part of the box lies outside the figure, so only its own render draws it.
+                    stream = io.BytesIO()
+                    self.figure.savefig(stream, format="png", dpi=dpi, bbox_inches=extent)
+                    images.append((filename, stream.getvalue()))
+                    continue
+                images.append((filename, (top, left, height, width)))
+        finally:
+            for ring, visible in zip(markers, shown, strict=True):
+                ring.set_visible(visible)
+        return _PreparedExport(pixels, dpi, tuple(images), session)
 
     def show(self, *, block: bool | None = None) -> None:
         """Maximize the window on the configured monitor and optionally run the Qt event loop.
@@ -2153,7 +2370,9 @@ class XRayController:
 
         By default, the method waits for the worker until it returns or the job deadline passes. A
         model function that runs past the deadline can continue, but its isolated result is
-        discarded. The ``wait`` argument overrides the waiting rule.
+        discarded. A save job has no deadline and ignores cancellation, so by default the method
+        waits until its files are written and its folder is published. The ``wait`` argument
+        overrides the waiting rule.
 
         Parameters
         ----------
@@ -2228,13 +2447,20 @@ class XRayController:
         -----
         Cancellation is cooperative: projection work checks the request between evaluation
         batches and between variable pairs. Optimization checks it before each evaluator
-        batch and after the optimizer returns; the job then ends without a proposal.
+        batch and after the optimizer returns; the job then ends without a proposal. A save
+        job cannot be cancelled, because it publishes its folder in its last step. The method
+        then returns False and states this in the status as a warning.
         """
         if self._active_job is None:
             return False
         cancelled = self.job_service.cancel(self._active_job)
         if cancelled:
             self._set_status("Cancelling…")
+        elif self._active_job.kind is XRayJobKind.EXPORT:
+            self._set_status(
+                "A save cannot be cancelled; the controls unlock when its files are written",
+                warning=True,
+            )
         return cancelled
 
     def _child_rng(self) -> np.random.Generator:
@@ -2347,7 +2573,9 @@ class XRayController:
         The method ignores events for other jobs and shows progress events in the status area.
         After a final event, it restores the controls and applies the outcome. A cancellation
         shows a status. A timeout or a failure is stored in :attr:`last_error`. A completed
-        result is committed. An interactive canvas calls this method on a timer.
+        result is committed. A completed export records its parent folder as the save
+        directory and reports ``Saved to ...``, as :meth:`save` does. An interactive canvas
+        calls this method on a timer.
 
         Returns
         -------
@@ -2398,7 +2626,11 @@ class XRayController:
                 self._set_status(str(event.error), error=True)
             elif isinstance(event, XRayJobCompleted):
                 result = event.result
-                if (result.domain_identity, result.domain_revision) != (
+                if isinstance(result, Path):
+                    # An export job published this folder; see _start_save.
+                    self.runtime.save_directory = result.parent
+                    self._set_status(f"Saved to {result}")
+                elif (result.domain_identity, result.domain_revision) != (
                     self.domain.identity,
                     self.domain.revision,
                 ):
@@ -4328,7 +4560,7 @@ class XRayController:
             self.cancel_background_job()
 
     def _on_save(self) -> None:
-        """Handle Save and retain write errors in the graphical user interface (GUI).
+        """Handle Save: render the images, then write the files on the background worker.
 
         No explicit inputs.
 
@@ -4340,14 +4572,16 @@ class XRayController:
         Notes
         -----
         The S key works also while the Save button is disabled. The status then gives the reason
-        as a warning, so the user does not need the tooltip of the button to learn it.
+        as a warning, so the user does not need the tooltip of the button to learn it. A write
+        error reaches :attr:`last_error` and the status when the job ends; see
+        :meth:`_start_save`.
         """
         if self._closed:
             return
         if self._save_reason:
             self._set_status(f"Save is not available: {self._save_reason}", warning=True)
             return
-        self.save_safely(self.runtime.save_directory)
+        self._start_save(self.runtime.save_directory)
 
     def _on_discard(self) -> None:
         """Handle Discard Optimization Result.
@@ -4642,7 +4876,12 @@ class XRayController:
         changed = self._changed_bounds()
         self.window.show_changed_bounds(changed)
         if job is not None:
-            key = "optimizing" if job.kind is XRayJobKind.OPTIMIZATION else "updating"
+            if job.kind is XRayJobKind.OPTIMIZATION:
+                key = "optimizing"
+            elif job.kind is XRayJobKind.EXPORT:
+                key = "saving"
+            else:
+                key = "updating"
             self.window.show_freshness(*messages[key])
             self._update_save_state(freshness)
             return
@@ -4703,6 +4942,10 @@ class XRayController:
                 "running",
             ),
             "updating": (updating, "running"),
+            "saving": (
+                "Saving the shown projections. The controls unlock when the files are written.",
+                "running",
+            ),
             "empty": (f"No samples are shown. Press Update Plot to {first}.", "neutral"),
             "changed": (
                 f"Inputs changed since the last plot update. Press Update Plot to {evaluate}.",

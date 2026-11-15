@@ -9,7 +9,9 @@ Verify that isolated work leaves the live session unchanged until its controller
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from threading import Event, Thread
 
 import numpy as np
@@ -555,6 +557,73 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
             service.submit_projection_evaluation(session)
     finally:
         evaluator.release.set()
+        if shutdown is not None:
+            shutdown.join(5)
+        service.shutdown()
+
+
+def test_export_job_reports_its_published_folder_after_a_cancel_request(tmp_path: Path) -> None:
+    """An export ignores cancellation and shutdown, and its final event names its folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the written file.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The writer waits until the test has requested cancellation and shut the service down.
+    The export publishes its file in its last step, so a late request cannot undo it. The
+    final event must therefore report completion with the folder, not a cancellation.
+
+    Regression: a written export reported as cancelled, which hides files that exist.
+    """
+    started, release = Event(), Event()
+
+    def write(progress: Callable[[int, int], None]) -> Path:
+        """Wait for the release signal, then write one file and return its folder.
+
+        Parameters
+        ----------
+        progress : Callable[[int, int], None]
+            Callback that receives the written and total file counts.
+
+        Returns
+        -------
+        Path
+            The temporary folder that holds the written file.
+        """
+        started.set()
+        assert release.wait(5)
+        (tmp_path / "file.txt").write_text("written", encoding="utf-8")
+        progress(1, 1)
+        return tmp_path
+
+    service = XRayJobService()
+    shutdown: Thread | None = None
+    try:
+        handle = service.submit_export(write, 1)
+        assert started.wait(5)
+        assert not service.cancel(handle)
+        assert not service.runs_model()
+        shutdown = Thread(target=service.shutdown)
+        shutdown.start()
+        # Shutdown records a cancellation request before it waits for the export.
+        assert service.wait_for_cancellation(handle, 5)
+        release.set()
+        shutdown.join(5)
+        assert not shutdown.is_alive()
+        assert service.wait(handle, 0)
+        events = service.poll_events()
+        assert events[-1] == XRayJobCompleted(handle, tmp_path)
+        assert (tmp_path / "file.txt").read_text(encoding="utf-8") == "written"
+    finally:
+        release.set()
         if shutdown is not None:
             shutdown.join(5)
         service.shutdown()

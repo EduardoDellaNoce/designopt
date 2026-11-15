@@ -104,3 +104,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - After a background optimization, the controller moves the box overlays of the shown samples and starts the projection
   job, instead of rebuilding the whole figure first. The projection job redraws the figure with the new samples, as
   before. With 15 projections of 500 samples, the step between the two jobs takes 4 ms instead of 1.7 s.
+- The **Save** button and the S key now write the files on the background worker. Before, the window wrote every file
+  before it processed the next event. Now the window renders the figure, and an export job encodes the PNG images and
+  writes `results.csv` and `data.npz` from the rendered pixels and a copy of the session. The controls stay locked and
+  the progress row counts the written files. `Saved to ...` and a write error in `last_error` now appear when the job
+  ends, not when the click returns. Cancel cannot stop a save, and `close()` waits until its files are written.
+  `XRayController.save()` stays synchronous and writes the same files. For the car-crash example (10 projections of
+  1,000 samples at 300 dpi), the window is blocked for 2.2 s instead of 4.7 s; with 10,000 samples per projection,
+  for 2.5 s instead of 7.6 s. The total work does not change.
