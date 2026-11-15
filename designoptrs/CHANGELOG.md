@@ -1,5 +1,29 @@
 # Changelog
 
+## Performance audit, wave 2C
+
+- 43 changes from the performance audit: `designopt-point` 14, `designopt-bridge` 11, `designopt-regions` 9, `designopt-python` 5, `designopt-sso` 7, `designopt-core` 1, `designopt-examples` 9, `designopt-surrogate` 4, `designopt-xray` 4, `designopt-io` 1, `designopt-truss` 3, Python package 1, workspace and wrappers 2. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
+- 9 changes keep every output bit-identical. 17 add an option or interface whose default keeps the present behavior. 17 change a result signal by default:
+  - `designopt-point`: Result signal: each direct-sampling batch record (`brute_force_sampling`, `brute_force_sampling_with_domain`, `brute_force_sampling_with_callbacks`, and the bindings) keeps in `population` only the rows of its own batch, no earlier rows.
+  - `designopt-point`: Result signal: `pareto_search` and `pareto_search_with_domain` compare the hypervolume reference-point length with the first evaluated objective vector and return the input error there.
+  - `designopt-point`: Add `PenaltyOptions::reuse_observations` and `AugmentedLagrangianOptions::reuse_observations` (default `true`): answer the one-row inner start request at the accepted design and an exactly known inner endpoint (equal to the accepted design, the latest observation, or the lowest-merit inner row) from stored observations.
+  - `designopt-point`: Result signal: after a zero step, or an SQP merit search rejected at step zero, the final stationarity check of SLP and SQP reuses the central derivatives of the last iteration instead of sweeping them again at the same design.
+  - `designopt-point`: Result signal: `NonlinearConstraints::bound_only` is checked once at the start of a solve: the first residual request calls the callback, counts one constraint row, and validates the empty widths; later requests, also the fresh final check, use empty residuals without a call or a budget reservation.
+  - `designopt-point`: `solve_linear_program` uses a pivot tolerance.
+  - `designopt-regions`: Result signal: `CandidateRegion::inside_labels` returns the labels of `classify` with the input errors and the errors of the label arithmetic only.
+  - `designopt-bridge`: `CandidateRegion.contains` returns the labels of the score-free `inside_labels` path.
+  - `designopt-sso`: With `apply_leanness = Always`, the built-in trimmer, and `retain_trimming = false`, a component iteration no longer measures the trimmed regions before leanness.
+  - `designopt-core`: Added `label_deficits`, the sign labels of `score_deficits` without scores, weights, or policies.
+  - `designopt-surrogate`: Result signal: an omitted `ray_count` of `sample_limit_line_search`, `sample_exploration_line_search`, and a scheduled `line-search` selector now resolves to the new `default_ray_count(d, mode)` = `max(1, floor(default_candidate_count(d) / r))`, with `r = LIMIT_RAY_PREDICTION_ROWS = 85` for limit sampling and `r = EXPLORATION_RAY_PREDICTION_ROWS = 84` for exploration.
+  - `designopt-surrogate`: Result signal: the two-ray samplers predict each distinct ray start once and give its membership to both directions.
+  - `designopt-surrogate`: Result signal: kernel ridge with a linear kernel, or a polynomial kernel with `coefficient >= 0`, and `alpha` in `[1e-50, 1e50]`, now first tries a checked Cholesky solve with the checked-inverse certificate.
+  - `designopt-surrogate`: Result signal: radial-basis models with a Gaussian or inverse multiquadric basis and no tail now first try a checked Cholesky solve.
+  - `designopt-xray`: Configuration stamps identify stored observations by a digest instead of their values.
+  - `designopt-examples`: UAV step 6 stream layout (result signal: seeded GA results of the frame, ESC, battery and propeller change against the previous layout; the motor keeps its streams): GA run `r` of component `c` uses ChaCha8 stream 2^33 + c*2^32 + r (`metaheuristic_stream(random_seed, component, run)`, new signature), so a run keeps its stream when `--metaheuristic-runs` changes.
+  - workspace and wrappers: C++ wrapper (cpp/CHANGELOG.md): Value::contains reads only the matching record entry through dopt_value_record_get instead of reading every key through keys().
+- C++ wrapper (cpp/CHANGELOG.md): Value::contains reads only the matching record entry through dopt_value_record_get instead of reading every key through keys(). Results do not change. Result signal: the live_values diagnostic counts fewer child tokens after contains (1 instead of one per record entry).
+- Julia wrapper (julia/DesignOptRsWrapper/CHANGELOG.md): Each C symbol address lives in its own slot, which __init__ fills, so a C call reads its address without a table lookup (about 10 to 15 ns less per call). Statuses, errors and release behavior do not change.
+
 ## Performance audit, wave 2B
 
 - 25 changes from the performance audit: `designopt-core` 2, `designopt-bridge` 3, Python package 2, `designopt-truss` 1, `designopt-point` 1, `designopt-regions` 2, `designopt-sso` 4, `designopt-surrogate` 9, `designopt-python` 1, `designopt-examples` 3, `designopt-xray` 3. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".

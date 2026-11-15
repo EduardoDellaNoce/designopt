@@ -35,6 +35,12 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - The X-Ray projection dictionaries are unchanged; the binding copies from the shared arrays.
 - Gaussian-process option `workers` (positive integer, default 1).
 Python package (designoptrs/python): `GaussianProcessOptions` has the key `workers: int` (default 1).
+- `CandidateRegion.box_region` and `CandidateRegion.fit_box` accept the keyword `options` (`BoxRegionOptions`: `keep_defining_rows_only`, default false). Hull options accept `keep_defining_rows_only` (default false). Python adds the `BoxRegionOptions` typed dictionary.
+- The measure options of `estimate_region_measure` and of component trimming accept `maximum_membership_rows` (default None, no cap). Before, these options rejected the cap. The Python `MeasureOptions` typed dictionary lists `maximum_membership_rows` in place of `maximum_evaluations`.
+- `CandidateRegion.contains` returns the labels of the score-free `inside_labels` path. Labels are unchanged. Result signal: errors that only the score arithmetic raises (for example a box projection overflow) no longer fail `contains`; `classify` still reports them.
+- component options accept the key `maximum_reused_samples` (int or None).
+- new `optimize_product_family_runs(cost, *, seeds, ...)`. It returns a list of family results.
+- `optimize_product_family_runs` takes no `optimizer`, `optimizer_options` or `common_optimizer`: the Python optimizer adapters draw a seed from the generator on every call, so they can never be repeatable solves. The Python help and stub of `sample_exploration_line_search` state the default ray divisor 84. The box and component option records and the box `scorers` no longer accept the physical scoring keys; a removed key raises `ValueError`.
 
 ### Numerical interfaces and evidence
 

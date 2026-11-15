@@ -82,6 +82,8 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - the same `material_feasibility_estimator_batch` keyword on both tube evaluators. Supplying both forms raises ValueError.
 - Add `workers=1` to `pairwise_distances` and `PreparedDistanceMetric.pairwise`. Zero raises ValueError.
 - Add `workers=1` to the same three truss batch functions. Zero raises ValueError; material callbacks stay on the calling thread.
+- Python package (python/CHANGELOG.md): Add stack_population_candidates(candidates), a pure-Python helper. It copies a list of population candidate dictionaries (FeasiblePopulationCandidate or FeasibleParetoCandidate) into stacked arrays, typed by StackedCandidateEvidence, StackedPopulationCandidates and StackedParetoCandidates. An unavailable objective becomes NaN, and objective_available is the reliable flag. Records and callbacks keep the dictionary form.
+- `stack_population_candidates` also stacks `objective_skipped`. `BoxSsoOptions` and `ComponentSsoOptions` no longer have `physical_scoring` or `physical_weights`; `box_sso_defaults()`, `component_sso_defaults()` and result `options` no longer list them, and `optimize_box(scorers=...)` takes the new `PerformanceScorerCallbacks`. A removed key raises `ValueError`. `ScorerCallbacks` keeps the physical keys for `NativeEvaluator.compensation`.
 
 ### Shared guide migration
 

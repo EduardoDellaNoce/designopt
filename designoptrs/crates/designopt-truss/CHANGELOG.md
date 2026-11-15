@@ -19,6 +19,9 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Prepare the fixed Euler buckling numerator once per movable-node batch.
   Preserve multiplication order and check each Euler load only after an accepted structural solve.
 - Add `TrussEvaluationOptions::workers` (default `WorkerCount::ONE`, the serial loop). The tube and movable-node batches solve their design rows on up to `workers` threads. Every measure, rejection, response, and the first error in row order are the same for any worker count. Batches below 1024 element rows (design rows times elements) stay serial. The material estimator runs on the calling thread after the row solves. Struct literals of `TrussEvaluationOptions` need the new field or `..Default::default()`.
+- New option `TrussAnalysisOptions::condition_method: ConditionMethod` (default `ConditionMethod::Exact`, unchanged results). `ConditionMethod::HagerHighamEstimate` estimates the scaled and unscaled one-norm condition numbers with Hager's estimator and Higham's refinements (as LAPACK xLACN2): at most 10 factor solves per condition number instead of one solve per free coordinate. The estimate is a lower bound, so the rank rejection at 1/f64::EPSILON and `conditioning_warning` (1e12) can accept or not warn where the exact method rejects or warns. Measured analysis speedup on braced lattices: about 2-3x at 100 free coordinates, 20x at 1000, 40-46x at 2000.
+- New option `TrussEvaluationOptions::condition_method` (default `Exact`) applies the method to every row solve of the tube and movable-node batches.
+- New result field `TrussResult::condition_method` names the method of `conditioning_estimate` and of the rank test. `ConditionMethod::name`/`from_name` use the stable names `exact` and `hager-higham-estimate`.
 
 ### Parametric rejection and stable response reduction
 

@@ -15,6 +15,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
   `unknown DesignOptRs workbook cell marker`. Only the message text changes.
 - Add `workbook::read_cell_fills`: the resolved fill color of each cell of one worksheet, from `rgb`, `indexed`, and tinted `theme` colors.
 - Add `read_xlsx_sheet(path, limits, SheetSelection::{First, Named})`, which decodes only one sheet after the same file-level preflight.
+- Add `workbook::read_xlsx_with_cell_fills` and the type `workbook::CellFills`. The reader returns the values of `read_xlsx_without_sheets` and the fills of one sheet from one read of the file. Its errors keep the order of the two separate readers. `read_cell_fills` returns `CellFills`, the same map type as before.
 
 ## 0.1.0 - 2026-10-22
 

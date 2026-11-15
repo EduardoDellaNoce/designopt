@@ -62,3 +62,16 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Add the keyword `workers` (default 1) to the `pairwise_distances` operation and to `PreparedDistanceMetric.pairwise`. Zero is an input error.
 - Add the keyword `workers` (default 1) to `evaluate_truss_bar_properties`, `evaluate_truss_bar_properties_fixed_material`, and `evaluate_movable_node_truss`. Zero is an input error; callbacks stay on the calling thread.
 - Gaussian-process option `workers` (positive integer, default 1).
+- Bridge and Python: population feasibility options accept `infeasible_objective` (`evaluate`, the default, or `skip`); domain candidates report `objective_skipped`.
+- Bridge and Python: population feasibility options accept `reuse_equal_designs` (default `false`); domain population and Pareto results report `reused_evaluations`.
+- `CandidateRegion.box_region` and `CandidateRegion.fit_box` accept the keyword `options` (`BoxRegionOptions`: `keep_defining_rows_only`, default false). Hull options accept `keep_defining_rows_only` (default false). Python adds the `BoxRegionOptions` typed dictionary.
+- The measure options of `estimate_region_measure` and of component trimming accept `maximum_membership_rows` (default None, no cap). Before, these options rejected the cap. The Python `MeasureOptions` typed dictionary lists `maximum_membership_rows` in place of `maximum_evaluations`.
+- `CandidateRegion.contains` returns the labels of the score-free `inside_labels` path. Labels are unchanged. Result signal: errors that only the score arithmetic raises (for example a box projection overflow) no longer fail `contains`; `classify` still reports them.
+- component options accept the key `maximum_reused_samples` (int or None).
+- new operation `optimize_product_family_runs(cost, seeds, ...)`. It returns one family result per seed.
+- `optimize_product_family_runs` takes no optimizer keywords, because the bridge optimizer adapters draw from the generator. The box and component option records no longer accept `physical_scoring` or `physical_weights`, and the `scorers` record of `optimize_box` accepts only `performance_good` and `performance_bad`; a removed key is an input error. Compensation `scorers` keep the physical keys.
+- `analyze_truss`, `evaluate_truss_bar_properties`, `evaluate_truss_bar_properties_fixed_material` and `evaluate_movable_node_truss` accept `condition_method` (text, default `exact`; `hager-higham-estimate`). Another name is an InvalidInput error. Analysis result records have the new field `condition_method`.
+Python (designoptrs):
+- `analyze_truss` and the three truss batch evaluators accept `condition_method='exact'|'hager-higham-estimate'` (default `'exact'`); other text raises ValueError. `TrussResult` has the new key `condition_method`; `designoptrs.contracts.TrussConditionMethod` types it.
+- Learning-workflow and mapping-learning trace records and the Bayesian output-selection list move into the host call or result instead of being copied. Results do not change.
+- Core handlers borrow real and Boolean array arguments as views when the native routine takes a view, instead of copying them first. Results and error messages do not change.
