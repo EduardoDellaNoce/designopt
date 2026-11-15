@@ -135,3 +135,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the value can differ in the last bits, so a target decision at the boundary can change.
   With row removal, a contained box adds no thin slice, so such an input can give a value where the default gives `None`.
   The sweep gives `None` when an area term with positive factors, or a slice product, falls below the normal float64 range.
+- `ParetoSearchOptions` has the new option `skip_infeasible_objectives` (default `False`, the old behavior).
+  Before, Pareto search always evaluated the objective of every design, although ranking, selection, and the archive read only
+  the violation of an infeasible design. With `True`, it evaluates the constraints first and the objective only at the feasible designs.
+  The objective rows of infeasible designs are `NaN` in the population records, and `counts.objective` counts only the evaluated rows.
+  In a seeded 20-generation run with 60 members and about a third of the designs infeasible, the objective rows fell from 1260 to 854,
+  with the same designs, survivors, and archive. The option requires a row-independent objective callback.
+  Tradeoff: a budget can deny another batch, a non-finite objective at an infeasible design no longer raises, the callbacks run
+  constraints first, and a `stop_callback` that reads the unavailable rows can stop in another generation.

@@ -1265,6 +1265,14 @@ The test checks only that random variation found no material archive change. It 
 With a target, a stall before the target also reports `CONVERGED`. A caller that requires the target reads `OBJECTIVE_THRESHOLD`.
 `final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
 
+`ParetoSearchOptions(skip_infeasible_objectives=True)` evaluates the constraints first and the objective only at feasible designs (default `False`).
+Ranking, selection, and the archive read only the violation of an infeasible design, so a seeded run with a row-independent objective keeps its designs, survivors, and archive.
+The objective rows of infeasible designs are then `NaN` in the population records, and `counts.objective` counts only the evaluated rows.
+The objective must be row-independent: the value of a row must not depend on the other rows of its batch.
+Other signals change: a budget can deny another batch, a non-finite objective at an infeasible design no longer raises, the callback order is constraints first, and a `stop_callback` that reads the unavailable rows can stop elsewhere.
+Until the first feasible design, the objective matrices have zero columns, because the column count is not known yet.
+Keep it off in the mapped Pareto workflow: its objective and constraints share one cached model response, so the option adds model rows there.
+
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
 The first step calls the coefficient function with a zero previous projected gradient and always uses the effective coefficient zero.
 BFGS records contain `update_applied`: `None` before an update attempt, `False` when skipped, and `True` when applied.

@@ -13,6 +13,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -1212,3 +1213,88 @@ def test_hypervolume_forms_state_their_unavailable_measures() -> None:
         HypervolumeOptions(remove_contained_rows=1)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="HypervolumeOptions"):
         ParetoSearchOptions(hypervolume_options=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "initial_designs",
+    [[[0.2], [0.9]], [[0.7], [0.8], [0.9]]],
+    ids=["mixed-start", "infeasible-start"],
+)
+def test_skipped_infeasible_objectives_keep_the_search_and_save_objective_rows(
+    initial_designs: list[list[float]],
+) -> None:
+    """Skipping objectives at infeasible designs keeps the search and evaluates fewer rows.
+
+    Regression: ``skip_infeasible_objectives`` must leave the designs, the survivors, and the
+    archive of a seeded run unchanged, mark the skipped rows unavailable, and also handle a
+    start without a feasible design, whose objective column count is not known yet.
+
+    Parameters
+    ----------
+    initial_designs : list[list[float]]
+        Initial designs; all of them are infeasible in the second case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The constraint ``x <= 0.5`` rejects part of each population. Selection reads only the
+    violation of an infeasible design, so with this row-independent objective the seeded runs
+    make the same draws and decisions. The objective counts only the feasible rows. With seed 4,
+    the infeasible start finds its first feasible design after several generations.
+    """
+    objective_rows: list[FloatArray] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return two conflicting objectives and record the evaluated rows.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            Objectives ``(x**2, (x - 1)**2)``, shape (n_samples, 2).
+        """
+        objective_rows.append(points.copy())
+        return np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2))
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        initial_designs,
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 0.5),
+    )
+    options = ParetoSearchOptions(
+        population_size=len(initial_designs), max_iterations=40, rng=4, max_stall_iterations=100
+    )
+    full = pareto_search(problem, options=options)
+    objective_rows.clear()
+    skipped = pareto_search(problem, options=replace(options, skip_infeasible_objectives=True))
+    evaluated = np.vstack(objective_rows)
+    assert np.all(evaluated <= 0.5 + 1e-6)
+    assert skipped.counts.objective == evaluated.shape[0] < full.counts.objective
+    assert skipped.counts.constraints == full.counts.constraints
+    assert skipped.pareto_designs.shape[0] > 0
+    np.testing.assert_array_equal(skipped.pareto_designs, full.pareto_designs)
+    np.testing.assert_array_equal(skipped.pareto_objectives, full.pareto_objectives)
+    np.testing.assert_array_equal(skipped.final_population, full.final_population)
+    assert skipped.status is full.status
+    for record_skipped, record_full in zip(skipped.history, full.history, strict=True):
+        infeasible = record_full.population_violations > 0.0
+        if record_skipped.population_objectives.shape[1] == 0:
+            # No feasible design yet, so the objective column count is not known.
+            assert np.all(infeasible)
+            continue
+        assert np.all(np.isnan(record_skipped.population_objectives[infeasible]))
+        np.testing.assert_array_equal(
+            record_skipped.population_objectives[~infeasible],
+            record_full.population_objectives[~infeasible],
+        )
+        np.testing.assert_array_equal(record_skipped.nondominated, record_full.nondominated)

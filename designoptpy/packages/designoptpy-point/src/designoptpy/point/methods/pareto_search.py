@@ -221,6 +221,22 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         Form of the exact hypervolume computation of the target test. The default keeps the
         slicing computation bit-identical; see :class:`HypervolumeOptions` for the faster forms
         and their rounding and availability tradeoffs.
+    skip_infeasible_objectives : bool
+        Default False evaluates the objective and then the constraints of every design. True
+        evaluates the constraints first and the objective only at the feasible designs, because
+        ranking, selection, and the archive read only the violation of an infeasible design. The
+        objective rows of infeasible designs are then unavailable (NaN) in
+        ``population_objectives`` and ``final_population_objectives``, and ``counts.objective``
+        counts only the evaluated rows. Contract: the objective callback must be row-independent,
+        that is, the value of a row must not depend on the other rows of the batch, because the
+        batch then holds only the feasible rows. With such a callback the designs, the random
+        stream, the ranks, the survivors, and the archive stay the same. Other signals change: a
+        budget can deny another batch, a non-finite objective at an infeasible design no longer
+        raises, the callback order becomes constraints first, and a ``stop_callback`` that reads
+        the unavailable objective rows can stop in another generation. Until the first feasible
+        design, the objective column count is unknown, so the objective matrices then have zero
+        columns. In the mapped Pareto workflow, the objective and the constraints share one
+        cached model response, so the option adds model rows there; keep it off.
     """
 
     history_stride: int = 1
@@ -239,6 +255,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     hypervolume_reference_point: FloatArray | None = None
     hypervolume_target: float | None = None
     hypervolume_options: HypervolumeOptions = HypervolumeOptions()
+    skip_infeasible_objectives: bool = False
 
     def __post_init__(self) -> None:
         """Validate population, variation, archive, retention, and hypervolume-target controls.
@@ -300,6 +317,8 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             object.__setattr__(self, "hypervolume_reference_point", reference)
         if not isinstance(self.hypervolume_options, HypervolumeOptions):
             raise TypeError("hypervolume_options must be a HypervolumeOptions record.")
+        if not isinstance(self.skip_infeasible_objectives, bool):
+            raise TypeError("skip_infeasible_objectives must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -384,11 +403,22 @@ def pareto_search(
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     population = _initial_population(problem, options.population_size, generator)
+    skip_infeasible = options.skip_infeasible_objectives
     try:
-        objectives = _objective_values(problem, population)
-        if objectives.shape[1] < 2:
+        if skip_infeasible:
+            # Constraints first: the objective runs only at the feasible designs.
+            constraints = _constraint_values(problem, population)
+            objectives = _feasible_objective_values(problem, population, constraints, None)
+        else:
+            objectives = _objective_values(problem, population)
+        # Without a feasible design, a skipped objective has no known column count yet.
+        objective_columns: int | None = (
+            objectives.shape[1] if not skip_infeasible or np.any(constraints.feasible()) else None
+        )
+        if objective_columns is not None and objective_columns < 2:
             raise ValueError("pareto_search requires at least two objective columns.")
-        constraints = _constraint_values(problem, population)
+        if not skip_infeasible:
+            constraints = _constraint_values(problem, population)
     except EvaluationBudgetExceededError as error:
         # The initial population has no complete evaluation, so no design can be ranked,
         # archived, or qualified.
@@ -411,7 +441,9 @@ def pareto_search(
             initial_feasible_design=problem.initial_design.copy(),
             initial_rng_state=initial_rng_state,
         )
-    objective_count = population.shape[0]
+    objective_count = (
+        int(np.count_nonzero(constraints.feasible())) if skip_infeasible else population.shape[0]
+    )
     constraint_count = population.shape[0] if problem.constraints is not None else 0
     archive_designs, archive_objectives = _update_archive(
         np.empty((0, problem.bounds.dimension)),
@@ -432,7 +464,11 @@ def pareto_search(
     )
     reference_point = options.hypervolume_reference_point
     target = options.hypervolume_target
-    if reference_point is not None and reference_point.shape[0] != objectives.shape[1]:
+    if (
+        reference_point is not None
+        and objective_columns is not None
+        and reference_point.shape[0] != objective_columns
+    ):
         raise ValueError("hypervolume_reference_point must hold one value per objective column.")
 
     def archive_hypervolume(archive: FloatArray) -> float | None:
@@ -447,10 +483,13 @@ def pareto_search(
         -------
         float | None
             Hypervolume up to the reference point. None without a target, and None when the
-            measure exceeds the float64 range.
+            measure exceeds the float64 range. An empty archive, also one whose objective
+            column count is not known yet, has the hypervolume 0.
         """
         if reference_point is None:
             return None
+        if archive.shape[0] == 0:
+            return 0.0
         return pareto_hypervolume(archive, reference_point, options=options.hypervolume_options)
 
     def reaches_target(hypervolume: float | None) -> bool:
@@ -491,11 +530,31 @@ def pareto_search(
                 options,
                 generator,
             )
-            offspring_objectives = _objective_values(problem, offspring)
+            if skip_infeasible:
+                offspring_constraints = _constraint_values(problem, offspring)
+                offspring_objectives = _feasible_objective_values(
+                    problem, offspring, offspring_constraints, objective_columns
+                )
+                objective_count += int(np.count_nonzero(offspring_constraints.feasible()))
+            else:
+                offspring_objectives = _objective_values(problem, offspring)
+                objective_count += offspring.shape[0]
+            if objective_columns is None and offspring_objectives.shape[1] > 0:
+                # The first feasible design sets the column count. The earlier objective rows
+                # are all infeasible, so they become unavailable rows of that width.
+                objective_columns = offspring_objectives.shape[1]
+                if objective_columns < 2:
+                    raise ValueError("pareto_search requires at least two objective columns.")
+                if reference_point is not None and reference_point.shape[0] != objective_columns:
+                    raise ValueError(
+                        "hypervolume_reference_point must hold one value per objective column."
+                    )
+                objectives = np.full((population.shape[0], objective_columns), np.nan)
+                archive_objectives = np.empty((0, objective_columns))
             if offspring_objectives.shape[1] != objectives.shape[1]:
                 raise ValueError("objective column count changed between evaluations.")
-            offspring_constraints = _constraint_values(problem, offspring)
-            objective_count += offspring.shape[0]
+            if not skip_infeasible:
+                offspring_constraints = _constraint_values(problem, offspring)
             constraint_count += offspring.shape[0] if problem.constraints is not None else 0
             combined_population = np.vstack((population, offspring))
             combined_objectives = np.vstack((objectives, offspring_objectives))
@@ -1109,6 +1168,53 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
     if not np.all(np.isfinite(raw)):
         raise ValueError("multiobjective function returned non-finite values.")
     return raw.copy()
+
+
+def _feasible_objective_values(
+    problem: OptimizationProblem,
+    points: FloatArray,
+    constraints: ConstraintValues,
+    objective_columns: int | None,
+) -> FloatArray:
+    """Evaluate the objective only at the feasible designs of a batch.
+
+    The function reads the feasibility of each row from its evaluated constraints, with the
+    tolerance of each constraint source, as the ranking does. It sends only the feasible rows to
+    the objective callback, in their batch order. The rows of infeasible designs are unavailable
+    (NaN). This skip is valid because the ranking, the selection, and the archive read only the
+    violation of an infeasible design; it requires a row-independent objective callback.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective callback is evaluated.
+    points : FloatArray
+        Design rows, shape (n_samples, n_variables).
+    constraints : ConstraintValues
+        Evaluated residuals of the same rows.
+    objective_columns : int | None
+        Known objective column count, or None while no feasible design was evaluated.
+
+    Returns
+    -------
+    FloatArray
+        Objective rows, shape (n_samples, n_objectives): finite at feasible designs and NaN at
+        infeasible designs. Without a feasible row, the width is ``objective_columns``, or zero
+        while the count is unknown.
+
+    Raises
+    ------
+    ValueError
+        The objective output of the feasible rows has another row count or holds NaN or
+        infinity.
+    """
+    feasible = constraints.feasible()
+    if not np.any(feasible):
+        return np.full((points.shape[0], objective_columns or 0), np.nan)
+    values = _objective_values(problem, points[feasible])
+    objectives = np.full((points.shape[0], values.shape[1]), np.nan)
+    objectives[feasible] = values
+    return objectives
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
