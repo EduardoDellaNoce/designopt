@@ -859,6 +859,15 @@ nothing, so their results do not change. The genetic assignment search keeps dra
 the generator of `seed`. Family diagnostics report `linear_program_reuses`: repeated searches of one subset that reused
 its stored linear-program evidence instead of solving the program again.
 
+`family_options["reuse_evaluated_costs"]` (default `True`) lets the start and proposal checks of each assignment
+solve take the cost of their design from the costs that the same solve already evaluated at the same design bits.
+The solver usually evaluates the cost at both designs, so the checks usually call `cost` no more. The feasibility
+test of a check (bounds, membership, and the physical residuals) still calls its callbacks again. Each check still
+counts in `continuous["maximum_evaluations"]`, so the evaluations and the termination do not change.
+Result signal: `diagnostics["objective_evaluations"]` and the calls of `cost` drop by up to two per assignment solve.
+The reuse assumes a deterministic cost. Pass `False` for a cost that can return another value at the same design;
+each check then calls `cost` again, so the checks are fully independent of the solver observations.
+
 The following declarations describe the current native family and batch interfaces.
 Generic option parameters preserve each caller's keyword-value type; they do not accept untyped payloads.
 
@@ -1039,6 +1048,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    reuse_evaluated_costs: bool
     assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
@@ -1373,6 +1383,8 @@ Complete-family constraints receive the packed design and assignment, returning 
 NaN residuals are invalid. Positive infinity rejects; negative infinity disables an inequality.
 
 The start and final proposal receive independent original-residual, membership, and cost checks.
+In a family assignment solve with `reuse_evaluated_costs` (the default), the cost of a check comes from the
+same solve's cost evaluation at the same design; the residual and membership checks stay independent.
 Intermediate optimizer queries do not implicitly select a returned design.
 A witness-search miss remains unresolved. Only conclusive evidence can establish infeasibility.
 Discrete traversal completion does not certify a global optimum for heuristic continuous searches.

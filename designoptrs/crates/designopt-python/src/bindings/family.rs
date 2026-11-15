@@ -410,6 +410,7 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
+                "reuse_evaluated_costs" => options.reuse_evaluated_costs = checked_extract(&value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(

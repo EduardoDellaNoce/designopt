@@ -137,6 +137,21 @@ pub struct FamilyOptimizationOptions {
     /// `classification_cells` and `constraint_evaluations` change. Set false for a physical constraint whose
     /// repeated calls at the same design can differ. The whole-family constraint runs at every point.
     pub reuse_group_evaluations: bool,
+    /// Let the start and proposal checks of each assignment solve reuse a cost that the solve already
+    /// evaluated at the same design bits. Default true.
+    ///
+    /// The solver usually evaluates the cost at its start and at its final design, and the checks need the
+    /// cost of exactly these two designs. With this option, a check takes the stored cost of its design
+    /// instead of calling the cost function again. The feasibility test of the check (bounds, membership,
+    /// and the physical residuals) still runs fresh, so it stays independent of the solver. Each check
+    /// request still counts in `continuous.maximum_evaluations`, so the evaluations and the termination do
+    /// not change. Result signal: `objective_evaluations` and the cost callback calls drop by up to two per
+    /// assignment solve. Tradeoff: the reuse assumes a deterministic cost. Set false for a cost that can
+    /// return another value at the same design; each check then calls the cost again, so the checks are
+    /// fully independent of the solver observations. The memo keeps `d + 1` numbers for each cost request
+    /// of a solve with `d` coordinates. For a cost that takes only nanoseconds, this bookkeeping costs about
+    /// as much time as the two saved calls.
+    pub reuse_evaluated_costs: bool,
     /// Threads for the assignment solves of `optimize_box_product_family_parallel`. Default one worker.
     ///
     /// The other family functions take mutable callbacks, which run on the calling thread only, so they
@@ -185,6 +200,7 @@ impl Default for FamilyOptimizationOptions {
             retain_candidates: true,
             reuse_search_misses: false,
             reuse_group_evaluations: true,
+            reuse_evaluated_costs: true,
             workers: WorkerCount::ONE,
             assignment_streams: AssignmentStreams::Shared,
         }
@@ -224,7 +240,9 @@ pub struct FamilyOptimizationCandidate {
     pub outcome: SearchOutcome,
     /// Verified selected design. Unavailable assignments retain None.
     pub design: Option<Array1<f64>>,
-    /// Independently recomputed cost. None means unavailable, never numeric zero.
+    /// Checked cost of the selected design. None means unavailable, never numeric zero.
+    /// It is recomputed by the check, or, with `reuse_evaluated_costs`, the cost that the solve
+    /// evaluated at the same design.
     pub cost: Option<f64>,
     pub bounds: Option<DesignBox>,
     pub termination: FamilyTermination,
@@ -709,6 +727,7 @@ fn solve_assignment<R: Rng>(
         Ok(result)
     };
     // The start and proposal checks observe the regions and the physical callback again.
+    // With `reuse_evaluated_costs`, their cost comes from the costs that this solve already evaluated.
     let mut fresh_check = || block_memo.borrow_mut().clear();
     let refined = solve_subproblem(
         VerificationModel {
@@ -718,6 +737,7 @@ fn solve_assignment<R: Rng>(
             residuals: &mut residuals,
             membership: &mut membership,
             fresh_check: &mut fresh_check,
+            reuse_evaluated_costs: options.reuse_evaluated_costs,
         },
         &initial,
         &options.continuous,

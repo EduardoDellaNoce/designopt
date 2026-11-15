@@ -1,7 +1,8 @@
 //! Native comparison batches with matched random starts and truthful scientific summaries.
 
-use super::components::{PyComponentLayout, PythonEvaluator, region_values, regions_to_python};
+use super::components::{PyComponentLayout, region_values, regions_to_python};
 use super::dynamic_regions::{finish_native, take_region_error};
+use super::evaluators::PythonEvaluator;
 use super::regions::to_python;
 use super::scalars::checked_extract;
 use super::{PyDesignBox, native_error};
@@ -171,11 +172,8 @@ fn run_box_batch<'py>(
         )?;
     }
     let errors = RefCell::new(None);
-    let mut evaluator = PythonEvaluator {
-        py,
-        callback: evaluator,
-        errors: &errors,
-    };
+    // A NativeEvaluator runs natively; any other callable is called through Python.
+    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
     let baseline = ChaCha8Rng::seed_from_u64(seed);
     let runs = iter_batch_box(
         &cases,
@@ -257,11 +255,8 @@ fn run_component_batch<'py>(
     }
     let regions = region_values(initial_regions)?;
     let errors = RefCell::new(None);
-    let mut evaluator = PythonEvaluator {
-        py,
-        callback: evaluator,
-        errors: &errors,
-    };
+    // A NativeEvaluator runs natively; any other callable is called through Python.
+    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
     let baseline = ChaCha8Rng::seed_from_u64(seed);
     let runs = iter_batch_components(
         &cases,

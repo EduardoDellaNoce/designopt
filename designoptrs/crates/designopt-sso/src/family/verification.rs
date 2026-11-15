@@ -2,6 +2,9 @@
 //!
 //! Inequalities use `c <= tolerance`. Equalities use `abs(h) <= tolerance`.
 //! Bounds and membership stay exact. Solver observations do not select the returned design.
+//! The feasibility test of each check always evaluates its callbacks again. With the cost reuse of
+//! `VerificationModel::reuse_evaluated_costs`, a check takes its cost from an earlier cost evaluation
+//! of the same solve at the same design bits.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,7 +47,7 @@ pub enum RejectionReason {
     NonlinearInequality,
     /// An absolute equality residual exceeds the feasibility tolerance.
     NonlinearEquality,
-    /// The independently recomputed cost is not finite.
+    /// The checked cost is not finite.
     InvalidCost,
 }
 
@@ -58,7 +61,8 @@ pub struct SubproblemCheck {
     pub accepted: bool,
     /// First rejection, absent for an accepted design.
     pub rejection_reason: Option<RejectionReason>,
-    /// Recomputed finite cost, available only after acceptance.
+    /// Finite cost, available only after acceptance. The check recomputes it, or recalls the cost
+    /// that the same solve evaluated at the same design (`FamilyOptimizationOptions::reuse_evaluated_costs`).
     pub cost: Option<f64>,
     /// Raw inequality residuals. Signed infinities retain their physical meanings.
     pub inequality: Option<Vec<f64>>,
@@ -148,8 +152,78 @@ pub(super) struct VerificationModel<'a> {
     pub residuals: &'a mut SubproblemResidualFunction<'a>,
     pub membership: &'a mut dyn FnMut(ArrayView1<'_, f64>) -> Result<bool>,
     /// Called before each start and proposal check. The caller drops the point memos that serve the
-    /// solver, so the checks observe the regions and the callbacks again and stay independent.
+    /// solver, so the feasibility test of each check observes the regions and the physical callbacks
+    /// again and stays independent of the solver.
     pub fresh_check: &'a mut dyn FnMut(),
+    /// Let the start and proposal checks take the cost of their design from `EvaluatedCosts`, the
+    /// costs that this solve already evaluated at the same design bits. False evaluates the cost of
+    /// each check again, so the checks are fully independent.
+    pub reuse_evaluated_costs: bool,
+}
+
+/// Costs that one bounded solve evaluated, each with the exact bits of its design.
+///
+/// Behavior: when enabled, every cost evaluation of the solve adds one row: the solver requests, the
+/// observations of an adapter or a native search, and the cost step of a check. `recall` returns the
+/// newest stored cost of a design with the same bits, or None. When disabled, the memo stays empty.
+///
+/// Theory: the start and the final proposal are designs that the solver usually evaluated, and the
+/// checks need the cost of exactly these two designs. A design matches only with the same bits, so for
+/// a deterministic cost a stored value equals the value of a new call. The memo is a log of `d + 1`
+/// numbers per cost evaluation for `d` coordinates. It lives for one solve, and each check scans it once.
+struct EvaluatedCosts {
+    enabled: bool,
+    /// One row per stored cost: the `width` design coordinates, then the cost.
+    rows: Vec<f64>,
+    /// Number of coordinates of one design.
+    width: usize,
+}
+
+impl EvaluatedCosts {
+    /// Rows reserved at the first record, so that a short solve grows the log without new allocations.
+    const FIRST_ROWS: usize = 64;
+
+    /// Start an empty memo for designs of `width` coordinates. `enabled` false keeps it empty.
+    fn new(enabled: bool, width: usize) -> Self {
+        Self {
+            enabled,
+            rows: Vec::new(),
+            width,
+        }
+    }
+
+    /// Store the cost of one design of the memo width, when the memo is enabled.
+    fn record(&mut self, design: ArrayView1<'_, f64>, cost: f64) {
+        if !self.enabled || design.len() != self.width {
+            return;
+        }
+        if self.rows.capacity() == 0 {
+            self.rows.reserve(Self::FIRST_ROWS * (self.width + 1));
+        }
+        match design.as_slice() {
+            Some(values) => self.rows.extend_from_slice(values),
+            None => self.rows.extend(design.iter().copied()),
+        }
+        self.rows.push(cost);
+    }
+
+    /// Return the newest stored cost of a design with the same bits, or None.
+    fn recall(&self, design: ArrayView1<'_, f64>) -> Option<f64> {
+        if self.rows.is_empty() || design.len() != self.width {
+            return None;
+        }
+        let key: Vec<u64> = design.iter().map(|value| value.to_bits()).collect();
+        self.rows
+            .chunks_exact(self.width + 1)
+            .rev()
+            .find(|row| {
+                row[..self.width]
+                    .iter()
+                    .zip(&key)
+                    .all(|(value, bits)| value.to_bits() == *bits)
+            })
+            .map(|row| row[self.width])
+    }
 }
 
 /// Require a finite nonnegative absolute residual tolerance.
@@ -178,9 +252,18 @@ pub(super) fn validate_residuals(values: &FamilyConstraints) -> Result<()> {
 }
 
 impl VerificationModel<'_> {
-    /// Check exact bounds and membership before raw residuals, then evaluate the true cost.
-    /// The point memos of the caller are dropped first, so no check reuses a stored solver observation.
-    fn check(&mut self, point: Option<&Array1<f64>>) -> Result<SubproblemCheck> {
+    /// Check exact bounds and membership before raw residuals, then take the true cost.
+    ///
+    /// Input: the design to check, or None for an unavailable proposal, and the costs of this solve.
+    /// Output: the check record with the first rejection reason, or the accepted cost.
+    /// The point memos of the caller are dropped first, so the feasibility test (bounds, membership, and
+    /// residuals) reuses no stored solver observation. The cost comes from `costs` when it holds the
+    /// design; otherwise the cost function runs, and its value is stored for a later check.
+    fn check(
+        &mut self,
+        point: Option<&Array1<f64>>,
+        costs: &mut EvaluatedCosts,
+    ) -> Result<SubproblemCheck> {
         (self.fresh_check)();
         let mut checked = SubproblemCheck {
             design: point.cloned(),
@@ -238,7 +321,14 @@ impl VerificationModel<'_> {
             checked.rejection_reason = rejection;
             return Ok(checked);
         }
-        let cost = (self.objective)(point.view())?;
+        let cost = match costs.recall(point.view()) {
+            Some(cost) => cost,
+            None => {
+                let cost = (self.objective)(point.view())?;
+                costs.record(point.view(), cost);
+                cost
+            }
+        };
         if !cost.is_finite() {
             checked.rejection_reason = Some(RejectionReason::InvalidCost);
             return Ok(checked);
@@ -250,7 +340,8 @@ impl VerificationModel<'_> {
     }
 
     /// Observe one solver query without choosing it as the returned design.
-    fn observe(&mut self, point: &Array1<f64>) -> Result<FamilyTrial> {
+    /// Its checked cost goes into `costs`, so a later check of the same design can reuse it.
+    fn observe(&mut self, point: &Array1<f64>, costs: &mut EvaluatedCosts) -> Result<FamilyTrial> {
         if point.len() != self.bounds.dimension()
             || point.iter().enumerate().any(|(i, &value)| {
                 !value.is_finite()
@@ -271,6 +362,7 @@ impl VerificationModel<'_> {
                 "optimizer objective must not contain NaN or negative infinity".into(),
             ));
         }
+        costs.record(point.view(), objective);
         let violation = constraint_violation(&raw, self.tolerance, self.tolerance)?;
         Ok(FamilyTrial {
             design: point.clone(),
@@ -307,7 +399,14 @@ const FINAL_CHECK_EVALUATIONS: usize = 2;
 ///
 /// The native sequential quadratic programming path first evaluates the residuals at the start to learn
 /// the row counts. The solver's first residual request at that same start reuses these values; it is
-/// still admitted and counted. The start and proposal checks always evaluate their callbacks again.
+/// still admitted and counted. The feasibility test of the start and proposal checks always evaluates
+/// the membership and residual callbacks again.
+///
+/// With `model.reuse_evaluated_costs`, a check takes its cost from the costs that this solve already
+/// evaluated at the same design bits (`EvaluatedCosts`), so it does not call the cost function again.
+/// The check request is still admitted and counted, so `evaluations` and the termination do not change;
+/// only the cost callback count drops. The reuse assumes a deterministic cost. Without the option, each
+/// check evaluates the cost again, so the checks are fully independent of the solver observations.
 pub(super) fn solve_subproblem<R: Rng>(
     model: VerificationModel<'_>,
     initial: &Array1<f64>,
@@ -329,6 +428,7 @@ pub(super) fn solve_subproblem<R: Rng>(
     }
     let bounds = model.bounds;
     let tolerance = model.tolerance;
+    let mut costs = EvaluatedCosts::new(model.reuse_evaluated_costs, bounds.dimension());
     let calls = RefCell::new(model);
     let evaluated = Cell::new(0_usize);
     let stop = Cell::new(FamilyTermination::Complete);
@@ -370,7 +470,7 @@ pub(super) fn solve_subproblem<R: Rng>(
                 }
                 return Err(error);
             }
-            let trial = calls.borrow_mut().observe(&point.to_owned())?;
+            let trial = calls.borrow_mut().observe(&point.to_owned(), &mut costs)?;
             if let Some(history) = history.as_mut() {
                 history.push(trial.clone());
             }
@@ -416,6 +516,7 @@ pub(super) fn solve_subproblem<R: Rng>(
                         "optimizer objective must not contain NaN or negative infinity".into(),
                     ));
                 }
+                costs.record(point, value);
                 Ok(value)
             };
             let mut residuals = |point: ArrayView1<'_, f64>| {
@@ -506,7 +607,7 @@ pub(super) fn solve_subproblem<R: Rng>(
             rng,
             |point| {
                 admit()?;
-                let trial = calls.borrow_mut().observe(point)?;
+                let trial = calls.borrow_mut().observe(point, &mut costs)?;
                 if let Some(history) = history.as_mut() {
                     history.push(trial.clone());
                 }
@@ -541,6 +642,7 @@ pub(super) fn solve_subproblem<R: Rng>(
         _ => SubproblemStopReason::EvaluationBudget,
     });
     // The checks use the complete allowance, which includes the two reserved evaluations.
+    // A check whose cost comes from `costs` is still admitted here, so the count does not change.
     let admit_check = || -> Result<bool> {
         if cancel
             .borrow_mut()
@@ -567,14 +669,14 @@ pub(super) fn solve_subproblem<R: Rng>(
     };
     if stop.get() != FamilyTermination::Cancelled {
         let incumbent = if admit_check()? {
-            Some(calls.borrow_mut().check(Some(initial))?)
+            Some(calls.borrow_mut().check(Some(initial), &mut costs)?)
         } else {
             None
         };
         let candidate = if proposal.is_none() {
-            Some(calls.borrow_mut().check(None)?)
+            Some(calls.borrow_mut().check(None, &mut costs)?)
         } else if stop.get() != FamilyTermination::Cancelled && admit_check()? {
-            Some(calls.borrow_mut().check(proposal.as_ref())?)
+            Some(calls.borrow_mut().check(proposal.as_ref(), &mut costs)?)
         } else {
             None
         };

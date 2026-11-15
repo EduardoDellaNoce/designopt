@@ -170,7 +170,8 @@ infeasible, so each of its supersets is pruned without a search. Such core subse
 
 ## Independent start and proposal checks
 
-Every completed bounded solve checks its start and final solver proposal independently:
+Every completed bounded solve checks its start and final solver proposal independently, unless the cost
+reuse option of a family assignment solve is on (see below):
 
 1. Require a finite vector of the correct width inside exact bounds.
 2. Check required region membership.
@@ -180,7 +181,21 @@ Every completed bounded solve checks its start and final solver proposal indepen
 The solver itself can be served by point memos: the common-design search keeps the classification and the
 custom score of its latest points, and a family assignment solve keeps the coverage and physical residuals of
 its latest group blocks (`reuse_group_evaluations`). Each check drops these memos first, so the checks classify
-the regions, score the point, and call the physical constraint again. They do not reuse a solver observation.
+the regions, score the point, and call the physical constraint again. The feasibility test of steps 1 to 3
+never reuses a solver observation.
+
+`FamilyOptimizationOptions::reuse_evaluated_costs` (default true) changes step 4 of an assignment solve.
+The solve keeps the cost of every design that it evaluated, with the exact bits of the design. A check whose
+design is in this memo takes the stored cost instead of calling the cost function again. The solver usually
+evaluates the cost at the start and at its final design, so the two checks usually need no cost call.
+A check request still counts in `maximum_evaluations`, so the evaluations and the termination do not change.
+Result signal: `objective_evaluations` and the cost callback calls drop by up to two per assignment solve.
+The reuse assumes a deterministic cost: the same design gives the same cost. Set the option false for a cost
+that can change between calls; the checks are then fully independent of the solver observations.
+The memo keeps `d + 1` numbers for each cost request of a solve with `d` coordinates and ends with the solve.
+For a cost that takes only nanoseconds, this bookkeeping costs about as much time as the two saved calls.
+The common-design search keeps its checks fully independent. There, the fresh score of the residual step
+also serves the cost, so a stored cost would save no call.
 
 The proposal replaces an accepted start only when its cost is strictly lower.
 A cost tie keeps the start. A rejected proposal can leave the start available.
@@ -267,7 +282,9 @@ membership, and the physical residuals of each group block for the latest solver
 changes one block, so every other block reuses its values. Set it false for a physical callback whose
 repeated calls at one design can differ. The whole-family constraint runs at every point.
 The solver's first residual request at the start reuses the residuals of the width probe at that start.
-The start and proposal checks drop the memo and evaluate again (see "Independent start and proposal checks").
+The start and proposal checks drop the memo and evaluate the membership and residuals again. Their cost
+comes from the solve's own cost evaluations while `reuse_evaluated_costs` is on (see "Independent start and
+proposal checks").
 
 `evaluation_budget` counts requested assignment entries, including duplicate memo hits.
 `processed_assignments` reports those entries; `assignment_evaluations` reports fresh preparation/solve work.

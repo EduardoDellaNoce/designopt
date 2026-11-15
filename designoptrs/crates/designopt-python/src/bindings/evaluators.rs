@@ -120,6 +120,76 @@ impl PyPredictionRange {
     }
 }
 
+/// Evaluate the sample batches of one SSO run with its `evaluator` argument.
+///
+/// Behavior: a `NativeEvaluator` runs natively on the samples of the run. Any other callable receives a
+/// copied float64 sample matrix and returns a `DesignEvaluation`, whose record is copied. Both forms
+/// report a failure in the same way: the first Python exception goes into `errors`, and the run receives
+/// a callback failure. For a native error, that exception is the Python form of the error.
+///
+/// Theory: a Python call of a `NativeEvaluator` runs `NativeEvaluator.__call__`, which evaluates the same
+/// native graph. The call copies the samples twice and the record once more, and it converts each
+/// failure to a Python exception. The native form skips the Python round trip and the copies. After each
+/// batch it moves the evaluator's own stored exception into `errors`, and it converts a native error with
+/// `native_error`, as `__call__` does. So the results, the errors, and their order stay the same.
+pub(super) struct PythonEvaluator<'a, 'py> {
+    py: Python<'py>,
+    callback: Bound<'py, PyAny>,
+    /// The native graph of `callback`, when `callback` is a `NativeEvaluator`.
+    native: Option<SharedEvaluator>,
+    errors: &'a RefCell<Option<PyErr>>,
+}
+
+impl<'a, 'py> PythonEvaluator<'a, 'py> {
+    /// Adapt the evaluator argument of a run, and unwrap a `NativeEvaluator` once for native calls.
+    ///
+    /// Inputs: the Python token, the evaluator callable, and the error slot of the run.
+    /// Output: the adapter, or the extraction error of a busy `NativeEvaluator`.
+    pub(super) fn new(
+        py: Python<'py>,
+        callback: Bound<'py, PyAny>,
+        errors: &'a RefCell<Option<PyErr>>,
+    ) -> PyResult<Self> {
+        let native = if callback.is_instance_of::<PyNativeEvaluator>() {
+            Some(callback.extract::<PyRef<'_, PyNativeEvaluator>>()?.shared())
+        } else {
+            None
+        };
+        Ok(Self {
+            py,
+            callback,
+            native,
+            errors,
+        })
+    }
+}
+
+impl DesignEvaluator for PythonEvaluator<'_, '_> {
+    /// Return the checked deficit record of the finite input rows, preserving original callback failures.
+    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
+        if let Some(native) = self.native.as_mut() {
+            let result = native.evaluate(samples);
+            // As in `NativeEvaluator.__call__`, a stored Python exception wins over the native result.
+            if let Some(error) = native.take_error() {
+                return callback_failure(self.errors, error);
+            }
+            return result.or_else(|error| callback_failure(self.errors, native_error(error)));
+        }
+        match self
+            .callback
+            .call1((samples.to_owned().into_pyarray(self.py),))
+            .and_then(|value| {
+                Ok(value
+                    .extract::<PyRef<'_, PyDesignEvaluation>>()?
+                    .inner
+                    .clone())
+            }) {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+}
+
 /// Invoke an ordinary Python leaf model with owned input and preserve its original exception.
 struct PythonLeaf {
     callback: Py<PyAny>,

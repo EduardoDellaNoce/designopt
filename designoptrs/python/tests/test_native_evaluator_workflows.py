@@ -1,4 +1,4 @@
-"""Protect native evaluator row counts, compensation evidence, prediction trust, and custom box hooks."""
+"""Protect native evaluator row counts, compensation evidence, prediction trust, custom box hooks, and native run calls."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designoptrs import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_phase_iterations, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
+from designoptrs import ComponentLayout, DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_phase_iterations, component_sso_defaults, initialize_component_regions, optimize_box, optimize_components, prediction_range_from_training, run_box_batch, trim_box
 from designoptrs.contracts import BoxSsoOptions, CompensationDiagnostics, CompensationOptions, ComponentSsoOptions, FastForwardDiagnostics, MultiFidelityDiagnostics, PerformanceScorerCallbacks, TrimOptions, TrimResult
 
 FloatArray = NDArray[np.float64]
@@ -225,6 +225,47 @@ class NativeEvaluatorBehavior(unittest.TestCase):
             self.assertIn("broken", frames)
         else:
             self.fail("the original nested callback error was not raised")
+
+    def test_component_and_batch_runs_call_native_evaluators_like_python_callables(self) -> None:
+        """Protect the native evaluator shortcut of optimize_components and run_box_batch.
+
+        A component run of a NativeEvaluator gives the result of the same evaluator behind a Python call, and a
+        batch run raises the original exception of a failing native leaf. Regression: the native call changed the
+        rows, the termination or the region, or replaced the original leaf exception.
+        """
+        domain = DesignBox([0.0], [1.0])
+        layout = ComponentLayout([[0]], 1)
+        regions = initialize_component_regions(domain, domain, layout)
+        native = NativeEvaluator.leaf(negative_model)
+
+        def wrapped(samples: FloatArray) -> DesignEvaluation:
+            """Call the same native evaluator through the Python call protocol."""
+            return native(samples)
+
+        options: ComponentSsoOptions = {
+            "number_samples": 3, "maximum_exploration_iterations": 1,
+            "maximum_consolidation_iterations": 0, "shape_exploration": None,
+        }
+        direct = optimize_components(native, regions, domain, layout, options=options, seed=4)
+        called = optimize_components(wrapped, regions, domain, layout, options=options, seed=4)
+        self.assertEqual(direct["evaluated_rows"], called["evaluated_rows"])
+        self.assertEqual(direct["termination_reason"], called["termination_reason"])
+        grid = np.linspace(0.0, 1.0, 11)[:, None]
+        np.testing.assert_array_equal(direct["candidate_regions"][0].contains(grid),
+            called["candidate_regions"][0].contains(grid))
+        failure = ValueError("batch leaf marker")
+
+        def broken(samples: FloatArray) -> DesignEvaluation:
+            """Raise the known model error from this callback frame."""
+            del samples
+            raise failure
+
+        with self.assertRaises(ValueError) as caught:
+            run_box_batch(NativeEvaluator.leaf(broken), domain, domain, [{"id": "only", "options": {
+                "number_samples": 2, "maximum_exploration_iterations": 1,
+                "maximum_consolidation_iterations": 0,
+            }}])
+        self.assertIs(caught.exception, failure)
 
     def test_custom_box_sampler_receives_seed_and_owned_arrays(self) -> None:
         """A supplied sampler controls samples; native code still checks containment and counts."""

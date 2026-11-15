@@ -1,15 +1,12 @@
 //! Bind sampled box optimization with explicit candidate and termination evidence.
 
-use super::evaluators::{PyNativeEvaluator, PythonScore};
+use super::evaluators::{PythonEvaluator, PythonScore};
 use super::regions::to_python;
 use super::{
     BooleanArray1, PyDesignBox, PyDesignEvaluation, RealArray2, RealArrayDyn, callback_failure,
     native_error, scalar_or_vector,
 };
-use designopt_core::{
-    BadScorePolicy, DeficitScoringPolicy, DesignEvaluation, DesignEvaluator, GoodScorePolicy,
-    Result,
-};
+use designopt_core::{BadScorePolicy, DeficitScoringPolicy, GoodScorePolicy, Result};
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSampler, BoxSsoCallbacks, BoxSsoOptions,
     BoxTrimmer, DesignLabels, GrowthAdaptation, LeannessPolicy, OptimizationPhase,
@@ -599,30 +596,6 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
-/// Evaluate owned sample batches with a Python callable and retain its original exception.
-struct PythonEvaluator<'a, 'py> {
-    py: Python<'py>,
-    callback: Bound<'py, PyAny>,
-    errors: &'a RefCell<Option<PyErr>>,
-}
-
-impl DesignEvaluator for PythonEvaluator<'_, '_> {
-    /// Call Python with a copied sample matrix and copy the checked deficit record.
-    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
-        let result = self
-            .callback
-            .call1((samples.to_owned().into_pyarray(self.py),))
-            .and_then(|value| {
-                let record = value.extract::<PyRef<'_, PyDesignEvaluation>>()?;
-                Ok(record.inner.clone())
-            });
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(self.errors, error),
-        }
-    }
-}
-
 /// Supply custom samples with an independent per-request seed drawn from the optimizer's explicit generator.
 struct PythonSampler<'a, 'py> {
     callback: Bound<'py, PyAny>,
@@ -720,6 +693,7 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// Approximate an acceptable box from copied, sample-major evaluator batches.
 ///
 /// The evaluator receives a float64 sample matrix and returns DesignEvaluation.
+/// A NativeEvaluator runs natively, without a Python call, with the same results and errors.
 /// Options override box_sso_defaults(). The optional progress callback observes
 /// copied iteration dictionaries; True requests a stop. A custom measure receives
 /// (DesignBox, useful_fraction) and returns a finite nonnegative scalar.
@@ -756,20 +730,8 @@ fn py_optimize_box<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = sso_options(options)?;
     let errors = Rc::new(RefCell::new(None));
-    let mut contextual = if evaluator.is_instance_of::<PyNativeEvaluator>() {
-        Some(
-            evaluator
-                .extract::<PyRef<'_, PyNativeEvaluator>>()?
-                .shared(),
-        )
-    } else {
-        None
-    };
-    let mut evaluator = PythonEvaluator {
-        py,
-        callback: evaluator,
-        errors: &errors,
-    };
+    // A NativeEvaluator runs natively; any other callable is called through Python.
+    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut progress_callback = |record: &BoxIterationRecord| {
         let observed = iteration_to_python(py, record)
@@ -925,28 +887,14 @@ fn py_optimize_box<'py>(
             None
         },
     };
-    let result = if let Some(evaluator) = contextual.as_mut() {
-        optimize_box_with(
-            evaluator,
-            &initial.inner,
-            &domain.inner,
-            &options,
-            &mut rng,
-            &mut callbacks,
-        )
-    } else {
-        optimize_box_with(
-            &mut evaluator,
-            &initial.inner,
-            &domain.inner,
-            &options,
-            &mut rng,
-            &mut callbacks,
-        )
-    };
-    if let Some(error) = contextual.as_ref().and_then(|value| value.take_error()) {
-        return Err(error);
-    }
+    let result = optimize_box_with(
+        &mut evaluator,
+        &initial.inner,
+        &domain.inner,
+        &options,
+        &mut rng,
+        &mut callbacks,
+    );
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }

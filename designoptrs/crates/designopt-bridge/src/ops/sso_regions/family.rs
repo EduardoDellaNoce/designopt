@@ -224,6 +224,7 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
                 "retain_candidates" => options.retain_candidates = read(value)?,
+                "reuse_evaluated_costs" => options.reuse_evaluated_costs = read(value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(

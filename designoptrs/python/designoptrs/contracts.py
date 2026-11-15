@@ -3066,6 +3066,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    reuse_evaluated_costs: bool
     assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):

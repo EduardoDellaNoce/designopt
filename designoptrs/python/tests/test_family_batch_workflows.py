@@ -20,7 +20,8 @@ from designoptrs import (
 )
 
 from designoptrs.contracts import (
-    BoxBatchCase, BoxSsoOptions, FamilyOptimizationOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial,
+    BoxBatchCase, BoxSsoOptions, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizerReport,
+    FamilyOptimizerRequest, FamilyTrial,
 )
 
 FloatArray = NDArray[np.float64]
@@ -90,6 +91,44 @@ class FamilyBatchBehavior(unittest.TestCase):
         for received in calls:
             received[:] = 99.0
         np.testing.assert_array_equal(design, before)
+
+    def test_reused_check_costs_keep_the_family_design_and_save_two_cost_calls(self) -> None:
+        """Protect family_options["reuse_evaluated_costs"]: the reuse keeps the checked design with fewer cost calls.
+
+        The default SQP solve evaluates the cost at its start and at its final design, so the two checks of the solve
+        take stored costs. Regression: the key is rejected, the reuse changes the checked design, cost or evaluation
+        count, or it does not save the two check cost calls.
+        """
+        boxes = [DesignBox([0.0], [1.0]), DesignBox([0.0], [1.0])]
+        calls: dict[bool, int] = {True: 0, False: 0}
+
+        def solve(reuse: bool) -> FamilyOptimizationCandidate:
+            """Solve the one shared-design assignment and count the cost calls of this option value."""
+            def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+                """Count one call and return a cost with its minimum at 0.3."""
+                del assignment
+                calls[reuse] += 1
+                return float((design[0] - 0.3) ** 2)
+
+            result = optimize_product_family(cost, boxes=boxes, assignments=[[0, 0]],
+                options={"reuse_evaluated_costs": reuse})
+            self.assertEqual(result["diagnostics"]["objective_evaluations"], calls[reuse])
+            best = result["best"]
+            assert best is not None
+            return best
+
+        reused = solve(True)
+        fresh = solve(False)
+        self.assertEqual(calls[False], calls[True] + 2)
+        reused_design = reused["design"]
+        fresh_design = fresh["design"]
+        assert reused_design is not None and fresh_design is not None
+        np.testing.assert_array_equal(reused_design, fresh_design)
+        self.assertEqual(reused["cost"], fresh["cost"])
+        reused_search = reused["continuous"]
+        fresh_search = fresh["continuous"]
+        assert reused_search is not None and fresh_search is not None
+        self.assertEqual(reused_search["evaluations"], fresh_search["evaluations"])
 
     def test_shared_genetic_runs_keep_independent_results_and_solve_fewer_assignments(self) -> None:
         """Protect optimize_product_family_runs: each run gives the independent result of its seed, with fewer solves."""

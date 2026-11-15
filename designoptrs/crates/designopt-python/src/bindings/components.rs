@@ -2,6 +2,7 @@
 
 use super::component_strategies::{PythonWholeTrimmer, cut_rank, pass_rank};
 use super::dynamic_regions::{finish_native, take_region_error};
+use super::evaluators::PythonEvaluator;
 use super::regions::{
     PyCandidateRegion, geometry_options, measure_options, sampling_options, to_python,
     to_python_except,
@@ -11,7 +12,7 @@ use super::{
     BooleanArray1, PyDesignBox, PyDesignEvaluation, RealArray1, RealArray2, callback_failure,
     native_error,
 };
-use designopt_core::{DesignEvaluation, DesignEvaluator, Result};
+use designopt_core::Result;
 use designopt_regions::{
     CornerSearch, CornerTrimmingOptions, PlanarTrimmingOptions, ReferenceDesigns, Region,
 };
@@ -24,7 +25,6 @@ use designopt_sso::{
     GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace, TrimmingOrderMode,
     TrimmingPasses,
 };
-use ndarray::ArrayView2;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -455,30 +455,6 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
     Ok(options)
 }
 
-/// Retain the original Python exception from a copied sample-major model callback.
-pub(super) struct PythonEvaluator<'a, 'py> {
-    pub(super) py: Python<'py>,
-    pub(super) callback: Bound<'py, PyAny>,
-    pub(super) errors: &'a RefCell<Option<PyErr>>,
-}
-impl DesignEvaluator for PythonEvaluator<'_, '_> {
-    /// Return a copied checked deficit record for owned finite input rows, preserving original callback failures.
-    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
-        match self
-            .callback
-            .call1((samples.to_owned().into_pyarray(self.py),))
-            .and_then(|value| {
-                Ok(value
-                    .extract::<PyRef<'_, PyDesignEvaluation>>()?
-                    .inner
-                    .clone())
-            }) {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(self.errors, error),
-        }
-    }
-}
-
 /// Copy a result's native fields and replace reusable geometry with checked immutable wrappers.
 ///
 /// Each converter below serializes the native record once. The fields that receive a typed
@@ -685,6 +661,7 @@ fn py_initialize<'py>(
 
 /// Grow, sample, evaluate, and trim a Cartesian product of native component regions.
 /// Evaluator receives owned sample-major float64 arrays and returns DesignEvaluation.
+/// A NativeEvaluator runs natively, without a Python call, with the same results and errors.
 /// Progress receives independent iteration evidence; a strict Boolean True requests an ordinary stop.
 /// Optional trimming rankers request lazy measures through owned generator messages. A whole trimmer returns proposed geometry.
 /// Native code validates containment and membership, and retains unknown completion separately.
@@ -834,11 +811,8 @@ fn run_components<'py>(
     let options = sso_options(options)?;
     let errors = RefCell::new(None);
     let returned_regions = RefCell::new(Vec::new());
-    let mut evaluator = PythonEvaluator {
-        py,
-        callback: evaluator,
-        errors: &errors,
-    };
+    // A NativeEvaluator runs natively; any other callable is called through Python.
+    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut observed = |record: &ComponentIterationRecord| {
         let result = iteration_to_python(py, record)

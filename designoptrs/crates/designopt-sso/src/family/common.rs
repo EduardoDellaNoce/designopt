@@ -937,6 +937,10 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                 residuals: &mut residuals,
                 membership: &mut membership,
                 fresh_check: &mut fresh_check,
+                // A check scores its design for the residuals first, and that fresh score also serves
+                // its cost through `recent`. A stored solver cost would save no call, so the checks stay
+                // fully independent.
+                reuse_evaluated_costs: false,
             },
             &initial,
             &options.search,
