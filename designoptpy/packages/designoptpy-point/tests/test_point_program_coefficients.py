@@ -626,6 +626,55 @@ def test_adapter_values_are_owned_and_keep_single_output_group_semantics() -> No
     np.testing.assert_allclose(model.constant, [1.0], atol=1e-12)
 
 
+def test_retained_probes_keep_each_batch_as_the_callback_received_it() -> None:
+    """A callback that changes an earlier input array cannot change the retained probes.
+
+    Regression: Prevent the retained probe rows from aliasing the arrays passed to the
+    callback, which a later callback could overwrite.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Affine recovery in one variable probes the center 0 and the point 1, one row per batch.
+    The callback keeps each input array and fills the previous one with 99 at its next call.
+    Its outputs are correct for each design, so the model is ``x`` with slope 1 and constant
+    0. The retained probe rows must be the evaluated designs 0 and 1.
+    """
+    received: list[FloatArray] = []
+
+    def identity(points: FloatArray) -> FloatArray:
+        """Return the first coordinate and overwrite the input of the previous call.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Probe rows, shape (n_rows, 1).
+
+        Returns
+        -------
+        FloatArray
+            The first coordinate of each row, shape (n_rows,).
+        """
+        if received:
+            received[-1][...] = 99.0
+        received.append(points)
+        return points[:, 0].copy()
+
+    model = extract_affine_coefficients(
+        identity, 1, probe_options=CoefficientProbeOptions(batch_size=1)
+    )
+    assert model.evaluation is not None
+    np.testing.assert_array_equal(model.evaluation.points, [[0.0], [1.0]])
+    np.testing.assert_allclose(model.linear, [[1.0]], atol=1e-12)
+    np.testing.assert_allclose(model.constant, [0.0], atol=1e-12)
+
+
 def test_evaluation_trace_and_route_specific_adapters_are_retained() -> None:
     """Objective and constraint routes retain separate evaluation records. Each route also
     retains its adapter metadata.
