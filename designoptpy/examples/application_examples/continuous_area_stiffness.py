@@ -452,7 +452,8 @@ def run(
         larger value runs them in a process pool, at most one process per run. Each run builds
         its own evaluator, options, and generators from its seed, so the study record is the
         same for every worker count. The run lines print in run order when each run's result
-        arrives, and the elapsed times include the contention of the other processes. The
+        arrives. Each line reports the time that its run took in its worker process; this
+        time includes the contention of the other processes but not the queue time. The
         progress records of the searches stay in the worker processes and are not shown. The
         total work does not fall.
     results_folder : str, pathlib.Path, or None, default=None
@@ -590,17 +591,19 @@ def run(
         if settings["workers"] > 1:
             # Each run is independent, so a process pool can run them at the same time.
             pool = ProcessPoolExecutor(max_workers=min(settings["workers"], len(cases)))
-            futures = [pool.submit(_run_case, settings, *case) for case in cases]
+            futures = [pool.submit(_timed_run_case, settings, *case) for case in cases]
         try:
             for index, (division, sample, seed) in enumerate(cases, start=1):
-                run_started = time.perf_counter()
+                # The process that runs a case also times it, so a run that ends while this
+                # loop waits for an earlier run still reports its own duration.
                 if pool is None:
-                    runs.append(_run_case(settings, division, sample, seed))
+                    case_run, case_seconds = _timed_run_case(settings, division, sample, seed)
                 else:
-                    runs.append(futures[index - 1].result())
+                    case_run, case_seconds = futures[index - 1].result()
+                runs.append(case_run)
                 print(
                     f"Run {index} of {len(cases)}: {division} divisions, {sample} samples, "
-                    f"seed {seed}, {time.perf_counter() - run_started:.1f} s.",
+                    f"seed {seed}, {case_seconds:.1f} s.",
                     flush=True,
                 )
                 _print_run_summary(runs[-1])
@@ -1099,6 +1102,33 @@ def _checked_settings(
         "logging_level": logging_level,
         "workers": count("workers", workers, 1),
     }
+
+
+def _timed_run_case(
+    settings: ContinuousAreaSettings, division: int, samples: int, seed: int
+) -> tuple[ContinuousAreaRun, float]:
+    """Run one case with :func:`_run_case` and measure its wall-clock duration.
+
+    Parameters
+    ----------
+    settings : ContinuousAreaSettings
+        Checked settings of :func:`run`, with every key present.
+    division, samples, seed : int
+        Division count, sample count, and seed of the case, as in :func:`_run_case`.
+
+    Returns
+    -------
+    tuple[ContinuousAreaRun, float]
+        The run record and the nonnegative duration of the case in seconds.
+
+    Notes
+    -----
+    A worker process calls this function, so the duration covers the work of the case only.
+    It excludes the queue time before the case starts and the wait of the parent process.
+    """
+    started = time.perf_counter()
+    case_run = _run_case(settings, division, samples, seed)
+    return case_run, time.perf_counter() - started
 
 
 def _run_case(

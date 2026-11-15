@@ -166,3 +166,4 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
   now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
   per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.
+  Each run line reports the time that its run took in its worker process, not the wait of the parent process.
