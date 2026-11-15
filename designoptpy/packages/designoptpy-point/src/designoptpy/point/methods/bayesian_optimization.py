@@ -255,6 +255,13 @@ class BayesianOptions(ImmutableArrayRecord):
     hyperparameter_max_iterations : int
         Maximum number of optimizer iterations used when fitting kernel
         hyperparameters. A positive integer.
+    likelihood_gradient : {'finite_difference', 'analytic'}
+        Gradient of the hyperparameter fit of every built-in model, passed to
+        :meth:`GaussianProcess.fit`. The default ``'finite_difference'`` keeps the SciPy
+        forward differences. ``'analytic'`` computes the squared distances once per fit and
+        passes the exact likelihood gradient, with one factorization and one inverse per
+        evaluation. Tradeoff: the fitted settings can differ within the optimizer tolerance, so
+        a seeded run can differ from the default.
     acquisition_max_iterations : int
         Maximum number of optimizer iterations used when maximizing the
         acquisition function. A positive integer.
@@ -314,6 +321,7 @@ class BayesianOptions(ImmutableArrayRecord):
     fit_hyperparameters: bool = True
     noise_standard_deviation_lower_bound: float | None = None
     hyperparameter_max_iterations: int = 100
+    likelihood_gradient: Literal["finite_difference", "analytic"] = "finite_difference"
     acquisition_max_iterations: int = 100
     acquisition_gradient: Literal["finite_difference", "analytic"] = "finite_difference"
     max_training_samples: int | None = None
@@ -363,6 +371,8 @@ class BayesianOptions(ImmutableArrayRecord):
             self.hyperparameter_max_iterations, "hyperparameter_max_iterations", minimum=1
         )
         validate_integer(self.acquisition_max_iterations, "acquisition_max_iterations", minimum=1)
+        if self.likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
         if self.acquisition_gradient not in ("finite_difference", "analytic"):
             raise ValueError("acquisition_gradient must be 'finite_difference' or 'analytic'.")
         if self.max_training_samples is not None:
@@ -1499,6 +1509,7 @@ class GaussianProcess(ImmutableArrayRecord):
         optimize_hyperparameters: bool = True,
         noise_standard_deviation_lower_bound: float | None = None,
         max_iterations: int = 100,
+        likelihood_gradient: Literal["finite_difference", "analytic"] = "finite_difference",
     ) -> GaussianProcess:
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
@@ -1575,6 +1586,16 @@ class GaussianProcess(ImmutableArrayRecord):
             units, or None for ``max(1e-3, 0.01 * std(y))``.
         max_iterations : int
             Positive L-BFGS-B iteration limit.
+        likelihood_gradient : {'finite_difference', 'analytic'}
+            Gradient of the likelihood search. The default ``'finite_difference'`` lets SciPy
+            estimate it by forward differences: four likelihood evaluations, each with a new
+            distance matrix and a factorization, per gradient. ``'analytic'`` computes the squared
+            distances of the standardized designs once per fit and passes the exact gradient
+            ``0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)``, with one factorization and one
+            inverse per evaluation. Tradeoff: the covariance entries round differently and the
+            search follows another path, so the fitted settings can differ within the optimizer
+            tolerance, and a seeded Bayesian run can then differ. The acceptance rule against
+            the starting model stays.
 
         Returns
         -------
@@ -1584,7 +1605,8 @@ class GaussianProcess(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            The data, a setting, the noise lower bound, or the iteration limit is invalid.
+            The data, a setting, the noise lower bound, the iteration limit, or the likelihood
+            gradient choice is invalid.
         numpy.linalg.LinAlgError
             The starting covariance is not positive definite.
         """
@@ -1623,6 +1645,8 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
+        if likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
         # Step 3: Convert the response-unit floors (signal standard deviation and noise standard
         # deviation) to standardized variances.
         noise_variance_floor = (noise_floor / response_scale) ** 2
@@ -1653,13 +1677,28 @@ class GaussianProcess(ImmutableArrayRecord):
             standardized_points=start._standardized_points,
             standardized_values=(values - response_mean) / response_scale,
         )
-        result = minimize(
-            objective,
-            starting_parameters,
-            method="L-BFGS-B",
-            bounds=log_bounds,
-            options={"maxiter": max_iterations},
-        )
+        if likelihood_gradient == "analytic":
+            # The squared distances do not depend on the settings, so they are computed once.
+            result = minimize(
+                partial(
+                    _negative_profile_log_likelihood_and_gradient,
+                    squared_distances=_squared_distances(start._standardized_points),
+                    standardized_values=(values - response_mean) / response_scale,
+                ),
+                starting_parameters,
+                method="L-BFGS-B",
+                jac=True,
+                bounds=log_bounds,
+                options={"maxiter": max_iterations},
+            )
+        else:
+            result = minimize(
+                objective,
+                starting_parameters,
+                method="L-BFGS-B",
+                bounds=log_bounds,
+                options={"maxiter": max_iterations},
+            )
         parameters = np.asarray(result.x, dtype=np.float64)
         if parameters.shape != (3,) or not np.all(np.isfinite(parameters)):
             return start
@@ -1944,6 +1983,45 @@ def _constant_mean_fit(
         standardized_points, standardized_points, length_scale
     )
     covariance.flat[:: sample_count + 1] += noise
+    return _profile_constant_mean(covariance, standardized_values)
+
+
+def _profile_constant_mean(
+    covariance: FloatArray, standardized_values: FloatArray
+) -> tuple[tuple[FloatArray, bool], float, FloatArray, float]:
+    """Factor a GP covariance and profile its constant mean by generalized least squares.
+
+    The function performs the steps of :func:`_constant_mean_fit` after the covariance is built:
+    the Cholesky factor ``K = L L'``, the GLS constant ``beta``, the weights
+    ``alpha = K^-1 (t - beta)``, and the profile log marginal likelihood.
+
+    Parameters
+    ----------
+    covariance : FloatArray
+        Covariance ``K`` with the noise on its diagonal, shape (n, n). The function does not
+        change it.
+    standardized_values : FloatArray
+        Standardized responses t, shape (n,).
+
+    Returns
+    -------
+    factor : tuple[FloatArray, bool]
+        Lower Cholesky factor of K in the ``scipy.linalg.cho_factor`` form.
+    beta : float
+        GLS constant mean in standardized response units.
+    alpha : FloatArray
+        Prediction weights ``K^-1 (t - beta)``, shape (n,).
+    log_likelihood : float
+        Profile log marginal likelihood in standardized units.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        K is not positive definite.
+    ValueError
+        The factor, the coefficient, or the weights are not finite.
+    """
+    sample_count = standardized_values.size
     factor = cho_factor(covariance, lower=True, check_finite=False)
     solved_ones = cho_solve(factor, np.ones(sample_count), check_finite=False)
     solved_values = cho_solve(factor, standardized_values, check_finite=False)
@@ -2011,6 +2089,103 @@ def _negative_profile_log_likelihood(
     except (np.linalg.LinAlgError, ValueError):
         return float(np.finfo(np.float64).max)
     return -log_likelihood
+
+
+def _squared_distances(points: FloatArray) -> FloatArray:
+    """Return the matrix of squared Euclidean distances between the rows of one point set.
+
+    The function adds the squared coordinate differences one coordinate at a time, so no
+    three-dimensional difference array is stored. The matrix does not depend on the kernel
+    settings, so a likelihood fit computes it once.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite standardized design rows, shape (n, n_variables).
+
+    Returns
+    -------
+    FloatArray
+        Symmetric nonnegative matrix ``||u_i - u_j||**2``, shape (n, n), with a zero diagonal.
+    """
+    distance_squared = np.zeros((points.shape[0], points.shape[0]), dtype=np.float64)
+    with np.errstate(over="ignore"):
+        for column in range(points.shape[1]):
+            distance_squared += np.square(points[:, [column]] - points[:, column])
+    return distance_squared
+
+
+def _negative_profile_log_likelihood_and_gradient(
+    log_parameters: FloatArray,
+    *,
+    squared_distances: FloatArray,
+    standardized_values: FloatArray,
+) -> tuple[float, FloatArray]:
+    """Return the negative profile log likelihood of logarithmic GP settings and its gradient.
+
+    Behavior. The function evaluates the score of :func:`_negative_profile_log_likelihood`
+    from precomputed squared distances, ``K = s2 * exp(-0.5 * D2 / l**2) + noise * I``, and
+    returns its exact gradient with respect to the logarithms of ``l``, ``s2``, and ``noise``.
+    A singular covariance or a result outside the float64 range returns the largest finite
+    float64 value with a zero gradient, so the bounded optimizer rejects that setting.
+
+    Theory. The constant mean ``beta`` maximizes the likelihood for each setting, so the
+    derivative of the profile likelihood equals the partial derivative at fixed ``beta`` (the
+    envelope theorem): ``dL/dtheta = 0.5 * sum(W * dK/dtheta)`` with
+    ``W = alpha alpha' - K^-1``. The covariance derivatives in logarithmic coordinates are
+    ``dK/dlog(l) = s2 * R * D2 / l**2``, ``dK/dlog(s2) = s2 * R``, and
+    ``dK/dlog(noise) = noise * I``, where ``R`` is the correlation matrix. One evaluation costs
+    one factorization and one inverse, instead of the four factorizations of a forward-
+    difference gradient of three settings.
+
+    Parameters
+    ----------
+    log_parameters : FloatArray
+        Natural logarithms of the length scale, the signal variance, and the noise variance,
+        shape (3,).
+    squared_distances : FloatArray
+        Squared distances of the standardized training designs, shape (n, n).
+    standardized_values : FloatArray
+        Standardized training responses, shape (n,).
+
+    Returns
+    -------
+    value : float
+        Negative profile log marginal likelihood, or the largest finite float64 value.
+    gradient : FloatArray
+        Gradient of the value, shape (3,); zero for an invalid setting.
+    """
+    invalid = (float(np.finfo(np.float64).max), np.zeros(3))
+    with np.errstate(over="ignore"):
+        length_scale, signal_variance, noise = np.exp(log_parameters)
+    if not (np.isfinite(length_scale) and np.isfinite(signal_variance) and np.isfinite(noise)):
+        return invalid
+    with np.errstate(over="ignore"):
+        scaled_distances = squared_distances / length_scale**2
+    correlation = np.exp(-0.5 * scaled_distances)
+    signal = signal_variance * correlation
+    covariance = signal.copy()
+    covariance.flat[:: standardized_values.size + 1] += noise
+    try:
+        factor, _, alpha, log_likelihood = _profile_constant_mean(covariance, standardized_values)
+    except (np.linalg.LinAlgError, ValueError):
+        return invalid
+    weights = np.outer(alpha, alpha) - cho_solve(
+        factor, np.eye(standardized_values.size), check_finite=False
+    )
+    # A correlation of zero has a zero derivative, also where D2 / l**2 overflowed to inf.
+    with np.errstate(invalid="ignore"):
+        length_derivative = np.where(correlation > 0.0, signal * scaled_distances, 0.0)
+    gradient = -0.5 * np.array(
+        [
+            np.sum(weights * length_derivative),
+            np.sum(weights * signal),
+            noise * np.trace(weights),
+        ]
+    )
+    if not np.all(np.isfinite(gradient)):
+        return invalid
+    return -log_likelihood, gradient
 
 
 def _standard_normal_cdf(z: FloatArray) -> FloatArray:
@@ -2302,9 +2477,9 @@ def _constraint_models(
 def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions) -> GaussianProcess:
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
-    The function passes the starting values, the fitting switch, the noise lower bound, and the
-    solver budget to :meth:`GaussianProcess.fit`. The same policy applies to objective and
-    surrogate-constraint columns.
+    The function passes the starting values, the fitting switch, the noise lower bound, the
+    solver budget, and the likelihood gradient choice to :meth:`GaussianProcess.fit`. The same
+    policy applies to objective and surrogate-constraint columns.
 
     Parameters
     ----------
@@ -2313,7 +2488,8 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     values : FloatArray
         Finite training values, shape (n,).
     options : BayesianOptions
-        Kernel starting values, fitting switch, noise lower bound, and iteration budget.
+        Kernel starting values, fitting switch, noise lower bound, iteration budget, and
+        likelihood gradient choice.
 
     Returns
     -------
@@ -2330,6 +2506,7 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
         optimize_hyperparameters=options.fit_hyperparameters,
         noise_standard_deviation_lower_bound=options.noise_standard_deviation_lower_bound,
         max_iterations=options.hyperparameter_max_iterations,
+        likelihood_gradient=options.likelihood_gradient,
     )
 
 

@@ -143,3 +143,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   with the same designs, survivors, and archive. The option requires a row-independent objective callback.
   Tradeoff: a budget can deny another batch, a non-finite objective at an infeasible design no longer raises, the callbacks run
   constraints first, and a `stop_callback` that reads the unavailable rows can stop in another generation.
+- `GaussianProcess.fit` has the new keyword `likelihood_gradient`, and `BayesianOptions` has the new option of the same name
+  (default `"finite_difference"`, the old behavior). Before, the likelihood search always estimated its gradient by forward differences,
+  with four likelihood evaluations per gradient, each with a new distance matrix and a factorization.
+  With `"analytic"`, the fit computes the squared distances once and passes the exact profile-likelihood gradient.
+  Measured: 100 rows and four variables 51 ms -> 26 ms per fit, 200 rows and six variables 222 ms -> 100 ms, with the same likelihood
+  to six digits. Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.

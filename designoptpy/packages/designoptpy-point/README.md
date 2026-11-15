@@ -571,6 +571,10 @@ Default surrogate:
 - The likelihood fit, the model, and its predictions use this one input transformation.
   Predictions therefore do not depend on the response units or on the units of a coordinate whose deviation is at least `sqrt(eps)`.
 - Each fit runs one three-parameter L-BFGS-B search with the lower bounds below, so fitting costs more than a fixed kernel. It searches one kernel family and does not select a basis.
+- By default (`likelihood_gradient="finite_difference"`), SciPy estimates the likelihood gradient by forward differences: four likelihood evaluations per gradient, each with a new distance matrix and a factorization.
+  `likelihood_gradient="analytic"` computes the squared distances of the standardized designs once per fit and passes the exact gradient `0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)`.
+  The constant mean is profiled out, so this partial derivative is the derivative of the profile likelihood.
+  Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.
 
 Bounds and starting values:
 

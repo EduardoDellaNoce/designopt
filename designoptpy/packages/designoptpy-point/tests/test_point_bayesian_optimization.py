@@ -1868,3 +1868,70 @@ def test_analytic_acquisition_gradient_requires_the_built_in_gaussian_process_pa
                 GaussianProcess.fit(points, values)
             ),
         )
+
+
+def test_analytic_likelihood_gradient_reaches_the_finite_difference_fit() -> None:
+    """The analytic likelihood gradient is exact and gives the same maximum-likelihood fit.
+
+    Regression: ``likelihood_gradient='analytic'`` must follow the true slope of the profile
+    likelihood, so that the fit reaches the maximum that the default search finds.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The profile likelihood is smooth in the logarithmic settings. Central differences with the
+    step ``1e-6`` then agree with the exact gradient to about ``1e-8`` relative. Both searches
+    start at the same data-based settings on the same data, so they reach the same local maximum
+    within the optimizer tolerance.
+    """
+    from designoptpy.point.methods.bayesian_optimization import (
+        _negative_profile_log_likelihood,
+        _negative_profile_log_likelihood_and_gradient,
+        _squared_distances,
+    )
+
+    rng = default_rng(1)
+    points = rng.uniform(0.0, 1.0, (25, 3))
+    values = np.sin(4.0 * points[:, 0]) + points[:, 1]
+    standardized_points = (points - points.mean(axis=0)) / points.std(axis=0, ddof=1)
+    standardized_values = (values - values.mean()) / values.std(ddof=1)
+    squared_distances = _squared_distances(standardized_points)
+    for log_parameters in ([0.0, 0.0, -3.0], [-0.5, 0.4, -6.0], [0.7, -0.3, -1.0]):
+        theta = np.array(log_parameters)
+        value, gradient = _negative_profile_log_likelihood_and_gradient(
+            theta, squared_distances=squared_distances, standardized_values=standardized_values
+        )
+        reference = _negative_profile_log_likelihood(
+            theta, standardized_points=standardized_points, standardized_values=standardized_values
+        )
+        assert value == pytest.approx(reference, rel=1e-12)
+        central = np.array(
+            [
+                (
+                    _negative_profile_log_likelihood(
+                        theta + step,
+                        standardized_points=standardized_points,
+                        standardized_values=standardized_values,
+                    )
+                    - _negative_profile_log_likelihood(
+                        theta - step,
+                        standardized_points=standardized_points,
+                        standardized_values=standardized_values,
+                    )
+                )
+                / 2e-6
+                for step in np.eye(3) * 1e-6
+            ]
+        )
+        assert_allclose(gradient, central, rtol=1e-6, atol=1e-6)
+    default = GaussianProcess.fit(points, values)
+    analytic = GaussianProcess.fit(points, values, likelihood_gradient="analytic")
+    assert analytic.log_marginal_likelihood() == pytest.approx(
+        default.log_marginal_likelihood(), rel=1e-6
+    )
