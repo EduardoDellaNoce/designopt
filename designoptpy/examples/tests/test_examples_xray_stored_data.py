@@ -1,7 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that the stored crash example evaluates once and retains its source evidence."""
+"""Check that the stored crash example evaluates once and retains its source evidence.
+
+Every call passes ``show_figures=False``, so no test opens the X-Ray window. Calls that check no
+record pass ``results_folder=None``; recording calls pass pytest's temporary folder. No test
+writes into the repository tree.
+"""
 
 from __future__ import annotations
 
@@ -56,7 +61,7 @@ def test_stored_crash_session_filters_rows_and_never_repeats_the_model(
         return model(designs, initial_vehicle_speed)
 
     monkeypatch.setattr(example, "car_crash_5d", counted_model)
-    result = example.run(number_rows=2_000, rng=5)
+    result = example.run(number_rows=2_000, rng=5, results_folder=None, show_figures=False)
     assert model_calls == [2_000]
     assert result.domain.evaluator is None
     assert result.domain.sample_data is not None
@@ -96,7 +101,7 @@ def test_stored_crash_session_filters_rows_and_never_repeats_the_model(
 
 
 def test_recorded_stored_crash_run_keeps_all_source_rows(tmp_path: Path) -> None:
-    """The optional archive keeps the complete input campaign beside projection exports.
+    """The run folder keeps the complete input campaign beside projection exports.
 
     Parameters
     ----------
@@ -110,7 +115,7 @@ def test_recorded_stored_crash_run_keeps_all_source_rows(tmp_path: Path) -> None
 
     Regression: recording only filtered projection rows and losing the original campaign.
     """
-    result = example.run(number_rows=200, results_folder=tmp_path)
+    result = example.run(number_rows=200, results_folder=tmp_path, show_figures=False)
     (run_folder,) = (tmp_path / "xray_stored_data").iterdir()
     with np.load(run_folder / "stored_samples.npz") as archive:
         np.testing.assert_array_equal(archive["design_samples"], result.sample_data.design_samples)
@@ -147,4 +152,41 @@ def test_monitor_option_replaces_the_workbook_monitor() -> None:
     """
     workbook_domain, _ = parse_xray_workbook(example.WORKBOOK)
     assert workbook_domain.monitor == 2
-    assert example.run(number_rows=200, rng=1, monitor=1).domain.monitor == 1
+    result = example.run(number_rows=200, rng=1, monitor=1, results_folder=None, show_figures=False)
+    assert result.domain.monitor == 1
+
+
+def test_kept_window_stays_open_after_a_recorded_run(tmp_path: Path) -> None:
+    """A kept, unshown window outlives the call, and the run folder still holds its export.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary run root removed by pytest.
+
+    Returns
+    -------
+    None
+        Assertions detect a released window, a shown window, or a missing export.
+
+    Notes
+    -----
+    ``keep_figures=True`` with ``show_figures=False`` returns the open controller with a
+    hidden window, so a caller can show it later. The test releases the window in
+    ``finally``, so no window outlives the test.
+
+    Regression: a kept run releasing its window before it returns, or skipping its export.
+    """
+    result = example.run(
+        number_rows=200, results_folder=tmp_path, show_figures=False, keep_figures=True
+    )
+    try:
+        assert result.controller is not None
+        assert not result.controller.window.isVisible()
+        (run_folder,) = (tmp_path / "xray_stored_data").iterdir()
+        assert result.saved_directory is not None
+        assert result.saved_directory.parent == run_folder
+        assert (result.saved_directory / "projections.png").is_file()
+    finally:
+        if result.controller is not None:
+            result.controller.close()

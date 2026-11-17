@@ -4,10 +4,14 @@
 """Check workbook-configured car-crash projections, box optimization, and failure signals.
 
 The X-Ray session example reads a car-crash problem from a workbook, evaluates every requested
-projection without a display, and can optimize the solution box and export its evidence.
+projection, and can optimize the solution box and export its evidence into a run folder.
 Crash formulas give the expected deficits. A failed model run must raise its own error.
 Optimization is slow, so it runs in the dedicated slow-test group. The X-Ray application tests
 check the export files.
+
+Every call passes ``show_figures=False``, so no test opens the X-Ray window. Calls that check no
+record pass ``results_folder=None``; recording calls pass pytest's temporary folder. No test
+writes into the repository tree.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from designoptpy.sso.xray import parse_xray_workbook
 
 
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
-    """The default call needs no display and evaluates every desired pair.
+    """A run that saves and shows nothing needs no display and evaluates every desired pair.
 
     No inputs.
 
@@ -40,8 +44,9 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
 
     Regression: the workbook example losing projection pairs or crash-limit conversion.
     """
-    result = example.run(rng=np.random.default_rng(1))
+    result = example.run(rng=np.random.default_rng(1), results_folder=None, show_figures=False)
     assert result.saved_directory is None
+    assert result.controller is None
     assert [item.name for item in result.domain.variables] == ["F_1", "F_2", "m", "d1c", "d2c"]
     assert [item.name for item in result.domain.quantities_of_interest] == [
         "E_rem",
@@ -83,7 +88,7 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
 def test_export_run_raises_the_model_error_instead_of_returning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failing model stops an export run with its own error and writes no export folder.
+    """A failing model stops a recorded run with its own error and publishes no export folder.
 
     Parameters
     ----------
@@ -101,9 +106,10 @@ def test_export_run_raises_the_model_error_instead_of_returning(
     Notes
     -----
     The application controller keeps a model error for its window. The script raises it, so
-    a failed request never returns as a result.
+    a failed request never returns as a result. The run folder keeps its console record and
+    workbook copy, which explain the failure.
 
-    Regression: failed example exports returning a result or creating an output folder.
+    Regression: failed example exports returning a result or creating an export folder.
     """
 
     def failing_model(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
@@ -132,12 +138,13 @@ def test_export_run_raises_the_model_error_instead_of_returning(
 
     monkeypatch.setattr(example, "_car_crash_5d_evaluator", failing_model)
     with pytest.raises(RuntimeError, match="controlled car-crash failure"):
-        example.run(save_directory=tmp_path)
-    assert list(tmp_path.iterdir()) == []
+        example.run(results_folder=tmp_path, show_figures=False)
+    (run_folder,) = (tmp_path / "xray_session").iterdir()
+    assert list(run_folder.glob("XRay-*")) == []
 
 
 def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Path) -> None:
-    """A successful export run returns its new folder, whose archive holds the session rows.
+    """A recorded run exports into its run folder, whose archive holds the session rows.
 
     Parameters
     ----------
@@ -152,14 +159,18 @@ def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Pa
     Notes
     -----
     The script delegates the export to the X-Ray controller. The returned folder must lie in
-    the requested directory, and each archived projection must keep the samples and deficits of
-    the returned session in the same row order.
+    the run folder, whose console record names it. Each archived projection must keep the
+    samples and deficits of the returned session in the same row order.
 
     Regression: the example export route losing its folder or misaligning exported rows.
     """
-    result = example.run(save_directory=tmp_path, rng=np.random.default_rng(1))
+    result = example.run(rng=np.random.default_rng(1), results_folder=tmp_path, show_figures=False)
+    (run_folder,) = (tmp_path / "xray_session").iterdir()
     assert result.saved_directory is not None
-    assert result.saved_directory.parent == tmp_path
+    assert result.saved_directory.parent == run_folder
+    assert result.controller is None
+    console_record = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
+    assert str(result.saved_directory) in console_record
     assert (result.saved_directory / "results.csv").is_file()
     with np.load(result.saved_directory / "data.npz") as archive:
         for index, projection in enumerate(result.session.projections):
@@ -170,6 +181,45 @@ def test_export_run_returns_a_folder_with_the_evaluated_projections(tmp_path: Pa
                 archive[f"projection_{index}_performance_deficit"],
                 projection.performance_deficit,
             )
+
+
+def test_output_choices_give_the_same_projection_samples() -> None:
+    """A run without a window and a run with a kept window draw the same seeded samples.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A run that saves, shows, or keeps nothing evaluates the session directly. Any other run
+    evaluates it through the X-Ray controller, which derives one child generator for each
+    computation. The direct path must derive its child generators in the same order, so the
+    output choice never changes the numbers. ``keep_figures=True`` with
+    ``show_figures=False`` takes the controller path without showing the window.
+
+    Regression: the default (saved and shown) run sampling different projections than a run
+    with ``results_folder=None`` and ``show_figures=False`` for the same seed.
+    """
+    direct = example.run(rng=7, results_folder=None, show_figures=False)
+    kept = example.run(rng=7, results_folder=None, show_figures=False, keep_figures=True)
+    try:
+        assert kept.controller is not None
+        assert len(kept.session.projections) == len(direct.session.projections)
+        for direct_projection, kept_projection in zip(
+            direct.session.projections, kept.session.projections, strict=True
+        ):
+            assert kept_projection.dimensions == direct_projection.dimensions
+            np.testing.assert_array_equal(kept_projection.samples, direct_projection.samples)
+            np.testing.assert_array_equal(
+                kept_projection.performance_deficit, direct_projection.performance_deficit
+            )
+    finally:
+        if kept.controller is not None:
+            kept.controller.close()
 
 
 @pytest.mark.slow
@@ -192,7 +242,9 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     """
     initial_domain, _ = example.parse_xray_workbook(example.WORKBOOK)
     initial_box = initial_domain.solution_box.as_array()
-    result = example.run(optimize=True, rng=np.random.default_rng(2))
+    result = example.run(
+        optimize=True, rng=np.random.default_rng(2), results_folder=None, show_figures=False
+    )
     assert result.session.optimization is not None
     assert len(result.session.optimization.iterations) > 0
     box = result.domain.solution_box
@@ -263,4 +315,5 @@ def test_monitor_option_replaces_the_workbook_monitor() -> None:
     """
     workbook_domain, _ = parse_xray_workbook(example.WORKBOOK)
     assert workbook_domain.monitor == 2
-    assert example.run(rng=1, monitor=1).domain.monitor == 1
+    result = example.run(rng=1, monitor=1, results_folder=None, show_figures=False)
+    assert result.domain.monitor == 1

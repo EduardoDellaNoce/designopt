@@ -1,19 +1,24 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Evaluate and optionally export the five-variable car-crash X-Ray example.
+"""Evaluate, record, and display the five-variable car-crash X-Ray example.
 
 The example reads examples/application_examples/data/XRayInputCarCrash.xlsx
 for variables, quantities of interest, and constant impact speed.
 It binds those settings to engineering_applications.car_crash_5d.
-By default, run evaluates two-variable projections directly
-through XRaySession without a display or Matplotlib figure.
-If show or save_directory is requested, run creates the
-interactive graphical user interface (GUI) controller.
-Its export includes the combined figure and one Portable Network
-Graphics (PNG) image per projection at 300 dots per inch by default.
-The session also provides export_npz and export_results_table
-for numeric exports without the application window.
+
+A default run records a new ``RESULTS/xray_session/<timestamp>`` run folder below the
+current folder. The folder holds the console output, a copy of the workbook, and one
+X-Ray export folder. The export holds the combined figure, one Portable Network Graphics
+(PNG) image per projection at 300 dots per inch, a results table, and a numeric archive.
+After the run folder closes, the run opens the interactive X-Ray window and waits until
+the user closes it.
+
+``run(results_folder=None, show_figures=False)`` writes no file and opens no window.
+It evaluates the two-variable projections directly through XRaySession and does not
+import the X-Ray application or its Qt toolkit. The session also provides export_npz and
+export_results_table for numeric exports without the application window.
+The script accepts ``--no-save`` (no file) and ``--no-show`` (no window).
 
 A seed sets the initial random-generator state for reproducible samples.
 NPZ is NumPy's archive format for several numeric arrays.
@@ -21,6 +26,7 @@ NPZ is NumPy's archive format for several numeric arrays.
 
 from __future__ import annotations
 
+import argparse
 import shutil
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -36,6 +42,11 @@ if TYPE_CHECKING or __package__:
     from .engineering_applications import car_crash_5d
 else:
     from engineering_applications import car_crash_5d
+
+if TYPE_CHECKING:
+    # The type checker reads this import. At run time, only a run that builds a window
+    # imports the X-Ray application.
+    from designoptpy.xray import XRayController
 
 WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 
@@ -77,7 +88,7 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
 
 @dataclass(slots=True)
 class XRaySessionResult:
-    """Parsed domain, evaluated session, and export folder for one run.
+    """Parsed domain, evaluated session, export folder, and kept window of one run.
 
     A dataclass generates initialization for these named fields.
     Slots reserve declared attribute storage, but the fields and session remain mutable.
@@ -91,30 +102,63 @@ class XRaySessionResult:
     session : XRaySession
         Runtime state holding the evaluated two-variable projections.
     saved_directory : Path | None
-        Timestamped export folder written by ``save_directory``, or ``None``
-        when no export was requested.
+        Timestamped X-Ray export folder inside the run folder, or ``None`` when the run
+        saved nothing (``results_folder=None``).
+    controller : XRayController | None
+        Open controller of the X-Ray window when ``keep_figures`` is True, otherwise
+        ``None``. The controller owns the window and its background jobs.
+        ``controller.show()`` displays a hidden window. ``controller.close()`` releases
+        the window. A user who closes the window also releases it.
     """
 
     domain: XRayDomain
     session: XRaySession
     saved_directory: Path | None = None
+    controller: XRayController | None = None
+
+
+def _child_generator(generator: np.random.Generator) -> np.random.Generator:
+    """Return a new random generator seeded with one integer drawn from ``generator``.
+
+    Parameters
+    ----------
+    generator : numpy.random.Generator
+        Run generator. It advances by one draw.
+
+    Returns
+    -------
+    numpy.random.Generator
+        New generator seeded with one integer in ``[0, 2**63 - 1)``.
+
+    Notes
+    -----
+    The X-Ray controller derives one such child generator for each computation
+    (``XRayController._child_rng``). The direct session path uses the same rule, so a run
+    draws the same samples whether it saves, shows, or keeps a window or does none of these.
+    """
+    return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
 
 def run(
     *,
     optimize: bool = False,
-    save_directory: str | Path | None = None,
-    show: bool = False,
     rng: np.random.Generator | int | None = 7,
     monitor: int | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> XRaySessionResult:
-    """Evaluate car-crash projections and optionally optimize, display, or export them.
+    """Evaluate car-crash projections, record them, and display them in the X-Ray window.
 
     The default generator seed is 7; an ``rng`` argument replaces it. The workbook sets
-    variables, active requirements, and initial bounds.
-    Direct session evaluation avoids figure allocation when neither display nor export is requested.
-    Otherwise, the function uses a controller and always closes its figures before returning.
+    variables, active requirements, and initial bounds. The function reads the workbook and
+    checks ``monitor`` before it creates a run folder, so invalid input creates no folder.
+
+    A run that saves, shows, or keeps the window builds an X-Ray controller. The controller
+    evaluates the projections, draws them, and exports them into the run folder. The window
+    opens only after the run folder closes. A run with ``results_folder=None``,
+    ``show_figures=False``, and ``keep_figures=False`` evaluates the projections directly
+    through the session. It builds no window and does not import the X-Ray application.
 
     Parameters
     ----------
@@ -126,12 +170,6 @@ def run(
         ``max(F1, F2) / mass`` is constrained to ``[0, 320]``. Under the intended collapse
         order ``F1 <= F2``, which the separate order requirement enforces, it is
         ``F2 / mass``.
-    save_directory : str | Path | None
-        When given, writes a timestamped export folder below this directory.
-    show : bool, default=False
-        Also build the interactive ``designoptpy.xray`` Matplotlib graphical user interface (GUI).
-        With a display available and ``__main__`` execution this opens a blocking
-        window; tests and runs without a display should leave this ``False``.
     rng : numpy.random.Generator | int | None, default=7
         Generator for sampling and optimization: a Generator, an integer seed, or None for
         fresh operating-system entropy. The fixed default seed keeps this example's
@@ -142,16 +180,27 @@ def run(
         the window or any projection is built, so ``result.domain.monitor`` records the
         requested number. When fewer monitors are connected, the window opens on the last
         connected monitor; the domain still records the requested number.
-
-    results_folder : str | pathlib.Path | None, default=None
-        Optional run root. A timestamped ``xray_session`` folder records console output.
-        It copies the input workbook and receives exports unless ``save_directory`` is set.
-        None creates no run folder. The console prints the folder when one is created.
+    results_folder : str | pathlib.Path | None, default="RESULTS"
+        Parent of a new ``<results_folder>/xray_session/<timestamp>`` run folder. A relative
+        path starts at the current folder. The run folder records the console output in
+        ``Console Output.txt``, a copy of the workbook, and one ``XRay-<timestamp>`` export
+        folder. The window's Save command later writes into the same run folder. The console
+        prints the run folder first. None writes no file.
+    show_figures : bool, default=True
+        Open the interactive X-Ray window after the run folder closes. The window is a Qt
+        window that draws the projections on a Matplotlib canvas. Without ``keep_figures``,
+        the call waits until the user closes the window. False opens no window.
+    keep_figures : bool, default=False
+        Keep the window open after the call returns and return its controller in
+        ``result.controller``. With ``show_figures``, the window opens without waiting.
+        Without ``show_figures``, the window stays hidden until the caller calls
+        ``result.controller.show()``. False releases the window before the call returns.
 
     Returns
     -------
     XRaySessionResult
-        The configured domain, evaluated session, and export folder, if any.
+        The configured domain, the evaluated session, the export folder or None, and the
+        kept controller or None.
 
     Raises
     ------
@@ -163,65 +212,106 @@ def run(
         The model or optimizer error of a failed evaluation or optimization. The direct
         session raises it itself. The controller keeps such an error in ``last_error`` so
         that a window stays usable; this script raises it, so a failed request never
-        returns as a result.
+        returns as a result. A failed run releases its window and publishes no export.
 
     Notes
     -----
     A seed sets the initial random-generator state for reproducible samples.
-    A blocking application window keeps the call active until the window closes.
+    The window opens after the run folder closes, because an open run folder holds a
+    process-wide lock on the console streams. A waiting window keeps the call active until
+    the user closes it. A kept window responds to the user only while a Qt event loop runs,
+    for example at an IPython prompt after ``%gui qt``. When a script ends, its process and
+    its kept window end too.
     """
 
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive(folder_name="xray_session", results_folder=Path(results_folder))
-    ) as archive:
-        if archive is not None:
-            print(f"Run folder: {archive.path}")
-            assert archive.path is not None
-            shutil.copy2(WORKBOOK, archive.path / WORKBOOK.name)
-            if save_directory is None:
-                save_directory = archive.path
-        generator = np.random.default_rng(rng)
-        domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
-        if monitor is not None:
-            # The domain validates the number; the session reads this same domain.
-            domain.configure(monitor=monitor)
+    # Check the inputs before the run folder exists, so invalid input creates no folder.
+    generator = np.random.default_rng(rng)
+    domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
+    if monitor is not None:
+        # The domain validates the number; the session reads this same domain.
+        domain.configure(monitor=monitor)
 
-        if save_directory is None and not show:
-            if optimize:
-                session.optimize(rng=generator)
-            session.evaluate_projections(rng=generator)
-            return XRaySessionResult(domain, session)
+    saved_directory: Path | None = None
+    controller: XRayController | None = None
+    try:
+        with (
+            nullcontext()
+            if results_folder is None
+            else RunArchive(folder_name="xray_session", results_folder=Path(results_folder))
+        ) as archive:
+            if archive is not None:
+                print(f"Run folder: {archive.path}")
+                assert archive.path is not None
+                shutil.copy2(WORKBOOK, archive.path / WORKBOOK.name)
 
-        from designoptpy.xray import create_xray_gui
+            if archive is None and not show_figures and not keep_figures:
+                # Nothing is saved, shown, or kept, so the session evaluates without a window.
+                # The child generators follow the controller order: the initial projections,
+                # then the optimization and its projections. Every output choice therefore
+                # gives the same numbers.
+                initial_generator = _child_generator(generator)
+                if optimize:
+                    session.optimize(rng=_child_generator(generator))
+                    session.evaluate_projections(rng=_child_generator(generator))
+                else:
+                    session.evaluate_projections(rng=initial_generator)
+            else:
+                from designoptpy.xray import create_xray_gui
 
-        # An optimization replaces the initial projections, so an optimized run skips them.
-        # The controller still draws their child seed, so the seeded result stays the same.
-        controller = create_xray_gui(
-            domain, session, show=False, rng=generator, initial_evaluation=not optimize
-        )
-        try:
-            # A controller keeps model errors for its window; a script must stop on them.
-            if controller.last_error is not None:
-                raise controller.last_error
-            if optimize:
-                controller.optimize()
+                # An optimization replaces the initial projections, so an optimized run skips
+                # them. The controller still draws their child seed, so the seeded result
+                # stays the same.
+                controller = create_xray_gui(
+                    domain, session, show=False, rng=generator, initial_evaluation=not optimize
+                )
+                # A controller keeps model errors for its window; a script must stop on them.
                 if controller.last_error is not None:
                     raise controller.last_error
-            saved_directory = (
-                controller.save(save_directory) if save_directory is not None else None
+                if optimize:
+                    controller.optimize()
+                    if controller.last_error is not None:
+                        raise controller.last_error
+                if archive is not None:
+                    assert archive.path is not None
+                    saved_directory = controller.save(archive.path)
+
+            print(f"design variables: {[item.name for item in domain.variables]}")
+            print(
+                f"quantities of interest: {[item.name for item in domain.quantities_of_interest]}"
             )
-            if show:
-                controller.show()
-        finally:
+            print(f"projections evaluated: {len(session.projections)}")
+            if saved_directory is not None:
+                print(f"saved to: {saved_directory}")
+    except BaseException:
+        # A failed run releases its window, so no hidden window outlives the error.
+        if controller is not None:
             controller.close()
-        return XRaySessionResult(domain, session, saved_directory)
+        raise
+
+    # The run folder is closed, so the window can now wait for the user.
+    if controller is not None:
+        if show_figures:
+            # A blocking show returns when the user closes the window.
+            controller.show(block=not keep_figures)
+        if not keep_figures:
+            controller.close()
+            controller = None
+    return XRaySessionResult(domain, session, saved_directory, controller)
 
 
 if __name__ == "__main__":
-    result = run(save_directory=Path.cwd() / "RESULTS" / "XRay", show=True)
-    print(f"design variables: {[item.name for item in result.domain.variables]}")
-    print(f"quantities of interest: {[item.name for item in result.domain.quantities_of_interest]}")
-    print(f"projections evaluated: {len(result.session.projections)}")
-    print(f"saved to: {result.saved_directory}")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Evaluate the car-crash X-Ray projections, record them below RESULTS in the "
+            "current folder, and open the X-Ray window."
+        )
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder, console log, or export"
+    )
+    parser.add_argument("--no-show", action="store_true", help="open no X-Ray window")
+    arguments = parser.parse_args()
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )
