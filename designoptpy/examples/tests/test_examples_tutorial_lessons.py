@@ -5,8 +5,12 @@
 
 Each lesson uses small controlled designs with hand-computed or bounded expected results.
 Stochastic lessons use random samples or choices. Their checks use invariants such as bounds,
-positive widths, and finite values, and an independent sampled purity. Lessons with an
-optional figure write it as a Portable Network Graphics (PNG) file and close it.
+positive widths, and finite values, and an independent sampled purity.
+
+Every call opts out of the default outputs explicitly. Lessons without a figure pass
+``results_folder=None`` and write no file. Lessons with a figure record their run in a
+temporary folder and pass ``show_figures=False``: the figure is saved there as a Portable
+Network Graphics (PNG) file and closed, and no window opens.
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ def test_mapping_lesson_returns_analytic_distances() -> None:
 
     Regression: the mapping tutorial changing its analytic distances or response-column shape.
     """
-    assert_allclose(mapping_lesson(), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
+    assert_allclose(mapping_lesson(results_folder=None), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
 
 
 def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path: Path) -> None:
@@ -64,7 +68,7 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+        Pytest temporary parent of the run folder that receives the figure.
 
     Returns
     -------
@@ -76,13 +80,14 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
     Independent uniform samples in the box estimate its purity. The search aims at boxes
     whose sampled designs are acceptable, so a purity below 0.9 would mean a wrong box.
 
-    Regression: the box tutorial returning a degenerate, out-of-domain, or low-purity region.
+    Regression: the box tutorial returning a degenerate, out-of-domain, or low-purity region,
+    or no longer saving its figure into the run folder.
     """
-    figure_path = tmp_path / "box.png"
-    box = box_lesson(figure_path=figure_path).candidate_box
+    box = box_lesson(results_folder=tmp_path, show_figures=False).candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
     assert box_purity(box) >= 0.9
+    (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
@@ -92,7 +97,7 @@ def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Pat
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+        Pytest temporary parent of the run folder that receives the figure.
 
     Returns
     -------
@@ -107,12 +112,13 @@ def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Pat
     Root mean square error (RMSE) compares predictions with independent validation
     observations.
 
-    Regression: the surrogate tutorial collapsing its oscillatory fit to a near-constant prediction.
+    Regression: the surrogate tutorial collapsing its oscillatory fit to a near-constant prediction,
+    or no longer saving its figure into the run folder.
     """
-    figure_path = tmp_path / "surrogate.png"
-    errors = surrogate_lesson(figure_path=figure_path)
+    errors = surrogate_lesson(results_folder=tmp_path, show_figures=False)
     assert np.isfinite(errors["polynomial"]) and errors["polynomial"] >= 0.0
     assert errors["gaussian_process"] < 0.05
+    (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
@@ -133,7 +139,7 @@ def test_multi_fidelity_corrects_the_boundary_classification() -> None:
 
     Regression: low-fidelity boundary mistakes surviving the tutorial's high-fidelity correction.
     """
-    result = multi_fidelity()
+    result = multi_fidelity(results_folder=None)
     np.testing.assert_allclose(result.performance_deficit[:, 0], [-1.0, 0.0404, 2.6], atol=1e-10)
     assert result.metadata is not None
 
@@ -154,7 +160,7 @@ def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
 
     Regression: the compensation tutorial returning violating or out-of-bounds compensating designs.
     """
-    compensation = compensation_lesson()
+    compensation = compensation_lesson(results_folder=None)
     assert np.all(compensation.performance_deficit <= 1e-6)
     assert compensation.metadata is not None
     for sample in compensation.metadata.samples:
@@ -168,7 +174,7 @@ def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path:
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+        Pytest temporary parent of the run folder that receives the two views.
 
     Returns
     -------
@@ -178,15 +184,18 @@ def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path:
     Notes
     -----
     The quadratic minimum is [1,-2]; a 1e-5 tolerance allows iterative termination error.
+    With ``show_figures=False`` and the default ``keep_figures=False``, the lesson closes
+    both figures after saving them.
 
     Regression: the point tutorial losing its analytic optimum, saved views, or figure cleanup.
     """
     open_figures = plt.get_fignums()
-    result = point_lesson(figure_folder=tmp_path)
+    result = point_lesson(results_folder=tmp_path, show_figures=False)
     assert result.success
     assert_allclose(result.point, [1.0, -2.0], atol=1e-5)
     for name in ("dashboard.png", "line_search.png"):
-        assert (tmp_path / name).read_bytes().startswith(PNG_SIGNATURE)
+        (figure_path,) = tmp_path.rglob(name)
+        assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
     assert plt.get_fignums() == open_figures
 
 
@@ -206,7 +215,7 @@ def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> 
 
     Regression: the batch tutorial dropping requested workloads or returning nonfinite estimates.
     """
-    study = batch_lesson()
+    study = batch_lesson(results_folder=None)
     runs = {run.case.id: run for run in study.runs}
     assert {"small", "large"} <= runs.keys()
     assert (
@@ -233,7 +242,7 @@ def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
 
     Regression: requirement-space conventions changing the tutorial's inclusive classification.
     """
-    labels = requirement_lesson()
+    labels = requirement_lesson(results_folder=None)
     assert_array_equal(labels["Omega0"][0], [True, True, False, False])
     assert_array_equal(labels["Omega1"][0], [True, False, False, False])
     assert_array_equal(labels["Omega3"][0], [True, True, False, True])
@@ -248,7 +257,7 @@ def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+        Pytest temporary parent of the run folder that receives the figure.
 
     Returns
     -------
@@ -260,10 +269,10 @@ def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
     Independent uniform samples from the two regions estimate the purity of their Cartesian
     product. A purity below 0.9 would mean wrong regions.
 
-    Regression: the component tutorial returning invalid regions or a low-purity Cartesian product.
+    Regression: the component tutorial returning invalid regions or a low-purity Cartesian product,
+    or no longer saving its figure into the run folder.
     """
-    figure_path = tmp_path / "components.png"
-    result = component_lesson(figure_path=figure_path)
+    result = component_lesson(results_folder=tmp_path, show_figures=False)
     for region, lower, upper in zip(
         result.candidate_regions, [-2.0, -1.0], [2.0, 1.0], strict=True
     ):
@@ -271,16 +280,17 @@ def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
         assert np.all(region.bounds.lower >= lower)
         assert np.all(region.bounds.upper <= upper)
     assert component_purity(result) >= 0.9
+    (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
-def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: Path) -> None:
+def test_starting_recipes_bound_work_and_save_the_region_figure(tmp_path: Path) -> None:
     """The constrained answer is formula-based and the separate region check stays in its box.
 
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+        Pytest temporary parent of the region run folder that receives the figure.
 
     Returns
     -------
@@ -289,21 +299,26 @@ def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: 
 
     Notes
     -----
-    The constrained quadratic minimizes at [0.5,0.5] with objective 0.5.
+    The constrained quadratic minimizes at [0.5,0.5] with objective 0.5. The point recipe
+    writes no file; the region recipe saves its figure into a run folder below ``tmp_path``.
 
-    Regression: recipes losing the constrained optimum or sampling outside their box.
+    Regression: recipes losing the constrained optimum, sampling outside their box, or no
+    longer saving the region figure into the run folder.
     """
-    point = run_point()
+    point = run_point(results_folder=None)
     assert_allclose(point.point, [0.5, 0.5], atol=1e-5)
     assert_allclose(point.objective_value, 0.5, atol=1e-5)
-    region = run_region(iterations=2, validation_samples=20, figure_path=tmp_path / "region.png")
+    region = run_region(
+        iterations=2, validation_samples=20, results_folder=tmp_path, show_figures=False
+    )
     assert 0.0 <= region.purity <= 1.0
     box = region.optimization.candidate_box
     assert np.all(region.validation_samples >= box.lower)
     assert np.all(region.validation_samples <= box.upper)
     assert np.all(box.lower >= -1.25) and np.all(box.upper <= 1.25)
     assert np.isfinite(region.validation_samples).all()
-    assert (tmp_path / "region.png").read_bytes().startswith(PNG_SIGNATURE)
+    (figure_path,) = tmp_path.rglob("figure.png")
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
 def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() -> None:
@@ -322,7 +337,7 @@ def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() 
 
     Regression: budget exits claiming convergence or losing the feasible incumbent.
     """
-    result = run_budget_limited_point()
+    result = run_budget_limited_point(results_folder=None)
     assert result.budget_exhausted and not result.converged and not result.success
     assert result.counts.objective <= 1
     assert result.counts.objective + result.counts.constraints <= 400

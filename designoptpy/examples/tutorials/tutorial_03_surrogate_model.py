@@ -11,14 +11,19 @@ A polynomial model combines variables raised to integer powers.
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.surrogate import GaussianProcessSurrogate, PolynomialSurrogate
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 
 def true_response(designs: FloatArray) -> FloatArray:
@@ -42,20 +47,21 @@ def run(
     number_training_samples: int = 9,
     polynomial_degree: int = 4,
     gaussian_model: GaussianProcessSurrogate | None = None,
-    figure_path: str | Path | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> dict[str, float]:
     """Return prediction errors for polynomial and Gaussian-process models.
 
     The function fits both to the same oscillatory quadratic, :func:`true_response`.
     It checks them on withheld interval midpoints, so validation uses points absent from
     training.
+    The function prints the errors and the fitted Gaussian-process settings. It then draws
+    one figure: the Gaussian-process prediction with the training points (the library view
+    ``plot_surrogate_sections``), the polynomial prediction, and the true response.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     number_training_samples : int, default=9
         At least two evenly spaced training designs in ``[-1, 1]``.
         The validation grid has one midpoint between each adjacent training pair.
@@ -65,12 +71,20 @@ def run(
         Gaussian-process settings to fit. The supplied object is fitted in place.
         Omitted fixes the squared-exponential kernel and constant trend.
         Passing ``GaussianProcessSurrogate()`` enables the full family search.
-    figure_path : str or pathlib.Path, optional
-        Save a Portable Network Graphics (PNG) figure at this path. It shows the
-        Gaussian-process prediction with the training points (the library view
-        ``plot_surrogate_sections``), the polynomial prediction, and the true response.
-        Omitted draws no figure unless results_folder is set.
-        The figure is closed after saving, also after an error.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_03_surrogate_model/<timestamp>``. A relative path starts
+        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
+        console output, and the figure as ``figure.png``, a Portable Network Graphics (PNG)
+        file. None writes no file. Source files are never copied.
+    show_figures : bool, default=True
+        Show the figure in a window after the run folder closes. Without ``keep_figures``,
+        the call waits until the user closes the window, and then closes the figure.
+    keep_figures : bool, default=False
+        Leave the figure open in pyplot after the call returns, for further interaction.
+        With ``show_figures``, the window opens and the call returns without waiting.
+        Without ``show_figures``, nothing is displayed until the caller calls
+        ``matplotlib.pyplot.show()``.
 
     Returns
     -------
@@ -82,6 +96,12 @@ def run(
         ``"gaussian_process_length_scale"`` holds the fitted length scale in standardized
         input units. ``"gaussian_process_noise"`` holds the fitted observation-noise
         standard deviation in response units.
+
+    Raises
+    ------
+    ValueError
+        If number_training_samples is not an integer of at least two. The check runs before
+        the run folder is created, so an invalid count writes no file.
 
     Notes
     -----
@@ -107,7 +127,16 @@ def run(
     The length scale sets how far apart two designs can be and still have correlated
     responses. The marginal likelihood can have several local optima; the
     ``optimizer_starts`` option adds starting points at extra cost.
+    With ``results_folder=None`` and both figure options false, no figure is drawn.
+    A figure that fails to draw or save is closed before the error propagates.
     """
+    if (
+        isinstance(number_training_samples, bool)
+        or not isinstance(number_training_samples, int)
+        or number_training_samples < 2
+    ):
+        raise ValueError("number_training_samples must be an integer of at least two")
+    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -115,15 +144,6 @@ def run(
     ) as archive:
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
-            if figure_path is None:
-                assert archive.path is not None
-                figure_path = archive.path / "figure.png"
-        if (
-            isinstance(number_training_samples, bool)
-            or not isinstance(number_training_samples, int)
-            or number_training_samples < 2
-        ):
-            raise ValueError("number_training_samples must be an integer of at least two")
         training = np.linspace(-1.0, 1.0, number_training_samples)[:, None]
         measures = true_response(training)
         validation = (training[:-1] + training[1:]) / 2.0
@@ -140,50 +160,83 @@ def run(
         noise = gaussian.fitted_noise_standard_deviation
         if length_scale is None or noise is None:
             raise RuntimeError("the fitted Gaussian process must report its covariance settings")
-
-        if figure_path is not None:
-            # Matplotlib and the plotting views load only when a figure is requested, so a run
-            # without figures does not pay their import time.
-            import matplotlib.pyplot as plt
-
-            from designoptpy.surrogate.plotting import plot_surrogate_sections
-
-            figure = plot_surrogate_sections(
-                gaussian, design_variable_names=["x"], measure_names=["response"]
-            )
-            try:
-                # The library view draws one prediction line and one set of training points.
-                axes = figure.axes[0]
-                (gaussian_line,) = axes.get_lines()
-                (training_points,) = axes.collections
-                gaussian_line.set_label("Gaussian-process prediction")
-                training_points.set_label("Training data")
-                grid = np.linspace(-1.0, 1.0, 200)[:, None]
-                axes.plot(grid[:, 0], true_response(grid)[:, 0], "k--", label="True response")
-                axes.plot(
-                    grid[:, 0], polynomial.predict(grid).mean[:, 0], label="Polynomial prediction"
-                )
-                axes.legend()
-                figure.savefig(figure_path, dpi=150)
-            finally:
-                plt.close(figure)
-
-        return {
+        errors = {
             "polynomial": float(np.sqrt(np.mean((polynomial_prediction - truth) ** 2))),
             "gaussian_process": float(np.sqrt(np.mean((gaussian_prediction - truth) ** 2))),
             "constant_prediction": float(np.sqrt(np.mean((np.mean(measures) - truth) ** 2))),
             "gaussian_process_length_scale": float(length_scale[0, 0]),
             "gaussian_process_noise": float(noise[0]),
         }
+        print(f"polynomial RMSE:       {errors['polynomial']:.4f}")
+        print(f"Gaussian-process RMSE: {errors['gaussian_process']:.4f}")
+        print(f"constant-prediction RMSE (reference): {errors['constant_prediction']:.4f}")
+        print(
+            f"Gaussian-process length scale {errors['gaussian_process_length_scale']:.3g} "
+            f"(standardized input units), noise standard deviation "
+            f"{errors['gaussian_process_noise']:.3g} (response units)"
+        )
+
+        # The figure is drawn only when it is saved, shown, or kept.
+        if archive is not None or show_figures or keep_figures:
+            # Matplotlib and the plotting views load only when a figure is drawn, so a run
+            # without figures does not pay their import time.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.surrogate.plotting import plot_surrogate_sections
+
+            # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+            # a pyplot figure when it is created: before the show step, and also with
+            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
+            with plt.ioff():
+                # The library view draws on a pyplot figure, so plt.show() can display it.
+                figure = plot_surrogate_sections(
+                    gaussian, design_variable_names=["x"], measure_names=["response"]
+                )
+                try:
+                    # The library view draws one prediction line and one set of training points.
+                    axes = figure.axes[0]
+                    (gaussian_line,) = axes.get_lines()
+                    (training_points,) = axes.collections
+                    gaussian_line.set_label("Gaussian-process prediction")
+                    training_points.set_label("Training data")
+                    grid = np.linspace(-1.0, 1.0, 200)[:, None]
+                    axes.plot(grid[:, 0], true_response(grid)[:, 0], "k--", label="True response")
+                    axes.plot(
+                        grid[:, 0],
+                        polynomial.predict(grid).mean[:, 0],
+                        label="Polynomial prediction",
+                    )
+                    axes.legend()
+                    if archive is not None:
+                        assert archive.path is not None
+                        figure.savefig(archive.path / "figure.png", dpi=150)
+                except BaseException:
+                    # A figure that fails to draw or save does not stay open.
+                    plt.close(figure)
+                    raise
+            figures.append(figure)
+    if figures:
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return errors
 
 
 if __name__ == "__main__":
-    errors = run()
-    print(f"polynomial RMSE:       {errors['polynomial']:.4f}")
-    print(f"Gaussian-process RMSE: {errors['gaussian_process']:.4f}")
-    print(f"constant-prediction RMSE (reference): {errors['constant_prediction']:.4f}")
-    print(
-        f"Gaussian-process length scale {errors['gaussian_process_length_scale']:.3g} "
-        f"(standardized input units), noise standard deviation "
-        f"{errors['gaussian_process_noise']:.3g} (response units)"
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run Tutorial 03, record it below RESULTS in the current folder, and show its figure."
+        )
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder and no figure file"
+    )
+    parser.add_argument("--no-show", action="store_true", help="open no figure window")
+    arguments = parser.parse_args()
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
     )

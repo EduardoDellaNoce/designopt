@@ -11,11 +11,12 @@ The exact acceptable intervals ``[-1, 1]`` and ``[-0.5, 0.5]`` are the analytic 
 
 from __future__ import annotations
 
+import argparse
 import logging
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -33,6 +34,9 @@ from designoptpy.sso import (
     PlanarTrimmingOptions,
     optimize_components,
 )
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 #: Exact acceptable interval of each component: ``x[0]**2 <= 1`` and ``x[1]**2 <= 0.25``.
 ANALYTIC_INTERVALS: tuple[tuple[float, float], ...] = ((-1.0, 1.0), (-0.5, 0.5))
@@ -106,8 +110,9 @@ def run(
     *,
     options: ComponentSsoOptions | None = None,
     rng: np.random.Generator | int | None = 19,
-    figure_path: str | Path | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> ComponentOptimizationResult:
     """Return two component regions for a system with separable squared-variable measures.
 
@@ -117,12 +122,12 @@ def run(
     own trimming geometry.
     Factories initialize those geometries from local seed boxes.
     The default generator starts from seed 19, so default runs give the same regions.
+    The function prints the region measures beside the analytic interval lengths and an
+    independent sampled purity. It then draws one figure: each component region (the library
+    view ``plot_region``) over its exact acceptable interval.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     options : ComponentSsoOptions, optional
         Component factories, search limits, sampling policy, and saved diagnostics.
         Omitted compares planar trimming and corner removal with 100 samples and eight
@@ -131,17 +136,32 @@ def run(
     rng : numpy.random.Generator, int, or None, default=19
         Random generator, integer seed, or None for fresh entropy. A supplied generator
         advances directly. NumPy's global random state stays unchanged.
-    figure_path : str or pathlib.Path, optional
-        Save a Portable Network Graphics (PNG) figure at this path. It shows each component
-        region (the library view ``plot_region``) over its exact acceptable interval.
-        Omitted draws no figure unless results_folder is set.
-        The figure is cleared after saving, also after an error.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_09_component_solution_space/<timestamp>``. A relative
+        path starts at the current folder. The run folder holds ``Console Output.txt``, a
+        copy of the console output, and the figure as ``figure.png``, a Portable Network
+        Graphics (PNG) file. None writes no file. Source files are never copied.
+    show_figures : bool, default=True
+        Show the figure in a window after the run folder closes. Without ``keep_figures``,
+        the call waits until the user closes the window, and then closes the figure.
+    keep_figures : bool, default=False
+        Leave the figure open in pyplot after the call returns, for further interaction.
+        With ``show_figures``, the window opens and the call returns without waiting.
+        Without ``show_figures``, nothing is displayed until the caller calls
+        ``matplotlib.pyplot.show()``.
 
     Returns
     -------
     ComponentOptimizationResult
         Candidate region for each component, combined feasibility estimates,
         phase history, and termination information.
+
+    Raises
+    ------
+    RuntimeError
+        If the independent purity check cannot sample a component region, for example an
+        empty region (see :func:`sampled_purity`).
 
     Notes
     -----
@@ -158,7 +178,10 @@ def run(
     fractions describe sampled combinations; they do not certify the full Cartesian product.
     Compare the region measures with the analytic interval lengths 2 and 1, and check the
     combined designs with :func:`sampled_purity`.
+    With ``results_folder=None`` and both figure options false, no figure is drawn.
+    A figure that fails to draw or save is closed before the error propagates.
     """
+    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -166,9 +189,6 @@ def run(
     ) as archive:
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
-            if figure_path is None:
-                assert archive.path is not None
-                figure_path = archive.path / "figure.png"
 
         def component_measures(designs: FloatArray) -> FloatArray:
             """Return [x0**2, x1**2] as an (n_samples, 2) performance matrix.
@@ -217,38 +237,73 @@ def run(
             options=options,
             rng=np.random.default_rng(rng),
         )
-        if figure_path is not None:
-            # Matplotlib and the plotting views load only when a figure is requested, so a run
+        measures = [cast(CandidateRegion, region).measure for region in result.candidate_regions]
+        print(f"Component measures {measures}, analytic interval lengths [2.0, 1.0]")
+        print(f"Independent sampled purity of combined designs {sampled_purity(result):.4f}")
+        # The figure is drawn only when it is saved, shown, or kept.
+        if archive is not None or show_figures or keep_figures:
+            # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
-            from matplotlib.figure import Figure
+            import matplotlib.pyplot as plt
 
             from designoptpy.sso.plotting import plot_region
 
-            figure = Figure(figsize=(6.0, 3.0))
-            try:
-                axes = figure.subplots()
-                for level, (item, (lower, upper)) in enumerate(
-                    zip(result.candidate_regions, ANALYTIC_INTERVALS, strict=True)
-                ):
-                    axes.plot(
-                        [lower, upper], [level, level], color="tab:gray", linewidth=8, alpha=0.4
-                    )
-                    plot_region(axes, cast(CandidateRegion, item), y_value=float(level))
-                axes.set_yticks([0, 1], ["x[0]", "x[1]"])
-                axes.set_ylim(-0.5, 1.5)
-                axes.set_xlabel("Component value")
-                axes.set_title("Component regions (black) over exact intervals (gray)")
-                figure.savefig(figure_path, dpi=150)
-            finally:
-                figure.clear()
-        return result
+            # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+            # a pyplot figure when it is created: before the show step, and also with
+            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
+            with plt.ioff():
+                # pyplot registers the figure, so plt.show() can display it in a window.
+                figure = plt.figure(figsize=(6.0, 3.0))
+                try:
+                    axes = figure.subplots()
+                    for level, (item, (lower, upper)) in enumerate(
+                        zip(result.candidate_regions, ANALYTIC_INTERVALS, strict=True)
+                    ):
+                        axes.plot(
+                            [lower, upper],
+                            [level, level],
+                            color="tab:gray",
+                            linewidth=8,
+                            alpha=0.4,
+                        )
+                        plot_region(axes, cast(CandidateRegion, item), y_value=float(level))
+                    axes.set_yticks([0, 1], ["x[0]", "x[1]"])
+                    axes.set_ylim(-0.5, 1.5)
+                    axes.set_xlabel("Component value")
+                    axes.set_title("Component regions (black) over exact intervals (gray)")
+                    if archive is not None:
+                        assert archive.path is not None
+                        figure.savefig(archive.path / "figure.png", dpi=150)
+                except BaseException:
+                    # A figure that fails to draw or save does not stay open.
+                    plt.close(figure)
+                    raise
+            figures.append(figure)
+    if figures:
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return result
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run Tutorial 09, record it below RESULTS in the current folder, and show its figure."
+        )
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder and no figure file"
+    )
+    parser.add_argument("--no-show", action="store_true", help="open no figure window")
+    arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers.
     # Display the INFO records, one per iteration, while the search runs.
     logging.basicConfig(level=logging.INFO)
-    result = run()
-    measures = [cast(CandidateRegion, region).measure for region in result.candidate_regions]
-    print(f"Component measures {measures}, analytic interval lengths [2.0, 1.0]")
-    print(f"Independent sampled purity of combined designs {sampled_purity(result):.4f}")
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

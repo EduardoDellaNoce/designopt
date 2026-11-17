@@ -8,6 +8,7 @@ A bottom-up mapping converts design variables and shared parameters into perform
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -49,17 +50,20 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
 
 
-def run(*, results_folder: str | Path | None = None) -> FloatArray:
+def run(*, results_folder: str | Path | None = "RESULTS") -> FloatArray:
     """Return distances for three designs through the standard mapping interface.
 
     CallableMapping passes one shared target vector when parameter_mode is single.
     The response retains one performance column for all three rows.
+    The function prints the distances beside the hand-computed reference.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_01_system_mapping/<timestamp>``. A relative path starts
+        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
+        printed text. None writes no file. Source files are never copied.
 
     Returns
     -------
@@ -90,13 +94,21 @@ def run(*, results_folder: str | Path | None = None) -> FloatArray:
         result = mapping.response(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 1.0, 1.0]]))
         if result.performance is None:
             raise RuntimeError("the distance mapping must return a performance column")
+        print("Mapped distances:")
+        print(result.performance)
+        # Hand calculation: |[0,0,0] - [1,1,1]| = sqrt(3), the target itself gives 0,
+        # and [2,1,1] differs from the target by 1 in one coordinate.
+        print("Hand-computed distances [sqrt(3), 0, 1]:")
+        print(np.array([[np.sqrt(3.0)], [0.0], [1.0]]))
         return result.performance
 
 
 if __name__ == "__main__":
-    print("Mapped distances:")
-    print(run())
-    # Hand calculation: |[0,0,0] - [1,1,1]| = sqrt(3), the target itself gives 0,
-    # and [2,1,1] differs from the target by 1 in one coordinate.
-    print("Hand-computed distances [sqrt(3), 0, 1]:")
-    print(np.array([[np.sqrt(3.0)], [0.0], [1.0]]))
+    parser = argparse.ArgumentParser(
+        description="Run Tutorial 01 and record it below RESULTS in the current folder."
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder; only print the results"
+    )
+    arguments = parser.parse_args()
+    run(results_folder=None if arguments.no_save else "RESULTS")

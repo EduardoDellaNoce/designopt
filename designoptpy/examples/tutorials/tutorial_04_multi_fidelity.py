@@ -9,6 +9,7 @@ boundary.
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -22,22 +23,25 @@ from designoptpy.sso import MappingEvaluator, MultiFidelityEvaluator, score_thre
 
 
 def run(
-    *, performance_threshold: float = 0.15, results_folder: str | Path | None = None
+    *, performance_threshold: float = 0.15, results_folder: str | Path | None = "RESULTS"
 ) -> DesignEvaluation:
     """Return corrected evaluations for three two-variable designs.
 
     The approximate model underestimates squared radius by ten percent.
     Send samples within the selected performance-score threshold to the exact model.
     This threshold corrects selected boundary labels while retaining other approximate results.
+    The function prints the combined deficits beside the exact deficits.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     performance_threshold : float, default=0.15
         Nonnegative distance from the requirement boundary for high-fidelity correction.
         Larger thresholds request more exact evaluations and can correct more approximate labels.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_04_multi_fidelity/<timestamp>``. A relative path starts
+        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
+        console output. None writes no file. Source files are never copied.
 
     Returns
     -------
@@ -116,12 +120,24 @@ def run(
             high,
             partial(score_threshold_decision, performance_threshold=performance_threshold),
         )
-        return evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
+        evaluation = evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
+        print("Combined performance deficits:")
+        print(evaluation.performance_deficit)
+        # Exact deficits r**2 - 1 for the radii 0, 1.02, and 2 of the three lesson designs.
+        print("Exact deficits:", np.array([0.0, 1.02, 2.0]) ** 2 - 1.0)
+        print(
+            "With the default threshold 0.15, the far design keeps its approximate deficit "
+            "0.9 * 4 - 1 = 2.6 with the same label."
+        )
+        return evaluation
 
 
 if __name__ == "__main__":
-    print("Combined performance deficits:")
-    print(run().performance_deficit)
-    # Exact deficits r**2 - 1 for the radii 0, 1.02, and 2 of the three lesson designs.
-    print("Exact deficits:", np.array([0.0, 1.02, 2.0]) ** 2 - 1.0)
-    print("The far design keeps its approximate deficit 0.9 * 4 - 1 = 2.6 with the same label.")
+    parser = argparse.ArgumentParser(
+        description="Run Tutorial 04 and record it below RESULTS in the current folder."
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder; only print the results"
+    )
+    arguments = parser.parse_args()
+    run(results_folder=None if arguments.no_save else "RESULTS")

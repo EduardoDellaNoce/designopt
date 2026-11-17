@@ -13,29 +13,47 @@ A dataclass stores named settings or result fields.
 Each stochastic tutorial uses random sampling and creates its own generator.
 It leaves the global random state of NumPy unchanged.
 
-Each module provides a `run()` function with a typed return value.
-Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
+Each numbered lesson provides a `run()` function with a typed return value.
+[starting_recipes.py](starting_recipes.py) provides three recipe functions instead (see [Choose a bounded workflow](#choose-a-bounded-workflow)).
+Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
+A script run and a plain function call print the same results and save and show the same files and figures.
+The scripts of tutorials 02 and 09 also display the progress records of the search, one per iteration.
 
-What `run()` accepts and prints:
+What a lesson does when it runs:
 
-- `results_folder="RESULTS"` retains a timestamped console log and any default lesson figures.
-  The function prints the created path and returns its usual typed result.
-  It never copies source files.
+- It records the run in a new folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
+  It prints the path of this run folder first.
+- It prints its result. Where an exact answer exists, it prints that answer beside the computed result.
+- Solution space lessons also print an independent sampled purity.
+  This is the fraction of new random designs in the result that meet the requirements.
+- The run folder holds `Console Output.txt`, a copy of the console output.
+  It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
+  It never holds copies of source files.
+- Tutorials 02, 03, 06, and 09 and the region recipe then show their figures in windows.
+  The run ends when you close the windows.
+  Tutorials 01, 04, 05, 07, and 08 have no figures.
+
+Function options:
+
+- `results_folder` sets the parent of the run folder. The default is `"RESULTS"`, and `None` writes no file.
+- Lessons with figures also accept `show_figures` (default `True`) and `keep_figures` (default `False`).
+  - `show_figures=False` opens no window.
+  - `keep_figures=True` leaves the figures open after the function returns, for interaction at a Python prompt.
+    With `show_figures=True`, the windows open and the function returns without waiting.
+    With `show_figures=False`, call `matplotlib.pyplot.show()` to display them later.
+  - Without `keep_figures`, the figures close at the end of the call.
+  - With `results_folder=None` and both options false, the lesson draws no figure.
 - Box and component lessons accept their typed `options` objects and `rng` arguments directly.
 - Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
   The function docstrings define those settings.
   The defaults are the lesson configurations, and the problem constants stay fixed.
-- Where an exact answer exists, the executed script prints it beside the computed result.
-- Solution space lessons also print an independent sampled purity.
-  This is the fraction of new random designs in the result that meet the requirements.
 
-Figures:
+Script options:
 
-- Lessons with a library view accept an optional figure argument, `figure_path` or `figure_folder`.
-  The argument is off by default.
-- The lesson saves Portable Network Graphics (PNG) files and closes each figure.
-  Run it under `MPLBACKEND=Agg` without a display.
-- Recording a run also saves those figures when no explicit figure destination is given.
+- `--no-save` writes no run folder.
+- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 06, and 09, and `starting_recipes.py`.
+  The figures are still saved in the run folder.
+- On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
 ## Learning sequence
 
@@ -78,9 +96,9 @@ Checks that the lesson provides:
 
 - The analytic reference is the largest square inside the unit circle, with half-width `1/sqrt(2)` (about 0.7071) and area 2.
 - `sampled_purity(box)` checks the returned box with new samples from a separate generator.
-- The script prints the squared radius of the box corner farthest from the origin.
+- The lesson prints the squared radius of the box corner farthest from the origin.
   A value above one proves that part of the box lies outside the circle.
-- `run(figure_path="box.png")` saves the circle, the reference square, the returned box, and the labeled samples of the last iteration.
+- The figure shows the circle, the reference square, the returned box, and the labeled samples of the last iteration.
 
 **Prerequisites:** Tutorial 01.
 
@@ -108,7 +126,7 @@ Comparison of the models:
 
 - The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
 - The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
-- `run(figure_path="surrogate.png")` saves both predictions, the training points, and the true response.
+- The figure shows both predictions, the training points, and the true response.
 
 **Prerequisites:** Tutorial 01.
 
@@ -165,10 +183,11 @@ Steepest descent follows the negative gradient and uses a line search to select 
 Solvers use the same `OptimizationResult` interface across algorithm families.
 The retained trace, the saved iteration records, also supports progress plots in `designoptpy.point.plotting`.
 
-- `run(figure_folder=folder)` saves two of these views.
-  `dashboard.png` shows the design and objective histories.
+- The lesson shows two of these views and saves them in the run folder.
+  `dashboard.png` shows the design and objective histories with the objective contour and surface.
   `line_search.png` shows the trial steps of the first line search.
-- The script prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
+- `run(keep_figures=True)` leaves both figures open after the call, so you can rotate the surface at a Python prompt.
+- The lesson prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
 - [inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
 
 **Prerequisites:** Tutorial 01.
@@ -186,7 +205,7 @@ The first 50 draws therefore match across these two cases.
 This pairing reduces sampling differences that are unrelated to the sample count.
 One paired comparison does not establish statistical significance.
 The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`.
-This is the analytic reference that the script prints.
+This is the analytic reference that the lesson prints.
 Batch analysis supports option-sensitivity studies and algorithm tuning.
 
 **Prerequisites:** Tutorial 02.
@@ -249,7 +268,7 @@ Checks that the lesson provides:
 
 - The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1, are the analytic reference for the region measures.
 - `sampled_purity(result)` draws new values from each region and checks the combined designs directly.
-- `run(figure_path="components.png")` saves each region over its exact interval.
+- The figure shows each region over its exact interval.
 
 **Prerequisites:** Tutorial 02.
 
@@ -262,6 +281,10 @@ Choose solution space optimization when you need a region that meets inclusive p
 These recipes use dimensionless variables.
 For a physical model, state the coordinate, force, mass, and response units before you define limits.
 
+Each recipe function records its own run folder below `RESULTS` by default, and accepts `results_folder=None` to write no file.
+A direct run of the script calls `run_point()` and then `run_region()`, so it creates two run folders.
+It then shows the region figure.
+
 ### `run_point()`
 
 - It minimizes the squared distance to `[1, 1]` with the inequality `x + y - 1 <= 0` inside `[0, 2]^2`.
@@ -270,7 +293,7 @@ For a physical model, state the coordinate, force, mass, and response units befo
 - One total callback-row cap allows at most 400 objective and constraint rows together.
   A callback-row cap limits how many design rows the supplied functions may evaluate.
 - The recipe rejects failed termination or an independently detected final infeasibility.
-- The script prints the analytic answer beside the result, and the tutorial tests compare them.
+- The recipe prints the analytic answer beside the result, and the tutorial tests compare them.
 
 ### `run_region()`
 
@@ -278,8 +301,9 @@ For a physical model, state the coordinate, force, mass, and response units befo
 - Each iteration samples 100 designs, and a fixed seed makes the search repeatable.
 - A separate seed draws the validation samples, which do not consume search work.
 - The returned purity is a sampled fraction, not a proof that the region is good.
-- For export without a display, pass `figure_path="region.png"` under `MPLBACKEND=Agg`.
-  The recipe creates its own figure and clears it on every outcome.
+- The recipe prints the returned box and the purity.
+  Its figure shows the validation samples, colored by their acceptable label.
+- It accepts `show_figures` and `keep_figures` like the lessons with figures.
 
 ### `run_budget_limited_point()`
 
@@ -287,7 +311,9 @@ For a physical model, state the coordinate, force, mass, and response units befo
 - It returns the feasible initial design `[0.25, 0.25]` with objective 1.125 and status `MAX_EVALUATIONS`.
 - This feasible incumbent, the best evaluated design so far, does not establish an optimum.
 - Inspect `budget_exhausted`, `converged`, `success`, and the actual counts.
+  The recipe prints the status, the budget and convergence flags, and the objective row count.
 - Callback-row caps and the native solver limits are separate controls.
+- The script does not call this recipe. Import and call it from Python.
 
 ## Run the tutorials
 
@@ -302,28 +328,30 @@ uv run python examples/tutorials/tutorial_02_box_solution_space.py
 2. Read Tutorial 02 before tutorials 04, 05, 07, and 09.
 3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), or component regions (09).
 
-The tutorials write no file unless you pass `results_folder` or a figure destination.
+Each script run saves a new run folder below `RESULTS` in the current folder.
+Pass `--no-save` to write no file, and `--no-show` to open no figure window.
 
 ### Relative run times
 
 Every lesson is short.
 The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the Tutorial 02 run.
-The values come from one run of each script on one development computer.
+Each run saved its run folder and figures. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
+The values are the shortest of six runs of each script on one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
 
 | Script | Relative run time |
 | --- | --- |
-| `tutorial_01_system_mapping.py` | about 0.5 |
+| `tutorial_01_system_mapping.py` | about 0.2 |
 | `tutorial_02_box_solution_space.py` | 1 (reference) |
-| `tutorial_03_surrogate_model.py` | about 0.9 |
-| `tutorial_04_multi_fidelity.py` | about 0.6 |
-| `tutorial_05_compensation.py` | about 0.6 |
-| `tutorial_06_point_optimization.py` | about 0.9 |
-| `tutorial_07_batch_analysis.py` | about 0.6 |
-| `tutorial_08_requirement_spaces.py` | about 0.5 |
-| `tutorial_09_component_solution_space.py` | about 1 |
-| `starting_recipes.py` | about 0.9 |
+| `tutorial_03_surrogate_model.py` | about 1.4 |
+| `tutorial_04_multi_fidelity.py` | about 0.3 |
+| `tutorial_05_compensation.py` | about 0.8 |
+| `tutorial_06_point_optimization.py` | about 1.6 |
+| `tutorial_07_batch_analysis.py` | about 0.3 |
+| `tutorial_08_requirement_spaces.py` | about 0.2 |
+| `tutorial_09_component_solution_space.py` | about 1.3 |
+| `starting_recipes.py` | about 1.2 |
 
 ## Modify and extend a lesson
 

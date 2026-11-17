@@ -1,13 +1,18 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check optional run recording and explicit learning-workflow settings."""
+"""Check the run records and figure options of the lessons, and explicit lesson settings.
+
+A plain lesson call records its run in a new timestamped folder below ``RESULTS`` in the
+current folder. ``results_folder=None`` writes no file, and ``show_figures=False`` opens no
+window. ``keep_figures=True`` leaves the figures open after the call returns.
+"""
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
@@ -17,53 +22,105 @@ from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 
+# Two iterations of 12 samples keep the box lesson short.
+SMALL_BOX_OPTIONS = BoxSsoOptions(
+    number_samples=12,
+    maximum_iterations=2,
+    maximum_exploration_iterations=1,
+    maximum_consolidation_iterations=1,
+)
 
-def test_recorded_lesson_retains_its_result_and_copies_no_source(tmp_path: Path) -> None:
-    """A requested run folder keeps its console log and leaves the numerical result unchanged.
+
+def test_plain_lesson_call_records_its_run_below_the_current_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain call writes ``RESULTS/<workflow>/<timestamp>`` below the current folder.
 
     Parameters
     ----------
     tmp_path : Path
-        Temporary parent for the run archive, removed by pytest.
+        Temporary current folder for the plain call, removed by pytest.
+    monkeypatch : pytest.MonkeyPatch
+        Changes the current folder to ``tmp_path`` and restores it after the test.
 
     Returns
     -------
     None
         Failed assertions identify a recording or numerical regression.
 
-    Regression: recording a lesson changing its answer or copying source into result folders.
+    Notes
+    -----
+    The default destination is the behavior under test, so this call passes no
+    ``results_folder``. The current folder is ``tmp_path``, so nothing reaches the
+    repository tree. The saved log holds the printed results, not only the folder line.
+
+    Regression: a plain lesson call writing no record, writing it elsewhere, changing its
+    answer, leaving the results out of the log, or copying source into the run folder.
     """
-    expected = mapping_lesson()
-    actual = mapping_lesson(results_folder=tmp_path)
+    expected = mapping_lesson(results_folder=None)
+    monkeypatch.chdir(tmp_path)
+    actual = mapping_lesson()
     np.testing.assert_array_equal(actual, expected)
-    (run_folder,) = (tmp_path / "tutorial_01_system_mapping").iterdir()
-    assert (
-        (run_folder / "Console Output.txt").read_text(encoding="utf-8").startswith("Run folder: ")
-    )
+    (run_folder,) = (tmp_path / "RESULTS" / "tutorial_01_system_mapping").iterdir()
+    log = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
+    assert log.startswith("Run folder: ")
+    assert "Hand-computed distances" in log
     assert not list(run_folder.rglob("*.py"))
 
 
-def test_failed_recorded_lesson_restores_console_streams(tmp_path: Path) -> None:
-    """An invalid training count exits the archive scope and restores both console streams.
+def test_invalid_lesson_input_creates_no_run_folder(tmp_path: Path) -> None:
+    """An invalid training count raises before the lesson creates its run folder.
 
     Parameters
     ----------
     tmp_path : Path
-        Temporary destination for the failed run's console log.
+        Temporary parent that the failed call must leave empty.
 
     Returns
     -------
     None
-        Failed assertions identify a cleanup regression.
+        Failed assertions identify a validation-order regression.
 
-    Regression: an exception in a recorded lesson leaving process output redirected.
+    Regression: a lesson that checks its inputs after it opens the run folder, which leaves
+    a run folder with only a log for a call that did no work.
     """
-    previous_stdout, previous_stderr = sys.stdout, sys.stderr
     with pytest.raises(ValueError, match="number_training_samples"):
-        surrogate_lesson(number_training_samples=1, results_folder=tmp_path)
-    assert sys.stdout is previous_stdout
-    assert sys.stderr is previous_stderr
-    assert len(list(tmp_path.rglob("Console Output.txt"))) == 1
+        surrogate_lesson(number_training_samples=1, results_folder=tmp_path, show_figures=False)
+    assert not list(tmp_path.iterdir())
+
+
+def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
+    """``keep_figures=True`` saves the figure in the run folder and leaves it open in pyplot.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary parent of the run folder that receives the figure.
+
+    Returns
+    -------
+    None
+        Failed assertions identify a figure-lifecycle regression.
+
+    Notes
+    -----
+    ``show_figures=False`` opens no window. The autouse fixture in ``conftest.py`` closes
+    the kept figure after the test.
+
+    Regression: keeping figures skipping the save, or closing the figure before the caller
+    can use it.
+    """
+    open_figures = set(plt.get_fignums())
+    box_lesson(
+        options=SMALL_BOX_OPTIONS,
+        rng=19,
+        results_folder=tmp_path,
+        show_figures=False,
+        keep_figures=True,
+    )
+    (figure_path,) = tmp_path.rglob("figure.png")
+    assert figure_path.read_bytes().startswith(b"\x89PNG")
+    assert len(set(plt.get_fignums()) - open_figures) == 1
 
 
 def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:
@@ -76,18 +133,17 @@ def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:
     None
         Failed assertions identify ignored settings or broken sampling behavior.
 
+    Notes
+    -----
+    Both calls pass ``results_folder=None``, and the box lesson passes
+    ``show_figures=False``, so the test writes no file and draws no figure.
+
     Regression: lesson functions ignoring requested work limits, counts, or random seeds.
     """
-    options = BoxSsoOptions(
-        number_samples=12,
-        maximum_iterations=2,
-        maximum_exploration_iterations=1,
-        maximum_consolidation_iterations=1,
-    )
-    search = box_lesson(options=options, rng=19)
+    search = box_lesson(options=SMALL_BOX_OPTIONS, rng=19, results_folder=None, show_figures=False)
     assert len(search.iterations) <= 2
     assert all(iteration.number_evaluated_samples <= 12 for iteration in search.iterations)
-    study = batch_lesson(sample_counts=(3, 7), rng=23)
+    study = batch_lesson(sample_counts=(3, 7), rng=23, results_folder=None)
     expected = np.random.default_rng(23).normal(size=7)
     np.testing.assert_allclose(study.runs[0].result["sample_mean"], np.mean(expected[:3]))
     np.testing.assert_allclose(study.runs[1].result["sample_mean"], np.mean(expected))

@@ -9,9 +9,11 @@ The largest square inside the circle is the analytic reference for the returned 
 
 from __future__ import annotations
 
+import argparse
 import logging
 from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -19,6 +21,9 @@ from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 
 def largest_square_half_width(radius: float = 1.0) -> float:
@@ -82,8 +87,9 @@ def run(
     *,
     options: BoxSsoOptions | None = None,
     rng: np.random.Generator | int | None = 7,
-    figure_path: str | Path | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> BoxOptimizationResult:
     """Return a sampled box-search result for designs inside the unit circle.
 
@@ -93,12 +99,13 @@ def run(
     Its default random generator starts from seed 7, so default runs give the same box.
     Finite sampled labels guide growth and trimming. They do not prove that every design
     in the returned box is good.
+    The function prints the returned box beside the analytic largest square and an
+    independent sampled purity. It then draws one figure: the unit circle, the analytic
+    largest square, the returned box (the library view ``plot_box``), and the labeled samples
+    of the last iteration.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     options : BoxSsoOptions, optional
         Search settings, including sample counts, iteration limits, and saved diagnostics.
         Omitted uses 200 samples and 12 iterations, split into eight exploration iterations
@@ -106,11 +113,20 @@ def run(
     rng : numpy.random.Generator, int, or None, default=7
         Random generator, integer seed, or None for fresh entropy. A supplied generator
         advances directly. This function does not change NumPy's global random state.
-    figure_path : str or pathlib.Path, optional
-        Save a Portable Network Graphics (PNG) figure at this path. It shows the unit circle,
-        the analytic largest square, the returned box (the library view ``plot_box``), and the
-        labeled samples of the last iteration. Omitted draws no figure unless results_folder is set.
-        The figure is cleared after saving, also after an error.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_02_box_solution_space/<timestamp>``. A relative path
+        starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
+        the console output, and the figure as ``figure.png``, a Portable Network Graphics
+        (PNG) file. None writes no file. Source files are never copied.
+    show_figures : bool, default=True
+        Show the figure in a window after the run folder closes. Without ``keep_figures``,
+        the call waits until the user closes the window, and then closes the figure.
+    keep_figures : bool, default=False
+        Leave the figure open in pyplot after the call returns, for further interaction.
+        With ``show_figures``, the window opens and the call returns without waiting.
+        Without ``show_figures``, nothing is displayed until the caller calls
+        ``matplotlib.pyplot.show()``.
 
     Returns
     -------
@@ -124,7 +140,10 @@ def run(
     production convergence recommendation.
     Compare the returned box with :func:`largest_square_half_width`, and check it with
     :func:`sampled_purity`.
+    With ``results_folder=None`` and both figure options false, no figure is drawn.
+    A figure that fails to draw or save is closed before the error propagates.
     """
+    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -132,9 +151,6 @@ def run(
     ) as archive:
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
-            if figure_path is None:
-                assert archive.path is not None
-                figure_path = archive.path / "figure.png"
         radius = 1.0
 
         def squared_radius(designs: FloatArray) -> FloatArray:
@@ -177,61 +193,92 @@ def run(
             options=options,
             rng=np.random.default_rng(rng),
         )
-        if figure_path is not None:
-            # Matplotlib and the plotting views load only when a figure is requested, so a run
+        box = result.candidate_box
+        half_widths = (box.upper - box.lower) / 2.0
+        reference = largest_square_half_width(radius)
+        # The corner farthest from the origin decides whether the whole box fits in the circle.
+        farthest_corner = float(np.sum(np.maximum(box.lower**2, box.upper**2)))
+        print("Returned box (lower row, upper row):")
+        print(box.as_array())
+        print(f"Half-widths {half_widths}, reference square half-width {reference:.4f}")
+        print(f"Box area {np.prod(2.0 * half_widths):.4f}, reference square area 2.0000")
+        print(f"Farthest corner squared radius {farthest_corner:.4f} (above 1 means outside)")
+        print(f"Independent sampled purity {sampled_purity(box):.4f}")
+        # The figure is drawn only when it is saved, shown, or kept.
+        if archive is not None or show_figures or keep_figures:
+            # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
-            from matplotlib.figure import Figure
+            import matplotlib.pyplot as plt
             from matplotlib.patches import Circle
 
             from designoptpy.sso.plotting import plot_box
 
-            figure = Figure(figsize=(5.5, 5.5))
-            try:
-                axes = figure.subplots()
-                last = result.iterations[-1]
-                if last.evaluated_samples is not None and last.is_acceptable is not None:
-                    samples = np.asarray(last.evaluated_samples)
-                    acceptable = np.asarray(last.is_acceptable, dtype=bool)
-                    inside, outside = samples[acceptable], samples[~acceptable]
-                    # This model has no physical feasibility requirement, so accepted means good.
-                    axes.scatter(
-                        inside[:, 0], inside[:, 1], s=6, c="tab:green", label="Good designs"
+            # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+            # a pyplot figure when it is created: before the show step, and also with
+            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
+            with plt.ioff():
+                # pyplot registers the figure, so plt.show() can display it in a window.
+                figure = plt.figure(figsize=(5.5, 5.5))
+                try:
+                    axes = figure.subplots()
+                    last = result.iterations[-1]
+                    if last.evaluated_samples is not None and last.is_acceptable is not None:
+                        samples = np.asarray(last.evaluated_samples)
+                        acceptable = np.asarray(last.is_acceptable, dtype=bool)
+                        inside, outside = samples[acceptable], samples[~acceptable]
+                        # This model has no physical feasibility requirement, so accepted means
+                        # good.
+                        axes.scatter(
+                            inside[:, 0], inside[:, 1], s=6, c="tab:green", label="Good designs"
+                        )
+                        axes.scatter(
+                            outside[:, 0], outside[:, 1], s=6, c="tab:red", label="Bad designs"
+                        )
+                    axes.add_patch(
+                        Circle((0.0, 0.0), radius, fill=False, linestyle="--", label="Circle")
                     )
-                    axes.scatter(
-                        outside[:, 0], outside[:, 1], s=6, c="tab:red", label="Bad designs"
-                    )
-                axes.add_patch(
-                    Circle((0.0, 0.0), radius, fill=False, linestyle="--", label="Circle")
-                )
-                half_width = largest_square_half_width(radius)
-                plot_box(axes, np.array([[-half_width] * 2, [half_width] * 2]), color="tab:gray")
-                plot_box(axes, result.candidate_box.as_array(), color="black")
-                axes.set_xlim(-1.5, 1.5)
-                axes.set_ylim(-1.5, 1.5)
-                axes.set_aspect("equal")
-                axes.set_xlabel("x")
-                axes.set_ylabel("y")
-                axes.set_title("Returned box (black) and largest square (gray)")
-                axes.legend(loc="upper right")
-                figure.savefig(figure_path, dpi=150)
-            finally:
-                figure.clear()
-        return result
+                    plot_box(axes, np.array([[-reference] * 2, [reference] * 2]), color="tab:gray")
+                    plot_box(axes, box.as_array(), color="black")
+                    axes.set_xlim(-1.5, 1.5)
+                    axes.set_ylim(-1.5, 1.5)
+                    axes.set_aspect("equal")
+                    axes.set_xlabel("x")
+                    axes.set_ylabel("y")
+                    axes.set_title("Returned box (black) and largest square (gray)")
+                    axes.legend(loc="upper right")
+                    if archive is not None:
+                        assert archive.path is not None
+                        figure.savefig(archive.path / "figure.png", dpi=150)
+                except BaseException:
+                    # A figure that fails to draw or save does not stay open.
+                    plt.close(figure)
+                    raise
+            figures.append(figure)
+    if figures:
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return result
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run Tutorial 02, record it below RESULTS in the current folder, and show its figure."
+        )
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder and no figure file"
+    )
+    parser.add_argument("--no-show", action="store_true", help="open no figure window")
+    arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers.
     # Display the INFO records, one per iteration, while the search runs.
     logging.basicConfig(level=logging.INFO)
-    result = run()
-    box = result.candidate_box
-    half_widths = (box.upper - box.lower) / 2.0
-    reference = largest_square_half_width()
-    # The corner farthest from the origin decides whether the whole box fits in the circle.
-    farthest_corner = float(np.sum(np.maximum(box.lower**2, box.upper**2)))
-    print("Returned box (lower row, upper row):")
-    print(box.as_array())
-    print(f"Half-widths {half_widths}, reference square half-width {reference:.4f}")
-    print(f"Box area {np.prod(2.0 * half_widths):.4f}, reference square area 2.0000")
-    print(f"Farthest corner squared radius {farthest_corner:.4f} (above 1 means outside)")
-    print(f"Independent sampled purity {sampled_purity(box):.4f}")
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

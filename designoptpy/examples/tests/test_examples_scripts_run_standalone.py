@@ -3,16 +3,23 @@
 
 """Run tutorials and examples as standalone Python scripts in the dedicated slow-test group.
 
-Each script runs with the noninteractive Matplotlib Agg backend, the offscreen Qt platform,
-and a temporary working directory. Direct execution runs each module's main block, which
-import-based checks do not execute. The tests capture process output to explain any failure.
-The offscreen platform draws Qt windows into memory, so a script that opens the X-Ray window
-shows nothing on the desktop and does not wait for a user to close it.
+Direct execution runs each module's main block, which import-based checks do not execute.
+By default, a script saves its run folder below ``RESULTS`` in the current folder and shows
+its figures or its X-Ray window. Each test opts out of the windows explicitly and keeps the
+saving:
 
-A script whose default call runs a long study defines a module constant ``FAST_FIRST_RUN``
-and accepts ``--fast-first-run``. The tests import each module to find this constant and then
-pass the flag, so the check runs the small settings instead of the full study. Scripts that
-record their runs write below the temporary working directory, never into the repository.
+- A script whose source declares ``--no-show`` receives that flag, so it opens no window.
+- No test passes ``--no-save``. Each script runs in a new temporary working directory, so
+  its default save path runs and writes below that directory, never into the repository.
+- A script whose default call runs a long study defines a module constant ``FAST_FIRST_RUN``
+  and accepts ``--fast-first-run``. The tests import each module to find this constant and
+  then pass the flag, so the check runs the small settings instead of the full study.
+
+The child process also uses the noninteractive Matplotlib Agg backend and the offscreen Qt
+platform, as a second layer of protection. The offscreen platform draws Qt windows into
+memory, so a script that opens the X-Ray window despite ``--no-show`` shows nothing on the
+desktop and does not wait for a user to close it. The tests capture process output to
+explain any failure.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 """
@@ -44,7 +51,7 @@ EXAMPLE_SCRIPTS = sorted(
 
 
 def _script_arguments(path: Path) -> list[str]:
-    """Return the command-line arguments of a short run of the script at ``path``.
+    """Return the command-line arguments of a short run without windows of the script at ``path``.
 
     Parameters
     ----------
@@ -54,22 +61,30 @@ def _script_arguments(path: Path) -> list[str]:
     Returns
     -------
     list of str
-        ``["--fast-first-run"]`` when the module of the script defines ``FAST_FIRST_RUN``, and
-        an empty list otherwise.
+        ``"--no-show"`` when the source text of the script contains ``"--no-show"``, then
+        ``"--fast-first-run"`` when the module of the script defines ``FAST_FIRST_RUN``.
+        The list is empty when neither applies.
 
     Notes
     -----
+    A script that draws figures or opens a window declares ``--no-show``. A script without
+    them does not accept the flag, so the test passes it only where the source declares it.
+    A script that mentions the flag but does not accept it fails with a usage error, which
+    the test reports.
     The module is imported by its package name, for example
     ``examples.simple_examples.benchmarking_surrogate``. Importing an example runs no study,
     so the discovery needs no hand-kept list of long scripts.
     """
+    arguments = ["--no-show"] if "--no-show" in path.read_text(encoding="utf-8") else []
     module_name = ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
     module = importlib.import_module(module_name)
-    return ["--fast-first-run"] if hasattr(module, "FAST_FIRST_RUN") else []
+    if hasattr(module, "FAST_FIRST_RUN"):
+        arguments.append("--fast-first-run")
+    return arguments
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``path`` in a separate process with a non-interactive plotting implementation.
+    """Run ``path`` in a separate process that saves its results and opens no window.
 
     Parameters
     ----------
@@ -85,10 +100,11 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     -----
     A process that this program starts is a subprocess.
 
-    The child uses the current interpreter, the Agg backend, and the offscreen Qt platform;
-    its temporary working directory is removed on every exit. The environment changes apply
-    only to the child. A script with a ``FAST_FIRST_RUN`` constant runs its small settings
-    (see :func:`_script_arguments`).
+    The child receives the arguments of :func:`_script_arguments`: ``--no-show`` where the
+    script declares it, and ``--fast-first-run`` where the module defines ``FAST_FIRST_RUN``.
+    It writes its default run folder below a new temporary working directory, which is
+    removed on every exit. The child also uses the current interpreter, the Agg backend, and
+    the offscreen Qt platform. The environment changes apply only to the child.
     """
 
     env = dict(os.environ)
@@ -105,7 +121,7 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
         )
 
 
-def _assert_runs_cleanly(script: Path) -> None:
+def _assert_runs_cleanly(script: Path) -> subprocess.CompletedProcess[str]:
     """Report captured standard output and standard error when ``script`` exits nonzero.
 
     Parameters
@@ -115,9 +131,9 @@ def _assert_runs_cleanly(script: Path) -> None:
 
     Returns
     -------
-    None
-        No value is returned; a nonzero exit status raises an assertion with captured stdout
-        and stderr.
+    subprocess.CompletedProcess[str]
+        The completed process of a successful run, for further checks of its output.
+        A nonzero exit status raises an assertion with captured stdout and stderr instead.
 
     Notes
     -----
@@ -129,12 +145,13 @@ def _assert_runs_cleanly(script: Path) -> None:
         f"{script.relative_to(REPO_ROOT)} exited with {result.returncode}\n"
         f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
     )
+    return result
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=[path.stem for path in TUTORIAL_SCRIPTS])
 def test_tutorial_runs_cleanly(script: Path) -> None:
-    """Each tutorial lesson and the starting recipes complete without error when run directly.
+    """Each tutorial lesson and the starting recipes run directly and record their runs.
 
     Parameters
     ----------
@@ -148,13 +165,18 @@ def test_tutorial_runs_cleanly(script: Path) -> None:
 
     Notes
     -----
-    Each discovered lesson runs in an unrelated temporary working directory with the
-    noninteractive Agg backend.
+    Each discovered lesson runs in an unrelated temporary working directory with
+    ``--no-show`` where it draws figures. Every tutorial saves its run by default and
+    prints the created run folder first.
 
-    Regression: tutorial main blocks failing when launched as standalone scripts.
+    Regression: tutorial main blocks failing when launched as standalone scripts, or no
+    longer saving their run by default.
     """
 
-    _assert_runs_cleanly(script)
+    result = _assert_runs_cleanly(script)
+    assert "Run folder: " in result.stdout, (
+        f"{script.relative_to(REPO_ROOT)} recorded no run folder\n--- stdout ---\n{result.stdout}"
+    )
 
 
 @pytest.mark.slow

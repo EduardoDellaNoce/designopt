@@ -8,6 +8,7 @@ Compensation searches later-variable values that satisfy the same system require
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from designoptpy.sso import CompensationEvaluationMetadata, CompensationEvaluato
 
 
 def run(
-    *, maximum_optimizations: int | None = None, results_folder: str | Path | None = None
+    *, maximum_optimizations: int | None = None, results_folder: str | Path | None = "RESULTS"
 ) -> DesignEvaluation:
     """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
 
@@ -29,15 +30,19 @@ def run(
     Compensation seeks a satisfying candidate within this band.
     A-space is the fixed early-variable space. B-space is the optimized later-variable space.
     Append optimized full designs to the reuse set for subsequent evaluations.
+    The function prints the B-space optima and the deficits beside the exact compensations
+    and the recomputed squared errors.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     maximum_optimizations : int or None, optional
         Nonnegative cap on refined starts for each A-space design. None refines every
         available start until a valid design is found. A smaller cap can miss a compensation.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped run folder,
+        ``<results_folder>/tutorial_05_compensation/<timestamp>``. A relative path starts
+        at the current folder. The run folder holds ``Console Output.txt``, a copy of the
+        console output. None writes no file. Source files are never copied.
 
     Returns
     -------
@@ -45,6 +50,11 @@ def run(
         Performance deficits for the compensated designs. ``metadata`` is a
         :class:`CompensationEvaluationMetadata` containing each row's optimal
         B-space value, full design, and nested optimization result.
+
+    Raises
+    ------
+    TypeError
+        If the compensation evaluator returns metadata of another type.
 
     Notes
     -----
@@ -98,23 +108,31 @@ def run(
             append_new_closest=True,
             save_b_space_optimal=True,
         )
-        return evaluator.evaluate(np.array([[0.0], [0.25], [0.75], [1.0]]))
+        evaluation = evaluator.evaluate(np.array([[0.0], [0.25], [0.75], [1.0]]))
+        output = evaluation.metadata
+        if not isinstance(output, CompensationEvaluationMetadata):
+            raise TypeError("compensation evaluator returned unexpected metadata")
+        print("B-space optima:")
+        optima = [
+            optimal for sample in output.samples if (optimal := sample.b_space_optimal) is not None
+        ]
+        print(np.vstack(optima))
+        print("Performance deficits:")
+        print(evaluation.performance_deficit)
+        # Independent check: recompute the squared error of each fixed a with its returned b.
+        a_values = np.array([0.0, 0.25, 0.75, 1.0])
+        b_values = np.vstack(optima)[:, 0]
+        print("Exact compensations b = 1 - a:", 1.0 - a_values)
+        print("Recomputed squared errors (a + b - 1)**2:", (a_values + b_values - 1.0) ** 2)
+        return evaluation
 
 
 if __name__ == "__main__":
-    evaluation = run()
-    output = evaluation.metadata
-    if not isinstance(output, CompensationEvaluationMetadata):
-        raise TypeError("compensation evaluator returned unexpected metadata")
-    print("B-space optima:")
-    optima = [
-        optimal for sample in output.samples if (optimal := sample.b_space_optimal) is not None
-    ]
-    print(np.vstack(optima))
-    print("Performance deficits:")
-    print(evaluation.performance_deficit)
-    # Independent check: recompute the squared error of each fixed a with its returned b.
-    a_values = np.array([0.0, 0.25, 0.75, 1.0])
-    b_values = np.vstack(optima)[:, 0]
-    print("Exact compensations b = 1 - a:", 1.0 - a_values)
-    print("Recomputed squared errors (a + b - 1)**2:", (a_values + b_values - 1.0) ** 2)
+    parser = argparse.ArgumentParser(
+        description="Run Tutorial 05 and record it below RESULTS in the current folder."
+    )
+    parser.add_argument(
+        "--no-save", action="store_true", help="write no run folder; only print the results"
+    )
+    arguments = parser.parse_args()
+    run(results_folder=None if arguments.no_save else "RESULTS")
