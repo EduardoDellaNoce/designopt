@@ -1,5 +1,6 @@
 //! Compare three population searches on the four-well Himmelblau function.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin population_search`.
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 //!
 //! The Himmelblau function `(x^2 + y - 11)^2 + (x + y^2 - 7)^2` has four equal minima of value zero in `[-4, 4]^2`.
 //! A population search keeps many designs at once, moves them with random rules, and returns the best design that it saw.
@@ -22,6 +23,7 @@
 //!
 //! The options change these settings for the swarm only:
 //! `--inertia W`, `--cognitive C1`, `--social C2`, and `--velocity-bound FRACTION`.
+//! Each value must be a finite nonnegative number.
 //! The defaults are the library defaults: `w = 0.7298`, `c1 = c2 = 1.49618`, and the bound 0.2.
 //! Here the bound 0.2 of the width 8 limits each step to 1.6 design units.
 //!
@@ -44,6 +46,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_point::population::{
     DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationOptions,
     PopulationResult, VelocityBounds, differential_evolution, genetic_algorithm, particle_swarm,
@@ -58,9 +61,11 @@ fn himmelblau(point: ArrayView1<'_, f64>) -> Result<f64> {
     Ok((x * x + y - 11.0).powi(2) + (x + y * y - 7.0).powi(2))
 }
 
-/// Print one result row: the best design, its objective error to the known minimum value zero, and the actual work.
-fn report(name: &str, result: &PopulationResult) {
-    println!(
+/// Print one result row through `out`: the best design, its objective error to the known minimum value zero,
+/// and the actual work.
+fn report(out: &RunOutput, name: &str, result: &PopulationResult) {
+    say!(
+        out,
         "{name}: status {}; success {}; best {:?}; objective error {:?}; generations {}; objective calls {}",
         result.status.as_str(),
         result.success,
@@ -71,21 +76,44 @@ fn report(name: &str, result: &PopulationResult) {
     );
 }
 
-/// Read the swarm options `--inertia`, `--cognitive`, `--social`, and `--velocity-bound`.
-/// Start from the library defaults. Each option needs a number. `particle_swarm` checks the domains:
-/// finite nonnegative weights and a finite nonnegative velocity bound, as a fraction of the box width.
-/// Return an input error for an unknown option, a missing value, or a value that is not a number.
-fn swarm_settings() -> Result<ParticleSwarmOptions> {
+/// Read the command words `arguments` (the process arguments without the program name).
+///
+/// The run options `--no-save` and `--output DIRECTORY` go to the returned [`RunOptions`].
+/// The swarm options `--inertia`, `--cognitive`, `--social`, and `--velocity-bound` replace the library
+/// defaults. Each swarm option needs a finite nonnegative number, which is the domain that `particle_swarm`
+/// requires. The velocity bound is a fraction of the box width. The domain check runs here, so invalid
+/// input creates no run folder and runs no search.
+///
+/// Output: the run options, which have not created a folder yet, and the swarm options.
+/// Return an input error for an unknown option, a missing value, or a value outside the domain.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<(RunOptions, ParticleSwarmOptions)> {
+    let mut options = RunOptions::new(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: false,
+        },
+    );
     let mut swarm = ParticleSwarmOptions::default();
-    let mut inputs = std::env::args().skip(1);
+    let mut inputs = arguments.into_iter();
     while let Some(flag) = inputs.next() {
+        if options.accept(&flag, &mut inputs)? {
+            continue;
+        }
         let value = inputs
             .next()
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))
             .and_then(|text| {
-                text.parse::<f64>().map_err(|_| {
-                    DesignOptError::InvalidInput(format!("{flag} requires a number, not {text}"))
-                })
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite() && *number >= 0.0)
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput(format!(
+                            "{flag} requires a finite nonnegative number, not {text}"
+                        ))
+                    })
             });
         match flag.as_str() {
             "--inertia" => swarm.inertia = value?,
@@ -94,18 +122,20 @@ fn swarm_settings() -> Result<ParticleSwarmOptions> {
             "--velocity-bound" => swarm.velocity_bounds = VelocityBounds::Magnitude(value?),
             _ => {
                 return Err(DesignOptError::InvalidInput(format!(
-                    "unknown option {flag}; use --inertia, --cognitive, --social, or --velocity-bound"
+                    "unknown option {flag}; the swarm options are --inertia, --cognitive, --social, and --velocity-bound, and the run options are {}",
+                    options.accepted_options()
                 )));
             }
         }
     }
-    Ok(swarm)
+    Ok((options, swarm))
 }
 
 /// Run the three searches from the same box, start design, population size, and generation limit.
 /// Print the swarm settings with their order-2 stability limit before the swarm runs.
 fn main() -> Result<()> {
-    let swarm_options = swarm_settings()?;
+    let (options, swarm_options) = parse_arguments(std::env::args().skip(1))?;
+    let out = options.start()?;
     let bounds = DesignBox::new(array![-4.0, -4.0], array![4.0, 4.0])?;
     // The first population contains this design. The sampler fills the other members uniformly.
     let initial = array![[-3.0, 0.0]];
@@ -128,7 +158,7 @@ fn main() -> Result<()> {
         },
         None,
     )?;
-    report("Genetic algorithm", &genetic);
+    report(&out, "Genetic algorithm", &genetic);
 
     // Differential evolution: each trial adds a scaled difference of two members to a third member.
     let mut rng = ChaCha8Rng::seed_from_u64(4);
@@ -143,7 +173,7 @@ fn main() -> Result<()> {
         },
         None,
     )?;
-    report("Differential evolution", &evolution);
+    report(&out, "Differential evolution", &evolution);
 
     // Particle swarm: each particle blends its inertia, its own best design, and the swarm's best design.
     let (w, c1, c2) = (
@@ -153,7 +183,8 @@ fn main() -> Result<()> {
     );
     if w.abs() < 1.0 {
         let limit = 24.0 * (1.0 - w * w) / (7.0 - 5.0 * w);
-        println!(
+        say!(
+            out,
             "Swarm settings: inertia {w}, cognitive {c1}, social {c2}; c1 + c2 = {:.4}, order-2 limit {limit:.4} ({})",
             c1 + c2,
             if c1 + c2 < limit {
@@ -163,7 +194,8 @@ fn main() -> Result<()> {
             }
         );
     } else {
-        println!(
+        say!(
+            out,
             "Swarm settings: inertia {w}, cognitive {c1}, social {c2}; |inertia| >= 1 is outside every stability region"
         );
     }
@@ -179,9 +211,10 @@ fn main() -> Result<()> {
         },
         None,
     )?;
-    report("Particle swarm", &swarm);
-    println!(
+    report(&out, "Particle swarm", &swarm);
+    say!(
+        out,
         "Known minima: [3, 2], [-2.805118, 3.131312], [-3.779310, -3.283186], [3.584428, -1.848126]"
     );
-    Ok(())
+    out.finish()
 }

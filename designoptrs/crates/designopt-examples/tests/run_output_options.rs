@@ -1,0 +1,167 @@
+//! Protect the command options and the saved files of a lesson run.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use designopt_examples::{CONSOLE_OUTPUT_FILE, Capabilities, RunOptions, say};
+use designopt_plotting::{PlotOptions, SvgPlot, scatter_svg};
+use ndarray::array;
+
+const TEXT_ONLY: Capabilities = Capabilities {
+    diagnostics: false,
+    figures: false,
+};
+const FULL: Capabilities = Capabilities {
+    diagnostics: true,
+    figures: true,
+};
+
+/// A unique folder path below the system temporary folder. The folder is removed on drop.
+struct ScratchFolder(PathBuf);
+
+impl ScratchFolder {
+    /// Return a new, not yet created path that no other test or process uses.
+    fn new(label: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!(
+            "designopt-run-output-{label}-{}-{nonce:x}",
+            std::process::id()
+        )))
+    }
+}
+
+impl Drop for ScratchFolder {
+    /// Remove every file that a test wrote, also when the test fails.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Return a small scatter plot to save.
+fn small_plot() -> SvgPlot {
+    scatter_svg(
+        array![[0.0, 1.0], [1.0, 2.0]].view(),
+        None,
+        &PlotOptions::default(),
+    )
+    .unwrap()
+}
+
+/// Every lesson accepts `--no-save` and `--output DIRECTORY`; other options follow its capabilities.
+///
+/// Regression: a lesson that silently ignored `--diagnostics` or `--no-show` although it has no
+/// diagnostics or figures, a contradictory `--no-save --output` pair, an `--output` without a
+/// directory that consumed the next option as its directory, or a lesson parser that consumed a
+/// word of its own option.
+#[test]
+fn options_outside_the_lesson_capabilities_are_input_errors() {
+    let plain = RunOptions::new("lesson", TEXT_ONLY);
+    assert_eq!(plain.results_folder, Some(PathBuf::from("RESULTS")));
+    assert!(!plain.show && !plain.diagnostics);
+    for words in [
+        &["--diagnostics"][..],
+        &["--no-show"],
+        &["--unknown"],
+        &["--output"],
+        &["--output", "--no-save"],
+        &["--no-save", "--output", "folder"],
+        &["--output", "a", "--output", "b"],
+    ] {
+        assert!(
+            plain.clone().parse(words.iter().copied()).is_err(),
+            "{words:?}"
+        );
+    }
+    assert_eq!(
+        plain.clone().parse(["--no-save"]).unwrap().results_folder,
+        None
+    );
+
+    let full = RunOptions::new("lesson", FULL)
+        .parse(["--diagnostics", "--no-show", "--output", "folder"])
+        .unwrap();
+    assert!(full.diagnostics && !full.show);
+    assert_eq!(full.results_folder, Some(PathBuf::from("folder")));
+
+    // A lesson with its own options delegates the common ones and keeps its own words.
+    let mut options = RunOptions::new("lesson", FULL);
+    let mut words = ["--seeds", "1,2", "--no-save"].into_iter();
+    let first = words.next().unwrap();
+    assert!(!options.accept(first, &mut words).unwrap());
+    assert_eq!(words.next(), Some("1,2"));
+    let last = words.next().unwrap();
+    assert!(options.accept(last, &mut words).unwrap());
+    assert_eq!(options.results_folder, None);
+}
+
+/// `--no-save` writes no file, also when the lesson prints lines and saves figures.
+///
+/// Regression: a test or qualification run that created a results folder or opened a viewer.
+#[test]
+fn no_save_run_writes_no_file() {
+    let parent = ScratchFolder::new("no-save");
+    let mut options = RunOptions::new("lesson", FULL);
+    options.results_folder = Some(parent.0.clone());
+    let out = options.parse(["--no-save"]).unwrap().start().unwrap();
+    assert_eq!(out.folder(), None);
+    say!(out, "A line {}", 1);
+    out.write_svg("figure.svg", &small_plot()).unwrap();
+    out.finish().unwrap();
+    assert!(!parent.0.exists());
+}
+
+/// A saved run records its console lines, saves its SVG file, and writes the figure index.
+///
+/// Regression: a run folder without `Console Output.txt`, a record that missed the folder line or a
+/// figure line, a figure outside the run folder, or a run with figures but without `index.html`.
+#[test]
+fn saved_run_records_console_lines_figures_and_index() {
+    let parent = ScratchFolder::new("saved");
+    let mut options = RunOptions::new("lesson", FULL);
+    options.results_folder = Some(parent.0.clone());
+    // `--no-show` keeps the test from opening a viewer.
+    let out = options.parse(["--no-show"]).unwrap().start().unwrap();
+    let folder = out.folder().unwrap().to_path_buf();
+    assert_eq!(folder.parent(), Some(parent.0.join("lesson").as_path()));
+    say!(out, "Result: {}", 42);
+    out.write_svg("cases/figure.svg", &small_plot()).unwrap();
+    assert!(out.write_svg("../outside.svg", &small_plot()).is_err());
+    out.finish().unwrap();
+
+    assert!(folder.join("cases/figure.svg").is_file());
+    let index = fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(index.contains("src=\"cases/figure.svg\""));
+    let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    assert_eq!(lines.len(), 4, "{record}");
+    assert!(lines[0].starts_with("Run folder: "));
+    assert_eq!(lines[1], "Result: 42");
+    assert!(lines[2].starts_with("SVG: ") && lines[2].contains("figure.svg"));
+    assert!(lines[3].starts_with("Figure index: "));
+}
+
+/// A text-only lesson saves its console record and writes no figure index.
+///
+/// Regression: a text-only run without a record, an empty index page, or a lesson that saved
+/// an SVG file without declaring figures (so it would not accept `--no-show`).
+#[test]
+fn text_only_run_records_console_lines_without_an_index() {
+    let parent = ScratchFolder::new("text");
+    let mut options = RunOptions::new("lesson", TEXT_ONLY);
+    options.results_folder = Some(parent.0.clone());
+    let out = options.start().unwrap();
+    let folder = out.folder().unwrap().to_path_buf();
+    say!(out);
+    assert!(out.write_svg("figure.svg", &small_plot()).is_err());
+    out.finish().unwrap();
+    assert!(!folder.join("index.html").exists());
+    let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
+    assert_eq!(record.lines().count(), 2);
+}

@@ -9,8 +9,11 @@
 //! For a fast first run with small budgets, add `-- --fast-first-run`.
 //! Options replace single settings; `--help` lists them. Lists are comma-separated, such as `--divisions 1,4`.
 //!
-//! The example writes no file without `--output DIRECTORY`. With it, the example writes the summary
-//! figures (SVG), the comparison figures of each run (unless `--no-case-figures`), and `Summary.csv`.
+//! A plain run saves into a new run folder `RESULTS/application_continuous_area_stiffness/YYYY-MM-DD_HH-MM-SS`
+//! below the current folder: `Console Output.txt`, the summary figures (SVG), the comparison figures of
+//! each run (unless `--no-case-figures`), and `Summary.csv`. At its end, the run opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 //!
 //! `--threads N` runs the methods of all runs on up to N threads. Each method of a run starts its own
 //! generators from the seeds of the run, so the results are the same with any N. With one thread (the
@@ -21,7 +24,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use designopt_core::parallel::WorkerCount;
@@ -31,13 +34,14 @@ use designopt_examples::continuous_area_stiffness::{
     IterationLogLevel, area_distribution_plot, case_comparison_plots, normalized_measure_plots,
     run_continuous_area_study_with_progress, run_summary_lines, summary_table,
 };
-use designopt_plotting::SvgPlot;
+use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 
-/// Command-line inputs: the study options, the optional output folder, and the case-figure choice.
+/// Command-line inputs: the study options, the run options, and the case-figure choice.
 struct Arguments {
     options: ContinuousAreaStudyOptions,
-    output: Option<PathBuf>,
-    case_figures: Option<bool>,
+    run: RunOptions,
+    /// Save the comparison figures of each run. Default true; a run without a folder saves no figure.
+    case_figures: bool,
 }
 
 /// Parse one value of a flag. Return an input error that names the flag when the value does not parse.
@@ -56,9 +60,10 @@ fn parse_list<T: std::str::FromStr>(flag: &str, value: &str) -> Result<Vec<T>> {
 }
 
 /// Read the options from the command line. `--fast-first-run` sets the starting budgets wherever it
-/// appears; every other option then replaces one setting. `--help` prints the options and returns `None`.
+/// appears; every other option then replaces one setting. The run options `--no-show`, `--no-save`,
+/// and `--output DIRECTORY` go to [`RunOptions`]. `--help` prints the options and returns `None`.
 /// Return an input error for an unknown option, a missing value, or a value that does not parse.
-/// The study checks the domains of the values (for example, positive divisions).
+/// The study checks the domains of the values (for example, positive divisions). Reading creates no file.
 fn arguments() -> Result<Option<Arguments>> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
     let mut options = if inputs.iter().any(|input| input == "--fast-first-run") {
@@ -66,13 +71,23 @@ fn arguments() -> Result<Option<Arguments>> {
     } else {
         ContinuousAreaStudyOptions::default()
     };
-    let mut output = None;
-    let mut case_figures = None;
+    let mut run = RunOptions::new(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: true,
+        },
+    );
+    let mut case_figures = true;
     let mut inputs = inputs.into_iter();
     while let Some(flag) = inputs.next() {
+        if run.accept(&flag, &mut inputs)? {
+            continue;
+        }
         match flag.as_str() {
             "--help" | "-h" => {
                 let defaults = ContinuousAreaStudyOptions::default();
+                // The help text prints before a run starts, so no run folder records it.
                 println!(
                     "Continuous-area study\n\n\
                      --fast-first-run           Start from the small budgets of ContinuousAreaStudyOptions::fast_first_run()\n\
@@ -89,9 +104,11 @@ fn arguments() -> Result<Option<Arguments>> {
                      --random-trusses N         Trusses of each area figure; 0 skips it (default {})\n\
                      --iteration-log LEVEL      off, info, or all (default all)\n\
                      --threads N                Threads of the methods of all runs; equal results (default 1)\n\
-                     --output DIRECTORY         Write SVG figures and Summary.csv into DIRECTORY\n\
-                     --no-case-figures          With --output, skip the figures of each run\n\
-                     --case-figures             Write the figures of each run (default with --output)",
+                     --no-show                  Save the run folder, but do not open the figure index\n\
+                     --no-save                  Write no file (no run folder, figures, or Summary.csv)\n\
+                     --output DIRECTORY         Create the run folder below DIRECTORY instead of RESULTS\n\
+                     --no-case-figures          Skip the comparison figures of each run\n\
+                     --case-figures             Save the comparison figures of each run (default)",
                     defaults.seeds,
                     defaults.divisions,
                     defaults.sample_counts,
@@ -107,11 +124,11 @@ fn arguments() -> Result<Option<Arguments>> {
             }
             "--fast-first-run" => continue,
             "--case-figures" => {
-                case_figures = Some(true);
+                case_figures = true;
                 continue;
             }
             "--no-case-figures" => {
-                case_figures = Some(false);
+                case_figures = false;
                 continue;
             }
             _ => {}
@@ -153,7 +170,6 @@ fn arguments() -> Result<Option<Arguments>> {
                     DesignOptError::InvalidInput("--threads must be at least 1".into())
                 })?;
             }
-            "--output" => output = Some(PathBuf::from(value)),
             _ => {
                 return Err(DesignOptError::InvalidInput(format!(
                     "unknown option {flag}; use --help to list the options"
@@ -163,23 +179,16 @@ fn arguments() -> Result<Option<Arguments>> {
     }
     Ok(Some(Arguments {
         options,
-        output,
+        run,
         case_figures,
     }))
 }
 
-/// Create the parent folder of `path` and write one SVG plot there.
-fn write_svg(path: &Path, plot: &SvgPlot) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| DesignOptError::Io(error.to_string()))?;
-    }
-    plot.write(path)
-}
-
-/// Write the comparison figures of one run into `Divisions-<n>/Sample-<count>/Seed-<seed>/ResultsComparison`.
-/// The division and sample numbers have leading zeros to the width of the largest value, so folders sort.
+/// Write the comparison figures of one run into `Divisions-<n>/Sample-<count>/Seed-<seed>/ResultsComparison`
+/// of the run folder of `out`. The division and sample numbers have leading zeros to the width of the
+/// largest value, so folders sort.
 fn write_case_figures(
-    folder: &Path,
+    out: &RunOutput,
     run: &ContinuousAreaRun,
     options: &ContinuousAreaStudyOptions,
 ) -> Result<()> {
@@ -193,19 +202,20 @@ fn write_case_figures(
         .iter()
         .max()
         .map_or(1, |value| value.to_string().len());
-    let case_folder = folder
-        .join(format!("Divisions-{:0division_width$}", run.divisions))
+    // The relative path uses the separator of the platform, so the printed paths are uniform.
+    let case_folder = PathBuf::from(format!("Divisions-{:0division_width$}", run.divisions))
         .join(format!("Sample-{:0sample_width$}", run.samples))
         .join(format!("Seed-{}", run.seed))
         .join("ResultsComparison");
     for (name, plot) in case_comparison_plots(run)? {
-        write_svg(&case_folder.join(format!("{name}.svg")), &plot)?;
+        let file_name = case_folder.join(format!("{name}.svg"));
+        out.write_svg(&file_name.to_string_lossy(), &plot)?;
     }
     Ok(())
 }
 
 /// Run the study and print the progress as it occurs: the iteration records, then one line for each run
-/// and one line for each method. With `--output`, write the figures and the summary table.
+/// and one line for each method. A saved run writes the figures and the summary table into its run folder.
 /// Areas lie in `[0.001,1]` square metres by default; each bar is one metre long with Young's modulus 45 GPa.
 /// The normalized measure is the region volume divided by the design-space volume.
 /// Sampled purity is an estimate, not a certificate.
@@ -217,13 +227,10 @@ fn main() -> Result<()> {
     let options = &arguments.options;
     // Check the settings before the start lines and before any folder is created.
     options.validate()?;
-    let output = arguments.output.as_deref();
-    let case_figures = arguments.case_figures.unwrap_or(output.is_some());
-    if let Some(folder) = output {
-        std::fs::create_dir_all(folder).map_err(|error| DesignOptError::Io(error.to_string()))?;
-        println!("Run folder: {}", folder.display());
-    }
-    println!(
+    let out = arguments.run.start()?;
+    let case_figures = arguments.case_figures && out.folder().is_some();
+    say!(
+        out,
         "Continuous-area study: divisions {:?}, samples {:?}, seeds {:?}, {} fixed iterations per phase, \
          {} to {} padding rows, {} integration points, {} validation draws per region.",
         options.divisions,
@@ -235,26 +242,30 @@ fn main() -> Result<()> {
         options.integration_points,
         options.validation_samples
     );
-    println!("Fast first run: add -- --fast-first-run");
+    say!(out, "Fast first run: add -- --fast-first-run");
     let study = run_continuous_area_study_with_progress(options, &mut |event| {
         match event {
-            ContinuousAreaProgress::Iteration(line) => println!("{line}"),
+            ContinuousAreaProgress::Iteration(line) => say!(out, "{line}"),
             ContinuousAreaProgress::Run {
                 index,
                 count,
                 run,
                 seconds,
             } => {
-                println!(
+                say!(
+                    out,
                     "Run {index} of {count}: {} divisions, {} samples, seed {}, {seconds:.1} s.",
-                    run.divisions, run.samples, run.seed
+                    run.divisions,
+                    run.samples,
+                    run.seed
                 );
                 for line in run_summary_lines(run) {
-                    println!("{line}");
+                    say!(out, "{line}");
                 }
-                // The figures of one run repeat for every run, so they are written only on request.
-                if case_figures && let Some(folder) = output {
-                    write_case_figures(folder, run, options)?;
+                // Every run adds its own comparison figures, so a large study writes many files.
+                // `--no-case-figures` skips them; the summary figures below are always saved.
+                if case_figures {
+                    write_case_figures(&out, run, options)?;
                 }
             }
         }
@@ -263,16 +274,16 @@ fn main() -> Result<()> {
 
     // Plot the normalized measures, their tendency, and the area distributions. Each area figure
     // samples a region of the last run of its division count.
-    if let Some(folder) = output {
+    if out.folder().is_some() {
         let figures = normalized_measure_plots(&study.runs)?;
         for (divisions, plot) in &figures.measures {
-            write_svg(
-                &folder.join(format!("NormalizedMeasures-{divisions:02}-Divisions.svg")),
+            out.write_svg(
+                &format!("NormalizedMeasures-{divisions:02}-Divisions.svg"),
                 plot,
             )?;
         }
         if let Some(plot) = figures.tendency {
-            write_svg(&folder.join("NormalizedMeasureTendency.svg"), &plot)?;
+            out.write_svg("NormalizedMeasureTendency.svg", &plot)?;
         }
         if options.random_truss_count > 0 {
             for &divisions in &options.divisions {
@@ -286,21 +297,26 @@ fn main() -> Result<()> {
                 };
                 match area_distribution_plot(last, options.area_bounds, options.random_truss_count)?
                 {
-                    Some(plot) => write_svg(
-                        &folder.join(format!("AreaDistribution-{divisions:02}-Divisions.svg")),
+                    Some(plot) => out.write_svg(
+                        &format!("AreaDistribution-{divisions:02}-Divisions.svg"),
                         &plot,
                     )?,
-                    None => println!(
+                    None => say!(
+                        out,
                         "No area figure for {divisions} divisions: the region could not be sampled."
                     ),
                 }
             }
         }
     }
-    println!("Elapsed time: {:.1} s.", started.elapsed().as_secs_f64());
-    if let Some(folder) = output {
+    say!(
+        out,
+        "Elapsed time: {:.1} s.",
+        started.elapsed().as_secs_f64()
+    );
+    if let Some(folder) = out.folder() {
         std::fs::write(folder.join("Summary.csv"), summary_table(&study.runs))
             .map_err(|error| DesignOptError::Io(error.to_string()))?;
     }
-    Ok(())
+    out.finish()
 }

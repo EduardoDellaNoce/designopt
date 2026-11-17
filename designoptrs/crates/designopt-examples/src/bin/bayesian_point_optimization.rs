@@ -1,7 +1,11 @@
 //! Minimize an expensive quadratic while a forbidden interval excludes its unconstrained optimum.
 //! From `designoptrs`: `cargo run --release -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
 //!
-//! Options: `--diagnostics` prints the round and fit records. `--output DIRECTORY` writes an SVG figure.
+//! A plain run saves its console lines and `bayesian_observations.svg` in a new run folder below `RESULTS`,
+//! then opens the figure index.
+//!
+//! Options: `--diagnostics` prints the round and fit records. `--no-show` keeps the viewer closed.
+//! `--no-save` writes no file. `--output DIRECTORY` creates the run folder below DIRECTORY instead of `RESULTS`.
 //! `--acquisition-starts N` sets the positive number of acquisition starts per round. The default is the
 //! module default of 100.
 //!
@@ -19,37 +23,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{
-    LessonOptions,
+    Capabilities, RunOptions,
     bayesian::{BayesianPointOptions, bayesian_point},
+    say,
 };
 use designopt_plotting::{PlotOptions, scatter_svg};
 use ndarray::{Array2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Read `--diagnostics`, `--output DIRECTORY`, and `--acquisition-starts N` from `arguments`
-/// (the process arguments without the program name).
-/// Return the lesson options and the positive acquisition start count, 100 by default.
+/// Read the command words `arguments` (the process arguments without the program name).
+///
+/// The run options `--diagnostics`, `--no-show`, `--no-save`, and `--output DIRECTORY` go to the
+/// returned [`RunOptions`]. `--acquisition-starts N` sets the positive acquisition start count.
+/// Output: the run options, which have not created a folder yet, and the start count, 100 by default.
 /// Return an input error for an unknown argument, a missing value, or a start count that is not positive.
-fn parse_arguments(
-    arguments: impl IntoIterator<Item = OsString>,
-) -> Result<(LessonOptions, usize)> {
-    let mut command = LessonOptions::default();
+fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(RunOptions, usize)> {
+    let mut options = RunOptions::new(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    );
     let mut starts = BayesianPointOptions::default().acquisition_starts;
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
-        if argument == "--diagnostics" {
-            command.diagnostics = true;
-        } else if argument == "--output" {
-            let directory = arguments.next().ok_or_else(|| {
-                DesignOptError::InvalidInput("--output requires a directory".into())
-            })?;
-            command.output_directory = Some(PathBuf::from(directory));
-        } else if argument == "--acquisition-starts" {
+        if options.accept(&argument, &mut arguments)? {
+            continue;
+        }
+        if argument == "--acquisition-starts" {
             starts = arguments
                 .next()
                 .and_then(|value| value.to_str().and_then(|text| text.parse().ok()))
@@ -61,11 +67,12 @@ fn parse_arguments(
                 })?;
         } else {
             return Err(DesignOptError::InvalidInput(format!(
-                "unknown argument {argument:?}; use --diagnostics, --output DIRECTORY, or --acquisition-starts N"
+                "unknown argument {argument:?}; use --acquisition-starts N or the run options {}",
+                options.accepted_options()
             )));
         }
     }
-    Ok((command, starts))
+    Ok((options, starts))
 }
 
 /// Search dimensionless `x` in `[0,1]` for minimum `(x-0.5)^2`, subject to `0.04-(x-0.5)^2 <= 0`.
@@ -73,7 +80,9 @@ fn parse_arguments(
 /// Two initial observations are infeasible, so the workflow must first seek physical feasibility.
 /// Finite Bayesian search returns its best actual feasible observation and does not certify either optimum.
 fn main() -> Result<()> {
-    let (command, acquisition_starts) = parse_arguments(std::env::args_os().skip(1))?;
+    // Reading the options creates no folder, so an invalid start count leaves no run folder behind.
+    let (options, acquisition_starts) = parse_arguments(std::env::args_os().skip(1))?;
+    let out = options.start()?;
     let domain = DesignBox::new(array![0.0], array![1.0])?;
     let result = bayesian_point(
         |samples| {
@@ -89,13 +98,14 @@ fn main() -> Result<()> {
         array![[0.45], [0.55]].view(),
         1,
         &BayesianPointOptions {
-            retain_history: command.diagnostics,
+            retain_history: out.diagnostics(),
             acquisition_starts,
             ..Default::default()
         },
         &mut ChaCha8Rng::seed_from_u64(41),
     )?;
-    println!(
+    say!(
+        out,
         "Termination: {:?}; physical rows {}; fit calls {}; acquisition predictor rows {}; acquisition searches {}",
         result.termination,
         result.physical_rows,
@@ -103,22 +113,31 @@ fn main() -> Result<()> {
         result.acquisition_rows,
         result.acquisition_searches
     );
-    println!("Analytic feasible optimum: objective 0.04 at x=0.3 or x=0.7");
-    println!(
+    say!(
+        out,
+        "Analytic feasible optimum: objective 0.04 at x=0.3 or x=0.7"
+    );
+    say!(
+        out,
         "Covariance likelihood evaluations {}; reduced fitting fallbacks {}",
-        result.likelihood_evaluations, result.fitting_fallbacks
+        result.likelihood_evaluations,
+        result.fitting_fallbacks
     );
     if let Some(incumbent) = result.incumbent() {
-        println!(
+        say!(
+            out,
             "Best actual feasible observation: x={}, objective {:.8}, physical residuals {}",
-            incumbent.point, incumbent.objective, incumbent.inequalities
+            incumbent.point,
+            incumbent.objective,
+            incumbent.inequalities
         );
     } else {
-        println!("No physically feasible observation was obtained");
+        say!(out, "No physically feasible observation was obtained");
     }
     if let Some(history) = &result.history {
         for record in history {
-            println!(
+            say!(
+                out,
                 "Observation {}: {:?}; local acquisition converged {}; predictor rows {}",
                 record.observation,
                 record.acquisition_kind,
@@ -130,7 +149,8 @@ fn main() -> Result<()> {
     if let Some(fits) = &result.fit_diagnostics {
         for (index, fit) in fits.iter().enumerate() {
             for (output, fitted) in fit.outputs.iter().enumerate() {
-                println!(
+                say!(
+                    out,
                     "Fit {index}, output {output}: {:?}; likelihood evaluations {}; primary evaluations {:?}; fallback {}; primary failure {:?}",
                     fitted.search_termination,
                     fitted.likelihood_evaluations,
@@ -141,10 +161,11 @@ fn main() -> Result<()> {
             }
         }
     }
-    println!(
+    say!(
+        out,
         "Acquisition maxima are proposals. Only evaluated feasible rows can become the incumbent."
     );
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         let points = Array2::from_shape_fn((result.observations.len(), 2), |(row, column)| {
             if column == 0 {
                 result.observations[row].point[0]
@@ -157,7 +178,7 @@ fn main() -> Result<()> {
             .iter()
             .map(|observation| observation.feasible)
             .collect();
-        command.write_svg(
+        out.write_svg(
             "bayesian_observations.svg",
             &scatter_svg(
                 points.view(),
@@ -172,23 +193,27 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
-    Ok(())
+    out.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The start count keeps the module default of 100 unless `--acquisition-starts` replaces it.
+    /// The start count keeps the module default of 100 unless `--acquisition-starts` replaces it,
+    /// and the run options pass through to [`RunOptions`].
     ///
     /// Regression: a smaller example count reduced the acquisition search without a visible switch,
-    /// or a zero count reached the Bayesian search.
+    /// a zero count reached the Bayesian search, or the lesson parser rejected the run options
+    /// (`--no-save`, which qualification passes to every lesson, or `--no-show`).
     #[test]
     fn acquisition_start_switch_keeps_the_module_default_and_rejects_zero() {
         let words =
             |text: &str| -> Vec<OsString> { text.split_whitespace().map(OsString::from).collect() };
-        let (command, starts) = parse_arguments(words("--diagnostics")).unwrap();
-        assert!(command.diagnostics);
+        let (options, starts) =
+            parse_arguments(words("--diagnostics --no-show --no-save")).unwrap();
+        assert!(options.diagnostics && !options.show);
+        assert_eq!(options.results_folder, None);
         assert_eq!(starts, 100);
         assert_eq!(
             parse_arguments(words("--acquisition-starts 20")).unwrap().1,

@@ -1,12 +1,14 @@
 //! Minimize a convex quadratic with steepest descent and a line search, and inspect a budget-limited search.
 //! Steepest descent moves along the negative gradient. A line search then selects how far to move.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
+//! A plain run saves its console lines and `point_history.svg` in a new run folder below `RESULTS`,
+//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
 use designopt_point::{PatternSearchOptions, PointBounds, pattern_search};
@@ -17,7 +19,14 @@ use ndarray::{ArrayView1, array};
 /// The search starts at `[4, 3]` in `[-5, 5]^2` and allows 40 iterations, as the Python lesson does.
 /// A one-call pattern-search result demonstrates that a feasible incumbent can lack optimality evidence.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));
@@ -25,7 +34,8 @@ fn main() -> Result<()> {
         |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 2.0 * (point[1] + 2.0)]);
     let options = LocalOptions {
         max_iterations: 40,
-        retain_history: command.diagnostics || command.output_directory.is_some(),
+        // A saved run draws the objective history, so it retains the history too.
+        retain_history: out.diagnostics() || out.folder().is_some(),
         ..Default::default()
     };
     let callbacks = GradientCallbacks {
@@ -40,21 +50,27 @@ fn main() -> Result<()> {
         &options,
         callbacks,
     )?;
-    println!("Analytic minimum: [1, -2]; objective: 0");
-    println!(
+    say!(out, "Analytic minimum: [1, -2]; objective: 0");
+    say!(
+        out,
         "Point: {}; objective: {:?}",
-        result.point, result.objective_value
+        result.point,
+        result.objective_value
     );
-    println!(
+    say!(
+        out,
         "Status: {}; success: {}; box feasible: {:?}; projected gradient norm: {:?}",
         result.status.as_str(),
         result.success,
         result.feasible,
         result.projected_gradient_norm
     );
-    println!(
+    say!(
+        out,
         "Objective calls: {}; gradient attempts: {}; elapsed: {:.6} seconds",
-        result.counts.objective, result.counts.gradient, result.elapsed_seconds
+        result.counts.objective,
+        result.counts.gradient,
+        result.elapsed_seconds
     );
     if !result.success
         || result.objective_value.is_none_or(|value| value > 1e-10)
@@ -65,15 +81,19 @@ fn main() -> Result<()> {
             "quadratic lesson did not reach its known analytic solution; inspect the printed termination evidence".into(),
         ));
     }
-    if command.diagnostics {
+    if out.diagnostics() {
         for record in &result.history {
-            println!(
+            say!(
+                out,
                 "Step {}: objective {:.8}, step {:.6}, accepted {}",
-                record.iteration, record.objective_value, record.step_size, record.step_accepted
+                record.iteration,
+                record.objective_value,
+                record.step_size,
+                record.step_accepted
             );
         }
     }
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         // Retained records can have gaps. Use their actual iteration coordinates instead of renumbering them.
         let iterations: Vec<f64> = result
             .history
@@ -85,7 +105,7 @@ fn main() -> Result<()> {
             .iter()
             .map(|record| record.objective_value)
             .collect();
-        command.write_svg(
+        out.write_svg(
             "point_history.svg",
             &history_xy_svg(
                 &iterations,
@@ -106,18 +126,22 @@ fn main() -> Result<()> {
         &bounds.finite_box()?,
         &PatternSearchOptions {
             max_evaluations: Some(1),
-            retain_history: command.diagnostics,
+            retain_history: out.diagnostics(),
             ..Default::default()
         },
         None,
     )?;
-    println!(
+    say!(
+        out,
         "One-call pattern search: status {}, objective {:?}, box feasible {:?}, success {}",
         partial.status.as_str(),
         partial.objective_value,
         partial.feasible,
         partial.success
     );
-    println!("A work limit leaves the best evaluated design. It does not establish an optimum.");
-    Ok(())
+    say!(
+        out,
+        "A work limit leaves the best evaluated design. It does not establish an optimum."
+    );
+    out.finish()
 }

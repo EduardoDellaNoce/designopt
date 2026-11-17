@@ -2,6 +2,73 @@
 
 ## Unreleased
 
+### Binaries save their results and show their figures (breaking)
+
+- A plain run of every binary now saves its results. It creates the run folder `RESULTS/NAME/YYYY-MM-DD_HH-MM-SS`
+  below the current folder, where `NAME` is the binary name, and prints `Run folder: PATH` first. The time is UTC, and a
+  folder that exists already receives the suffix `_001`, `_002`, and so on, as in DesignOptPy. `Console Output.txt` in
+  the run folder records each console line of the run. Before, a plain run wrote no file.
+- A binary with figures saves its SVG files in the run folder. At the end, it writes `index.html`, the figure index of
+  every SVG file below the run folder with relative links, and opens it once in the default viewer without waiting.
+  A viewer that does not start prints a note and does not fail the run. A binary without figures saves only
+  `Console Output.txt` and opens nothing.
+- New options: `--no-save` (every binary) writes no file and therefore opens nothing. `--no-show` (binaries with figures)
+  saves the run folder and `index.html` but does not open the viewer. `--output DIRECTORY` (every binary) now names the
+  parent of the run folder instead of the folder of the SVG files (breaking). `--no-save` and `--output` exclude each
+  other, and each can appear only once. `--diagnostics` is unchanged. An option that a binary does not use is an input
+  error, so the binaries without figures reject `--no-show`. They now accept `--output`. Before, the text-only lessons
+  that read `LessonOptions` rejected it.
+- Binaries with figures: `tutorial_02_box_solution_space`, `tutorial_03_surrogate_model`, `tutorial_06_point_optimization`,
+  `tutorial_09_component_solution_space`, `learning_response_boundary`, `bayesian_point_optimization`,
+  `application_bead_descent`, `application_continuous_area_stiffness`, `application_crash`, `application_crash_workbook`,
+  `application_product_family`, `application_truss`, `application_uav_product_family`, `application_xray`, and
+  `application_xray_stored_data`. The other 13 binaries are text only.
+- Command words are read before the run folder is created, so an unknown option creates no folder. The help and usage
+  texts print before a run starts, so the record does not contain them. The error message of a failed run is not
+  recorded either. A run that fails after its folder exists keeps the recorded lines and writes no figure index.
+- New library interface: `Capabilities` (the `diagnostics` and `figures` options of a binary), `RunOptions` (reads the
+  options and creates no file; `start` creates the run folder), `RunOutput` (`say`, `write_svg`, `folder`, `diagnostics`,
+  `shows_figures`, and `finish`, which writes and opens the figure index), the `say!` macro, and `CONSOLE_OUTPUT_FILE`.
+  `LessonOptions` is removed (breaking). Use `RunOptions` and `RunOutput`.
+- Package metadata: `binary_default_arguments = ["--no-save"]`. The qualification behavior group passes `--no-save` to
+  every executed binary before its own `binary_arguments`, so `application_continuous_area_stiffness` runs with
+  `--no-save --fast-first-run`. The group still requires that such a run writes no file and needs no interaction.
+- This entry supersedes the statement "A default run still writes no file" of "Default runs use the study
+  configuration" and the rule "Lessons without a plot reject `--output`" of "Rust audit remediation: examples".
+- `inspect_optimization_decisions`, `data_to_model_to_solution_space`, and `truss_movable_nodes` read their command words
+  and reject unknown ones with an input error. Before, they ignored all command words.
+- `population_search`: `--inertia`, `--cognitive`, `--social`, and `--velocity-bound` must be finite nonnegative numbers.
+  The binary checks this while it reads the options, so invalid input creates no folder and runs no search. Before, a
+  value such as `--inertia -1` failed only inside the particle swarm, after the genetic algorithm and differential
+  evolution had run. The error texts changed.
+- `bayesian_point_optimization`: the unknown-argument message lists the accepted run options. `--acquisition-starts 0`
+  is still an input error, and it now creates no folder.
+- `tutorial_06_point_optimization`: a saved run retains the steepest-descent history that its figure needs, as a run with
+  `--output` did before. Saved runs and `--no-save` runs print the same result lines, except the elapsed time.
+- `application_crash_workbook`: `--headless` is removed (breaking); it is now an unknown flag. A plain run is the former
+  headless run plus the save: the X-Ray bundle goes into the `xray_crash_workbook` subfolder of the run folder. Before,
+  `--output DIRECTORY` was the bundle folder and refused `--gui`. With the `gui` feature, `--gui` now computes and saves
+  the run, including the figure index. It then opens the native window on the committed projections instead of the
+  index, so the window does not compute them again. `--gui --no-show` is an input error. Without the `gui` feature, `--gui` is refused while the options are
+  read, so no folder is created.
+- `application_xray` exports its bundle into the `xray_crash` subfolder of the run folder.
+  `application_xray_stored_data` exports into the `xray_stored_data` subfolder; before, `--output` was the bundle folder.
+  Its unknown-option message lists the accepted options.
+- `application_continuous_area_stiffness`: the run folder is `DIRECTORY/application_continuous_area_stiffness/TIMESTAMP`
+  below the `--output` parent; before, `--output` was the run folder itself. A saved run writes the case figures by
+  default, as `--output` did before; `--case-figures` and `--no-case-figures` are unchanged. Each saved SVG file now
+  prints an `SVG:` line, also each case figure. `Summary.csv` stays in the run folder.
+- `application_uav_product_family` accepts `--no-show`, `--no-save`, and `--output DIRECTORY` after the catalogue folder.
+  In a saved run, its second start line now ends with "Figures and the console record go to the run folder." instead of
+  "Figures go to the output folder.".
+  `application_uav_seed_search` accepts `--no-save` or `--output DIRECTORY` before or after the catalogue folder. It
+  reads the catalogues before it creates the run folder, so its first recorded line is now "Read the five caller-owned
+  component catalogue boundaries from FOLDER." instead of "Reading the five caller-owned component catalogue boundaries.".
+- Numerical results, result signals, seeds, and default study sizes do not change.
+- The README run-time table was measured again, with `--no-show` for the binaries with figures and without options for
+  the others, so each timed run saved its run folder and opened no viewer. Several multiples changed against the
+  earlier table, for example the UAV fast first run (about 130 instead of 350 release multiples).
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
@@ -79,6 +146,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
   reasons of the default run, and it costs more. The README gives a relative run-time table and a fast first run.
 - A default run still writes no file. The qualification behavior group runs every featureless binary without arguments
   and requires that it writes no file. `--output DIRECTORY` stays the opt-in record of a lesson with plots.
+  Superseded by "Binaries save their results and show their figures": a default run now saves, and the group passes `--no-save`.
 - The continuous-area study is a batch (breaking). `run_continuous_area_study` returns a `ContinuousAreaStudy` with one
   `ContinuousAreaRun` per division count, sample count, and seed; `ContinuousAreaSearch.method` is a `ContinuousAreaMethod`,
   and `elapsed_seconds` covers the search and its validation. `ContinuousAreaStudyOptions::default()` is the full study:
@@ -165,6 +233,8 @@ These changes implement findings of the read-only performance audit of DesignOpt
   the two-variable car-crash score and point demos, and the truss bar-properties example.
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
 - `LessonOptions::from_env_for` admits only the options that a lesson uses. Lessons without a plot reject `--output`.
+  Superseded by "Binaries save their results and show their figures": `RunOptions` replaces `LessonOptions` with the same
+  rule, and every binary accepts `--output`.
 - Tutorial 09 no longer checks a termination value that rejection sampling cannot return. Exhausted sampling raises an error.
 - The UAV seed example takes its default constraint tolerance from `DEFAULT_CONSTRAINT_TOLERANCE`.
 

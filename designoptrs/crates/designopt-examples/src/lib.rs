@@ -1,15 +1,25 @@
-//! Small physical models and command options shared by the native learning path.
+//! Small physical models and the run output shared by the native learning path.
 //!
 //! Read `README.md`, then execute the lessons under `src/bin` in learning order.
 //! Algorithms remain in each lesson. This crate calls only native Rust components.
+//!
+//! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
+//! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
+//! and opens the figure index at the end. Tests and qualification opt out with `--no-save`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
 use designopt_plotting::SvgPlot;
+use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use ndarray::{Array2, ArrayView2};
 
 pub mod bayesian;
@@ -22,68 +32,360 @@ pub mod progress_blocks;
 pub mod uav_product_family;
 pub mod uav_seed_search;
 
-/// Optional diagnostic retention and file output for one command invocation.
-/// No option opens a window. Omitting `output_directory` prevents file output.
-#[derive(Debug, Clone, Default)]
-pub struct LessonOptions {
-    /// Retain algorithm history and print selected diagnostic records.
+/// Name of the file in each run folder that records the console lines of the run.
+pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
+
+/// The optional command-line options that a lesson uses.
+///
+/// Every lesson accepts `--no-save` and `--output DIRECTORY`. These two fields admit the other options.
+/// An option that a lesson does not use is an input error, so no option is silently ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The lesson can retain algorithm history, so it accepts `--diagnostics`.
     pub diagnostics: bool,
-    /// Write native SVG files into this directory, when the lesson has a plot.
-    pub output_directory: Option<PathBuf>,
+    /// The lesson draws figures, so it accepts `--no-show` and can call [`RunOutput::write_svg`].
+    pub figures: bool,
 }
 
-impl LessonOptions {
-    /// Read `--diagnostics` and `--output DIRECTORY` from process arguments, for a lesson that uses both.
-    /// Return an input error for unknown arguments or a missing output directory.
-    pub fn from_env() -> Result<Self> {
-        Self::from_env_for(true, true)
+/// Command options of one run. Reading them creates no file or folder.
+///
+/// The defaults give the behavior of a plain run: save the results into a new run folder
+/// `RESULTS/NAME/YYYY-MM-DD_HH-MM-SS` below the current folder, and open the figures at the end.
+/// The options change one default each:
+///
+/// - `--diagnostics` retains algorithm history and prints selected diagnostic records.
+/// - `--no-show` saves the figures but does not open them.
+/// - `--no-save` writes no file. Without files, there is also nothing to open.
+/// - `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
+///
+/// `--no-save` and `--output` both choose where the run saves, so a run accepts only one of them, once.
+/// [`RunOptions::start`] then creates the run folder and returns the [`RunOutput`] of the run.
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    /// Run name and folder name below the results folder. Lessons pass `env!("CARGO_BIN_NAME")`.
+    pub name: String,
+    /// Options that this lesson uses. [`RunOptions::accept`] rejects the others.
+    pub capabilities: Capabilities,
+    /// Retain algorithm history and print selected diagnostic records. Default false.
+    pub diagnostics: bool,
+    /// Parent of the run folder. Default `Some("RESULTS")`, which is relative to the current folder.
+    /// `None` writes no file.
+    pub results_folder: Option<PathBuf>,
+    /// Open the figure index of a saved run at its end. Default true for a lesson with figures.
+    pub show: bool,
+    /// True after `--no-save` or `--output`, so a second choice of the save location is an input error.
+    save_choice_read: bool,
+}
+
+impl RunOptions {
+    /// Return the options of a plain run for the lesson `name` with the given `capabilities`.
+    ///
+    /// The run saves below `RESULTS`, shows its figures when it has any, and retains no diagnostics.
+    /// No file or folder is created.
+    pub fn new(name: &str, capabilities: Capabilities) -> Self {
+        Self {
+            name: name.to_owned(),
+            capabilities,
+            diagnostics: false,
+            results_folder: Some(PathBuf::from("RESULTS")),
+            show: capabilities.figures,
+            save_choice_read: false,
+        }
     }
 
-    /// Read the command options of a lesson that uses only some of them.
-    /// `uses_diagnostics` admits `--diagnostics`. `writes_output` admits `--output DIRECTORY`.
-    /// An option that the lesson does not use is an input error, so no parsed option is ignored.
-    pub fn from_env_for(uses_diagnostics: bool, writes_output: bool) -> Result<Self> {
-        let mut options = Self::default();
-        let mut arguments = std::env::args_os().skip(1);
-        while let Some(argument) = arguments.next() {
-            if argument == "--diagnostics" && uses_diagnostics {
-                options.diagnostics = true;
-            } else if argument == "--output" && writes_output {
-                let directory = arguments.next().ok_or_else(|| {
+    /// Read one common option, so a lesson with its own options can delegate the common ones.
+    ///
+    /// Inputs: `argument` is the current command-line word. `following` yields the later words;
+    /// the function takes the DIRECTORY of `--output` from it and leaves it unchanged otherwise.
+    /// Output: `Ok(true)` when `argument` is a common option of this lesson and was applied,
+    /// `Ok(false)` when it is not, for example a lesson option or an unknown word.
+    /// A lesson rejects a word that neither it nor this function accepts.
+    ///
+    /// Errors: an input error for `--output` without a directory, and for a second `--no-save`
+    /// or `--output`.
+    pub fn accept<T: Into<OsString>>(
+        &mut self,
+        argument: impl AsRef<OsStr>,
+        following: &mut impl Iterator<Item = T>,
+    ) -> Result<bool> {
+        let argument = argument.as_ref();
+        let chooses_save = argument == "--no-save" || argument == "--output";
+        if chooses_save && self.save_choice_read {
+            return Err(DesignOptError::InvalidInput(
+                "give at most one of --no-save and --output DIRECTORY, once".into(),
+            ));
+        }
+        if argument == "--diagnostics" && self.capabilities.diagnostics {
+            self.diagnostics = true;
+        } else if argument == "--no-show" && self.capabilities.figures {
+            self.show = false;
+        } else if argument == "--no-save" {
+            self.results_folder = None;
+        } else if argument == "--output" {
+            let directory: OsString = following
+                .next()
+                .ok_or_else(|| {
                     DesignOptError::InvalidInput("--output requires a directory".into())
-                })?;
-                options.output_directory = Some(PathBuf::from(directory));
-            } else {
-                let accepted = match (uses_diagnostics, writes_output) {
-                    (true, true) => "use --diagnostics or --output DIRECTORY",
-                    (true, false) => "this lesson accepts only --diagnostics",
-                    (false, true) => "this lesson accepts only --output DIRECTORY",
-                    (false, false) => "this lesson accepts no options",
-                };
+                })?
+                .into();
+            // A missing value must not consume the next option, for example `--output --no-save`.
+            if directory.to_string_lossy().starts_with("--") {
                 return Err(DesignOptError::InvalidInput(format!(
-                    "unknown argument {argument:?}; {accepted}"
+                    "--output requires a directory, not the option {directory:?}"
+                )));
+            }
+            self.results_folder = Some(PathBuf::from(directory));
+        } else {
+            return Ok(false);
+        }
+        self.save_choice_read |= chooses_save;
+        Ok(true)
+    }
+
+    /// Return the common options of this lesson as text for messages,
+    /// for example `--diagnostics, --no-show, --no-save, or --output DIRECTORY`.
+    pub fn accepted_options(&self) -> String {
+        let mut options = Vec::new();
+        if self.capabilities.diagnostics {
+            options.push("--diagnostics");
+        }
+        if self.capabilities.figures {
+            options.push("--no-show");
+        }
+        options.extend(["--no-save", "--output DIRECTORY"]);
+        let last = options.pop().unwrap_or_default();
+        match options.len() {
+            1 => format!("{} or {last}", options[0]),
+            _ => format!("{}, or {last}", options.join(", ")),
+        }
+    }
+
+    /// Read `arguments` (the command-line words without the program name) for a lesson without its own options.
+    /// Return the changed options, or an input error for a word that is not a common option of this lesson.
+    pub fn parse<T: Into<OsString>>(
+        mut self,
+        arguments: impl IntoIterator<Item = T>,
+    ) -> Result<Self> {
+        let mut arguments = arguments.into_iter().map(Into::<OsString>::into);
+        while let Some(argument) = arguments.next() {
+            if !self.accept(&argument, &mut arguments)? {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "unknown argument {argument:?}; this lesson accepts {}",
+                    self.accepted_options()
                 )));
             }
         }
-        Ok(options)
+        Ok(self)
     }
 
-    /// Save a supplied SVG under the optional output directory and print its path.
-    /// Create the directory if needed. Return an I/O error if the write fails.
-    pub fn write_svg(&self, filename: &str, plot: &SvgPlot) -> Result<()> {
-        if let Some(directory) = &self.output_directory {
-            std::fs::create_dir_all(directory)
-                .map_err(|error| DesignOptError::Io(error.to_string()))?;
-            let path = directory.join(filename);
-            plot.write(&path)?;
-            println!(
-                "SVG: {} ({} items; {} skipped)",
-                path.display(),
-                plot.plotted,
-                plot.skipped
-            );
+    /// Read the process arguments of the lesson `name`, which has no options of its own.
+    /// Return the options, or an input error for an option outside `capabilities`. No file is created.
+    pub fn from_env(name: &str, capabilities: Capabilities) -> Result<Self> {
+        Self::new(name, capabilities).parse(std::env::args_os().skip(1))
+    }
+
+    /// Start the run: create the run folder, open its console record, and print `Run folder: PATH` first.
+    ///
+    /// With `results_folder` `None`, the function creates nothing and prints no folder line.
+    /// Output: the [`RunOutput`] that the lesson uses for its console lines, figures, and final step.
+    /// Errors: an input or I/O error when the run folder or `Console Output.txt` cannot be created.
+    pub fn start(self) -> Result<RunOutput> {
+        let mut transcript = Transcript::default();
+        let folder = match &self.results_folder {
+            Some(parent) => {
+                let folder = create_run_folder(parent, &self.name)?;
+                let path = folder.join(CONSOLE_OUTPUT_FILE);
+                let file = File::create(&path).map_err(|error| {
+                    DesignOptError::Io(format!("create {}: {error}", path.display()))
+                })?;
+                transcript.file = Some(file);
+                Some(folder)
+            }
+            None => None,
+        };
+        let output = RunOutput {
+            name: self.name,
+            diagnostics: self.diagnostics,
+            figures: self.capabilities.figures,
+            show: self.show,
+            folder,
+            transcript: Mutex::new(transcript),
+        };
+        if let Some(folder) = &output.folder {
+            output.say(format_args!("Run folder: {}", folder.display()));
         }
+        Ok(output)
+    }
+}
+
+/// The open console record of a run and its first write failure.
+#[derive(Debug, Default)]
+struct Transcript {
+    /// `Console Output.txt` of the run folder. `None` without a run folder or after a write failure.
+    file: Option<File>,
+    /// Description of the first failed write. [`RunOutput::finish`] returns it as an error.
+    error: Option<String>,
+}
+
+/// The output of one started run: its optional run folder, its console record, and its show choice.
+///
+/// Create it with [`RunOptions::start`]. Print every console line through [`RunOutput::say`] or the
+/// [`say!`] macro: each line goes to the console and to `Console Output.txt` of the run folder.
+/// Call [`RunOutput::finish`] at the end of the run to write and open the figure index.
+///
+/// The methods take `&self`, so a progress closure and the rest of a lesson can share one output.
+/// An internal lock keeps the record in console order, also when several threads print.
+/// Lines printed with `println!` instead, and the error message of a failed `main`, are not recorded.
+#[derive(Debug)]
+pub struct RunOutput {
+    /// Run name, used in the title of the figure index.
+    name: String,
+    /// Copy of [`RunOptions::diagnostics`].
+    diagnostics: bool,
+    /// Copy of [`Capabilities::figures`].
+    figures: bool,
+    /// Copy of [`RunOptions::show`].
+    show: bool,
+    /// The new run folder, or `None` with `--no-save`.
+    folder: Option<PathBuf>,
+    /// Console record, locked for each line.
+    transcript: Mutex<Transcript>,
+}
+
+/// Print one line and append it to `Console Output.txt` of the run, like `println!`.
+///
+/// `say!(out)` writes an empty line. `say!(out, "format {}", value)` takes the arguments of `format!`.
+/// `out` is a [`RunOutput`] or a reference to one. See [`RunOutput::say`].
+#[macro_export]
+macro_rules! say {
+    ($out:expr) => {
+        $out.say("")
+    };
+    ($out:expr, $($argument:tt)*) => {
+        $out.say(::std::format_args!($($argument)*))
+    };
+}
+
+impl RunOutput {
+    /// Return true when the lesson retains algorithm history and prints diagnostic records (`--diagnostics`).
+    pub fn diagnostics(&self) -> bool {
+        self.diagnostics
+    }
+
+    /// Return true unless `--no-show` was given, for a lesson with figures.
+    /// The figure index opens only when the run also saves, because the index is a file.
+    pub fn shows_figures(&self) -> bool {
+        self.show
+    }
+
+    /// Return the run folder, or `None` when the run saves nothing (`--no-save`).
+    /// Lessons write other result files, such as tables, into this folder.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Print `text` and a line end, and append the same line to `Console Output.txt`.
+    ///
+    /// The line reaches the console at once, so progress lines keep their timing.
+    /// The function does not fail: the first failed append stops the record, and
+    /// [`RunOutput::finish`] then returns that failure. The console output continues.
+    pub fn say(&self, text: impl Display) {
+        let line = format!("{text}\n");
+        // A thread that panicked while printing leaves a usable record, so a poisoned lock is accepted.
+        let mut transcript = self
+            .transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        print!("{line}");
+        let failure = match transcript.file.as_mut() {
+            Some(file) => file.write_all(line.as_bytes()).err(),
+            None => None,
+        };
+        if let Some(error) = failure {
+            transcript.file = None;
+            transcript.error = Some(format!("record console output: {error}"));
+        }
+    }
+
+    /// Save `plot` as `file_name` in the run folder and print its path and item counts.
+    ///
+    /// `file_name` is a relative path that ends in `.svg`, such as `truss.svg` or `cases/case-1.svg`.
+    /// Missing subfolders are created. Without a run folder (`--no-save`), the function writes nothing.
+    /// Errors: an input error when the lesson does not declare figures, or when `file_name` is not a
+    /// relative `.svg` path inside the run folder. An I/O error when writing fails.
+    pub fn write_svg(&self, file_name: &str, plot: &SvgPlot) -> Result<()> {
+        if !self.figures {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{} declares no figures; set Capabilities::figures to save {file_name}",
+                self.name
+            )));
+        }
+        let relative = Path::new(file_name);
+        let inside = relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+        let is_svg = relative
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+        if !inside || !is_svg {
+            return Err(DesignOptError::InvalidInput(format!(
+                "SVG file name {file_name:?} must be a relative .svg path inside the run folder"
+            )));
+        }
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        let path = folder.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                DesignOptError::Io(format!("create {}: {error}", parent.display()))
+            })?;
+        }
+        plot.write(&path)?;
+        self.say(format_args!(
+            "SVG: {} ({} items; {} skipped)",
+            path.display(),
+            plot.plotted,
+            plot.skipped
+        ));
         Ok(())
+    }
+
+    /// End the run: write the figure index of a saved run and open it unless `--no-show` was given.
+    ///
+    /// When the run folder holds at least one SVG file, the function writes `index.html` there and
+    /// prints its path. The index lists every SVG file below the run folder through relative links.
+    /// When showing, the default viewer opens the index without blocking. A viewer that does not start
+    /// prints a note and does not fail the run. Without SVG files or without a run folder, nothing opens.
+    ///
+    /// Errors: an I/O error when the index cannot be written, or when a line could not be appended to
+    /// `Console Output.txt` during the run.
+    pub fn finish(self) -> Result<()> {
+        if let Some(folder) = &self.folder {
+            let timestamp = folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let title = format!("{} ({timestamp})", self.name);
+            if let Some(index) = write_gallery_index(folder, &title)? {
+                self.say(format_args!("Figure index: {}", index.display()));
+                if self.show
+                    && let Err(error) = open_in_default_viewer(&index)
+                {
+                    self.say(format_args!(
+                        "Note: the figure index did not open ({error}). Open the file above manually."
+                    ));
+                }
+            }
+        }
+        let transcript = self
+            .transcript
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match transcript.error {
+            Some(error) => Err(DesignOptError::Io(error)),
+            None => Ok(()),
+        }
     }
 }
 

@@ -5,6 +5,8 @@
 //! A cross-validated linear surrogate predicts both measures. Box search uses only that surrogate.
 //! The final check draws new designs inside the box and evaluates the noise-free system.
 //! It measures how many designs of the box are good. This purity is a Monte Carlo estimate, not a proof.
+//!
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,6 +15,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
     sample_box,
 };
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_sso::evaluation::{FastForwardEvaluator, PredictionGroup, PredictionRange};
 use designopt_sso::{
     BoxSsoOptions, PurityRegion, estimate_solution_space_purity, optimize_box_seeded,
@@ -57,6 +60,14 @@ fn deficits(measures: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 
 /// Run the data-to-model-to-solution-space workflow with one seeded generator.
 fn main() -> Result<()> {
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: false,
+        },
+    )?
+    .start()?;
     let mut rng = ChaCha8Rng::seed_from_u64(4);
     let domain = DesignBox::new(Array1::from_elem(3, -1.0), Array1::from_elem(3, 1.0))?;
 
@@ -75,7 +86,8 @@ fn main() -> Result<()> {
             ..Default::default()
         },
     )?;
-    println!(
+    say!(
+        out,
         "Cross-validation RMSE per measure: {:?}",
         validation.metrics.rmse
     );
@@ -106,7 +118,8 @@ fn main() -> Result<()> {
         .min_by(|a, b| worst[*a].total_cmp(&worst[*b]))
         .expect("2000 candidates");
     let seed_design = candidates.row(best).to_owned();
-    println!(
+    say!(
+        out,
         "Seed design: {seed_design}; worst surrogate deficit: {:.4}",
         worst[best]
     );
@@ -120,11 +133,15 @@ fn main() -> Result<()> {
     };
     let result = optimize_box_seeded(&mut surrogate, &initial, &domain, &options, 4)?;
     let candidate = &result.candidate_box;
-    println!(
+    say!(
+        out,
         "Termination: {:?}; iterations: {}; surrogate rows: {}",
-        result.termination_reason, result.n_iterations, result.evaluated_rows
+        result.termination_reason,
+        result.n_iterations,
+        result.evaluated_rows
     );
-    println!(
+    say!(
+        out,
         "Solution box: {} to {}",
         candidate.lower(),
         candidate.upper()
@@ -135,12 +152,16 @@ fn main() -> Result<()> {
     let estimate =
         estimate_solution_space_purity(&mut truth, PurityRegion::Box(candidate), 5000, &mut rng)?;
     match estimate {
-        Some(estimate) => println!(
+        Some(estimate) => say!(
+            out,
             "Independent noise-free purity: {:.4}; 95 percent Wilson interval: {:?}",
             estimate.empirical_purity.unwrap_or(f64::NAN),
             estimate.purity_interval
         ),
-        None => println!("Independent purity: unavailable, no draw was requested"),
+        None => say!(
+            out,
+            "Independent purity: unavailable, no draw was requested"
+        ),
     }
-    Ok(())
+    out.finish()
 }

@@ -1,10 +1,15 @@
 //! Solve a supported two-bar truss and compare axial forces with hand statics.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin application_truss -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_truss -- --diagnostics`.
+//!
+//! A plain run saves `Console Output.txt` and the deformed truss (SVG) into a new run folder
+//! `RESULTS/application_truss/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{PlotOptions, truss_svg};
 use designopt_truss::{
     TrussAnalysisOptions, TrussModel, analyze_truss_with_options, prepare_truss_geometry,
@@ -15,8 +20,16 @@ use designopt_truss::{
 /// Each bar has area `1e-4 m^2` and Young's modulus `210e9 Pa`. Displacements use metres and stress uses pascals.
 /// Positive axial force means tension. Supports fix both coordinates of the two left nodes.
 /// Pin joints, linear elasticity, axial action, and small displacements define the model's domain.
+/// Return an error when the axial forces disagree with hand statics. Save the deformed truss as an SVG figure.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let definition = two_bar_definition(-1000.0)?;
     let model = TrussModel::new(
         definition.node_positions().clone(),
@@ -32,46 +45,52 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &model,
         Some(&geometry),
         &TrussAnalysisOptions {
-            keep_diagnostics: command.diagnostics,
+            keep_diagnostics: out.diagnostics(),
             ..Default::default()
         },
     )?;
     let expected_force = 1000.0 * 1.25_f64.sqrt();
-    println!("Axial forces [N]: {}", result.axial_force);
-    println!(
+    say!(out, "Axial forces [N]: {}", result.axial_force);
+    say!(
+        out,
         "Hand statics [N]: [{:.8}, {:.8}]",
-        -expected_force, expected_force
+        -expected_force,
+        expected_force
     );
     if (result.axial_force[0] + expected_force).abs() > 1e-6
         || (result.axial_force[1] - expected_force).abs() > 1e-6
     {
         return Err("native truss forces disagree with hand statics by more than 1e-6 N".into());
     }
-    println!(
+    say!(
+        out,
         "Stress [Pa]: {}; displacement [m]:\n{}",
-        result.stress, result.displacements
+        result.stress,
+        result.displacements
     );
-    println!("Support reactions [N]:\n{}", result.reactions);
-    println!(
+    say!(out, "Support reactions [N]:\n{}", result.reactions);
+    say!(
+        out,
         "Equilibrium backward error: {:.3e}; condition estimate: {:.3e}; conditioning warning: {}",
         result.equilibrium_backward_error,
         result.conditioning_estimate,
         result.conditioning_warning
     );
-    println!(
+    say!(
+        out,
         "Equilibrium checks numerical consistency. It does not validate the physical idealizations."
     );
     if let Some(diagnostics) = &result.diagnostics {
-        println!("Analysis diagnostics: {diagnostics:?}");
+        say!(out, "Analysis diagnostics: {diagnostics:?}");
     }
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         let members: Vec<[usize; 2]> = model
             .connectivity()
             .rows()
             .into_iter()
             .map(|row| [row[0], row[1]])
             .collect();
-        command.write_svg(
+        out.write_svg(
             "truss.svg",
             &truss_svg(
                 model.node_positions().view(),
@@ -89,5 +108,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )?,
         )?;
     }
+    out.finish()?;
     Ok(())
 }

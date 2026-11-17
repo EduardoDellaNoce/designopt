@@ -1,13 +1,15 @@
 //! Find a satisfying adjustment across disconnected physically feasible intervals using an explicit global search policy.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin global_compensation -- --diagnostics`.
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignEvaluation, DesignEvaluator, Result};
 use designopt_examples::{
-    LessonOptions,
+    Capabilities, RunOptions,
     global_compensation::{GlobalCompensationOptimizer, GlobalCompensationOptions},
+    say,
 };
 use designopt_sso::evaluation::{
     CompensationEvaluator, CompensationOptions, CompensationRetention, CompensationSelectionPolicy,
@@ -33,11 +35,18 @@ fn disconnected_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> 
 /// Every trial passes through the owned compensation objective. Final verification is fresh because noisy repeats are explicitly enabled.
 /// Population size and search budgets change discovery cost and can change solution quality. They do not certify global completeness.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env_for(true, false)?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: false,
+        },
+    )?
+    .start()?;
     let mut options = GlobalCompensationOptions {
         initial_population: Some(array![[0.15], [0.35], [0.6], [0.8]]),
         seed: 42,
-        retain_diagnostics: command.diagnostics,
+        retain_diagnostics: out.diagnostics(),
         ..Default::default()
     };
     options.global.population.population_size = 4;
@@ -63,8 +72,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             noisy_repeats: true,
             retention: CompensationRetention {
                 designs: true,
-                evaluations: command.diagnostics,
-                searches: command.diagnostics,
+                evaluations: out.diagnostics(),
+                searches: out.diagnostics(),
                 ..Default::default()
             },
             ..Default::default()
@@ -72,7 +81,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         optimizer,
     )?;
     let evaluation = evaluator.evaluate(array![[0.0]].view())?;
-    println!(
+    say!(
+        out,
         "Selected performance deficits {}; physical deficits {}",
         evaluation.performance_deficit(),
         evaluation.physical_feasibility_deficit()
@@ -80,20 +90,25 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let diagnostics = evaluator
         .diagnostics()
         .expect("a completed evaluation retains counts");
-    println!("Model rows: {}", diagnostics.number_of_evaluations);
-    println!(
+    say!(out, "Model rows: {}", diagnostics.number_of_evaluations);
+    say!(
+        out,
         "Final evidence selection policy: {:?}",
         diagnostics.selection_policy
     );
     for row in &diagnostics.samples {
-        println!(
+        say!(
+            out,
             "Selected B-space design {:?}; stop reason {:?}; model rows {}",
-            row.b_space_selected, row.termination, row.number_of_evaluations
+            row.b_space_selected,
+            row.termination,
+            row.number_of_evaluations
         );
     }
     let (_, optimizer) = evaluator.into_parts();
     if let Some(diagnostics) = optimizer.diagnostics {
-        println!(
+        say!(
+            out,
             "Global stop {:?}; global objective calls {}; objective requests {}; completed {}",
             diagnostics.global_stop,
             diagnostics.global_objective_calls,
@@ -101,9 +116,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             diagnostics.completed
         );
     }
-    println!("The declared population includes the second basin. Random populations can miss it.");
-    println!(
+    say!(
+        out,
+        "The declared population includes the second basin. Random populations can miss it."
+    );
+    say!(
+        out,
         "This run keeps searching after the first valid design, so it spends additional counted model rows."
     );
+    out.finish()?;
     Ok(())
 }

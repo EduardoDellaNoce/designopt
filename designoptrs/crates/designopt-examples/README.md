@@ -28,24 +28,51 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tut
 ```
 
 Select another binary with `--bin NAME`.
-Add `-- --diagnostics` to retain optional algorithm evidence and print selected records.
-The solver still reports its termination, actual work, and final result when diagnostic retention is disabled.
-Diagnostics can contain model observations, sampled designs, histories, masks, and timing.
-Retention increases memory use.
 
-Lessons with a plot accept `--output DIRECTORY` after the Cargo argument separator.
-This option saves self-contained scalable vector graphics (SVG) files without opening a window.
-For example:
+### Saved results and figures
+
+A plain run saves its results and shows its figures:
+
+1. The run creates a new run folder `RESULTS/NAME/YYYY-MM-DD_HH-MM-SS` below the current folder.
+   `NAME` is the binary name. The run prints `Run folder: PATH` first.
+2. `Console Output.txt` in the run folder records each console line of the run as it prints.
+3. A lesson with figures saves its scalable vector graphics (SVG) files in the run folder.
+4. At the end, a run with at least one SVG file writes `index.html` into the run folder.
+   This page is the figure index: it shows every SVG file below the run folder through relative links.
+5. The run opens `index.html` once in the default viewer of the operating system and does not wait for it.
+   If the viewer does not start, the run prints a note and does not fail.
+
+A lesson without figures saves only `Console Output.txt` and opens nothing.
+Each run has a new folder, so a run never replaces the files of an earlier run.
+When the folder of that second exists already, the run adds the suffix `_001`, then `_002`, and so on, as DesignOptPy does.
+The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.
+DesignOptPy uses the local time, so the folder names of the two implementations can differ by the UTC offset.
+
+Options after the Cargo argument separator `--` change one default each:
+
+| Option | Accepted by | Effect |
+| --- | --- | --- |
+| `--diagnostics` | Lessons that can retain algorithm evidence | Retain optional algorithm evidence and print selected records. |
+| `--no-show` | Lessons with figures | Save the run folder and `index.html`, but do not open the viewer. |
+| `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
+| `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
+
+For example, this command creates `.artifacts/2026-10-22_rust-port/examples/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
 ```powershell
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output .artifacts/2026-10-22_rust-port/examples/my-box
 ```
 
-Ordinary SVG lesson files overwrite the same named plot in the chosen output directory.
-The X-Ray bundle requires a new `xray_crash` subdirectory and refuses existing destinations.
-Choose a fresh output directory when rerunning X-Ray exports.
-Each lesson accepts only the options that it uses. A lesson without a plot rejects `--output`, and a lesson without diagnostics rejects `--diagnostics`.
-Unknown command arguments return an error.
+The solver still reports its termination, actual work, and final result when diagnostic retention is disabled.
+Diagnostics can contain model observations, sampled designs, histories, masks, and timing.
+Retention increases memory use.
+
+Each lesson accepts only the options that it uses. A lesson without figures rejects `--no-show`, and a lesson without diagnostics rejects `--diagnostics`.
+`--no-save` and `--output` both choose where the run saves, so a run accepts at most one of them, once.
+Unknown command arguments return an input error.
+A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
+The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
+A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
@@ -56,41 +83,47 @@ Tests call the library functions with their own small budgets. They never inheri
 A study with larger budgets prints its budgets at the start and accepts options that replace them.
 Its file header and its start line give a fast first run with small budgets.
 
-A default run writes no file.
-The behavior group of the local qualification runs every featureless binary without arguments.
-The continuous-area study is the exception: its default run is very long in the debug build, so the group runs it with `--fast-first-run`,
-as `binary_arguments` in this package's metadata declares.
-That group requires that such a run writes no file and needs no interaction.
-`--output DIRECTORY` is the opt-in record of a lesson with plots.
+A default run saves a run folder and opens its figure index, so automated runs opt out explicitly.
+The behavior group of the local qualification runs every featureless binary with `--no-save`.
+This package's metadata declares that opt-out as `binary_default_arguments`. The runner passes it first and records it with the step arguments.
+The continuous-area study also receives `--fast-first-run`, as `binary_arguments` in the same metadata declares,
+because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
+That group requires that each such run writes no file and needs no interaction.
+See [the qualification guide](../../qualification.md) for the metadata keys.
 
 ### Relative run time
 
 A run time depends on the computer and its load.
 The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value comes from one series of runs on one computer, so it is an estimate.
-The debug build is the build of `cargo run` and of the qualification behavior group.
-In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are near one.
+Each value is the median of five runs on one computer (three runs for `bayesian_point_optimization` and the continuous-area
+study in the debug build, and for the UAV product family), so it is an estimate.
+The binaries with figures ran with `--no-show`, and the other binaries ran without options.
+Each run therefore saved its run folder (console record, SVG files, figure index, and X-Ray bundle), and no viewer opened.
+The executables ran directly, so the times do not include the start of Cargo.
+The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead.
+In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
 The two UAV binaries need a catalogue folder, so the qualification only builds them; their debug cost is not timed.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_01_system_mapping, tutorial_07_batch_analysis, tutorial_08_requirement_spaces | about 0.1 to 0.2 | about 1 |
-| tutorial_04_multi_fidelity, tutorial_06_point_optimization, population_search, application_beam_point, inspect_optimization_decisions | about 0.2 to 0.3 | about 1 |
-| application_bead_descent, application_product_family, application_xray, global_compensation, learning_response_boundary, starting_recipes | about 0.3 to 0.5 | about 1 |
-| application_crash, application_crash_workbook, tutorial_05_compensation, application_truss, tutorial_09_component_solution_space | about 0.5 to 0.8 | about 1 |
-| tutorial_02_box_solution_space (reference), data_to_model_to_solution_space, truss_movable_nodes | about 1 | about 1 |
-| tutorial_03_surrogate_model | about 2 | about 1.5 |
-| application_xray_stored_data | about 3 | about 3 |
-| bayesian_point_optimization | about 25 | about 10 |
-| application_continuous_area_stiffness `--fast-first-run` | about 50 | about 12 |
-| application_continuous_area_stiffness (default study, estimated) | about 60000 | about 14000 |
-| application_uav_seed_search (catalogue folder) | not timed | about 2 |
-| application_uav_product_family `--fast-first-run` (catalogue folder) | not timed | about 350 |
+| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, inspect_optimization_decisions, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
+| application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
+| truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
+| application_crash_workbook | about 0.9 | about 1.7 |
+| tutorial_02_box_solution_space (reference) | 1 | 1 |
+| tutorial_03_surrogate_model | about 1.7 | about 1.1 |
+| application_xray_stored_data | about 5 | about 5 |
+| bayesian_point_optimization | about 26 | about 8 |
+| application_continuous_area_stiffness `--fast-first-run` | about 33 | about 7 |
+| application_continuous_area_stiffness (default study, estimated) | about 40000 | about 9000 |
+| application_uav_seed_search (catalogue folder) | not timed | about 1.4 |
+| application_uav_product_family `--fast-first-run` (catalogue folder) | not timed | about 130 |
 
-The default continuous-area study is too long for routine timing, so its row is an estimate. In the release build, the four cases with
-500 samples (division counts 1 to 4) and the case with 4 divisions and 100 samples were each timed once with the default
-budgets. The growth of the time with the sample count at 4 divisions gives the other cases, and the sum over the 20 cases
-gives the estimate. The debug value scales the release estimate by the debug-to-release ratio of the fast first run (about 45).
+The default continuous-area study is too long for routine timing, so its row is an estimate.
+An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
+4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
+gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
+The row multiplies the fast-first-run values of both builds by that factor.
 Run the default study with `--release`, or pass `--fast-first-run`.
 
 ## Follow the tutorials
@@ -132,7 +165,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | --- | --- | --- |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, and box search. | The quadratic minimum `[0.25, -0.5]` is known. |
-| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound; the file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
+| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
 
@@ -217,9 +250,9 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 | [application_beam_point](src/bin/application_beam_point.rs) | Fix beam width and minimize mass through native sequential quadratic programming. Reuse `BeamParameters::map` for objective and explicit deflection/stress inequalities. | Compare height against the analytic maximum of lower, deflection, and stress bounds. Count actual physical rows separately from solver callbacks. |
 | [application_truss](src/bin/application_truss.rs) | Two pin-jointed steel bars under a 1000 N downward force. Native sparse equilibrium and optional deformed SVG. | Compare signed axial forces with hand statics. Equilibrium checks numerical consistency. Linear elasticity and small displacement remain assumptions. |
 | [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO, starting from the bad tip design `[4.05e5, 4.05e5] N` of the good triangle. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The box is compared with the largest analytic good box, and its exact good share (`good_area_fraction`) is its purity without sampling error. The model has no crash time history. |
-| [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. Optional SVG, CSV, and portable JSON exports. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
+| [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. A saved run exports SVG, CSV, and portable JSON files into the `xray_crash` subfolder of its run folder and opens the figure index. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
 | [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. |
-| [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Run every declared projection headlessly by default. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens a window. |
+| [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Compute every declared projection without a window. A saved run exports the bundle into the `xray_crash_workbook` subfolder of its run folder and opens the figure index. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens the native window. |
 | [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
 
 The beam and crash equations live in [src/lib.rs](src/lib.rs).
@@ -273,7 +306,8 @@ Without reuse, the retained history serves evidence selection only and never cha
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
 ```
 
-The point tutorial's optional SVG history uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
+The point tutorial's SVG history (`point_history.svg`, written by a saved run) uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
+A saved run retains the steepest-descent history that the figure needs, also without `--diagnostics`.
 It preserves gaps between retained records rather than assigning equally spaced record indices.
 
 Run the shipped workbook from any current directory by passing the absolute manifest path, or from the repository root:
@@ -288,11 +322,20 @@ The workbook launcher has its own `--help` flags.
 `--monitor N` replaces the workbook display monitor (2 in the packaged workbook) before the session or window starts.
 When a window opens, an ordinal above the number of connected monitors selects the last monitor, without a warning.
 The printed display settings give the requested monitor and the workbook value it replaced.
-`--output NEW_DIRECTORY` saves its headless native export bundle and cannot be combined with `--gui`.
+A plain run computes every declared projection without a native window.
+It saves the X-Ray bundle (one SVG figure per pair, CSV results, and a portable JSON session) into the `xray_crash_workbook` subfolder of its run folder.
+It then opens the figure index of the SVG figures in the default viewer.
+`--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson.
+
 Desktop use requires both `--features gui` and the explicit `--gui` flag.
-Example binaries remain headless by default. The UAV seed application requires explicit catalogue arguments.
+Without the feature, `--gui` is an input error, and the run creates no folder.
+With `--gui`, the run first computes and saves, as a plain run does. It writes the figure index but does not open it.
+It then opens the native window on the computed projections, so the window does not compute them again.
+The program waits until the window closes.
+`--gui` opens a window, so `--gui --no-show` is an input error. `--gui --no-save` opens the window and writes no file.
+No example binary opens a native window without `--gui`. The UAV seed application requires explicit catalogue arguments.
 The package's default feature set is empty.
-The package metadata declares this headless runtime contract for automated qualification.
+The package metadata declares this headless runtime contract and the `--no-save` opt-out for automated qualification.
 
 For manual desktop learning, run:
 
@@ -335,10 +378,12 @@ Other options replace single settings; `--help` lists them. Lists are comma-sepa
 Each search sends its iteration records to the progress callback (`--iteration-log off|info|all`, default `all`).
 After each run, the binary prints the run time and one line per method: the normalized measure, the termination reason,
 and the validation purity with its 95 percent Wilson interval.
-`--output DIRECTORY` writes one measure figure per division count (base-10 logarithm of the normalized measure against
-the sample count), the tendency figure (largest component measure divided by the largest box measure), one area figure per
-division count, the comparison figures of each run (measure, purity, and growth rate per iteration; `--no-case-figures`
-skips them), and `Summary.csv` with one row per method and run.
+A saved run writes into its run folder one measure figure per division count (base-10 logarithm of the normalized measure
+against the sample count), the tendency figure (largest component measure divided by the largest box measure), one area
+figure per division count, the comparison figures of each run (measure, purity, and growth rate per iteration, in
+`Divisions-<n>/Sample-<count>/Seed-<seed>/ResultsComparison`; `--no-case-figures` skips them), and `Summary.csv` with one
+row per method and run. Each saved SVG file prints one `SVG:` line. The figure index lists the figures of the subfolders too.
+`--no-save` writes none of these files.
 The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8, one
 trimming pass in ascending score order, no leanness, the advanced shape construction in both phases, measure estimates
 from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update. The single pass and the
@@ -352,8 +397,10 @@ ended, in run and method order, and the run line follows the last method of its 
 wait for a processor. The longest method bounds the gain. In one measurement (release build,
 `--divisions 1,2,3,4 --samples 200 --iterations 20`, 12 methods, a shared computer with 12 logical processors), the median
 of three runs was 23.0 s with one thread and 7.6 s with six.
-One process per division count, each with its own output folder (for example `--divisions 1 --output out-1`), also gives
-the same runs and figures, except the tendency figure, which needs all division counts in one process.
+One process per division count also gives the same runs and figures, except the tendency figure, which needs all division
+counts in one process. Each process creates its own run folder, also when the processes share one parent folder.
+For example, `--divisions 1 --output out` creates `out/application_continuous_area_stiffness/YYYY-MM-DD_HH-MM-SS`.
+A second process that starts in the same second receives the suffix `_001`.
 With fixed iteration counts, a termination reason describes only the last consolidation batch.
 `consolidation-complete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
@@ -381,7 +428,10 @@ a clique commonality heuristic, a repeated genetic algorithm family search, and 
 starts. The cost summary compares each family with the independent designs.
 A call with only the folder runs the full study (`UavStudyOptions::default()`), a long run.
 `--fast-first-run` runs every step with small budgets; its regions are much smaller, so fewer products share a design.
-Other options replace single settings, and `--output DIRECTORY` writes SVG figures. The qualification only builds this binary.
+Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
+the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; they come after the folder.
+`application_uav_seed_search` draws no figure; it accepts `--no-save` or `--output DIRECTORY` before or after the folder.
+The qualification only builds these two binaries.
 Each product of step 2 and each GA run of step 6 draws from its own random stream, so `--threads N` (default 1) can run the
 products of steps 2 and 7 and the GA runs of step 6 on N threads with the same results. With more than one thread, the
 progress lines of a product or run print together when it ends, in their usual order.
@@ -421,19 +471,25 @@ From the repository root, with the environment above:
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test physical_model_behavior
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test beam_point_evidence
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test run_output_options
 cargo check --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets
 cargo clippy --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets --no-deps
 ```
 
-Run a representative analytic path:
+Run a representative analytic path.
+`--output` puts each run folder below the ignored output directory instead of `RESULTS` below the repository root.
+`--no-show` keeps the viewer closed. Open `index.html` of a run folder to see its figures.
 
 ```powershell
-cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
-cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
-cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_truss
-cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray -- --output .artifacts/2026-10-22_rust-port/examples/my-xray
-cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray_stored_data -- --optimize
+$examples = '.artifacts/2026-10-22_rust-port/examples'
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping -- --output $examples
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization -- --no-show --output $examples
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_truss -- --no-show --output $examples
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray -- --no-show --output $examples
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray_stored_data -- --optimize --no-show --output $examples
 ```
 
+Each command creates `NAME/YYYY-MM-DD_HH-MM-SS` below `$examples`.
+The X-Ray bundle of `application_xray` is in the `xray_crash` subfolder of its run folder.
 Do not enable the optional X-Ray GUI feature during automated qualification.
 Format only this crate's files while other components are being edited.

@@ -141,6 +141,36 @@
 
 ## Unreleased
 
+### Examples save their results and show their figures (breaking)
+
+- A plain `cargo run --bin NAME` of a `designopt-examples` binary now saves into the new run folder
+  `RESULTS/NAME/YYYY-MM-DD_HH-MM-SS` below the current folder and records its console lines in `Console Output.txt`.
+  A binary with figures also saves its SVG files there, writes the figure index `index.html`, and opens it once in the
+  default viewer without waiting. A viewer that does not start prints a note and does not fail the run.
+  The folder time is UTC, because the standard library cannot read the local time zone; DesignOptPy uses the local time.
+  Before, a plain run wrote no file. Numerical results, result signals, and default study sizes do not change.
+- Every binary accepts `--no-save` (write no file) and `--output DIRECTORY`, which now names the parent of the run folder
+  (breaking). Binaries with figures also accept `--no-show` (save, but do not open the viewer). `--diagnostics` is
+  unchanged. The X-Ray binaries export their bundle into a new subfolder of the run folder.
+  `application_crash_workbook` loses `--headless` (breaking): a plain run computes without a window, and `--gui` opens
+  the native window instead of the figure index after the run folder is complete. See the `designopt-examples` changelog.
+- `designopt-xray` retries the rename that publishes a bundle export when Windows briefly refuses it ("Access is
+  denied"). Plain runs of the X-Ray example binaries now reach this export. See the `designopt-xray` changelog.
+- `designopt-examples` replaces `LessonOptions` with `RunOptions`, `RunOutput`, `Capabilities`, and the `say!` macro
+  (breaking, no alias).
+- `designopt-plotting` gains the standard-library `output` module: `create_run_folder`, `create_run_folder_at`,
+  `write_gallery_index`, `open_in_default_viewer`, and `GALLERY_INDEX_FILE`. Plot functions still open no window;
+  `open_in_default_viewer` starts another program only when a caller asks for it.
+- The `export_gallery` and `scientific_gallery` examples of `designopt-plotting` lose their positional output folder
+  (breaking). A plain run saves into `RESULTS/<example>/<timestamp>`, writes `index.html`, and opens it.
+  `--output DIRECTORY` sets the parent folder, and `--no-show` keeps the viewer closed. They write no console record.
+- Qualification: the new package metadata `binary_default_arguments` lists the opt-out arguments that every executed
+  binary receives first, before its `binary_arguments`. The runner records them with the step arguments.
+  `designopt-examples` declares `["--no-save"]`. The rule of `qualification.md` changes from "a binary run without
+  arguments writes no file" to "a binary run with its declared opt-out arguments writes no file and needs no interaction".
+- This entry supersedes the statement "A default run still writes no file" of "Examples: default runs use the study
+  configuration".
+
 ### Pareto search: archive stall is the convergence test, and a hypervolume target gives success (result signal)
 
 - Result signal, superseding the earlier `Stalled` entry of this release: the Pareto archive stall is the convergence test of the
@@ -214,7 +244,8 @@
   and a relative run-time table. A default run still writes no file, because the qualification behavior group runs every
   featureless binary without arguments. The default continuous-area study is very long in the debug build, so the group runs that
   binary with `--fast-first-run`: the xtask runner reads program arguments from the new package metadata
-  `binary_arguments` (see `qualification.md`).
+  `binary_arguments` (see `qualification.md`). Superseded by "Examples save their results and show their figures":
+  a default run now saves, and the group passes `--no-save --fast-first-run`.
 - The UAV product family compares boxes one catalogue component at a time, searches one shared component design per largest
   overlapping group with the catalogue hull as physical constraint and its facets as linear-program rows, and checks each
   witness with every product model. Before, it read the overlap result of the first design coordinate only.

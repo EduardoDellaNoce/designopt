@@ -1,5 +1,10 @@
 //! Optimize functional nodal heights for frictionless bead descent and compare with a refined cycloid reference.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_bead_descent -- --diagnostics`.
+//!
+//! A plain run saves `Console Output.txt` and two SVG figures into a new run folder
+//! `RESULTS/application_bead_descent/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,8 +14,9 @@ use designopt_core::{
     InterpolationMethod, MappingResponse, Result,
 };
 use designopt_examples::{
-    LessonOptions,
+    Capabilities, RunOptions,
     bead::{bead_curve_time, bead_polyline_time, solve_cycloid},
+    say,
 };
 use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_point::{PatternSearchOptions, pattern_search};
@@ -20,21 +26,35 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 /// Horizontal distance is one metre and gravity is 9.80 m/s^2. Return printed travel times in seconds.
 /// Linear interpolation defines the exact polyline evaluated by the physical time model.
 /// A finite nodal search is constrained by its support locations and need not recover the smooth global cycloid optimum.
+/// Save the optimized curve and the cycloid reference as SVG figures in the run folder.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let gravity = 9.80;
     let reference = solve_cycloid(1.0, 1.0)?;
     let exact = reference.travel_time(gravity)?;
     let straight = bead_polyline_time(array![0.0, 1.0].view(), array![1.0, 0.0].view(), gravity)?;
-    println!("Analytic straight descent time: {straight:.10} seconds");
-    println!(
+    say!(
+        out,
+        "Analytic straight descent time: {straight:.10} seconds"
+    );
+    say!(
+        out,
         "Cycloid radius {:.10} m; angle {:.10} rad; analytic time {exact:.10} seconds",
-        reference.radius, reference.angle
+        reference.radius,
+        reference.angle
     );
     for count in [9, 33, 129, 513] {
         let polyline = reference.sample(count)?;
         let time = bead_polyline_time(polyline.column(0), polyline.column(1), gravity)?;
-        println!(
+        say!(
+            out,
             "Cycloid refinement: {count} nodes, time {time:.10} seconds, absolute error {:.3e}",
             (time - exact).abs()
         );
@@ -71,20 +91,21 @@ fn main() -> Result<()> {
                 max_iterations: 200,
                 max_evaluations: Some(3000),
                 complete_poll: true,
-                retain_history: command.diagnostics,
+                retain_history: out.diagnostics(),
                 ..Default::default()
             },
             None,
         )?
     };
-    println!(
+    say!(
+        out,
         "Nodal search status {}; feasible box {:?}; calls {}; time {:?} seconds",
         result.status.as_str(),
         result.feasible,
         result.counts.objective,
         result.objective_value
     );
-    println!("Selected nodal heights [m]: {}", result.point);
+    say!(out, "Selected nodal heights [m]: {}", result.point);
     let functions = mapping.build_functions(result.point.view().insert_axis(ndarray::Axis(0)))?;
     let curve = &functions[0][0];
     let maximum_energy_error = curve
@@ -95,14 +116,16 @@ fn main() -> Result<()> {
             (0.5 * speed * speed + gravity * height - gravity).abs()
         })
         .fold(0.0_f64, f64::max);
-    println!(
+    say!(
+        out,
         "Node energy consistency error: {maximum_energy_error:.3e} J/kg; final speed {:.8} m/s",
         (2.0 * gravity).sqrt()
     );
-    println!(
+    say!(
+        out,
         "The segment time is exact for each chosen polyline. Smooth-curve interpolation and support refinement are separate errors."
     );
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         let query = Array1::linspace(0.0, 1.0, 201);
         let heights = curve.evaluate(query.view())?;
         let optimized = Array2::from_shape_fn((query.len(), 2), |(row, column)| {
@@ -118,11 +141,11 @@ fn main() -> Result<()> {
             y_label: "Height [m]".into(),
             ..Default::default()
         };
-        command.write_svg(
+        out.write_svg(
             "bead_optimized.svg",
             &scatter_svg(optimized.view(), None, &options)?,
         )?;
-        command.write_svg(
+        out.write_svg(
             "bead_cycloid.svg",
             &scatter_svg(
                 reference.sample(513)?.view(),
@@ -134,5 +157,5 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
-    Ok(())
+    out.finish()
 }

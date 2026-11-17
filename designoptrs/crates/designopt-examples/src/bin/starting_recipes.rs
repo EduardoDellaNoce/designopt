@@ -1,11 +1,12 @@
 //! Solve a bounded constrained point problem with explicit physical checks and work budgets.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin starting_recipes -- --diagnostics`.
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
@@ -17,7 +18,14 @@ use ndarray::{Array1, ArrayView1, array};
 /// The dimensionless convex problem has exact solution `[0.5, 0.5]` and objective 0.5.
 /// Print actual termination and independently checked feasibility. A work limit does not establish an optimum.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env_for(true, false)?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: false,
+        },
+    )?
+    .start()?;
     let bounds = PointBounds::new(array![0.0, 0.0], array![2.0, 2.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] - 1.0).powi(2));
@@ -30,11 +38,11 @@ fn main() -> Result<()> {
         common: ConstrainedOptions {
             max_iterations: 40,
             max_evaluations: Some(300),
-            retain_history: command.diagnostics,
+            retain_history: out.diagnostics(),
             ..Default::default()
         },
         quadratic_program_options: designopt_point::programming::ActiveSetOptions {
-            retain_history: command.diagnostics,
+            retain_history: out.diagnostics(),
             ..Default::default()
         },
         ..Default::default()
@@ -49,12 +57,15 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    println!("Analytic optimum: [0.5, 0.5]; objective 0.5");
-    println!(
+    say!(out, "Analytic optimum: [0.5, 0.5]; objective 0.5");
+    say!(
+        out,
         "Point: {}; objective: {:?}",
-        result.point, result.objective_value
+        result.point,
+        result.objective_value
     );
-    println!(
+    say!(
+        out,
         "Status: {}; feasible: {:?}; final checked: {}; converged: {}; success: {}",
         result.status.as_str(),
         result.feasible,
@@ -62,14 +73,15 @@ fn main() -> Result<()> {
         result.converged,
         result.success
     );
-    println!(
+    say!(
+        out,
         "Stationarity: {:?}; complementarity: {:?}; objective calls: {}; constraint calls: {}",
         result.stationarity,
         result.complementarity,
         result.counts.objective,
         result.counts.constraints
     );
-    println!("{}", result.message);
+    say!(out, "{}", result.message);
     if !result.success
         || !result.final_checked
         || result.feasible != Some(true)
@@ -82,6 +94,9 @@ fn main() -> Result<()> {
             "constrained recipe did not reach its known analytic solution; inspect the printed physical checks and termination".into(),
         ));
     }
-    println!("For a region of acceptable designs, continue with tutorial_02_box_solution_space.");
-    Ok(())
+    say!(
+        out,
+        "For a region of acceptable designs, continue with tutorial_02_box_solution_space."
+    );
+    out.finish()
 }

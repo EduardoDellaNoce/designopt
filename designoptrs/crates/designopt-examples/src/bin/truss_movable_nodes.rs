@@ -10,11 +10,14 @@
 //! All three searches therefore end at the lower bound of the horizontal coordinate. The bounds decide the result.
 //! A topology with bars that load each other differently can give conflicting objectives. The method stays the same.
 //! The searches find designs inside the coordinate bounds. They do not prove a global optimum.
+//!
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
 use designopt_truss::{
@@ -38,6 +41,14 @@ fn displacement_and_mass(
 
 /// Run the three searches and print the designs and their measures.
 fn main() -> Result<()> {
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: false,
+        },
+    )?
+    .start()?;
     let positions = array![[0.0, 0.0], [0.0, 1.0], [f64::NAN, f64::NAN]];
     let supports = array![[0.0, 0.0], [0.0, 0.0], [f64::NAN, f64::NAN]];
     let forces = array![[0.0, 0.0], [0.0, 0.0], [0.0, -1000.0]];
@@ -51,7 +62,10 @@ fn main() -> Result<()> {
     let start = array![1.0, 0.5];
     let (start_displacement, start_mass) =
         displacement_and_mass(&definition, &properties, start.view())?;
-    println!("Start {start}: displacement {start_displacement:.4e} m, mass {start_mass:.4} kg");
+    say!(
+        out,
+        "Start {start}: displacement {start_displacement:.4e} m, mass {start_mass:.4} kg"
+    );
 
     // The three objectives share the model. Each weights the displacement and the mass,
     // both divided by their start values. The combined score gives the start design the value two.
@@ -74,15 +88,17 @@ fn main() -> Result<()> {
             None,
         )?;
         let (d, m) = displacement_and_mass(&definition, &properties, result.point.view())?;
-        println!(
+        say!(
+            out,
             "{name}: node {:.4}; displacement {d:.4e} m; mass {m:.4} kg; status {}; objective calls {}",
             result.point,
             result.status.as_str(),
             result.counts.objective
         );
     }
-    println!(
+    say!(
+        out,
         "Both measures fall as the node approaches the supports, so every search ends on the lower coordinate bound."
     );
-    Ok(())
+    out.finish()
 }

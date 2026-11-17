@@ -1,11 +1,13 @@
 //! Grow separate component regions and evaluate their combined designs against system requirements.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_09_component_solution_space -- --diagnostics`.
+//! A plain run saves its console lines and `component_validation.svg` in a new run folder below `RESULTS`,
+//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignEvaluation, Result, score_deficits};
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_regions::{GeometryWorkPolicy, RegionSamplingOptions, sample_rejection};
 use designopt_sso::components::{
@@ -30,7 +32,14 @@ fn rectangular_requirements(samples: ArrayView2<'_, f64>) -> Result<DesignEvalua
 /// Report the product measure as unavailable if the initial geometry measurement could not complete.
 /// Sampling cannot certify all combinations. In one dimension both cut types remove interval ends.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let domain = DesignBox::new(array![-1.5, -0.9], array![1.5, 0.9])?;
     let initial = DesignBox::new(array![0.0, 0.0], array![0.0, 0.0])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
@@ -48,15 +57,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         number_samples: 100,
         maximum_exploration_iterations: Some(5),
         maximum_consolidation_iterations: Some(3),
-        retain_iterations: command.diagnostics,
-        retain_samples: command.diagnostics,
-        retain_evaluations: command.diagnostics,
-        retain_regions: command.diagnostics,
+        retain_iterations: out.diagnostics(),
+        retain_samples: out.diagnostics(),
+        retain_evaluations: out.diagnostics(),
+        retain_regions: out.diagnostics(),
         ..Default::default()
     };
     // The lesson keeps the full cut-direction and anchor search and the library measure settings.
-    options.trimming.retain_diagnostics = command.diagnostics;
-    println!(
+    options.trimming.retain_diagnostics = out.diagnostics();
+    say!(
+        out,
         "Lesson workload: 100 model rows per iteration, 5 growth iterations, 3 consolidation iterations"
     );
     let result = optimize_components_seeded(
@@ -67,21 +77,31 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &options,
         19,
     )?;
-    println!(
+    say!(
+        out,
         "Termination: {:?}; iterations: {}; actual model rows: {}",
-        result.termination_reason, result.n_iterations, result.evaluated_rows
+        result.termination_reason,
+        result.n_iterations,
+        result.evaluated_rows
     );
-    println!("Analytic component lengths: [2, 1]; analytic product measure: 2");
+    say!(
+        out,
+        "Analytic component lengths: [2, 1]; analytic product measure: 2"
+    );
     match result.final_measure {
-        Some(measure) => println!("Returned product measure: {measure:.6}"),
-        None => println!(
+        Some(measure) => say!(out, "Returned product measure: {measure:.6}"),
+        None => say!(
+            out,
             "Returned product measure: unavailable (geometry measurement did not complete)"
         ),
     }
     for (index, measure) in result.final_component_measures.iter().enumerate() {
-        println!(
+        say!(
+            out,
             "Component {index}: measure {:?}, exact {}, standard error {:?}",
-            measure.value, measure.exact, measure.standard_error
+            measure.value,
+            measure.exact,
+            measure.standard_error
         );
     }
 
@@ -104,18 +124,23 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         None,
     )?
     .0;
-    println!(
+    say!(
+        out,
         "Independent combined-design sampled purity: {}/1000",
         labels.iter().filter(|label| **label).count()
     );
     for record in &result.iterations {
-        println!(
+        say!(
+            out,
             "{:?} {}: purity {:.4}, rollback {}",
-            record.phase, record.iteration, record.purity, record.rolled_back
+            record.phase,
+            record.iteration,
+            record.purity,
+            record.rolled_back
         );
     }
-    if command.output_directory.is_some() {
-        command.write_svg(
+    if out.folder().is_some() {
+        out.write_svg(
             "component_validation.svg",
             &scatter_svg(
                 validation.view(),
@@ -127,8 +152,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )?,
         )?;
     }
-    println!(
+    say!(
+        out,
         "For a geometric extension, assign two variables to one component and compare oblique planar cuts with axis-aligned corner cuts."
     );
+    out.finish()?;
     Ok(())
 }

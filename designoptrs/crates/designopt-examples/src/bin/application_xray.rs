@@ -1,11 +1,18 @@
 //! Inspect native two-variable sections of a five-variable constant-force crash model.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin application_xray -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_xray -- --diagnostics`.
+//!
+//! A plain run saves `Console Output.txt` into a new run folder
+//! `RESULTS/application_xray/YYYY-MM-DD_HH-MM-SS` below the current folder. It exports the X-Ray bundle
+//! (one SVG figure per pair, CSV results, and a portable JSON session) into the new subfolder `xray_crash`
+//! of the run folder, then opens the figure index of the SVG figures.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_examples::LessonOptions;
 use designopt_examples::crash_xray::{CRASH_EVALUATOR_ID, evaluate_crash};
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_xray::{
     DesignParameter, DesignVariable, JobControl, MeasuresEvaluator, QuantityOfInterest, XRayConfig,
     XRayDomain, XRaySession, compute_projections,
@@ -13,9 +20,16 @@ use designopt_xray::{
 
 /// Sample two chosen force/force and force/mass sections, with hidden coordinates sampled in the solution box.
 /// The model uses SI units and constant force absorption. It has no time history or occupant dynamics.
-/// Print actual work and acceptance counts. Optional exports contain native SVG, CSV, and a portable JSON session.
+/// Print actual work and acceptance counts. A saved run exports native SVG, CSV, and a portable JSON session.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let mut variables = vec![
         DesignVariable::new("force_1", 0.0, 1e6, 300e3, 450e3)?,
         DesignVariable::new("force_2", 0.0, 1e6, 450e3, 600e3)?,
@@ -41,9 +55,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     config.desired_pairs = vec![[0, 1], [1, 2]];
     config.samples_per_pair = 500;
     config.batch_size = 128;
-    config.retain_raw_measures = command.diagnostics;
+    config.retain_raw_measures = out.diagnostics();
     let plan = config.plan_workload()?;
-    println!("Declared workload: {plan:?}");
+    say!(out, "Declared workload: {plan:?}");
     let domain = XRayDomain::new(config)?;
     let mut evaluator = MeasuresEvaluator {
         evaluator: evaluate_crash,
@@ -54,7 +68,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // A projection mixes these hidden values. It does not mark every unobserved design at a plotted location feasible.
     let result = compute_projections(&domain, &mut evaluator, 23, &control)?;
     for projection in &result.projections {
-        println!(
+        say!(
+            out,
             "Pair {:?}: {} acceptable rows of {}",
             projection.pair,
             (0..projection.len())
@@ -63,21 +78,26 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             projection.len()
         );
     }
-    println!(
+    say!(
+        out,
         "Batches: {}; elapsed: {:.6} seconds; random generator: {}",
-        result.evaluation_batches, result.elapsed_seconds, result.random_algorithm
+        result.evaluation_batches,
+        result.elapsed_seconds,
+        result.random_algorithm
     );
     let mut session = XRaySession::new(domain);
     session.commit_projections(result)?;
-    println!(
+    say!(
+        out,
         "Evidence matches current configuration: {}",
         session.projections_current()
     );
-    if let Some(directory) = &command.output_directory {
-        std::fs::create_dir_all(directory)?;
-        for path in session.export_bundle(directory.join("xray_crash"))? {
-            println!("Export: {}", path.display());
+    // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
+    if let Some(folder) = out.folder() {
+        for path in session.export_bundle(folder.join("xray_crash"))? {
+            say!(out, "Export: {}", path.display());
         }
     }
+    out.finish()?;
     Ok(())
 }

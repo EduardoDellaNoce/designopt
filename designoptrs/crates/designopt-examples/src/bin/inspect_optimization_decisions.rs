@@ -6,12 +6,14 @@
 //! Limited-memory BFGS records whether a curvature pair joined its memory.
 //! Nelder-Mead records which simplex operation it chose.
 //! Box search records its exploration rate and the rule that set the next rate.
+//!
+//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, Result};
-use designopt_examples::unit_disk;
+use designopt_examples::{Capabilities, RunOptions, say, unit_disk};
 use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
 use designopt_point::{LimitedMemoryBfgsOptions, PointBounds, limited_memory_bfgs};
 use designopt_sso::{BoxSsoOptions, optimize_box_seeded};
@@ -24,6 +26,15 @@ fn quadratic(point: ArrayView1<'_, f64>) -> Result<f64> {
 
 /// Print selected decisions of each method. The numbers come from retained records, not from re-running a method.
 fn main() -> Result<()> {
+    // The lesson always retains history, so it has no `--diagnostics` option.
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: false,
+            figures: false,
+        },
+    )?
+    .start()?;
     let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
     let start = array![1.5, 1.5];
 
@@ -41,14 +52,16 @@ fn main() -> Result<()> {
         Some(&mut gradient),
         None,
     )?;
-    println!(
+    say!(
+        out,
         "L-BFGS: {} at {}; success {}",
         bfgs.status.as_str(),
         bfgs.point,
         bfgs.success
     );
     for record in bfgs.history.iter().take(3) {
-        println!(
+        say!(
+            out,
             "  step {}: accepted multiplier {:.4}, curvature {:?}, pair kept {}, memory size {}",
             record.iteration,
             record.step_size,
@@ -70,16 +83,21 @@ fn main() -> Result<()> {
         },
         None,
     )?;
-    println!(
+    say!(
+        out,
         "Nelder-Mead: {} at {}; success {}",
         simplex.status.as_str(),
         simplex.point,
         simplex.success
     );
     for record in simplex.history.iter().take(3) {
-        println!(
+        say!(
+            out,
             "  update {}: {:?}, simplex diameter {:.4}, objective spread {:.4}",
-            record.iteration, record.operation, record.simplex_diameter, record.objective_spread
+            record.iteration,
+            record.operation,
+            record.simplex_diameter,
+            record.objective_spread
         );
     }
 
@@ -93,9 +111,10 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = optimize_box_seeded(&mut unit_disk, &initial, &domain, &options, 3)?;
-    println!("Box search: {:?}", result.termination_reason);
+    say!(out, "Box search: {:?}", result.termination_reason);
     for record in &result.iterations {
-        println!(
+        say!(
+            out,
             "  {:?} {}: purity {:.3}, growth rate {:?}, next-rate decision {:?}, rolled back {}",
             record.phase,
             record.iteration,
@@ -105,5 +124,5 @@ fn main() -> Result<()> {
             record.rolled_back
         );
     }
-    Ok(())
+    out.finish()
 }

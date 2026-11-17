@@ -1,11 +1,13 @@
 //! Add native model observations near an uncertain requirement boundary and retain explicit learning work.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
+//! A plain run saves its console lines and `learned_boundary.svg` in a new run folder below `RESULTS`,
+//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{PlotOptions, surrogate_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, LearningRunOptions, LimitCandidateStrategy,
@@ -19,22 +21,29 @@ use rand_chacha::ChaCha8Rng;
 /// Three initial observations and six one-row updates use at most nine expensive response rows.
 /// The exact acceptable interval is `[-0.5, 0.5]`. Acquisition scores guide learning and do not certify classification.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let domain = DesignBox::new(array![-1.0], array![1.0])?;
     let initial = array![[-1.0], [0.0], [1.0]];
     let mut strategy = LimitCandidateStrategy {
         limits: ResponseLimits::broadcast(f64::NEG_INFINITY, 0.25, 1)?,
         exploration_factor: 2.0,
         candidate_count: 128,
-        retain_candidates: command.diagnostics,
+        retain_candidates: out.diagnostics(),
     };
     let options = LearningRunOptions {
         iterations: 6,
         initial_evaluations: 3,
         batch_size: 1,
         max_evaluations: Some(9),
-        retain_history: command.diagnostics,
-        retain_training_snapshots: command.diagnostics,
+        retain_history: out.diagnostics(),
+        retain_training_snapshots: out.diagnostics(),
         ..Default::default()
     };
     // Each round predicts a fresh candidate pool, ranks uncertain boundary locations, evaluates selected rows, and refits.
@@ -46,7 +55,7 @@ fn main() -> Result<()> {
             GaussianProcessSurrogate::new(GaussianProcessOptions {
                 kernel_candidates: None,
                 basis_candidates: None,
-                retain_history: command.diagnostics,
+                retain_history: out.diagnostics(),
                 ..Default::default()
             })
         },
@@ -57,7 +66,8 @@ fn main() -> Result<()> {
         &options,
         &mut ChaCha8Rng::seed_from_u64(31),
     )?;
-    println!(
+    say!(
+        out,
         "Learning termination: {:?}; completed rounds: {}; actual response rows: {}; fits: {}; elapsed {:.6} seconds",
         result.stop_reason,
         result.completed_rounds,
@@ -78,16 +88,19 @@ fn main() -> Result<()> {
         .zip(prediction.mean.iter())
         .filter(|(observed, estimated)| (**observed <= 0.25) != (**estimated <= 0.25))
         .count();
-    println!(
+    say!(
+        out,
         "Fixed midpoint-grid root-mean-square error: {:.6e}; classification errors: {classification_errors}/200",
         metrics.rmse[0]
     );
-    println!(
+    say!(
+        out,
         "Exact acceptable interval: [-0.5, 0.5]. Finite validation does not certify the entire interval."
     );
     if let Some(history) = &result.history {
         for record in history {
-            println!(
+            say!(
+                out,
                 "Round {}: designs {}, response rows {}, fits {}",
                 record.iteration,
                 record.selection.designs,
@@ -96,14 +109,14 @@ fn main() -> Result<()> {
             );
         }
     }
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         let observed = truth.column(0).to_vec();
         let predicted = prediction.mean.column(0).to_vec();
         let deviation = prediction
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
-        command.write_svg(
+        out.write_svg(
             "learned_boundary.svg",
             &surrogate_svg(
                 &observed,
@@ -116,5 +129,5 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
-    Ok(())
+    out.finish()
 }

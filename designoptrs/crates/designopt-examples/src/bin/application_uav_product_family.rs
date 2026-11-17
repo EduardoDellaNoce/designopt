@@ -24,8 +24,12 @@
 //! For a first look, add `--fast-first-run`. It runs every step with small budgets. Its regions are
 //! much smaller, so fewer products share a design, and its costs differ from the full study.
 //! Options after the folder replace single settings (see `print_usage`). `--fast-first-run` applies
-//! first, so other options change its budgets. `--output DIRECTORY` writes SVG figures; without
-//! it, the example writes no file.
+//! first, so other options change its budgets.
+//!
+//! A plain run saves `Console Output.txt` and the SVG figures of each component into a new run folder
+//! `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
+//! the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
+//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
 //! Each product and each GA run draws from its own random stream, so the results are the same with
@@ -48,7 +52,6 @@ use designopt_applications::QuadrotorConfig;
 use designopt_applications::{QuadrotorComponent, load_quadrotor_catalogues, quadrotor_uav_model};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
-use designopt_examples::LessonOptions;
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
     cheapest_assignment, commonality_heuristic, compensation_study, component_columns,
@@ -56,6 +59,7 @@ use designopt_examples::uav_product_family::{
     metaheuristic_study, qualify_seeds, solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::uav_problem;
+use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::{BoxOverlay, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
@@ -74,15 +78,15 @@ const PRODUCT_COLORS: [[u8; 3]; 5] = [
     [192, 132, 252],
 ];
 
-/// Command-line inputs: the catalogue folder, the study settings, and the output controls.
+/// Command-line inputs: the catalogue folder, the study settings, and the run options.
 struct Arguments {
     folder: PathBuf,
     options: UavStudyOptions,
     report_every: usize,
-    output: Option<PathBuf>,
+    run: RunOptions,
 }
 
-/// Print the options of this example.
+/// Print the options of this example. The usage text prints before a run starts, so no run folder records it.
 fn print_usage() {
     println!(
         "Usage: application_uav_product_family CATALOGUE_FOLDER [options]
@@ -115,7 +119,9 @@ fn print_usage() {
   --no-metaheuristic             skip step 6
   --no-history                   keep no SSO iteration records and no GA candidates
   --report-every N               SSO progress line interval in iterations, 0 for none (50)
-  --output DIRECTORY             write SVG figures into DIRECTORY"
+  --no-show                      save the run folder, but do not open the figure index
+  --no-save                      write no file (no run folder and no figures)
+  --output DIRECTORY             create the run folder below DIRECTORY instead of RESULTS"
     );
 }
 
@@ -135,7 +141,8 @@ fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, E
     }
 }
 
-/// Read the catalogue folder and the options that follow it.
+/// Read the catalogue folder and the options that follow it, including the run options
+/// `--no-show`, `--no-save`, and `--output DIRECTORY`. Reading the options creates no file.
 /// Return an error for a missing folder, an unknown option, or an invalid value.
 fn arguments() -> Result<Arguments, Error> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
@@ -151,10 +158,19 @@ fn arguments() -> Result<Arguments, Error> {
             UavStudyOptions::default()
         },
         report_every: 50,
-        output: None,
+        run: RunOptions::new(
+            env!("CARGO_BIN_NAME"),
+            Capabilities {
+                diagnostics: false,
+                figures: true,
+            },
+        ),
     };
     let mut rest = inputs.into_iter().skip(1);
     while let Some(flag) = rest.next() {
+        if parsed.run.accept(&flag, &mut rest)? {
+            continue;
+        }
         let options = &mut parsed.options;
         match flag.as_str() {
             "--fast-first-run" => {}
@@ -214,7 +230,6 @@ fn arguments() -> Result<Arguments, Error> {
             "--no-metaheuristic" => options.run_metaheuristic = false,
             "--no-history" => options.retain_history = false,
             "--report-every" => parsed.report_every = parse(&flag, rest.next())?,
-            "--output" => parsed.output = Some(PathBuf::from(parse::<String>(&flag, rest.next())?)),
             "--help" => {
                 print_usage();
                 std::process::exit(0);
@@ -271,14 +286,16 @@ fn member_designs(
     )
 }
 
-/// Print the box family and the component family of one component (step 3).
+/// Print the box family and the component family of one component (step 3) through `out`.
 fn print_family(
+    out: &RunOutput,
     component: QuadrotorComponent,
     box_family: &FamilyOptimizationResult,
     search: &ComponentFamilySearch,
 ) {
     let commonality = &search.commonality;
-    println!(
+    say!(
+        out,
         "  {component:?}: patterns feasible {}, failed {}, unresolved {}; commonality checks {}, pruned {}, complete {}",
         commonality.patterns.len(),
         commonality.failed_patterns.len(),
@@ -296,7 +313,8 @@ fn print_family(
             .filter(|candidate| candidate.cost.is_some())
             .count();
         let best = cheapest_assignment(result, false);
-        println!(
+        say!(
+            out,
             "    {name} family: {feasible} assignments with a verified cost; cheapest {} cost {}; traversal complete {}",
             best.as_ref()
                 .map_or("none".to_string(), |(assignment, _, _)| assignment_text(
@@ -308,15 +326,17 @@ fn print_family(
     }
 }
 
-/// Print the GA report of one component (step 6).
+/// Print the GA report of one component (step 6) through `out`.
 fn print_metaheuristic(
+    out: &RunOutput,
     component: QuadrotorComponent,
     study: &ComponentMetaheuristic,
     exhaustive: Option<f64>,
 ) {
     let statistics = &study.statistics;
     let best = &study.runs[study.best_run];
-    println!(
+    say!(
+        out,
         "  {component:?}: best run {} of {}: {} cost {}; exhaustive cost {}",
         study.best_run + 1,
         study.runs.len(),
@@ -331,7 +351,8 @@ fn print_metaheuristic(
         ("worst", statistics.worst_run),
     ] {
         let record = &study.runs[run];
-        println!(
+        say!(
+            out,
             "    {label} run {}: cost {}; finite-cost assignments {}; {:.1} s",
             run + 1,
             cost_text(record.cost),
@@ -339,7 +360,8 @@ fn print_metaheuristic(
             record.elapsed_seconds
         );
     }
-    println!(
+    say!(
+        out,
         "    finite runs {}/{}; best-cost hits {}; distinct assignments {}",
         statistics.finite_runs,
         study.runs.len(),
@@ -349,23 +371,32 @@ fn print_metaheuristic(
             .map_or("unavailable".to_string(), |count| count.to_string())
     );
     if let Some(summary) = statistics.cost_summary {
-        println!(
+        say!(
+            out,
             "    cost: best {:.0}; median {:.0}; worst {:.0}; IQR {:.0}",
-            summary.minimum, summary.median, summary.maximum, summary.interquartile_range
+            summary.minimum,
+            summary.median,
+            summary.maximum,
+            summary.interquartile_range
         );
     }
     if let Some(gap) = statistics.exhaustive_gap {
-        println!(
+        say!(
+            out,
             "    exhaustive-best hits {}; gap to exhaustive (%): median {:.3}; 95th percentile {:.3}; worst {:.3}",
-            gap.hits, gap.median_gap_percent, gap.percentile95_gap_percent, gap.worst_gap_percent
+            gap.hits,
+            gap.median_gap_percent,
+            gap.percentile95_gap_percent,
+            gap.worst_gap_percent
         );
     }
 }
 
-/// Write the figures of each component: solution spaces, family cost against the number of designs,
-/// and the GA run costs. Region samples are drawn from a separate stream, so the study is unchanged.
+/// Write the figures of each component into the run folder of `output`: solution spaces, family cost
+/// against the number of designs, and the GA run costs. Region samples are drawn from a separate
+/// stream, so the study is unchanged.
 fn write_figures(
-    output: &LessonOptions,
+    output: &RunOutput,
     boxes: &[DesignBox],
     regions: &[Vec<Region>],
     box_families: &[FamilyOptimizationResult],
@@ -509,6 +540,8 @@ fn write_figures(
 }
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
+/// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
+/// A saved run writes the figures of each component at its end.
 fn main() -> Result<(), Error> {
     let started = Instant::now();
     let arguments = arguments()?;
@@ -517,14 +550,19 @@ fn main() -> Result<(), Error> {
     let catalogues = &loaded.catalogues;
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
-    println!(
+    let out = arguments.run.start()?;
+    say!(
+        out,
         "Steps 1 to 7 start for {products} products. Each box and component search runs {} exploration and {} consolidation iterations with {} samples per iteration.",
-        options.maximum_iterations, options.maximum_iterations, options.number_samples
+        options.maximum_iterations,
+        options.maximum_iterations,
+        options.number_samples
     );
-    println!(
+    say!(
+        out,
         "The full study is long. For a first look, stop the run and add --fast-first-run. {}",
-        if arguments.output.is_some() {
-            "Figures go to the output folder."
+        if out.folder().is_some() {
+            "Figures and the console record go to the run folder."
         } else {
             "The run writes no file."
         }
@@ -537,7 +575,8 @@ fn main() -> Result<(), Error> {
             .with_battery_voltage(problem.battery_voltage())?;
         let response = quadrotor_uav_model(start, &config, catalogues)?;
         let measure = response.performance().row(0);
-        println!(
+        say!(
+            out,
             "Stored design of {name}: thrust-to-weight {:.3}, hover {:.3} min, speed {:.3} m/s, clearance {:.3} m, package {:.3} inch; largest hull deficit {:.3}",
             measure[0],
             measure[1],
@@ -555,13 +594,14 @@ fn main() -> Result<(), Error> {
     // Each product of step 2 and each GA run of step 6 draws from its own stream.
     // Steps 3 to 5 and step 4 share the study stream.
     let mut rng = study_stream(options.random_seed);
-    let mut progress = |line: &str| println!("{line}");
+    let mut progress = |line: &str| say!(out, "{line}");
 
     // Step 1: one qualified seed per product, before any search.
     let seeds = qualify_seeds(&problem, catalogues, &options.seed_repair)?;
     for (name, search) in problem.variant_names.iter().zip(&seeds.searches) {
         let repair = search.repairs.first().and_then(Option::as_ref);
-        println!(
+        say!(
+            out,
             "Step 1, {name}: seed qualified; repaired {}; largest original deficit {:.4}; repair model rows {}",
             repair.is_some(),
             search.residuals[0]
@@ -573,7 +613,8 @@ fn main() -> Result<(), Error> {
             repair.map_or(0, |record| record.model_evaluations)
         );
     }
-    println!(
+    say!(
+        out,
         "Step 1: qualified the seeds of {products} products in {:.1} s.",
         seeds.elapsed_seconds
     );
@@ -602,7 +643,8 @@ fn main() -> Result<(), Error> {
         options,
         &mut rng,
     )?;
-    println!(
+    say!(
+        out,
         "Step 3: searched the box and component families in {:.1} s.",
         timer.elapsed().as_secs_f64()
     );
@@ -611,7 +653,7 @@ fn main() -> Result<(), Error> {
         .zip(&box_families)
         .zip(&component_families)
     {
-        print_family(*component, box_family, search);
+        print_family(&out, *component, box_family, search);
     }
     let box_results: Vec<&FamilyOptimizationResult> = box_families.iter().collect();
     let component_results: Vec<&FamilyOptimizationResult> = component_families
@@ -631,12 +673,14 @@ fn main() -> Result<(), Error> {
             arguments.report_every,
             &mut progress,
         )?;
-        println!(
+        say!(
+            out,
             "Step 4: developed the solution-compensation spaces in {:.1} s.",
             study.elapsed_seconds
         );
         for (variant, name) in problem.variant_names.iter().enumerate() {
-            println!(
+            say!(
+                out,
                 "  {name}: A-space search {:?}; B-space model rows {}; propeller start from {}; propeller search {:?}",
                 study.shared_spaces[variant].termination_reason,
                 study.b_space_rows[variant].last().copied().unwrap_or(0),
@@ -650,7 +694,8 @@ fn main() -> Result<(), Error> {
         }
         for (component, result) in QuadrotorComponent::all().iter().zip(study.families()) {
             let best = cheapest_assignment(result, false);
-            println!(
+            say!(
+                out,
                 "  {component:?}: compensation family cheapest {} cost {}",
                 best.as_ref()
                     .map_or("none".to_string(), |(assignment, _, _)| assignment_text(
@@ -668,7 +713,8 @@ fn main() -> Result<(), Error> {
     if options.run_commonality_heuristic {
         let timer = Instant::now();
         let heuristic = commonality_heuristic(&problem, catalogues, &regions, options, &mut rng)?;
-        println!(
+        say!(
+            out,
             "Step 5: estimated the largest commonality in {:.1} s.",
             timer.elapsed().as_secs_f64()
         );
@@ -682,7 +728,8 @@ fn main() -> Result<(), Error> {
                 .iter()
                 .map(AssignmentScheme::number_of_groups)
                 .min();
-            println!(
+            say!(
+                out,
                 "  {component:?}: heuristic {} ({} designs; unresolved products {:?}); exhaustive fewest designs {}",
                 assignment_text(&grouping.assignment),
                 grouping.assignment.number_of_groups(),
@@ -703,12 +750,14 @@ fn main() -> Result<(), Error> {
             options,
             &mut progress,
         )?;
-        println!(
+        say!(
+            out,
             "Step 6: ran the metaheuristic study in {:.1} s.",
             timer.elapsed().as_secs_f64()
         );
         if options.share_metaheuristic_assignments {
-            println!(
+            say!(
+                out,
                 "  The GA runs of each component shared solved assignments, so later runs are faster than independent runs."
             );
         }
@@ -717,7 +766,7 @@ fn main() -> Result<(), Error> {
             .zip(&study)
             .zip(&exhaustive_costs)
         {
-            print_metaheuristic(*component, record, *exhaustive);
+            print_metaheuristic(&out, *component, record, *exhaustive);
         }
         Some(study)
     } else {
@@ -787,7 +836,8 @@ fn main() -> Result<(), Error> {
         ));
     }
     let independent = independent_designs(&problem, catalogues, &starts, options, &mut progress)?;
-    println!(
+    say!(
+        out,
         "Step 7: optimized the independent designs in {:.1} s.",
         independent.elapsed_seconds
     );
@@ -813,18 +863,21 @@ fn main() -> Result<(), Error> {
         ));
     }
     let summary = cost_summary(&independent.component_total_cost, &searches);
-    println!(
+    say!(
+        out,
         "Independent designs: total cost {}",
         cost_text(summary.individual_total)
     );
     for search in &summary.searches {
         match search.relative_difference_percent {
-            Some(difference) => println!(
+            Some(difference) => say!(
+                out,
                 "Relative cost difference ({} family vs independent): {difference:.4} % (family cost {})",
                 search.name,
                 cost_text(search.total)
             ),
-            None => println!(
+            None => say!(
+                out,
                 "Relative cost difference ({} family vs independent): unavailable (components without a finite cost: {:?})",
                 search.name,
                 search
@@ -837,13 +890,9 @@ fn main() -> Result<(), Error> {
             ),
         }
     }
-    if let Some(directory) = arguments.output {
-        let output = LessonOptions {
-            diagnostics: false,
-            output_directory: Some(directory),
-        };
+    if out.folder().is_some() {
         write_figures(
-            &output,
+            &out,
             &boxes,
             &regions,
             &box_families,
@@ -851,6 +900,11 @@ fn main() -> Result<(), Error> {
             metaheuristic.as_deref(),
         )?;
     }
-    println!("Elapsed time: {:.1} s.", started.elapsed().as_secs_f64());
+    say!(
+        out,
+        "Elapsed time: {:.1} s.",
+        started.elapsed().as_secs_f64()
+    );
+    out.finish()?;
     Ok(())
 }

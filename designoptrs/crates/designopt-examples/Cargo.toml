@@ -8,6 +8,9 @@ description = "Native Rust lessons and small physical applications for DesignOpt
 
 [package.metadata.qualification]
 binary_runtime = "headless"
+# A plain run of a lesson saves a run folder below RESULTS and opens its figures. The behavior group
+# opts out explicitly: every executed binary receives these arguments first, so it writes no file.
+binary_default_arguments = ["--no-save"]
 # The default continuous-area study is very long in the debug build, so the behavior group runs its documented fast first run.
 binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"] }
 

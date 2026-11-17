@@ -127,11 +127,13 @@ The default is one thread. See [Threads for model pairs and plot meshes](#thread
 The examples crate provides the shipped crash workbook and its compiled crash evaluator:
 
 ```powershell
-cargo run -p designopt-examples --bin application_crash_workbook -- --headless
+cargo run -p designopt-examples --bin application_crash_workbook
 cargo run -p designopt-examples --features gui --bin application_crash_workbook -- --gui
 ```
 
-The headless launcher evaluates all ten declared variable pairs.
+A plain run computes without a native window. It saves the X-Ray bundle into a new run folder and opens its SVG figure index.
+With `--gui`, the native window opens instead of the index.
+The launcher evaluates all ten declared variable pairs.
 Its default workbook requests 1000 samples per pair.
 The interactive command opens a native window only when requested.
 The X-Ray crate does not depend on the examples crate.

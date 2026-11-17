@@ -1,11 +1,13 @@
 //! Fit two native response models and validate them at points excluded from training.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_03_surrogate_model -- --diagnostics`.
+//! A plain run saves its console lines and `surrogate_validation.svg` in a new run folder below `RESULTS`,
+//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::Result;
-use designopt_examples::LessonOptions;
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{PlotOptions, surrogate_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
@@ -14,10 +16,17 @@ use designopt_surrogate::{
 use ndarray::Array2;
 
 /// Approximate a cubic spring force on displacements from -0.1 to 0.1 metres.
-/// Return no data files unless requested. Print root-mean-square prediction errors in newtons.
+/// Print root-mean-square prediction errors in newtons. Save the validation figure unless `--no-save` is given.
 /// The spring law is `F = 1000*x + 10000*x^3`. It is a teaching model without hysteresis or rate effects.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let training = Array2::from_shape_fn((9, 1), |(row, _)| -0.1 + row as f64 * 0.025);
     let force = training.mapv(|x| 1000.0 * x + 10000.0 * x.powi(3));
     let validation = Array2::from_shape_fn((8, 1), |(row, _)| -0.0875 + row as f64 * 0.025);
@@ -39,7 +48,7 @@ fn main() -> Result<()> {
 
     // A Gaussian process learns a smooth covariance model. Its uncertainty depends on the kernel and noise assumptions.
     let mut gaussian = GaussianProcessSurrogate::new(GaussianProcessOptions {
-        retain_history: command.diagnostics,
+        retain_history: out.diagnostics(),
         ..Default::default()
     });
     gaussian.fit(training.view(), force.view())?;
@@ -49,37 +58,44 @@ fn main() -> Result<()> {
     let mean_force = force.sum() / force.len() as f64;
     let baseline = Array2::from_elem(truth.dim(), mean_force);
     let baseline_metrics = regression_metrics(truth.view(), baseline.view(), None, None)?;
-    println!(
+    say!(
+        out,
         "Independent midpoint validation: {} rows",
         validation.nrows()
     );
-    println!(
+    say!(
+        out,
         "Root-mean-square error [N]: polynomial {:.8e}; Gaussian process {:.8e}; constant mean {:.8e}",
-        polynomial_metrics.rmse[0], gaussian_metrics.rmse[0], baseline_metrics.rmse[0]
+        polynomial_metrics.rmse[0],
+        gaussian_metrics.rmse[0],
+        baseline_metrics.rmse[0]
     );
-    println!(
+    say!(
+        out,
         "Polynomial uncertainty available: {}",
         polynomial_prediction.standard_deviation.is_some()
     );
-    println!(
+    say!(
+        out,
         "Gaussian uncertainty available: {}",
         gaussian_prediction.standard_deviation.is_some()
     );
-    println!(
+    say!(
+        out,
         "A predictive deviation describes the fitted model. It does not certify physical prediction error."
     );
-    if command.diagnostics {
-        println!("Polynomial fit: {:?}", polynomial.diagnostics);
-        println!("Gaussian fit: {:?}", gaussian.diagnostics);
+    if out.diagnostics() {
+        say!(out, "Polynomial fit: {:?}", polynomial.diagnostics);
+        say!(out, "Gaussian fit: {:?}", gaussian.diagnostics);
     }
-    if command.output_directory.is_some() {
+    if out.folder().is_some() {
         let observed = truth.column(0).to_vec();
         let predicted = gaussian_prediction.mean.column(0).to_vec();
         let deviation = gaussian_prediction
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
-        command.write_svg(
+        out.write_svg(
             "surrogate_validation.svg",
             &surrogate_svg(
                 &observed,
@@ -94,5 +110,5 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
-    Ok(())
+    out.finish()
 }

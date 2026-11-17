@@ -1,13 +1,18 @@
 //! Minimize mapped cantilever mass using explicit response columns and native constrained point optimization.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_beam_point -- --diagnostics`.
+//!
+//! A plain run saves `Console Output.txt` into a new run folder
+//! `RESULTS/application_beam_point/YYYY-MM-DD_HH-MM-SS` below the current folder. The lesson draws no figure.
+//! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{
-    LessonOptions,
+    Capabilities, RunOptions,
     beam_point::{BeamPointStudy, minimize_beam_mass},
+    say,
 };
 use designopt_point::constrained::{ConstrainedOptions, SequentialOptions};
 use ndarray::array;
@@ -16,22 +21,32 @@ use ndarray::array;
 /// Deflection is at most 0.005 m and stress is at most 150 MPa. Print raw response channels and normalized residuals.
 /// Deterministic response reuse (the last design, then the retained responses) shares physical evidence between
 /// objective and constraint callbacks; physical work remains separately counted.
+/// Return a numerical error when the solver evidence does not reach the analytic minimum height.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env_for(true, false)?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: false,
+        },
+    )?
+    .start()?;
     let study = BeamPointStudy {
         objective_column: 0,   // Explicitly select mass, not deflection or stress.
         objective_scale: 30.0, // Fixed kilograms; no observed-data normalization.
         ..Default::default()
     };
     let bounds = DesignBox::new(array![0.02], array![0.12])?;
-    println!(
+    say!(
+        out,
         "Objective column {} / fixed scale {} kg; deflection scale {} m; stress scale {} Pa",
         study.objective_column,
         study.objective_scale,
         study.maximum_deflection,
         study.maximum_stress
     );
-    println!(
+    say!(
+        out,
         "Solver feasibility tolerance: 1e-8 per normalized residual; exact satisfaction uses residual <= 0."
     );
     let p = study.parameters;
@@ -50,11 +65,11 @@ fn main() -> Result<()> {
             common: ConstrainedOptions {
                 max_iterations: 60,
                 max_evaluations: Some(400),
-                retain_history: command.diagnostics,
+                retain_history: out.diagnostics(),
                 ..Default::default()
             },
             quadratic_program_options: designopt_point::programming::ActiveSetOptions {
-                retain_history: command.diagnostics,
+                retain_history: out.diagnostics(),
                 ..Default::default()
             },
             ..Default::default()
@@ -62,8 +77,9 @@ fn main() -> Result<()> {
         true, // This fixed-parameter physical model is deterministic. Disable reuse for noisy or stateful mappings.
     )?;
     let solver = &result.optimization;
-    println!("Analytic minimum height: {minimum_height:.10} m");
-    println!(
+    say!(out, "Analytic minimum height: {minimum_height:.10} m");
+    say!(
+        out,
         "Height: {} m; scaled mass objective: {:?}; status {}; feasible {:?}; final checked {}; success {}",
         solver.point,
         solver.objective_value,
@@ -72,7 +88,8 @@ fn main() -> Result<()> {
         solver.final_checked,
         solver.success
     );
-    println!(
+    say!(
+        out,
         "Objective callbacks {}; constraint callbacks {}; actual physical rows {}; cache hits {}",
         solver.counts.objective,
         solver.counts.constraints,
@@ -80,20 +97,24 @@ fn main() -> Result<()> {
         result.work.cache_hits
     );
     if let Some(final_evaluation) = &result.final_evaluation {
-        println!(
+        say!(
+            out,
             "Raw columns [mass kg, deflection m, stress Pa]: {}",
             final_evaluation.raw_response.performance_measure()
         );
-        println!(
+        say!(
+            out,
             "Performance inequalities [inactive mass, deflection, stress]: {}",
             final_evaluation.performance_residuals
         );
-        println!(
+        say!(
+            out,
             "Separate physical-feasibility inequalities: {}",
             final_evaluation.physical_residuals
         );
     }
-    println!(
+    say!(
+        out,
         "Final callback checks can reuse one physical response under the explicit deterministic cache policy."
     );
     if !solver.success
@@ -105,5 +126,5 @@ fn main() -> Result<()> {
             "beam recipe did not reach its analytic minimum; inspect actual solver and physical evidence".into(),
         ));
     }
-    Ok(())
+    out.finish()
 }

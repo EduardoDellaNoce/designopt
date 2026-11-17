@@ -1,7 +1,16 @@
 //! Run the packaged crash workbook with its actual compiled native evaluator.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash_workbook -- --headless`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash_workbook`.
 //! Optional desktop use: add `--features gui` before `--bin`, then pass `--gui` after `--`.
 //! The workbook selects the display monitor. `--monitor N` replaces that value for one run.
+//!
+//! A plain run computes every declared projection without a native window. It saves `Console Output.txt`
+//! into a new run folder `RESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS` below the current folder.
+//! It exports the X-Ray bundle (one SVG figure per pair, CSV results, and a portable JSON session) into
+//! the new subfolder `xray_crash_workbook` of the run folder, then opens the figure index of the SVG figures.
+//! With `--gui`, the native window with the computed projections opens instead of the figure index.
+//! The index is still saved. The window blocks until it closes.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,48 +20,60 @@ use std::path::PathBuf;
 use designopt_examples::crash_xray::{
     CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, crash_registry,
 };
+use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_xray::{JobControl, XRayDomain, XRayError, XRaySession, compute_projections};
 
-/// Explicit launcher inputs. Headless execution is the default and creates no window.
+/// Explicit launcher inputs and the run options. Without `--gui`, the launcher creates no window.
 struct Arguments {
     workbook: PathBuf,
-    output: Option<PathBuf>,
     samples: Option<usize>,
     monitor: Option<usize>,
     seed: u64,
     gui: bool,
+    /// The common options `--no-show`, `--no-save`, and `--output DIRECTORY`.
+    run: RunOptions,
 }
 
 /// Read native flags and return `None` after displaying help.
 /// Reject unknown controls. Optional sample counts and monitor ordinals must be positive; seeds are unsigned integers.
+/// `--gui` requires the `gui` feature, and it cannot be combined with `--no-show`, because it opens a window.
+/// Reading the flags creates no file.
 fn arguments() -> designopt_xray::Result<Option<Arguments>> {
     let mut arguments = Arguments {
         workbook: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/XRayInputCarCrash.xlsx"),
-        output: None,
         samples: None,
         monitor: None,
         seed: 31,
         gui: false,
+        run: RunOptions::new(
+            env!("CARGO_BIN_NAME"),
+            Capabilities {
+                diagnostics: false,
+                figures: true,
+            },
+        ),
     };
     let mut inputs = std::env::args_os().skip(1);
     while let Some(flag) = inputs.next() {
+        if arguments.run.accept(&flag, &mut inputs)? {
+            continue;
+        }
         let text = flag.to_string_lossy();
         match text.as_ref() {
             "--help" | "-h" => {
+                // The help text prints before a run starts, so no run folder records it.
                 println!(
-                    "Native crash workbook\n\n--workbook FILE  Override the packaged workbook\n--headless       Compute without a window (default)\n--gui            Open the optional native GUI; requires --features gui\n--samples N      Explicit positive projection sample override\n--monitor N      One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N         Native random seed (default 31)\n--output NEW_DIR Export headless CSV, JSON, and SVG evidence to a new directory"
+                    "Native crash workbook\n\n--workbook FILE     Override the packaged workbook\n--gui               Open the optional native GUI after the run instead of the figure index; requires --features gui\n--samples N         Explicit positive projection sample override\n--monitor N         One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N            Native random seed (default 31)\n--no-show           Save the run folder, but do not open the figure index\n--no-save           Write no file (no run folder and no X-Ray bundle)\n--output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS\n\nA plain run saves Console Output.txt and the X-Ray bundle (CSV, JSON, and SVG) into\nRESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS and opens the figure index."
                 );
                 return Ok(None);
             }
-            "--headless" => arguments.gui = false,
             "--gui" => arguments.gui = true,
-            "--workbook" | "--output" | "--samples" | "--monitor" | "--seed" => {
+            "--workbook" | "--samples" | "--monitor" | "--seed" => {
                 let value = inputs
                     .next()
                     .ok_or_else(|| XRayError::InvalidInput(format!("{text} requires a value")))?;
                 match text.as_ref() {
                     "--workbook" => arguments.workbook = PathBuf::from(value),
-                    "--output" => arguments.output = Some(PathBuf::from(value)),
                     "--samples" => {
                         let count = value.to_string_lossy().parse::<usize>().map_err(|_| {
                             XRayError::InvalidInput("samples must be a positive integer".into())
@@ -80,24 +101,35 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
             }
             _ => {
                 return Err(XRayError::InvalidInput(format!(
-                    "unknown crash launcher flag: {text}"
+                    "unknown crash launcher flag: {text}; use --help to list the flags"
                 )));
             }
         }
     }
-    if arguments.gui && arguments.output.is_some() {
+    if arguments.gui && !cfg!(feature = "gui") {
         return Err(XRayError::InvalidInput(
-            "--output exports headless results; use --headless or omit --output for interactive GUI use"
+            "--gui requires the examples gui feature; a run without --gui needs no GUI dependency"
                 .into(),
         ));
+    }
+    if arguments.gui && !arguments.run.show {
+        return Err(XRayError::InvalidInput(
+            "--gui opens a window, so it cannot be combined with --no-show".into(),
+        ));
+    }
+    if arguments.gui {
+        // The native window is the display of a `--gui` run. The figure index is still written, but not opened.
+        arguments.run.show = false;
     }
     Ok(Some(arguments))
 }
 
 /// Load the five-variable crash study, bind its compiled model, and evaluate all declared projection pairs.
 /// The model uses SI units, constant collapse forces, and one nonnegative impact-speed parameter.
-/// Workbook display controls remain attached to the configuration. Headless execution preserves their values.
-/// Optional exports require a new output directory. Finite projection evidence does not certify unsampled designs.
+/// Workbook display controls remain attached to the configuration. A run without a window preserves their values.
+/// The workbook and the overrides are checked before the run folder is created, so invalid input creates no folder.
+/// A saved run exports the X-Ray bundle into a new subfolder of the run folder. Finite projection evidence
+/// does not certify unsampled designs. With `--gui`, the native window opens after the run folder is complete.
 fn main() -> designopt_xray::Result<()> {
     let Some(arguments) = arguments()? else {
         return Ok(());
@@ -109,25 +141,34 @@ fn main() -> designopt_xray::Result<()> {
         &Default::default(),
         &Default::default(),
     )?;
+    let workbook_samples = config.samples_per_pair;
     if let Some(count) = arguments.samples {
-        println!(
-            "Explicit projection sample override: {} -> {count}",
-            config.samples_per_pair
-        );
         config.samples_per_pair = count;
     }
     let registry = crash_registry()?;
     let mut evaluator = registry.create(&config)?;
-    println!(
+    let plan = config.plan_workload()?;
+    let workbook_monitor = config.monitor;
+    let monitor = apply_monitor_override(&mut config, arguments.monitor)?;
+    let domain = XRayDomain::new(config)?;
+    let out = arguments.run.start()?;
+    if let Some(count) = arguments.samples {
+        say!(
+            out,
+            "Explicit projection sample override: {workbook_samples} -> {count}"
+        );
+    }
+    let config = domain.config();
+    say!(
+        out,
         "Workbook: {}; compiled evaluator: {} version {}",
         arguments.workbook.display(),
         config.evaluator_id,
         config.evaluator_version
     );
-    println!("Work plan: {:?}", config.plan_workload()?);
-    let workbook_monitor = config.monitor;
-    let monitor = apply_monitor_override(&mut config, arguments.monitor)?;
-    println!(
+    say!(out, "Work plan: {plan:?}");
+    say!(
+        out,
         "Display settings: monitor {monitor} ({}); maximum plot columns {}",
         if arguments.monitor.is_some() {
             format!("--monitor replaces the workbook value {workbook_monitor}")
@@ -136,22 +177,7 @@ fn main() -> designopt_xray::Result<()> {
         },
         config.maximum_number_of_plots_per_row
     );
-    let domain = XRayDomain::new(config)?;
     let mut session = XRaySession::new(domain);
-    if arguments.gui {
-        #[cfg(feature = "gui")]
-        return designopt_xray::gui::run_native(
-            session,
-            registry,
-            arguments.seed,
-            designopt_core::parallel::WorkerCount::ONE,
-        );
-        #[cfg(not(feature = "gui"))]
-        return Err(XRayError::InvalidInput(
-            "--gui requires the examples gui feature; headless execution needs no GUI dependency"
-                .into(),
-        ));
-    }
     let control = JobControl::new(session.domain.config().limits.maximum_wall_time_seconds)?;
     let projections = compute_projections(
         &session.domain,
@@ -159,7 +185,8 @@ fn main() -> designopt_xray::Result<()> {
         arguments.seed,
         &control,
     )?;
-    println!(
+    say!(
+        out,
         "Complete pairs: {}; evaluated rows: {}; batches: {}; elapsed {:.6} seconds",
         projections.projections.len(),
         projections.work_plan.evaluation_count,
@@ -167,10 +194,23 @@ fn main() -> designopt_xray::Result<()> {
         projections.elapsed_seconds
     );
     session.commit_projections(projections)?;
-    if let Some(directory) = arguments.output {
-        for path in session.export_bundle(directory)? {
-            println!("Export: {}", path.display());
+    // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
+    if let Some(folder) = out.folder() {
+        for path in session.export_bundle(folder.join("xray_crash_workbook"))? {
+            say!(out, "Export: {}", path.display());
         }
+    }
+    out.finish()?;
+    // The window shows the committed projections, so it does not compute them again.
+    // `arguments()` accepts `--gui` only with the gui feature.
+    #[cfg(feature = "gui")]
+    if arguments.gui {
+        return designopt_xray::gui::run_native(
+            session,
+            registry,
+            arguments.seed,
+            designopt_core::parallel::WorkerCount::ONE,
+        );
     }
     Ok(())
 }

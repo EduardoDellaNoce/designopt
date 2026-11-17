@@ -1,5 +1,10 @@
 //! Convert a constant-force crash model to a sampled two-force solution space.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash -- --diagnostics`.
+//!
+//! A plain run saves `Console Output.txt` and the validation figure (SVG) into a new run folder
+//! `RESULTS/application_crash/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
+//! replaces `RESULTS` as the parent of the run folder.
 //!
 //! The good designs form a triangle in the plane of the two collapse forces F1 and F2.
 //! Its tip on the line `F1 = F2` is the good design with the lowest peak acceleration:
@@ -17,7 +22,7 @@ use designopt_core::{
     MappedDesignEvaluator, Result, sample_box, score_deficits,
 };
 use designopt_examples::crash_xray::{car_crash_good_geometry, good_area_fraction};
-use designopt_examples::{LessonOptions, crash_measures};
+use designopt_examples::{Capabilities, RunOptions, crash_measures, say};
 use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_sso::{BoxSsoOptions, optimize_box_seeded};
 use ndarray::{ArrayView2, array};
@@ -29,21 +34,32 @@ use rand_chacha::ChaCha8Rng;
 /// Start at the bad tip design `[4.05e5, 4.05e5] N` and print the box, its area relative to the
 /// largest analytic good box, its exact good share, and an independent sampled purity.
 /// A sampled candidate supports design exploration. It does not establish time-resolved occupant or structural safety.
+/// Save the labeled validation samples as an SVG figure in the run folder.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let out = RunOptions::from_env(
+        env!("CARGO_BIN_NAME"),
+        Capabilities {
+            diagnostics: true,
+            figures: true,
+        },
+    )?
+    .start()?;
     let geometry = car_crash_good_geometry([2000.0, 0.3, 0.3, 15.6], 320.0)?;
-    println!(
+    say!(
+        out,
         "Analytic largest good force box [N]: {} to {}",
         geometry.bounds.lower(),
         geometry.bounds.upper()
     );
     // The tip of the good triangle is F1 = F2 = E/(d1+d2) = 405600 N. Round it down to a bad start.
     let start = array![[4.05e5, 4.05e5, 2000.0, 0.3, 0.3]];
-    println!(
+    say!(
+        out,
         "Start response [energy J, acceleration m/s^2, order N]: {}",
         crash_measures(start.view(), 15.6)?.performance_measure()
     );
-    println!(
+    say!(
+        out,
         "Analytic start response: [360, 202.5, 0]; the positive energy balance makes the start a bad design"
     );
     let fixed = FixedVariableMapping::new(
@@ -59,7 +75,7 @@ fn main() -> Result<()> {
         },
         DeficitConversionPolicy::default(),
     )?;
-    evaluator.set_diagnostics(command.diagnostics);
+    evaluator.set_diagnostics(out.diagnostics());
     let domain = DesignBox::new(array![1e5, 1e5], array![1e6, 1e6])?;
     let initial = DesignBox::new(array![4.05e5, 4.05e5], array![4.05e5, 4.05e5])?;
     let result = optimize_box_seeded(
@@ -69,12 +85,13 @@ fn main() -> Result<()> {
         &BoxSsoOptions {
             maximum_iterations: Some(25),
             number_samples: 150,
-            retain_history: command.diagnostics,
+            retain_history: out.diagnostics(),
             ..Default::default()
         },
         22,
     )?;
-    println!(
+    say!(
+        out,
         "Termination: {:?}; search rows: {}; force bounds [N]: {} to {}",
         result.termination_reason,
         result.evaluated_rows,
@@ -82,17 +99,22 @@ fn main() -> Result<()> {
         result.candidate_box.upper()
     );
     let reference_area = geometry.bounds.volume();
-    println!(
+    say!(
+        out,
         "Box area relative to the largest analytic good box: {:.1} percent",
         100.0 * result.candidate_box.volume() / reference_area
     );
     match good_area_fraction(&geometry, &result.candidate_box)? {
-        Some(share) => println!(
+        Some(share) => say!(
+            out,
             "Exact good share of the box area (box purity): {:.2} percent",
             100.0 * share
         ),
         None => {
-            println!("Exact good share of the box area: unavailable, because the box has no area")
+            say!(
+                out,
+                "Exact good share of the box area: unavailable, because the box has no area"
+            )
         }
     }
     let validation = sample_box(
@@ -108,18 +130,21 @@ fn main() -> Result<()> {
         None,
     )?
     .0;
-    println!(
+    say!(
+        out,
         "Independent sampled purity: {}/2000",
         labels.iter().filter(|label| **label).count()
     );
     if let Some(diagnostics) = evaluator.diagnostics() {
-        println!(
+        say!(
+            out,
             "Mapping diagnostics include search and validation: {} rows in {:.6} seconds",
-            diagnostics.samples, diagnostics.elapsed_seconds
+            diagnostics.samples,
+            diagnostics.elapsed_seconds
         );
     }
-    if command.output_directory.is_some() {
-        command.write_svg(
+    if out.folder().is_some() {
+        out.write_svg(
             "crash_validation.svg",
             &scatter_svg(
                 validation.view(),
@@ -133,5 +158,5 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
-    Ok(())
+    out.finish()
 }
