@@ -13,23 +13,29 @@ Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
   The drone product-family study is the longest default run, then the continuous-area study; their sections ([drone](#drone-product-family), [continuous area](#continuous-area-stiffness)) give a fast first run.
-- Direct execution of a script records the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
-  The X-Ray scripts instead save their exports in a new folder below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
-- An imported `run()` writes no files by default. `results_folder="RESULTS"` keeps a timestamped run folder and console log.
-- Run folders contain outputs and input data, including the X-Ray workbook, without source copies.
-- The X-Ray run also writes its exports there unless `save_directory` selects another location.
+- A script run and a plain `run()` call record the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
+  The run first prints the path of this run folder.
+- Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
+  The X-Ray examples also write their `XRay-<timestamp>` export folder there.
+- The continuous-area study and the drone product-family study then show their summary figures.
+  The X-Ray examples open the X-Ray window. The run ends when you close the windows.
+  The truss, bead-slide, drone-model, and seed-search examples draw no figure.
+- `results_folder=None`, or the script option `--no-save`, writes no file.
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the four scripts with figures or a window accept `--no-show`.
+- `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
+- The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
 
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
-| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. |
+| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
-| [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
-| [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
+| [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook. A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
+| [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
-| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, and draws the figures. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
+| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, and saves and shows the figures. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -53,6 +59,8 @@ Keep those units when modifying a design.
 ## Bead slide
 
 - `engineering_applications.run()` returns the cycloid reference and its sampled-polyline travel time.
+- It checks the endpoint distances, the tolerances, and the point count before it creates the run folder.
+  An invalid input therefore raises `ValueError` and writes no file.
 - Its root tolerances control the reference solve.
   The bracketed angle solve (Brent's method) converges for every valid endpoint, so `run()` has no iteration option.
   A stop at an iteration limit could only raise `RuntimeError`.
@@ -103,16 +111,20 @@ The default study of `run()` is a batch:
 - The default study is a very long run; the [run-time table](../README.md#relative-run-times) compares it with the other examples.
 - After each run, `run()` prints the run time and one line per method: the normalized measure, the termination reason, and the validation purity with its interval.
   With the default `logging_level="debug"`, each search writes the label counts and the purity and measure of every iteration; direct execution displays them.
-- After the runs, `run()` plots one measure figure per division count (normalized measure against sample count, logarithmic axis),
+- After the runs, `run()` plots the summary figures: one measure figure per division count (normalized measure against sample count, logarithmic axis),
   the tendency figure (largest component measure divided by the largest box measure, for each division count),
   and one area figure per division count with `random_truss_count` trusses drawn inside the corner-removal region of the last run.
-- With `case_figures=True`, it also plots the figures of each run: the region of each bar (at most three divisions),
-  the metric figures of each method, and their comparison. The default is True with a run folder.
+- With a run folder and `case_figures=True` (the default), it also saves the case figures of each run:
+  the region of each bar (at most three divisions), the metric figures of each method, and their comparison.
+  A run has about 40 case figures. Each one is closed as soon as it is saved, so it is never shown or kept.
+  Without a run folder, the case figures are not plotted. `case_figures=False` saves only the summary figures.
 - With a run folder, the figures are saved in PNG and PDF, and `Summary.csv` holds one row per method and run.
-- Without a run folder and with `keep_figures=False`, no file and no returned record can hold a figure, so `run()` plots none.
+- After the run folder closes, `show_figures=True` (the default) shows the summary figures. The call returns when you close the windows.
+- `keep_figures=True` keeps the summary figures open after the call and returns them in `study.figures`.
+  They are pyplot figures; close them with `matplotlib.pyplot.close(figure)`.
+  With the default `keep_figures=False`, `study.figures` is empty.
+- With `results_folder=None`, `show_figures=False`, and `keep_figures=False`, no file, window, or returned record uses a figure, so `run()` plots none.
   This also skips the region sampling of the area figures.
-- The returned summary, region, and comparison figures are unmanaged, so no window opens for them.
-  The returned metric figures of each run are pyplot figures; close them with `matplotlib.pyplot.close(figure)`.
 - The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8,
   one trimming pass in ascending score order, no leanness, the advanced shape construction in both phases,
   measure estimates from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update.
@@ -120,7 +132,8 @@ The default study of `run()` is a batch:
 - `run(**FAST_FIRST_RUN)` runs a small study: one and two area values per bar, 100 samples, 10 iterations,
   100 to 1,000 padding rows, 200 validation draws, and 100 drawn trusses.
   With two area values per bar, the methods already return different regions.
-  `uv run python examples/application_examples/continuous_area_stiffness.py --fast-first-run` records this small study.
+  `uv run python examples/application_examples/continuous_area_stiffness.py --fast-first-run` records this small study and shows its summary figures.
+  Add `--no-save` and `--no-show` for a short run with no file and no window.
 
 Validation in `run()`:
 
@@ -138,20 +151,37 @@ Validation in `run()`:
 example's variables and requirements.
 The script resolves this path relative to its own file, so another working directory does not change the input location.
 
-Direct execution saves the combined projection figure and one Portable Network Graphics (PNG) image per projection at 300 dots per inch (dpi).
-It also saves `results.csv` and `data.npz` under `RESULTS/XRay/`, relative to the current working directory.
-With an interactive plotting backend, it opens the graphical user interface (GUI).
-A backend is the plotting implementation that draws windows or image files.
+A default run, from the script or from a plain `run()` call, records a new `RESULTS/xray_session/<timestamp>` run folder below the current folder.
+The run folder holds:
+
+- `Console Output.txt`, a copy of the console output;
+- a copy of the workbook;
+- one `XRay-<timestamp>` export folder with the combined projection figure `projections.png`,
+  one Portable Network Graphics (PNG) image per projection at 300 dots per inch (dpi), `results.csv`, and `data.npz`.
+
+After the run folder closes, the run opens the X-Ray window, a Qt window of the graphical user interface (GUI).
+The run ends when you close the window.
+The Save command of the window writes later exports into the same run folder.
 To evaluate without a display or files, import the function from a Python session in `designoptpy`:
 
 ```python
 from examples.application_examples.xray_session import run
 
-result = run()  # Evaluate without writing files or opening a window.
+result = run(results_folder=None, show_figures=False)  # Evaluate without files or a window.
 ```
 
-Pass `save_directory="my-results"` to save the exported files.
-Pass `show=True` to open the interactive interface.
+This call evaluates the projections directly through the session.
+It does not import the X-Ray application or its Qt toolkit.
+
+- `results_folder` sets the parent of the run folder. `None` writes no file.
+- `show_figures=False` opens no window. A run that saves still builds the window to draw its exports, but does not show it.
+- `keep_figures=True` keeps the window open after `run()` returns, and returns its controller in `result.controller`.
+  With `show_figures=True`, the window opens and `run()` returns without waiting.
+  With `show_figures=False`, the window stays hidden until you call `result.controller.show()`.
+  Call `result.controller.close()` to release the window.
+  A kept window responds only while a Qt event loop runs, for example at an IPython prompt after `%gui qt`.
+- The script options `--no-save` and `--no-show` select `results_folder=None` and `show_figures=False`.
+
 Pass `monitor=1` to open the window on monitor 1 instead of the workbook monitor (monitor 2 in this workbook).
 `monitor=None`, the default, keeps the workbook value.
 With fewer connected monitors, the window opens on the last connected monitor.
@@ -172,15 +202,17 @@ Its X-Ray session has no model.
 ```python
 from examples.application_examples.xray_stored_data import run
 
-stored = run(number_rows=2_000, rng=5)  # No display or files.
+# No files or window.
+stored = run(number_rows=2_000, rng=5, results_folder=None, show_figures=False)
 print(stored.sample_data.design_samples.shape)
 stored.session.optimize(rng=5)
 stored.session.evaluate_projections(rng=5)
 ```
 
-Pass `results_folder="RESULTS"` to retain all source designs and responses in `stored_samples.npz`.
-The file sits beside the copied workbook and console log.
-The run folder also receives the figure and projection exports unless `save_directory` selects another parent.
+A default run records a new `RESULTS/xray_stored_data/<timestamp>` run folder and then opens the X-Ray window, as `xray_session.py` does.
+The run folder retains all source designs and responses in `stored_samples.npz`.
+The file sits beside the copied workbook, the console log, and the `XRay-<timestamp>` export folder.
+The stored-data `run()` accepts the same output options as the session example.
 
 ## Car-crash requirements and models
 
@@ -258,7 +290,7 @@ Sharing raises the demand of one design, which lowers its unit cost, and each di
 7. Independent designs: each product is optimized alone by pattern search from several valid starts: the seed, the stored design, and its designs in the families of steps 3, 4, and 6.
    The cheapest valid result is the cost reference, so it never costs more than any valid start.
 
-Then `cost_summary` prints the family cost of each search against the independent designs, and the figures are drawn (`uav_product_family_figures.py`).
+Then `cost_summary` prints the family cost of each search against the independent designs, and the figures are drawn, saved, and shown (`uav_product_family_figures.py`).
 A negative relative difference is a saving.
 A component without a finite family cost leaves the total unavailable instead of inventing a number.
 
@@ -302,8 +334,9 @@ Defaults and run time:
   The per-product streams of step 2 and the per-run streams of step 6 (see below) change the seeded draws, so a new default run gives other percentages within sampling variation.
   The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
   Each product grows its component regions in a separate search, so they need not contain its box regions.
-- `run(FAST_FIRST_RUN)` runs every step with small budgets and writes no file.
-  `uv run python examples/application_examples/uav_product_family.py --fast-first-run` records it below `RESULTS`.
+- `run(FAST_FIRST_RUN)` runs every step with small budgets, records the run below `RESULTS`, and shows the summary figures.
+  `uv run python examples/application_examples/uav_product_family.py --fast-first-run` does the same.
+  Add `--no-save` and `--no-show`, or pass `results_folder=None` and `show_figures=False`, for a run with no file and no window.
   Its regions are small, so few products can share a design.
 - `run(UavFamilyOptions(run_optimization=False))` only evaluates the stored designs.
 
@@ -322,8 +355,14 @@ Random streams and workers:
 Figures:
 
 - For each component, the summary figures show the solution spaces of all products and of each product, and the family cost against the number of component designs; with step 6, also the distribution of the runs.
-- `case_figures` adds one figure per assignment and the convergence figures of every SSO search. By default they are drawn only when the run has a run folder.
-- With a run folder, every figure is saved as a PNG file and closed. Without one, the figures stay open (`keep_figures`) and `plt.show()` displays them.
+- With a run folder, the summary figures are saved as PNG files.
+  After the run folder closes, `show_figures=True` (the default) shows them, and `run()` returns when you close the windows.
+- `keep_figures=True` keeps the summary figures open after `run()` returns, also when they are saved, and returns them in `result.figures`.
+  With `show_figures=True`, the windows open without waiting. With `show_figures=False`, call `matplotlib.pyplot.show()` to display them.
+- `UavFamilyOptions.case_figures` (default `True`) adds the case figures: one figure per assignment of each family search,
+  the convergence figures of every SSO search, and with step 4 the evaluation count of each product.
+  They number in the hundreds, so they are drawn only with a run folder. Each one is saved and closed at once; it is never shown or kept.
+- The run draws figures only when it saves, shows, or keeps them. The preview with `run_optimization=False` draws no figure.
 
 ## Drone catalogues
 

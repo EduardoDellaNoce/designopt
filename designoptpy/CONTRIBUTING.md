@@ -106,13 +106,22 @@ Example tests:
 
 - The default call of an example runs its full example configuration, and some of these runs are long.
   A test of an example therefore passes its own small budgets explicitly.
-- A test of an example passes no `results_folder`, or a temporary folder such as pytest's `tmp_path`.
-  No test writes into the repository tree.
+- By default, an example saves a run folder below `RESULTS` in the current folder and shows its figures or its X-Ray window.
+  These defaults serve a person who runs the example. They are never tuned for tests.
+- A test of an example therefore opts out explicitly.
+  It passes `results_folder=None`, or a temporary folder such as pytest's `tmp_path` when it checks the run record.
+  It also passes `show_figures=False` where the function has that option.
+  No test writes into the repository tree, and no test shows a figure.
 - An example with a long default study defines a module constant `FAST_FIRST_RUN` with small settings,
   and its script accepts `--fast-first-run`.
   The slow standalone test imports each script module and passes this flag when the constant exists.
-- Direct execution of an application or simple example records the run below `RESULTS` in the current folder.
-  The standalone test runs each script in a temporary working folder, so these records stay outside the repository.
+- The standalone test passes `--no-show` to each script whose source declares that option.
+  It passes no `--no-save`, so the default save path runs.
+  It runs each script in a temporary working folder, so the run folders stay outside the repository.
+  The child process also uses the Agg plotting backend and the offscreen Qt platform as a second layer of protection.
+- `examples/tests/conftest.py` sets `QT_QPA_PLATFORM=offscreen` for the test session and restores it afterward.
+  The offscreen platform draws Qt windows into memory, so a missed `show_figures=False` opens no desktop window.
+  The file also closes the pyplot figures that each test opens.
 
 Test isolation:
 

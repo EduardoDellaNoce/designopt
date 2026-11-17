@@ -19,18 +19,87 @@ Each component distribution and the X-Ray application has its own changelog:
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
-- Learning workflows accept `results_folder` for a new timestamped console log and their optional default figures.
+- Learning workflows accept `results_folder` for a new timestamped console log and their figures.
   They keep their existing typed return values and copy no source files into run folders.
   Box and component tutorials expose their typed search settings and random generators.
   Other lessons expose relevant fitting settings, fidelity thresholds, solver limits, and sample counts.
   Tutorial defaults are the lesson configurations, with their analytical problem definitions.
 - The default call of every example runs its full example configuration, so it shows the method working.
   Each long study defines `FAST_FIRST_RUN` with small settings, and its script accepts `--fast-first-run`.
-  Direct execution of an application or simple example records the run in a new `RESULTS/<workflow>/<timestamp>` folder
-  below the current folder; imported functions write no file by default.
-  The X-Ray scripts keep their exports below `RESULTS/XRay` and `RESULTS/XRayStoredData`, and the tutorials write no file.
-  The examples README lists the run time of each script relative to a reference run.
-  Tests pass their own small budgets and write only into temporary folders.
+  A direct script run and a plain call of an entry function save and show the same output (see the next entry):
+  a new `RESULTS/<workflow>/<timestamp>` run folder below the current folder, and the figures or the X-Ray window.
+  The examples README lists the run time of each script relative to a reference run, measured with `--no-show`.
+  Tests pass their own small budgets, `results_folder=None` or a temporary folder, and `show_figures=False`.
+- **Breaking:** every example saves its results and shows its figures by default.
+  Criterion: a person who runs an example sees its results saved and its figures shown. Tests and qualification opt out explicitly.
+  - Every entry function takes the keyword-only `results_folder` with the default `"RESULTS"` (formerly `None`).
+    It creates a new `<results_folder>/<workflow>/<timestamp>` run folder below the current folder, prints its path first,
+    and records `Console Output.txt`. `None` writes no file. The tutorials formerly wrote no file from their scripts.
+  - Entry functions with figures or a window also take `show_figures` (default `True`) and `keep_figures` (default `False`).
+    After the run folder closes, `show_figures=True` shows the figures and waits until the user closes the windows.
+    `keep_figures=True` keeps the figures open after the call: with `show_figures=True`, the windows open without waiting;
+    with `show_figures=False`, nothing displays until the caller calls `matplotlib.pyplot.show()`.
+    Without `keep_figures`, the call closes its figures before it returns.
+    A function draws a figure only when it saves, shows, or keeps it.
+    These functions are the `run()` of tutorials 02, 03, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
+    the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
+    `xray_session.run`, and `xray_stored_data.run`.
+  - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
+    `Console Output.txt` is then complete before a window opens.
+  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies,
+    are saved and closed at once. They are never shown or kept. Only the summary figures are shown or kept.
+  - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
+    After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
+    A call that fails while it draws or saves closes the summary figures that it created, also in `continuous_area_stiffness.run` and `draw_family_figures`.
+  - Every script accepts `--no-save` (no file). The scripts with figures or a window also accept `--no-show` (no window).
+    A script rejects an option that it does not use. The scripts keep `--fast-first-run`, `--workers`, and their logging setup.
+  - Removed keywords, with no alias: `figure_path` (tutorials 02, 03, and 09, and `starting_recipes.run_region`),
+    `figure_folder` (tutorial 06 and `inspect_optimization_decisions.run`), `save_directory` and `show`
+    (`xray_session.run` and `xray_stored_data.run`), and the fields `create_figures` and `keep_figures` of `UavFamilyOptions`.
+    A lesson saves its figures in the run folder, for example `figure.png`, or `dashboard.png` and `line_search.png` in tutorial 06.
+  - Tutorials 02 and 09 and `starting_recipes.run_region` create their figure with `matplotlib.pyplot.figure`, so it can be shown.
+    `inspect_optimization_decisions.run` saves and shows all eight figures: the differential-evolution stage view and seven Bayesian frames.
+  - `continuous_area_stiffness.run` gains `show_figures`. `keep_figures` now keeps the summary figures open and returns them in
+    `study.figures`; its default changes from `True` to `False`. `case_figures` is a `bool` with the default `True`
+    (formerly `bool | None`, where `None` meant `True` with a run folder): the case figures are saved only with a run folder.
+    `ContinuousAreaSettings` and `study.settings` no longer hold `keep_figures`. `study.settings["case_figures"]` records whether
+    case figures were saved. `plot_normalized_measures` and `plot_area_distribution` return pyplot figures; close them with `matplotlib.pyplot.close`.
+  - `uav_product_family`: `UavFamilyOptions.case_figures` is a `bool` with the default `True` (formerly `bool | None`).
+    The case figures are drawn only with a run folder. `UavFamilyResult.figures` holds the summary figures only with `keep_figures=True`.
+    A saved run with no figure at all is no longer available; `case_figures=False` saves only the summary figures.
+    `draw_family_figures` keeps its signature. With a save folder, `keep_figures=True` now saves the summary figures and returns them open.
+    `case_figures=True` without `save_folder` raises `ValueError`. It draws the convergence figures first, with two new progress lines,
+    so the open pyplot figures stay below the 20-figure warning of Matplotlib.
+  - X-Ray examples: the `XRay-<timestamp>` export folder goes into the run folder, `RESULTS/xray_session/<timestamp>` or
+    `RESULTS/xray_stored_data/<timestamp>`, instead of below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
+    The run folder also holds the console log and the workbook copy, and for the stored-data example `stored_samples.npz`.
+    `XRaySessionResult` and `XRayStoredDataResult` gain the field `controller`: the open window controller with `keep_figures=True`, otherwise `None`.
+    A run with `results_folder=None` and `show_figures=False` does not import the X-Ray application or its Qt toolkit.
+    That run now derives one child random generator per computation, in the order of the X-Ray controller.
+    So every output choice gives the same samples for the same `rng`. Before, it sampled from `rng` directly,
+    and its projections differed from those of a saved or shown run with the same seed.
+    A failed run keeps its run folder with the console log and the workbook copy, publishes no export, and releases its window.
+  - New entry functions: `geometric_models.run` prints and returns the ellipse scores and origin distances of the script.
+    `visualize_benchmark_functions.run` prints the statistics table and saves and shows a surface and a projection
+    figure for each of the four default benchmarks, eight figures in all. Before, the script printed only the table.
+  - The summary prints moved from the script main blocks into the entry functions, so the console log records them.
+    The tutorials and the truss, quadrotor, seed-search, sphere, product-family, and data-to-model `run()` functions
+    print their results on every call, also with `results_folder=None`.
+    `run_compensation_sweep` and `run_surrogate_sweep` print their summary tables on every call (formerly only with a run folder).
+    `starting_recipes.run_budget_limited_point` now prints its status, point, objective, budget and convergence flags, and objective row count.
+    Tutorial 04 names the default threshold in its far-design sentence. Tutorial 07 prints standard-error references for the given
+    `sample_counts`, and prints its reproduction line only for an integer `rng`. `xray_stored_data` drops its duplicate `stored rows:` line.
+    The numbers do not change.
+  - Entry functions check their own inputs before they create the run folder, so such an invalid input creates no folder.
+    This covers, for example, `engineering_applications.run`, tutorials 03 and 07, `starting_recipes.run_region`, the benchmark key
+    lookups of both benchmark studies (now also in serial mode, before any benchmark runs), the X-Ray workbook and `monitor`, and the
+    catalogue facets of `uav_product_family.run` and `uav_seed_search.run`. An input that a library function rejects during the
+    run can still leave a run folder with its console log. Tutorial 05 `run()` now raises `TypeError` for evaluator metadata of another type,
+    and tutorial 09 `run()` can raise the `RuntimeError` of `sampled_purity`; before, only the scripts raised them.
+  - `point_optimization.py` and `starting_recipes.py` call two entry functions, so a script run creates two run folders.
+- Fix: in an interactive Python session, a shown X-Ray example window opened and closed at once.
+  With `show_figures=True` and `keep_figures=False`, the examples now show the window with an explicit blocking call
+  and return when the user closes it.
 - **Result-signal change:** the example defaults change from short test budgets to the full configurations.
   Default counts, measures, error curves, statuses, and costs change, and several default runs are long.
   Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them.
@@ -77,8 +146,8 @@ Each component distribution and the X-Ray application has its own changelog:
   Bead-slide help explains the quadratic sampling grid, exact straight-segment time, and about `3*eps` rounding bound.
   `engineering_applications.run()` returns the reference solution and the numerical descent time.
   Quadrotor evaluation reads component columns, catalogue values, demand factors, and costs from one table.
-  Recorded application runs copy no source files. The X-Ray example copies only its input workbook
-  and routes exports into the run folder unless an explicit export directory is given.
+  Recorded application runs copy no source files. The X-Ray examples copy only their input workbook
+  and write their exports into the run folder.
 - Add `application_examples.xray_stored_data.run`: evaluate a seeded car-crash campaign once, then explore the stored responses.
   The example supports headless use, the interactive window, exports, and a full-observation run archive.
 - Add `application_examples.uav_product_family.run`: the quadrotor product-family study in seven steps.
@@ -136,10 +205,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
   The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
   checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
-- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, `visualize_benchmark_functions.py`, and `inspect_optimization_decisions.py`
-  import Matplotlib and the plotting views only when a figure is requested. Before, every import of these scripts loaded them.
+- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, and `visualize_benchmark_functions.py`
+  import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
   An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
-  an environment without a working Matplotlib now fails at the first figure request, not at import.
+  an environment without a working Matplotlib now fails at the first figure, not at import.
+  The tutorials and `run_region` load Matplotlib when they draw a figure. A default call draws figures, so only a call with
+  `results_folder=None`, `show_figures=False`, and `keep_figures=False` avoids the import.
+  `visualize_benchmark_functions` loads it when `run()` starts or a plot helper runs.
+  `inspect_optimization_decisions.py` imports Matplotlib at module import again, because its default run draws figures.
 - Add the option `hulls` to `quadrotor_uav.quadrotor_uav_model`, `drone_individual_design_model`, and `uav_seed_search.uav_variant_evaluator`,
   and the option `hull` to `component_physical_feasibility`: preloaded catalogue facets from `component_hull_facets`.
   `None` (the default) keeps the file check of every evaluation. Preloaded facets skip it, but do not detect a catalogue file
@@ -201,10 +274,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   its drawn polygons (2-D boundary order or 3-D facet polygons) with it. Before, the summary and the assignment figures reconstructed
   the same regions again, and every drawn hull ran Qhull again for its vertex order or facets. The figures do not change.
   With the one-line boxes above, the 130 figures of a small run with case figures took about 16.7 s instead of 21.5 s.
-- `application_examples.continuous_area_stiffness.run` plots no figure when no file and no returned record can hold one:
-  without `results_folder` and with `keep_figures=False`. Before, it built the summary figures, sampled the regions of the area figures,
+- `application_examples.continuous_area_stiffness.run` plots no figure when no file, no window, and no returned record can hold one:
+  with `results_folder=None`, `show_figures=False`, and `keep_figures=False`. Before, it built the summary figures, sampled the regions of the area figures,
   and, with `case_figures=True`, built the figures of each run, and then discarded them all. The metric figures of each run stayed
   registered in pyplot (32 per run). Result-signal change: such a call no longer prints the line that reports an area figure without
   a sampleable region, and an error in the plotting code no longer surfaces there. Numbers, random streams, and the study record do not change.
   With small settings and `case_figures=True`, a call took 0.22 s instead of 2.8 s and left 0 pyplot figures open instead of 128.
-  The documentation of `ContinuousAreaStudy.figures` now states that the retained metric figures are pyplot figures, not unmanaged ones.
+  `ContinuousAreaStudy.figures` now holds only the summary figures that `keep_figures=True` keeps open, as pyplot figures.
+  The figures of each run are saved and closed at once and are never returned.

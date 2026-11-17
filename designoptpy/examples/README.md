@@ -45,9 +45,9 @@ What the three scripts print:
   It also counts the sampled tube designs that meet the strength limits.
 
 These three examples print terminal output and open no plot window.
-The sphere and truss scripts also record the run in a new folder below `RESULTS` in the current folder
-(see [run records](#default-runs-fast-first-runs-and-run-records)).
-Each folder guide describes the remaining scripts, required data, and figure options.
+Each script first prints the path of a new run folder below `RESULTS` in the current folder.
+The run folder keeps a copy of the printed output (see [what a run saves and shows](#what-a-run-saves-and-shows)).
+Each folder guide describes the remaining scripts, required data, and figures.
 
 ## Read and modify an example
 
@@ -63,17 +63,84 @@ You can also import examples from a Python session started in `designoptpy`:
 ```python
 from examples.simple_examples.solution_space_sphere import run
 
-box, validation = run()
-print(box.lower, box.upper, validation.empirical_purity, validation.purity_interval)
+box, validation = run(results_folder=None)  # Print the results and write no file.
+print(box.lower, box.upper, validation.purity_interval)
 ```
 
 Importing a module does not run its example.
+A plain call, such as `run()`, saves and shows the same output as the script.
 The installed `designoptpy` packages contain the numerical methods.
 These scripts demonstrate the public APIs. They are licensed under the MIT OR Apache-2.0 license.
 For algorithm options, read the component guides listed in the
 [workspace README](../README.md#solve-and-check-a-design).
 
-## Default runs, fast first runs, and run records
+## What a run saves and shows
+
+Every example script and every example entry function, such as `run()`, saves its results and shows its figures by default.
+A script run and a plain function call print, save, and show the same output.
+
+- The run first prints the path of a new run folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
+- The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
+  It also holds the saved figures and copied input data, such as the X-Ray workbook.
+  It never holds copies of source files.
+- An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
+  The continuous-area study also saves each figure as a PDF file.
+  After the run folder closes, the example shows the figures in windows.
+  The run ends when you close the windows.
+- The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
+  Then they open the interactive X-Ray window.
+- The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
+  A study saves each case figure and closes it at once. It shows only its summary figures.
+- `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
+
+These scripts have figures or a window:
+
+| Folder | Scripts with figures or a window |
+| --- | --- |
+| [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+
+The other scripts draw no figure.
+
+Script options:
+
+- `--no-save` writes no file. Every script accepts it.
+- `--no-show` opens no window. Only the scripts with figures or a window accept it.
+  The figures are still saved in the run folder.
+- A script rejects an option that it does not use, with a usage error.
+
+Function options:
+
+- `results_folder` sets the parent of the run folder. The default is `"RESULTS"`.
+  A relative path starts at the current folder. `None` writes no file.
+- Entry functions with figures or a window also accept `show_figures` (default `True`) and `keep_figures` (default `False`).
+    - `show_figures=False` opens no window.
+    - `keep_figures=True` keeps the figures open after the call returns, for work at a Python prompt.
+      With `show_figures=True`, the windows open and the call returns without waiting.
+      With `show_figures=False`, call `matplotlib.pyplot.show()` to display the figures later.
+      An X-Ray example returns its kept window in `result.controller`.
+    - Without `keep_figures`, the call closes its figures before it returns.
+    - A function draws a figure only when it saves, shows, or keeps it.
+      With `results_folder=None` and both options false, it draws no figure.
+- On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
+
+Why the windows open last:
+while a run folder is open, it copies the console output of the whole process into `Console Output.txt`.
+It also holds a lock on the console streams.
+The windows therefore open only after the run folder closes.
+The console log is then complete, and a window that waits for you does not hold the console.
+
+More details of the run records:
+
+- The run folder restores the console streams when the function returns or raises an exception.
+- An entry function checks its own inputs before it creates the run folder, so such an invalid input creates no folder.
+  An input that a library function rejects during the run can still leave a run folder with its console log.
+- The output options do not change the numerical results.
+- Individual model and plotting helpers have no run-recording side effects.
+- Tests pass their own small budgets, `results_folder=None` or a temporary folder, and `show_figures=False`.
+
+## Default runs and fast first runs
 
 The default call of each example runs the full example configuration, the study as designed.
 It therefore shows the method working, not a shortened preview.
@@ -83,72 +150,14 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
 - Each long study defines a module constant `FAST_FIRST_RUN` with small settings.
   Its module docstring shows the call.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
+  Add `--no-save` and `--no-show` for a short run with no file and no window.
 - From Python, pass them as keywords, for example `run(**FAST_FIRST_RUN)`.
   Then you can still change any other keyword.
 - Smaller settings reduce work and can change solution quality.
 
-Direct execution of an application or simple example records the run:
-
-- The script writes a new `RESULTS/<workflow>/<timestamp>` folder below the current folder and prints its path.
-- The folder holds `Console Output.txt` with the printed results and progress records.
-  A workflow with default figures also saves them there.
-- The X-Ray examples instead save their exports in a new folder below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
-- `geometric_models.py` and `visualize_benchmark_functions.py` only print a few values and write no file.
-- The tutorials write no file.
-- To write no file, import the function and call it without `results_folder`.
-- Tests pass their own small budgets and write only into temporary folders.
-
-### Relative run times
-
-The table gives the time of one direct script run, `uv run python examples/<folder>/<file>`, as a multiple of the
-`solution_space_sphere.py` run.
-The values come from one run of each script on one development computer without other heavy work.
-Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
-Another computer or another load changes the times, so read the values as rough ratios.
-The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
-
-| Script | Default run | `--fast-first-run` | Length of the default run |
-| --- | --- | --- | --- |
-| `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
-| `simple_examples/geometric_models.py` | about 0.4 | none | short |
-| `simple_examples/point_optimization.py` | about 0.5 | none | short |
-| `simple_examples/product_family_design.py` | about 0.5 | none | short |
-| `simple_examples/visualize_benchmark_functions.py` | about 0.6 | none | short |
-| `simple_examples/data_to_model_to_solution_space.py` | about 0.8 | none | short |
-| `simple_examples/inspect_optimization_decisions.py` | about 2 | none | short |
-| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2 | long |
-| `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.5 | long |
-| `application_examples/engineering_applications.py` | about 0.4 | none | short |
-| `application_examples/quadrotor_uav.py` | about 0.4 | none | short |
-| `application_examples/truss_analysis.py` | about 0.6 | none | short |
-| `application_examples/xray_session.py` | about 2 | none | short |
-| `application_examples/xray_stored_data.py` | about 3 | none | short |
-| `application_examples/uav_seed_search.py` | about 4 | none | short |
-| `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 7 | very long |
-| `application_examples/uav_product_family.py` | about 3000 | about 20 | very long |
-
-The default continuous-area study is too long for one timed run, so its value is an estimate.
-The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
-The growth of the time with the sample count at 4 divisions scales them to the other sample counts, and the estimate sums the 20 runs. The 4-division runs are the most expensive,
-and corner removal takes most of their time. Most of the fast first run is the export of the figures of each run.
-
-The default drone product-family row was measured without figures (`create_figures=False`); the figures add to it.
-Its component searches (step 2) took about four fifths of that run and the metaheuristic study about one eighth.
-
-The X-Ray rows were measured with the window platform of Qt set to `offscreen`, so the window closed at once.
-An interactive run lasts until you close its window.
-
-The learning workflows accept `results_folder="RESULTS"` to record a run from Python.
-
-- A recorded run creates a new `<results_folder>/<workflow>/<timestamp>` folder and prints its path.
-- `Console Output.txt` captures console output while the function runs.
-  The archive restores the console streams when the function returns or raises an exception.
-- The archive copies no source files.
-- Lessons with optional figures save their default views in that folder when no figure destination is given.
-- The return values do not change, so callers can inspect the numerical results directly.
-- Individual model and plotting helpers have no run-recording side effects.
-
-For example, configure a short box lesson explicitly:
+The tutorials have no `FAST_FIRST_RUN`, because every lesson is short.
+They accept their search settings as keywords too.
+For example, configure a shorter box lesson explicitly:
 
 ```python
 from designoptpy.sso import BoxSsoOptions
@@ -162,15 +171,63 @@ result = run(
         maximum_consolidation_iterations=2,
     ),
     rng=7,
-    results_folder="RESULTS",
 )
 print(result.candidate_box)
 ```
 
+The call saves `figure.png` and the console log in a new `RESULTS/tutorial_02_box_solution_space/<timestamp>` folder.
+Then it shows the figure and returns when you close the window.
 Smaller search limits reduce work and can change solution quality.
 The default problem constants stay fixed, so the analytical reference of each lesson remains valid.
 To inspect individual steps, use breakpoints and the debugger.
 Or import the function and inspect its result.
+
+### Relative run times
+
+The table gives the time of one direct script run, `uv run python examples/<folder>/<file>`, as a multiple of the
+`solution_space_sphere.py` run.
+Each run saved its run folder. Scripts with figures or a window ran with `--no-show`,
+so the times exclude the time that a window stays open.
+The Qt window platform was set to `offscreen` as a guard, so no window could appear.
+Each value of a short default run is the shortest of five runs, and each `--fast-first-run` value is the shortest of at least three runs.
+The runs used one development computer while other work ran on it.
+Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
+Another computer or another load changes the times, so read the values as rough ratios.
+The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
+
+| Script | Default run | `--fast-first-run` | Length of the default run |
+| --- | --- | --- | --- |
+| `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
+| `simple_examples/geometric_models.py` | about 0.2 | none | short |
+| `simple_examples/point_optimization.py` | about 0.7 | none | short |
+| `simple_examples/product_family_design.py` | about 0.7 | none | short |
+| `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
+| `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
+| `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
+| `application_examples/truss_analysis.py` | about 0.6 | none | short |
+| `application_examples/engineering_applications.py` | about 0.7 | none | short |
+| `application_examples/xray_session.py` | about 3 | none | short |
+| `application_examples/uav_seed_search.py` | about 3.5 | none | short |
+| `application_examples/xray_stored_data.py` | about 4 | none | short |
+| `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
+| `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
+
+The default runs of the four long studies were not measured again.
+Their values come from earlier measurements, which also opened no window.
+
+The default continuous-area study is too long for one timed run, so its value is an estimate.
+The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
+The growth of the time with the sample count at 4 divisions scales them to the other sample counts, and the estimate sums the 20 runs. The 4-division runs are the most expensive,
+and corner removal takes most of their time. Most of the fast first run is the export of the figures of each run.
+
+The default drone product-family row was measured with an earlier version of the script that drew no figures.
+Drawing and saving the figures add to that time.
+Its component searches (step 2) took about four fifths of that run and the metaheuristic study about one eighth.
+
+A run that shows figures or the X-Ray window lasts until you close the windows.
 
 ## If the first run fails
 
@@ -196,8 +253,10 @@ Or import the function and inspect its result.
     - For tubes, sample radius and wall fraction. Then set `thickness = radius * wall_fraction` with `0 < wall_fraction <= 1`.
       Independent radius and thickness bounds can create invalid sections.
     - Use the returned measure names to align limits with output columns.
-- **Headless figure export fails.**
-    - Set `MPLBACKEND=Agg` before starting Python, and choose a writable destination.
+- **Headless figure export fails, or a run waits for a window.**
+    - Run the script with `--no-show`, or pass `show_figures=False` to the function.
+      The figures are still saved in the run folder.
+    - Set `MPLBACKEND=Agg` before starting Python, and choose a writable `results_folder`.
       Agg is the Matplotlib plotting backend for image output without a display.
     - Do not change the global backend after importing plotting libraries.
     - Save returned figures with `figure.savefig(path)`. Close only figures that your code owns.
@@ -207,7 +266,9 @@ Or import the function and inspect its result.
 - Scripts reside in the two problem folders. Include the folder in commands and imports.
   The ellipse and distance models are in [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
 - The [tests](tests/) folder verifies behavior.
-  The `examples` Nox session, a separate check group, runs the scripts without a display in temporary directories.
+  The `examples` Nox session, a separate check group, runs the scripts without a display in temporary working directories.
+  Each script saves its run folder in its temporary directory, so the default save path runs.
+  A script that declares `--no-show` runs there with that option, so it opens no window.
   A script with `FAST_FIRST_RUN` runs there with `--fast-first-run`, so the check stays short.
   See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`.
@@ -215,4 +276,4 @@ Or import the function and inspect its result.
     - Keep that directory when copying source examples.
     - Read the [source and license](application_examples/data/quadrotor_catalogues/README.md#source-and-license) of the snapshots.
     - Runtime distributions exclude these source-example inputs.
-- Importing the library or an example creates no result folders.
+- Importing the library or an example creates no result folders. Only a run of an example creates one.
