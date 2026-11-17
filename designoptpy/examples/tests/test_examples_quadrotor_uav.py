@@ -165,11 +165,12 @@ def test_reference_design_has_clearance_geometry_and_feasible_components() -> No
     Notes
     -----
     The package width is frame_size*sqrt(2)+propeller_diameter. Equal frame size and
-    propeller diameter give zero collision clearance.
+    propeller diameter give zero collision clearance. The call passes ``results_folder=None``,
+    so it writes no run folder.
 
     Regression: the UAV reference losing component feasibility or packaging geometry.
     """
-    result = run()
+    result = run(results_folder=None)
     assert result.performance.shape == (1, 5)
     assert result.physical_feasibility.shape == (1, 5)
     assert np.all(np.isfinite(result.performance))

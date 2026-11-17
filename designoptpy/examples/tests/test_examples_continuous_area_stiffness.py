@@ -7,7 +7,9 @@ A constant section has the stiffness ``E*A/L``, and parallel bars add their stif
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
 the trapezoidal compliance must converge to it as the integration resolution grows. The study
 runs every case of its batch, checks every returned region with independent validation draws,
-and records a summary table and figures when it has a run folder.
+and records a summary table and figures when it has a run folder. Every study call passes
+``results_folder=None`` or a temporary folder and ``show_figures=False``, so no test writes into
+the repository tree or opens a window.
 """
 
 from __future__ import annotations
@@ -165,14 +167,15 @@ def test_study_runs_every_case_and_validates_every_region() -> None:
     -----
     The runs are ordered by division count, then by sample count. Each run holds the three
     methods in their default order. Every validation draw lies inside its region, so each
-    method evaluates all 20 draws, and the purity lies inside its Wilson interval. The summary
-    figures are one measure figure and one area figure per division count, and one tendency
-    figure. The figures are unmanaged, so no window opens and no global state changes.
+    method evaluates all 20 draws, and the purity lies inside its Wilson interval. The call
+    keeps the summary figures without a run folder and without windows: one measure figure and
+    one area figure per division count, and one tendency figure. Kept figures stay open in
+    pyplot; the autouse fixture of this folder closes them.
 
-    Regression: a lost or reordered run, a method that lost validation draws, or a missing
-    summary figure.
+    Regression: a lost or reordered run, a method that lost validation draws, or a missing or
+    closed kept summary figure.
     """
-    study = run(**_SMALL_STUDY)
+    study = run(**_SMALL_STUDY, results_folder=None, show_figures=False, keep_figures=True)
     assert [(case.divisions, case.samples) for case in study.runs] == [
         (1, 16),
         (1, 24),
@@ -193,6 +196,7 @@ def test_study_runs_every_case_and_validates_every_region() -> None:
             lower, upper = validation.purity_interval
             assert 0.0 <= lower <= validation.empirical_purity <= upper <= 1.0
     assert len(study.figures) == 5
+    assert all(plt.fignum_exists(figure.number) for figure in study.figures)
 
 
 def test_study_runs_do_not_depend_on_the_worker_count() -> None:
@@ -212,9 +216,8 @@ def test_study_runs_do_not_depend_on_the_worker_count() -> None:
 
     Regression: a worker count that changes, drops, or reorders a run of the study.
     """
-    settings: ContinuousAreaSettings = {**_SMALL_STUDY, "keep_figures": False}
-    serial = run(**settings)
-    pooled = run(**settings, workers=2)
+    serial = run(**_SMALL_STUDY, results_folder=None, show_figures=False)
+    pooled = run(**_SMALL_STUDY, results_folder=None, show_figures=False, workers=2)
     assert len(pooled.runs) == len(serial.runs)
     for left, right in zip(serial.runs, pooled.runs, strict=True):
         assert (left.divisions, left.samples, left.seed) == (
@@ -233,7 +236,7 @@ def test_study_runs_do_not_depend_on_the_worker_count() -> None:
 
 
 def test_study_that_keeps_no_figure_plots_none() -> None:
-    """A study without a run folder and with ``keep_figures=False`` leaves no pyplot figure.
+    """A study without a run folder, a window, or kept figures leaves no pyplot figure.
 
     No inputs.
 
@@ -244,14 +247,21 @@ def test_study_that_keeps_no_figure_plots_none() -> None:
 
     Notes
     -----
-    No file and no returned record can hold a figure in this call, so the study plots none,
-    also when ``case_figures`` asks for the figures of each run. Before, the metric figures of
-    every run stayed registered in pyplot after the study had discarded them.
+    No file, no window, and no returned record can hold a figure in this call, so the study
+    plots none. The figures of each run need a run folder, so ``case_figures=True`` plots none
+    either. Before, the metric figures of every run stayed registered in pyplot after the
+    study had discarded them.
 
     Regression: a study that builds figures nobody can read and leaves them open in pyplot.
     """
     open_before = plt.get_fignums()
-    study = run(**_SMALL_STUDY, case_figures=True, keep_figures=False)
+    study = run(
+        **_SMALL_STUDY,
+        case_figures=True,
+        results_folder=None,
+        show_figures=False,
+        keep_figures=False,
+    )
     assert study.figures == ()
     assert plt.get_fignums() == open_before
 
@@ -272,19 +282,24 @@ def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> 
     Notes
     -----
     One division count gives no tendency figure. The case figures are off, so the run folder
-    holds the summary figures in PNG and PDF, the console log, and the table.
+    holds the summary figures in PNG and PDF, the console log, and the table. The summary
+    figures are pyplot figures; without ``keep_figures``, the study closes them after saving.
 
-    Regression: a recorded study that loses table rows, figure files, or its console log.
+    Regression: a recorded study that loses table rows, figure files, or its console log, or
+    that leaves saved figures open in pyplot.
     """
     settings: ContinuousAreaSettings = {**_SMALL_STUDY, "divisions": (2,), "sample_counts": (16,)}
+    open_before = plt.get_fignums()
     study = run(
         **settings,
         case_figures=False,
-        keep_figures=False,
         results_folder=tmp_path,
+        show_figures=False,
+        keep_figures=False,
     )
     assert study.run_folder is not None
     assert study.figures == ()
+    assert plt.get_fignums() == open_before
     with (study.run_folder / "Summary.csv").open(encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert [row["method"] for row in rows] == ["box", "planar", "corner"]
@@ -296,10 +311,13 @@ def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> 
     assert "Console Output.txt" in names
 
 
-def test_study_rejects_repeated_methods() -> None:
-    """A method list with a repeated method raises ValueError before any search.
+def test_study_rejects_repeated_methods_before_the_run_folder_opens(tmp_path: Path) -> None:
+    """A method list with a repeated method raises ValueError and writes no run folder.
 
-    No inputs.
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary pytest folder passed as the results folder; it must stay empty.
 
     Returns
     -------
@@ -308,9 +326,12 @@ def test_study_rejects_repeated_methods() -> None:
 
     Notes
     -----
-    A repeated method would run the same search twice and draw the measure figures twice.
+    A repeated method would run the same search twice and draw the measure figures twice. The
+    settings check runs before any search and before the run folder opens.
 
-    Regression: an accepted method list that runs one method twice.
+    Regression: an accepted method list that runs one method twice, or an invalid call that
+    leaves a run folder behind.
     """
     with pytest.raises(ValueError, match="methods"):
-        run(**_SMALL_STUDY, methods=("box", "box"))
+        run(**_SMALL_STUDY, methods=("box", "box"), results_folder=tmp_path, show_figures=False)
+    assert not any(tmp_path.iterdir())

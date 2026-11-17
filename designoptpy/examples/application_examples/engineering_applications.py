@@ -19,13 +19,15 @@ A crash response that is not finite raises ValueError that names the quantity.
 The cycloid functions keep a small-angle series, because near-vertical endpoints are
 ordinary geometry inside this domain.
 
-Direct execution records its console output in a new
-``RESULTS/engineering_applications/<timestamp>`` folder below the current folder. To write
-no file, import :func:`run` and call it without ``results_folder``.
+By default, :func:`run` records its console output in a new
+``RESULTS/engineering_applications/<timestamp>`` folder below the current folder. Direct
+execution calls :func:`run` with this default. To write no file, call
+``run(results_folder=None)`` or run the script with ``--no-save``. The example draws no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -909,29 +911,43 @@ def run(
     root_absolute_tolerance: float = 1e-14,
     root_relative_tolerance: float = 1e-14,
     endpoint_tolerance: float = 1e-8,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
 ) -> tuple[BrachistochroneSolution, float]:
     """Compare the cycloid reference with its sampled-polyline descent time.
+
+    The function prints the cycloid radius, terminal angle, and formula-based travel time, and
+    then the sampled-polyline travel time.
 
     Parameters
     ----------
     horizontal_distance, vertical_distance : float, default=10.0 and 5.0
-        Positive horizontal distance and downward drop, in metres.
+        Positive finite horizontal distance and downward drop, in metres.
     number_points : int, default=1001
-        At least two quadratically spaced horizontal points for the polyline.
+        Integer number of at least two quadratically spaced horizontal points for the polyline.
     root_absolute_tolerance, root_relative_tolerance : float, default=1e-14
-        Absolute and relative angle tolerances of :func:`solve_brachistochrone`.
+        Positive finite absolute and relative angle tolerances of
+        :func:`solve_brachistochrone`. The relative tolerance is at least four times machine
+        epsilon.
     endpoint_tolerance : float, default=1e-8
         Positive finite relative tolerance for each reconstructed endpoint coordinate.
-    results_folder : str | pathlib.Path | None, default=None
-        Optional run root. A timestamped ``engineering_applications`` folder records console
-        output. None creates no files. The console prints the run folder when one is created.
+    results_folder : str | pathlib.Path | None, default="RESULTS"
+        Parent of a new timestamped ``engineering_applications`` run folder that records the
+        console output. A relative path is relative to the current folder. The console prints
+        the run folder first. None writes no file.
 
     Returns
     -------
     solution, numerical_time : tuple[BrachistochroneSolution, float]
         Cycloid parameters and the sampled-polyline time in seconds. Inspect these values
         interactively or step through this function with a debugger.
+
+    Raises
+    ------
+    ValueError
+        If an input is outside its documented domain. The check runs before the run folder
+        opens, so an invalid call writes no file.
+    RuntimeError
+        If the reference solve fails its endpoint check (see :func:`solve_brachistochrone`).
 
     Notes
     -----
@@ -950,6 +966,21 @@ def run(
     error.
     The root tolerances and the endpoint check remain the accuracy controls.
     """
+    # Check the inputs before the run folder opens, so an invalid call creates no folder. The
+    # checks repeat those of solve_brachistochrone and bead_slide_time.
+    distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
+    if np.any(distances <= 0.0):
+        raise ValueError("endpoint distances must be positive")
+    tolerances = _vector(
+        [root_absolute_tolerance, root_relative_tolerance, endpoint_tolerance],
+        size=3,
+        name="solver tolerances",
+    )
+    if np.any(tolerances <= 0.0) or root_relative_tolerance < 4.0 * np.finfo(float).eps:
+        raise ValueError("solver tolerances must be positive and root_relative_tolerance >= 4*eps")
+    point_count = _vector([number_points], size=1, name="number_points")[0]
+    if point_count < 2.0 or point_count != np.floor(point_count):
+        raise ValueError("number_points must be an integer of at least two")
     with (
         nullcontext()
         if results_folder is None
@@ -971,9 +1002,17 @@ def run(
         )
         print("brachistochrone", cycloid.radius, cycloid.terminal_angle, cycloid.travel_time)
         print("sampled-polyline time", numerical_time)
-        return cycloid, numerical_time
+    return cycloid, numerical_time
 
 
 if __name__ == "__main__":
-    # run() prints its results into the console log of the run folder.
-    run(results_folder="RESULTS")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Solve the bead-slide brachistochrone and record the run below RESULTS in the "
+            "current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no run folder")
+    arguments = parser.parse_args()
+    # run() prints its results and records them in the run folder.
+    run(results_folder=None if arguments.no_save else "RESULTS")

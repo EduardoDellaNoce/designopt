@@ -736,13 +736,15 @@ def test_cycloid_solver_budget_and_endpoint_check_remain_separate() -> None:
     assert np.all(np.abs(error) <= 0.5)
 
 
-def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) -> None:
-    """An optional run folder records the bead comparison and restores console streams.
+def test_engineering_run_records_outputs_and_rejects_invalid_input_without_a_folder(
+    tmp_path: Path,
+) -> None:
+    """A run folder records the bead comparison; an invalid input raises and creates no folder.
 
     Parameters
     ----------
     tmp_path : pathlib.Path
-        Temporary root for the requested run folder.
+        Temporary parent of the requested run folder.
 
     Returns
     -------
@@ -751,10 +753,12 @@ def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) 
 
     Notes
     -----
-    A negative horizontal distance fails the endpoint check of the reference solve inside the
-    run folder, so the failure path also restores the console streams.
+    A negative horizontal distance is outside the input domain. The input check runs before
+    the run folder opens, so the call raises, writes no second run folder, and leaves the
+    console streams unchanged.
 
-    Regression: example archives copying executable source or leaving console capture active.
+    Regression: example archives copying executable source, leaving console capture active,
+    or creating a run folder for an invalid call.
     """
     stdout, stderr = sys.stdout, sys.stderr
     solution, numerical_time = run_engineering_study(results_folder=tmp_path)
@@ -768,5 +772,6 @@ def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) 
     assert not list(run_folder.rglob("*.py"))
     with pytest.raises(ValueError, match="endpoint distances"):
         run_engineering_study(horizontal_distance=-1.0, results_folder=tmp_path)
+    assert list((tmp_path / "engineering_applications").iterdir()) == [run_folder]
     assert sys.stdout is stdout
     assert sys.stderr is stderr

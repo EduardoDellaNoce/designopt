@@ -37,13 +37,14 @@ def test_three_bar_truss_stresses_match_hand_statics() -> None:
     Each support carries half of the 10 kN load. Each inclined bar, of length L =
     sqrt(0.5**2 + 0.75**2) m, carries that half vertically, so its force is -10 kN * L / (2
     * 0.75 m). The bottom bar balances the horizontal part at the roller: 10 kN * 0.5 m / (2
-    * 0.75 m). Every bar area is 1e-4 m².
+    * 0.75 m). Every bar area is 1e-4 m². The call passes ``results_folder=None``, so it
+    writes no run folder.
 
     Regression: the truss example changing force signs or disagreeing with joint equilibrium.
     """
     inclined = -10_000.0 * np.hypot(0.5, 0.75) / 1.5
     bottom = 10_000.0 * 0.5 / 1.5
-    result = run()
+    result = run(results_folder=None)
     assert_allclose(result.stress, np.array([bottom, inclined, inclined]) / 1e-4, rtol=1e-12)
     assert_allclose(three_bar_member_forces(), result.axial_force, rtol=1e-12)
 

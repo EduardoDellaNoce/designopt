@@ -16,25 +16,30 @@ and two component solution spaces, one with planar trimming and one with corner 
 checks each returned region with independent designs drawn inside the region. After each run,
 the function prints one progress line and one line per method: the normalized measure, the
 termination reason, and the validation purity with its 95 percent Wilson interval. At the end,
-it plots the normalized measure of each method against the sample count for each division
-count, the tendency of the component measures over the division counts, and the area
-distributions of trusses drawn inside a region of the last run of each division count.
+it plots the summary figures: the normalized measure of each method against the sample count
+for each division count, the tendency of the component measures over the division counts, and
+the area distributions of trusses drawn inside a region of the last run of each division count.
 
 The default study has 4 division counts and 5 sample counts, so it holds 20 runs. Each run
 searches with 50 exploration and 50 consolidation iterations. The default study is a very long
 run; the README of the examples gives its cost relative to the other examples. A fast first run
-with the small settings of :data:`FAST_FIRST_RUN` is short and writes no file::
+with the small settings of :data:`FAST_FIRST_RUN` is short::
 
     from examples.application_examples.continuous_area_stiffness import FAST_FIRST_RUN, run
 
     study = run(**FAST_FIRST_RUN)
     study.runs[-1].methods[-1].validation
 
-Direct execution runs the default study and records it in a new
+By default, :func:`run` records the study in a new
 ``RESULTS/continuous_area_stiffness/<timestamp>`` folder below the current folder: the console
-output, the figures in PNG and PDF, and ``Summary.csv``.
-``python continuous_area_stiffness.py --fast-first-run`` records the small study. Importing the
-module runs no search.
+output, ``Summary.csv``, the summary figures, and the figures of each run, in PNG and PDF. The
+figures of each run are closed as soon as they are saved. After the run folder closes, the
+function shows the summary figures and waits until the user closes their windows.
+``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs the
+default study with these defaults. ``python continuous_area_stiffness.py --fast-first-run``
+runs the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the
+windows. Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -55,6 +60,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal, TypedDict, cast
 
+import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
@@ -128,11 +134,13 @@ _FIGURE_FORMATS: Final[tuple[str, ...]] = ("png", "pdf")
 
 
 class ContinuousAreaSettings(TypedDict, total=False):
-    """Name the keywords of :func:`run`.
+    """Name the study keywords of :func:`run`.
 
     Each key is a keyword of :func:`run`, with the same meaning and type. A typed dictionary
     declares the value type of each key, so ``**settings`` passes type-checked keywords. The
     study record :class:`ContinuousAreaStudy` stores every key after the defaults are applied.
+    The output keywords ``results_folder``, ``show_figures``, and ``keep_figures`` are not
+    keys; the record holds their effect in ``run_folder`` and ``figures``.
     """
 
     seeds: Sequence[int]
@@ -151,8 +159,7 @@ class ContinuousAreaSettings(TypedDict, total=False):
     maximum_padding: int
     validation_samples: int
     random_truss_count: int
-    case_figures: bool | None
-    keep_figures: bool
+    case_figures: bool
     logging_level: int | str | None
     workers: int
 
@@ -233,26 +240,23 @@ class ContinuousAreaStudy(ImmutableArrayRecord):
     Attributes
     ----------
     settings : ContinuousAreaSettings
-        Every keyword of :func:`run` after the defaults. ``case_figures`` holds the resolved
-        Boolean value, and the sequences are tuples.
+        Every study keyword of :func:`run` after the defaults. ``case_figures`` is True only
+        when the figures of each run were saved, and the sequences are tuples.
     run_folder : pathlib.Path or None
         Folder of the written files, or ``None`` when ``results_folder`` was ``None``.
     elapsed_seconds : float
-        Wall-clock time of the whole study, in seconds.
+        Wall-clock time of the whole study, in seconds. It ends before the figure windows
+        open.
     runs : tuple of ContinuousAreaRun
         One record for each combination of division count, sample count, and seed, ordered by
         division count, then by sample count, then by seed.
     figures : tuple of matplotlib.figure.Figure
-        Figures kept after the study; empty when ``keep_figures`` is False. They hold the
-        measure figure and the area figure (``random_truss_count`` above zero) of each division
-        count, the tendency figure (only with two or more division counts), and, without a run
-        folder and with ``case_figures`` True, the figures of each run. The summary, region,
-        and comparison figures are unmanaged Matplotlib figures, so no window opens for them.
-        The metric figures of each run come from
-        :func:`designoptpy.sso.plotting.plot_box_metrics` and
-        :func:`designoptpy.sso.plotting.plot_component_metrics`, which create pyplot figures.
-        Pyplot keeps them registered until ``matplotlib.pyplot.close(figure)``, and an
-        interactive backend can show them.
+        Summary figures kept open after the study; empty when ``keep_figures`` is False. They
+        hold the measure figure and the area figure (``random_truss_count`` above zero) of
+        each division count, and the tendency figure (only with two or more division counts).
+        They are pyplot figures: pyplot keeps them registered until
+        ``matplotlib.pyplot.close(figure)``, and ``matplotlib.pyplot.show()`` displays them.
+        The figures of each run are never kept; the study saves them and closes them at once.
     """
 
     settings: ContinuousAreaSettings = field(metadata={"immutable": "opaque"})
@@ -375,11 +379,12 @@ def run(
     maximum_padding: int = 10_000,
     validation_samples: int = 1000,
     random_truss_count: int = 1000,
-    case_figures: bool | None = None,
-    keep_figures: bool = True,
+    case_figures: bool = True,
     logging_level: int | str | None = "debug",
     workers: int = 1,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> ContinuousAreaStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces over a batch of runs.
 
@@ -387,12 +392,13 @@ def run(
     of ``methods`` and checks each returned region with ``validation_samples`` designs drawn
     inside the region. After each run, it prints the run line and one line per method. Then it
     plots the summary figures: one measure figure per division count, the tendency figure, and
-    one area figure per division count. With ``case_figures``, it also plots the figures of
-    each run: the region of each bar (at most three divisions), the metric figures of each
-    method, and their comparison. Without ``results_folder`` and with ``keep_figures=False``,
-    no file and no returned record can hold a figure, so the function plots none. The defaults
-    are the full study. ``run(**FAST_FIRST_RUN)``
-    runs the small settings of :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
+    one area figure per division count. With a run folder and ``case_figures``, it also saves
+    the figures of each run: the region of each bar (at most three divisions), the metric
+    figures of each method, and their comparison. After the run folder closes, it shows the
+    summary figures (``show_figures``) and then keeps them open (``keep_figures``) or closes
+    them. When no file, no window, and no returned record uses a figure, the function plots
+    none. The defaults are the full study. ``run(**FAST_FIRST_RUN)`` runs the small settings
+    of :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
 
     The design variables are the cross-sectional areas at ``divisions`` equally spaced points
     of each bar, so a design has ``2 * divisions`` variables. A design is good when the total
@@ -443,21 +449,17 @@ def run(
     random_truss_count : int, default=1000
         Nonnegative number of trusses drawn for the area figure of each division count. ``0``
         skips the area figures.
-    case_figures : bool or None, default=None
-        Also plot the figures of each run. ``None`` means True with a ``results_folder`` and
-        False without one. With a run folder, the figures of each run are saved in the
-        subfolder ``Divisions-<n>/Sample-<count>/Seed-<seed>`` and then released. Without a
-        run folder and with ``keep_figures=False``, they are not plotted.
-    keep_figures : bool, default=True
-        Keep the summary figures, and the case figures without a run folder, in the returned
-        record. False releases them after they are saved. Without a run folder, False plots
-        no figure at all: no summary figure, no case figure, and no region sampling for the
-        area figures. The console line that reports an area figure without a sampleable
-        region is then not printed either.
+    case_figures : bool, default=True
+        Save the figures of each run in the run folder, in the subfolder
+        ``Divisions-<n>/Sample-<count>/Seed-<seed>``. Each figure is closed as soon as it is
+        saved, so it is never shown or kept. A run has about 40 such figures. Without a run
+        folder, they are not plotted. False saves only the summary figures.
     logging_level : int, str, or None, default="debug"
         Lowest severity of the progress records that each search writes (see
         :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label
         counts and the purity and measure of each iteration. ``None`` or ``"off"`` writes none.
+        The records reach the console and the console log only when the caller configures
+        logging; direct execution of this module shows every record.
     workers : int, default=1
         Worker processes of the runs. ``1`` runs them one after another in this process. A
         larger value runs them in a process pool, at most one process per run. Each run builds
@@ -467,10 +469,24 @@ def run(
         time includes the contention of the other processes but not the queue time. The
         progress records of the searches stay in the worker processes and are not shown. The
         total work does not fall.
-    results_folder : str, pathlib.Path, or None, default=None
-        Optional parent of a new timestamped ``continuous_area_stiffness`` run folder. The run
-        folder records the console output, the figures in PNG and PDF, and ``Summary.csv``
-        with one row per method and run. ``None`` writes no file.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped ``continuous_area_stiffness`` run folder. A relative path
+        is relative to the current folder. The run folder records the console output, the
+        figures in PNG and PDF, and ``Summary.csv`` with one row per method and run. The
+        console prints the run folder first. ``None`` writes no file.
+    show_figures : bool, default=True
+        Show the summary figures after the run folder closes, so the windows open only at the
+        end of the study. Without ``keep_figures``, the call waits until the user closes the
+        windows and then closes the figures.
+    keep_figures : bool, default=False
+        Keep the summary figures open after the call and return them in
+        :attr:`ContinuousAreaStudy.figures`. With ``show_figures``, the windows open without
+        waiting. Without ``show_figures``, nothing is displayed until the caller calls
+        ``matplotlib.pyplot.show()``. False closes the summary figures after they are saved
+        and shown. Without a run folder and with both ``show_figures`` and ``keep_figures``
+        False, the function plots no figure at all and skips the region sampling of the area
+        figures; the console line that reports an area figure without a sampleable region is
+        then not printed either.
 
     Returns
     -------
@@ -480,9 +496,10 @@ def run(
     Raises
     ------
     ValueError
-        If a setting is outside its domain.
+        If a setting is outside its domain. The check runs before the run folder opens, so an
+        invalid call writes no file.
     TypeError
-        If ``case_figures`` or ``keep_figures`` is not a Boolean.
+        If ``case_figures``, ``show_figures``, or ``keep_figures`` is not a Boolean.
 
     Notes
     -----
@@ -548,6 +565,15 @@ def run(
     values with straight lines; the model interpolates them with PCHIP. The region figures of
     each bar exist only for at most three divisions, because a plot shows at most three
     variables.
+
+    Output. While the run folder is open, it captures the console output of the whole process.
+    The function therefore shows the summary figures only after the run folder closes, so an
+    open window does not hold that capture. The figures of each run are saved and closed one
+    run at a time, because the default study makes hundreds of them. Pyplot interactive mode
+    (``matplotlib.pyplot.ion()``) displays a figure when it is created, so the function draws
+    with interactive mode off and restores the previous mode after the run folder closes. No
+    window therefore opens before the show step, or at all without ``show_figures``. A call
+    that fails closes the summary figures that it created before the error propagates.
     """
 
     started = time.perf_counter()
@@ -569,62 +595,70 @@ def run(
         validation_samples=validation_samples,
         random_truss_count=random_truss_count,
         case_figures=case_figures,
-        keep_figures=keep_figures,
         logging_level=logging_level,
         workers=workers,
+        show_figures=show_figures,
+        keep_figures=keep_figures,
     )
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive(
-            folder_name="continuous_area_stiffness", results_folder=Path(results_folder)
-        )
-    ) as archive:
-        run_folder = None if archive is None else archive.path
-        if run_folder is not None:
-            print(f"Run folder: {run_folder}", flush=True)
-        # The default plots the figures of each run only when they are saved.
-        settings["case_figures"] = run_folder is not None if case_figures is None else case_figures
-        # A figure is used only when a file or the returned record holds it. Otherwise the
-        # function plots none, which saves the figure work and the area-figure sampling.
-        figures_used = run_folder is not None or settings["keep_figures"]
-        kept_figures: list[Figure] = []
-
-        # Run every combination of division count, sample count, and seed.
-        cases = [
-            (division, sample, seed)
-            for division in settings["divisions"]
-            for sample in settings["sample_counts"]
-            for seed in settings["seeds"]
-        ]
-        division_digits = len(str(max(settings["divisions"])))
-        sample_digits = len(str(max(settings["sample_counts"])))
-        runs: list[ContinuousAreaRun] = []
-        pool = None
-        futures = []
-        if settings["workers"] > 1:
-            # Each run is independent, so a process pool can run them at the same time.
-            pool = ProcessPoolExecutor(max_workers=min(settings["workers"], len(cases)))
-            futures = [pool.submit(_timed_run_case, settings, *case) for case in cases]
-        try:
-            for index, (division, sample, seed) in enumerate(cases, start=1):
-                # The process that runs a case also times it, so a run that ends while this
-                # loop waits for an earlier run still reports its own duration.
-                if pool is None:
-                    case_run, case_seconds = _timed_run_case(settings, division, sample, seed)
-                else:
-                    case_run, case_seconds = futures[index - 1].result()
-                runs.append(case_run)
-                print(
-                    f"Run {index} of {len(cases)}: {division} divisions, {sample} samples, "
-                    f"seed {seed}, {case_seconds:.1f} s.",
-                    flush=True,
+    summary_figures: list[tuple[Figure, str, float]] = []
+    try:
+        # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+        # a pyplot figure when it is created: before the show step, and also with
+        # show_figures=False. plt.ioff() turns it off for the whole run, so the case figures
+        # and the summary figures stay hidden, and restores it on exit.
+        with (
+            plt.ioff(),
+            (
+                nullcontext()
+                if results_folder is None
+                else RunArchive(
+                    folder_name="continuous_area_stiffness", results_folder=Path(results_folder)
                 )
-                _print_run_summary(runs[-1])
-                # The figures of one run repeat for every run, so they appear only on request.
-                if settings["case_figures"] and figures_used:
-                    case_folder = None
-                    if run_folder is not None:
+            ) as archive,
+        ):
+            run_folder = None if archive is None else archive.path
+            if run_folder is not None:
+                print(f"Run folder: {run_folder}", flush=True)
+            # The figures of each run are saved and closed at once, so they need a run folder.
+            settings["case_figures"] = settings["case_figures"] and run_folder is not None
+            # A summary figure is used only when a file, a window, or the returned record holds
+            # it. Otherwise the function plots none, which saves the figure work and the
+            # area-figure sampling.
+            figures_used = run_folder is not None or show_figures or keep_figures
+
+            # Run every combination of division count, sample count, and seed.
+            cases = [
+                (division, sample, seed)
+                for division in settings["divisions"]
+                for sample in settings["sample_counts"]
+                for seed in settings["seeds"]
+            ]
+            division_digits = len(str(max(settings["divisions"])))
+            sample_digits = len(str(max(settings["sample_counts"])))
+            runs: list[ContinuousAreaRun] = []
+            pool = None
+            futures = []
+            if settings["workers"] > 1:
+                # Each run is independent, so a process pool can run them at the same time.
+                pool = ProcessPoolExecutor(max_workers=min(settings["workers"], len(cases)))
+                futures = [pool.submit(_timed_run_case, settings, *case) for case in cases]
+            try:
+                for index, (division, sample, seed) in enumerate(cases, start=1):
+                    # The process that runs a case also times it, so a run that ends while this
+                    # loop waits for an earlier run still reports its own duration.
+                    if pool is None:
+                        case_run, case_seconds = _timed_run_case(settings, division, sample, seed)
+                    else:
+                        case_run, case_seconds = futures[index - 1].result()
+                    runs.append(case_run)
+                    print(
+                        f"Run {index} of {len(cases)}: {division} divisions, {sample} samples, "
+                        f"seed {seed}, {case_seconds:.1f} s.",
+                        flush=True,
+                    )
+                    _print_run_summary(runs[-1])
+                    # The figures of one run repeat for every run, so the study only saves them.
+                    if run_folder is not None and settings["case_figures"]:
                         case_folder = (
                             run_folder
                             / f"Divisions-{division:0{division_digits}d}"
@@ -632,63 +666,70 @@ def run(
                             / f"Seed-{seed}"
                         )
                         case_folder.mkdir(parents=True)
-                    kept_figures.extend(_plot_case_figures(runs[-1], case_folder))
-        finally:
-            if pool is not None:
-                pool.shutdown(cancel_futures=True)
+                        _plot_case_figures(runs[-1], case_folder)
+            finally:
+                if pool is not None:
+                    pool.shutdown(cancel_futures=True)
 
-        # Plot the normalized measures and their tendency over the division counts.
-        summary_figures: list[tuple[Figure, str, float]] = []
-        if figures_used:
-            measure_figures, tendency_figure = plot_normalized_measures(runs)
-            summary_figures.extend(
-                (figure, f"NormalizedMeasures-{division:02d}-Divisions", 1.0)
-                for figure, division in zip(measure_figures, settings["divisions"], strict=True)
-            )
-            if tendency_figure is not None:
-                summary_figures.append((tendency_figure, "NormalizedMeasureTendency", 1.0))
-
-        # Draw the area distributions of sampled trusses for each division count.
-        # Each figure samples a region of the last run of its division count.
-        if figures_used and settings["random_truss_count"] > 0:
-            for division in settings["divisions"]:
-                last_run = [case for case in runs if case.divisions == division][-1]
-                area_figure = plot_area_distribution(
-                    last_run, settings["area_bounds"], settings["random_truss_count"]
+            # Plot the normalized measures and their tendency over the division counts.
+            if figures_used:
+                measure_figures, tendency_figure = plot_normalized_measures(runs)
+                summary_figures.extend(
+                    (figure, f"NormalizedMeasures-{division:02d}-Divisions", 1.0)
+                    for figure, division in zip(measure_figures, settings["divisions"], strict=True)
                 )
-                if area_figure is not None:
-                    summary_figures.append(
-                        (area_figure, f"AreaDistribution-{division:02d}-Divisions", 1.1)
+                if tendency_figure is not None:
+                    summary_figures.append((tendency_figure, "NormalizedMeasureTendency", 1.0))
+
+            # Draw the area distributions of sampled trusses for each division count.
+            # Each figure samples a region of the last run of its division count.
+            if figures_used and settings["random_truss_count"] > 0:
+                for division in settings["divisions"]:
+                    last_run = [case for case in runs if case.divisions == division][-1]
+                    area_figure = plot_area_distribution(
+                        last_run, settings["area_bounds"], settings["random_truss_count"]
                     )
-        if run_folder is not None:
-            for figure, name, scale in summary_figures:
-                save_print_figure(
-                    figure,
-                    run_folder / name,
-                    size=(scale * _FIGURE_SIZE_CM[0], scale * _FIGURE_SIZE_CM[1]),
-                    print_format=_FIGURE_FORMATS,
-                )
-        kept_figures.extend(figure for figure, _, _ in summary_figures)
+                    if area_figure is not None:
+                        summary_figures.append(
+                            (area_figure, f"AreaDistribution-{division:02d}-Divisions", 1.1)
+                        )
+            if run_folder is not None:
+                for figure, name, scale in summary_figures:
+                    save_print_figure(
+                        figure,
+                        run_folder / name,
+                        size=(scale * _FIGURE_SIZE_CM[0], scale * _FIGURE_SIZE_CM[1]),
+                        print_format=_FIGURE_FORMATS,
+                    )
 
-        # Collect and save the results.
-        elapsed = time.perf_counter() - started
-        print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
-        if run_folder is not None:
-            _write_summary_table(run_folder / "Summary.csv", runs)
-        if not settings["keep_figures"]:
-            # Only the saved summary figures reach this point, and they are unmanaged, so
-            # clearing them releases them. The case figures of a run folder are released
-            # when they are saved.
-            for figure in kept_figures:
-                figure.clear()
-            kept_figures = []
-        return ContinuousAreaStudy(
-            settings=settings,
-            run_folder=run_folder,
-            elapsed_seconds=elapsed,
-            runs=tuple(runs),
-            figures=tuple(kept_figures),
-        )
+            # Collect and save the results.
+            elapsed = time.perf_counter() - started
+            print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+            if run_folder is not None:
+                _write_summary_table(run_folder / "Summary.csv", runs)
+    except BaseException:
+        # A failed call returns no figure, so the summary figures that it created do not stay
+        # open.
+        for figure, _, _ in summary_figures:
+            plt.close(figure)
+        raise
+
+    # Show the summary figures after the run folder closes. While it is open, the run folder
+    # captures the console output of the whole process.
+    figures = [figure for figure, _, _ in summary_figures]
+    if show_figures:
+        # A blocking show returns when the user closes the windows.
+        plt.show(block=not keep_figures)
+    if not keep_figures:
+        for figure in figures:
+            plt.close(figure)
+    return ContinuousAreaStudy(
+        settings=settings,
+        run_folder=run_folder,
+        elapsed_seconds=elapsed,
+        runs=tuple(runs),
+        figures=tuple(figures) if keep_figures else (),
+    )
 
 
 def plot_normalized_measures(
@@ -712,10 +753,12 @@ def plot_normalized_measures(
     Returns
     -------
     measure_figures : tuple of matplotlib.figure.Figure
-        One unmanaged figure for each division count.
+        One pyplot figure for each division count.
     tendency_figure : matplotlib.figure.Figure or None
-        Ratio of the component measures to the box measure, or ``None`` when ``runs`` hold
-        fewer than two division counts.
+        Pyplot figure of the ratio of the component measures to the box measure, or ``None``
+        when ``runs`` hold fewer than two division counts. Pyplot keeps each figure
+        registered until ``matplotlib.pyplot.close(figure)``, so ``matplotlib.pyplot.show()``
+        can display it.
 
     Notes
     -----
@@ -733,71 +776,81 @@ def plot_normalized_measures(
     # largest[division][method] is NaN until the method has a finite measure.
     largest = np.full((len(division_counts), len(METHODS)), np.nan)
     measure_figures: list[Figure] = []
-    for division_index, division in enumerate(division_counts):
-        figure = Figure(figsize=_inches(_FIGURE_SIZE_CM))
-        axes = figure.subplots()
+    tendency_figure: Figure | None = None
+    try:
+        for division_index, division in enumerate(division_counts):
+            figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM))
+            measure_figures.append(figure)
+            axes = figure.subplots()
+            for method_index, method in enumerate(METHODS):
+                for seed in seeds:
+                    points = sorted(
+                        (
+                            case.samples,
+                            np.nan
+                            if search.normalized_measure is None
+                            else search.normalized_measure,
+                        )
+                        for case in runs
+                        if case.divisions == division and case.seed == seed
+                        for search in case.methods
+                        if search.method == method
+                    )
+                    if not points:
+                        continue
+                    measures = np.array([measure for _, measure in points])
+                    if np.any(np.isfinite(measures)):
+                        largest[division_index, method_index] = np.nanmax(
+                            np.append(measures, largest[division_index, method_index])
+                        )
+                    label = _METHOD_LABELS[method]
+                    if len(seeds) > 1:
+                        label = f"{label}, seed {seed}"
+                    axes.plot(
+                        [sample for sample, _ in points],
+                        measures,
+                        _METHOD_MARKERS[method],
+                        color=_METHOD_COLORS[method],
+                        linewidth=1.5,
+                        label=label,
+                    )
+            _finish_log_axes(
+                axes,
+                x_label="Number of evaluated samples per iteration",
+                y_label=r"Normalized measure $V/V_{ds}$",
+                title=f"Two-bar continuous truss, {division} divisions",
+            )
+
+        # One division count gives one point, which shows no tendency.
+        if len(division_counts) < 2:
+            return tuple(measure_figures), None
+        box_largest = largest[:, METHODS.index("box")]
+        box_largest = np.where(box_largest > 0.0, box_largest, np.nan)
+        tendency_figure = plt.figure(figsize=_inches(_FIGURE_SIZE_CM))
+        axes = tendency_figure.subplots()
         for method_index, method in enumerate(METHODS):
-            for seed in seeds:
-                points = sorted(
-                    (
-                        case.samples,
-                        np.nan if search.normalized_measure is None else search.normalized_measure,
-                    )
-                    for case in runs
-                    if case.divisions == division and case.seed == seed
-                    for search in case.methods
-                    if search.method == method
-                )
-                if not points:
-                    continue
-                measures = np.array([measure for _, measure in points])
-                if np.any(np.isfinite(measures)):
-                    largest[division_index, method_index] = np.nanmax(
-                        np.append(measures, largest[division_index, method_index])
-                    )
-                label = _METHOD_LABELS[method]
-                if len(seeds) > 1:
-                    label = f"{label}, seed {seed}"
-                axes.plot(
-                    [sample for sample, _ in points],
-                    measures,
-                    _METHOD_MARKERS[method],
-                    color=_METHOD_COLORS[method],
-                    linewidth=1.5,
-                    label=label,
-                )
+            if method == "box" or np.all(np.isnan(largest[:, method_index])):
+                continue
+            axes.plot(
+                division_counts,
+                largest[:, method_index] / box_largest,
+                _METHOD_MARKERS[method],
+                color=_METHOD_COLORS[method],
+                linewidth=1.5,
+                label=_METHOD_LABELS[method],
+            )
         _finish_log_axes(
             axes,
-            x_label="Number of evaluated samples per iteration",
-            y_label=r"Normalized measure $V/V_{ds}$",
-            title=f"Two-bar continuous truss, {division} divisions",
+            x_label="Number of divisions",
+            y_label=r"Normalized measure $V/V_{box}$",
+            title="Two-bar continuous truss, tendency over the divisions",
         )
-        measure_figures.append(figure)
-
-    # One division count gives one point, which shows no tendency.
-    if len(division_counts) < 2:
-        return tuple(measure_figures), None
-    box_largest = largest[:, METHODS.index("box")]
-    box_largest = np.where(box_largest > 0.0, box_largest, np.nan)
-    tendency_figure = Figure(figsize=_inches(_FIGURE_SIZE_CM))
-    axes = tendency_figure.subplots()
-    for method_index, method in enumerate(METHODS):
-        if method == "box" or np.all(np.isnan(largest[:, method_index])):
-            continue
-        axes.plot(
-            division_counts,
-            largest[:, method_index] / box_largest,
-            _METHOD_MARKERS[method],
-            color=_METHOD_COLORS[method],
-            linewidth=1.5,
-            label=_METHOD_LABELS[method],
-        )
-    _finish_log_axes(
-        axes,
-        x_label="Number of divisions",
-        y_label=r"Normalized measure $V/V_{box}$",
-        title="Two-bar continuous truss, tendency over the divisions",
-    )
+    except BaseException:
+        # A failed drawing closes every figure of this call, so none stays registered.
+        for created in (*measure_figures, tendency_figure):
+            if created is not None:
+                plt.close(created)
+        raise
     return tuple(measure_figures), tendency_figure
 
 
@@ -824,7 +877,9 @@ def plot_area_distribution(
     Returns
     -------
     matplotlib.figure.Figure or None
-        Unmanaged area figure, or ``None`` when the region cannot be sampled.
+        Pyplot area figure, or ``None`` when the region cannot be sampled. Pyplot keeps the
+        figure registered until ``matplotlib.pyplot.close(figure)``, so
+        ``matplotlib.pyplot.show()`` can display it.
 
     Notes
     -----
@@ -864,80 +919,89 @@ def plot_area_distribution(
     sample_color = _METHOD_COLORS["corner"]
     example_color = tuple(0.5 * channel for channel in sample_color)
     grey = tuple(color_palette_tol("grey")[0])
-    figure = Figure(figsize=_inches((1.1 * _FIGURE_SIZE_CM[0], 1.1 * _FIGURE_SIZE_CM[1])))
-    axes = figure.subplots()
+    figure = plt.figure(figsize=_inches((1.1 * _FIGURE_SIZE_CM[0], 1.1 * _FIGURE_SIZE_CM[1])))
+    try:
+        axes = figure.subplots()
 
-    # Draw the sampled area distributions as thin lines. NaN columns separate the designs,
-    # so one line object holds all designs of one bar.
-    separator = np.full((truss_count, 1), np.nan)
-    for position, height in zip(positions, heights, strict=True):
-        axes.plot(
-            np.hstack((np.tile(position, (truss_count, 1)), separator)).ravel(),
-            np.hstack((height[:truss_count], separator)).ravel(),
-            "-",
-            color=sample_color,
-            linewidth=0.1,
+        # Draw the sampled area distributions as thin lines. NaN columns separate the designs,
+        # so one line object holds all designs of one bar.
+        separator = np.full((truss_count, 1), np.nan)
+        for position, height in zip(positions, heights, strict=True):
+            axes.plot(
+                np.hstack((np.tile(position, (truss_count, 1)), separator)).ravel(),
+                np.hstack((height[:truss_count], separator)).ravel(),
+                "-",
+                color=sample_color,
+                linewidth=0.1,
+            )
+
+        # Draw the division points, the load, the example truss, the bars, and the walls.
+        for position in positions:
+            for value in position[1:-1]:
+                axes.plot([value, value], [0.2, 0.0], "--", color=grey, linewidth=0.5)
+        axes.annotate(
+            "",
+            xy=(0.7, -0.01),
+            xytext=(0.5, -0.01),
+            arrowprops={
+                "arrowstyle": "-|>",
+                "color": color_palette_tol("red")[0],
+                "linewidth": 4.0,
+            },
         )
+        for node in (0.0, 0.5, 1.0):
+            axes.plot([node, node], [0.2, -0.01], "k--", linewidth=2.0)
+        for position, height in zip(positions, heights, strict=True):
+            axes.plot(position, height[-1], "-o", color=example_color, linewidth=2.0)
+        for bar, (start, end) in enumerate(((0.0, 0.5), (0.5, 1.0)), start=1):
+            axes.plot([start, end], [0.0, 0.0], color=grey, linewidth=5.0)
+            axes.text((start + end) / 2, 0.0, str(bar), ha="center", va="bottom", fontsize=16)
+        for wall in (0.0, 1.0):
+            axes.plot([wall, wall], [-0.01, 0.01], color="k", linewidth=12.0)
 
-    # Draw the division points, the load, the example truss, the bars, and the walls.
-    for position in positions:
-        for value in position[1:-1]:
-            axes.plot([value, value], [0.2, 0.0], "--", color=grey, linewidth=0.5)
-    axes.annotate(
-        "",
-        xy=(0.7, -0.01),
-        xytext=(0.5, -0.01),
-        arrowprops={"arrowstyle": "-|>", "color": color_palette_tol("red")[0], "linewidth": 4.0},
-    )
-    for node in (0.0, 0.5, 1.0):
-        axes.plot([node, node], [0.2, -0.01], "k--", linewidth=2.0)
-    for position, height in zip(positions, heights, strict=True):
-        axes.plot(position, height[-1], "-o", color=example_color, linewidth=2.0)
-    for bar, (start, end) in enumerate(((0.0, 0.5), (0.5, 1.0)), start=1):
-        axes.plot([start, end], [0.0, 0.0], color=grey, linewidth=5.0)
-        axes.text((start + end) / 2, 0.0, str(bar), ha="center", va="bottom", fontsize=16)
-    for wall in (0.0, 1.0):
-        axes.plot([wall, wall], [-0.01, 0.01], color="k", linewidth=12.0)
-
-    # Label the areas of the example truss.
-    if division == 1:
-        for bar, center in ((1, 0.25), (2, 0.75)):
-            axes.text(
-                center,
-                heights[bar - 1][-1, 0],
-                f"$A_{{({bar})}}$",
-                ha="center",
-                va="top",
-                fontsize=16,
-                color=example_color,
-            )
-    else:
-        for index in range(division):
-            axes.text(
-                positions[0][index],
-                heights[0][-1, index],
-                f"$A_{{(1){index + 1}}}$",
-                ha="right",
-                va="top",
-                fontsize=16,
-                color=example_color,
-            )
-            axes.text(
-                positions[1][index],
-                heights[1][-1, index],
-                f"$A_{{(2){index + 1}}}$",
-                ha="left",
-                va="bottom",
-                fontsize=16,
-                color=example_color,
-            )
-    axes.set_xlim(0.0, 1.0)
-    axes.set_ylim(-0.02, 0.2)
-    axes.set_axis_off()
-    axes.set_title(
-        f"{_METHOD_LABELS[preferred]}, divisions = {division}, {truss_count} sampled trusses",
-        fontsize=14,
-    )
+        # Label the areas of the example truss.
+        if division == 1:
+            for bar, center in ((1, 0.25), (2, 0.75)):
+                axes.text(
+                    center,
+                    heights[bar - 1][-1, 0],
+                    f"$A_{{({bar})}}$",
+                    ha="center",
+                    va="top",
+                    fontsize=16,
+                    color=example_color,
+                )
+        else:
+            for index in range(division):
+                axes.text(
+                    positions[0][index],
+                    heights[0][-1, index],
+                    f"$A_{{(1){index + 1}}}$",
+                    ha="right",
+                    va="top",
+                    fontsize=16,
+                    color=example_color,
+                )
+                axes.text(
+                    positions[1][index],
+                    heights[1][-1, index],
+                    f"$A_{{(2){index + 1}}}$",
+                    ha="left",
+                    va="bottom",
+                    fontsize=16,
+                    color=example_color,
+                )
+        axes.set_xlim(0.0, 1.0)
+        axes.set_ylim(-0.02, 0.2)
+        axes.set_axis_off()
+        axes.set_title(
+            f"{_METHOD_LABELS[preferred]}, divisions = {division}, {truss_count} sampled trusses",
+            fontsize=14,
+        )
+    except BaseException:
+        # A failed drawing closes the figure, so it does not stay registered.
+        plt.close(figure)
+        raise
     return figure
 
 
@@ -959,33 +1023,36 @@ def _checked_settings(
     maximum_padding: int,
     validation_samples: int,
     random_truss_count: int,
-    case_figures: bool | None,
-    keep_figures: bool,
+    case_figures: bool,
     logging_level: int | str | None,
     workers: int,
+    show_figures: bool,
+    keep_figures: bool,
 ) -> ContinuousAreaSettings:
-    """Check every keyword of :func:`run` and return them with tuples for the sequences.
+    """Check every keyword of :func:`run` except ``results_folder`` and return the study keywords.
 
     Parameters
     ----------
     seeds, divisions, bar_lengths, youngs_moduli, area_bounds, interpolation_points,
     stiffness_lower_factor, stiffness_upper_factor, methods, sample_counts, iterations,
     growth_rate, minimum_padding, maximum_padding, validation_samples, random_truss_count,
-    case_figures, keep_figures, logging_level, workers
+    case_figures, logging_level, workers, show_figures, keep_figures
         Keywords of :func:`run`, with the domains that its documentation states.
 
     Returns
     -------
     ContinuousAreaSettings
-        Every keyword. Sequences become tuples of Python numbers, so later changes of the
-        caller's lists do not reach the study. ``case_figures`` stays unresolved.
+        Every study keyword. Sequences become tuples of Python numbers, so later changes of
+        the caller's lists do not reach the study. ``case_figures`` is not yet combined with
+        the presence of a run folder. ``show_figures`` and ``keep_figures`` are checked but
+        not returned, because they set only the output (see :class:`ContinuousAreaSettings`).
 
     Raises
     ------
     ValueError
         If a value is outside its domain.
     TypeError
-        If ``case_figures`` or ``keep_figures`` is not a Boolean.
+        If ``case_figures``, ``show_figures``, or ``keep_figures`` is not a Boolean.
 
     Notes
     -----
@@ -1096,8 +1163,12 @@ def _checked_settings(
     )
     if padding[0] > padding[1]:
         raise ValueError("minimum_padding must not exceed maximum_padding")
-    for name, flag in (("case_figures", case_figures), ("keep_figures", keep_figures)):
-        if not isinstance(flag, bool) and not (name == "case_figures" and flag is None):
+    for name, flag in (
+        ("case_figures", case_figures),
+        ("show_figures", show_figures),
+        ("keep_figures", keep_figures),
+    ):
+        if not isinstance(flag, bool):
             raise TypeError(f"{name} must be a Boolean")
     return {
         "seeds": integers("seeds", seeds, 0),
@@ -1117,7 +1188,6 @@ def _checked_settings(
         "validation_samples": count("validation_samples", validation_samples, 0),
         "random_truss_count": count("random_truss_count", random_truss_count, 0),
         "case_figures": case_figures,
-        "keep_figures": keep_figures,
         "logging_level": logging_level,
         "workers": count("workers", workers, 1),
     }
@@ -1369,30 +1439,30 @@ def _draw_region_designs(
         return None
 
 
-def _plot_case_figures(case: ContinuousAreaRun, folder: Path | None) -> tuple[Figure, ...]:
-    """Plot the region of each bar, the metric figures of each method, and their comparison.
+def _plot_case_figures(case: ContinuousAreaRun, folder: Path) -> None:
+    """Save the region of each bar, the metric figures of each method, and their comparison.
 
     For at most three divisions, the function draws one figure for each bar with the
     component regions of that bar. It then draws the metric figures of each method and the
-    comparison figures of all methods of the run. With a folder, it saves every figure there
-    (the metric figures in ``ResultsBox``, ``ResultsPlanarTrimming``,
-    ``ResultsCornerRemoval``, and ``ResultsComparison``) and releases it.
+    comparison figures of all methods of the run. It saves every figure in ``folder`` (the
+    metric figures in ``ResultsBox``, ``ResultsPlanarTrimming``, ``ResultsCornerRemoval``,
+    and ``ResultsComparison``) and releases it at once.
 
     Parameters
     ----------
     case : ContinuousAreaRun
         Run record of :func:`run`.
-    folder : pathlib.Path or None
-        Existing folder of the figure files, or ``None`` to save nothing.
+    folder : pathlib.Path
+        Existing folder of the figure files.
 
     Returns
     -------
-    tuple of matplotlib.figure.Figure
-        The figures without a folder; an empty tuple with a folder. The region and comparison
-        figures are unmanaged. The metric figures are pyplot figures, because
+    None
+        No return value. No figure stays open. The region and comparison figures are
+        unmanaged and are cleared after saving. The metric figures are pyplot figures, because
         :func:`designoptpy.sso.plotting.plot_box_metrics` and
-        :func:`designoptpy.sso.plotting.plot_component_metrics` create them with pyplot. With a
-        folder, these functions close them after saving.
+        :func:`designoptpy.sso.plotting.plot_component_metrics` create them with pyplot; these
+        functions close them after saving.
 
     Notes
     -----
@@ -1403,7 +1473,6 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path | None) -> tuple[Fi
     comparison figure.
     """
 
-    kept: list[Figure] = []
     save_options = {"formats": _FIGURE_FORMATS}
     components = [search for search in case.methods if search.method != "box"]
     division = case.divisions
@@ -1457,58 +1526,49 @@ def _plot_case_figures(case: ContinuousAreaRun, folder: Path | None) -> tuple[Fi
             axes.grid(True, which="both")
             axes.legend(handles=handles, loc="upper right")
             axes.set_title(f"Bar {bar + 1}", fontsize=14)
-            if folder is None:
-                kept.append(figure)
-            else:
-                save_print_figure(
-                    figure,
-                    folder / f"ComponentSolutionSpace{bar + 1}",
-                    size=_FIGURE_SIZE_CM,
-                    print_format=_FIGURE_FORMATS,
-                )
-                figure.clear()
+            save_print_figure(
+                figure,
+                folder / f"ComponentSolutionSpace{bar + 1}",
+                size=_FIGURE_SIZE_CM,
+                print_format=_FIGURE_FORMATS,
+            )
+            figure.clear()
 
     # Plot the metric figures of each method, then compare the methods of the run.
     if any(len(search.result.iterations) == 0 for search in case.methods):
-        return tuple(kept)
+        return
     for search in case.methods:
-        method_folder = None if folder is None else folder / _METHOD_FOLDERS[search.method]
+        method_folder = folder / _METHOD_FOLDERS[search.method]
         line_options = {"color": _METHOD_COLORS[search.method]}
         if isinstance(search.result, BoxOptimizationResult):
-            figures = plot_box_metrics(
+            plot_box_metrics(
                 search.result,
                 line_options=line_options,
                 save_folder=method_folder,
-                close_after_saving=folder is not None,
+                close_after_saving=True,
                 save_options=save_options,
             )
         else:
-            figures = plot_component_metrics(
+            plot_component_metrics(
                 search.result,
                 line_options=line_options,
                 save_folder=method_folder,
-                close_after_saving=folder is not None,
+                close_after_saving=True,
                 save_options=save_options,
             )
-        if folder is None:
-            kept.extend(figures)
     boxes = [search for search in case.methods if search.method == "box"]
     comparison = plot_sso_comparison_box_component_metrics(
         [cast(BoxOptimizationResult, search.result) for search in boxes],
         [cast(ComponentOptimizationResult, search.result) for search in components],
-        save_folder=None if folder is None else folder / "ResultsComparison",
+        save_folder=folder / "ResultsComparison",
         save_options=save_options,
         box_labels=[_METHOD_LABELS[search.method] for search in boxes],
         component_labels=[_METHOD_LABELS[search.method] for search in components],
         box_colors=[_METHOD_COLORS[search.method] for search in boxes],
         component_colors=[_METHOD_COLORS[search.method] for search in components],
     )
-    if folder is None:
-        kept.extend(comparison)
-    else:
-        for figure in comparison:
-            figure.clear()
-    return tuple(kept)
+    for figure in comparison:
+        figure.clear()
 
 
 def _print_run_summary(case: ContinuousAreaRun) -> None:
@@ -1761,7 +1821,8 @@ def _bar_stiffness(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=(
-            "Run the continuous-area study and record it below RESULTS in the current folder."
+            "Run the continuous-area study, record it below RESULTS in the current folder, "
+            "and show its summary figures at the end."
         )
     )
     parser.add_argument(
@@ -1769,11 +1830,19 @@ if __name__ == "__main__":
         action="store_true",
         help="run the small settings of FAST_FIRST_RUN instead of the full study",
     )
-    settings: ContinuousAreaSettings = FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
+    parser.add_argument("--no-save", action="store_true", help="write no run folder")
+    parser.add_argument("--no-show", action="store_true", help="open no figure window")
+    arguments = parser.parse_args()
+    settings: ContinuousAreaSettings = FAST_FIRST_RUN if arguments.fast_first_run else {}
     # The library writes progress records but adds no log handlers. Display every record of
     # the searches, including the DEBUG label counts, while the runs work. Other libraries
     # keep the INFO threshold.
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("designoptpy").setLevel(logging.DEBUG)
-    # The console output and the figures go into the run folder.
-    run(**settings, results_folder="RESULTS")
+    # The console output and the figures go into the run folder. The summary figures open
+    # when the study ends.
+    run(
+        **settings,
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

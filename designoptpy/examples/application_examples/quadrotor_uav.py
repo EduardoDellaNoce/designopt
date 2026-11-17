@@ -16,13 +16,16 @@ data license.
 A convex hull is the smallest convex region containing the catalogue points.
 Facet inequalities classify designs relative to its flat boundary faces.
 
-Direct execution records its console output in a new ``RESULTS/quadrotor_uav/<timestamp>``
-folder below the current folder. To write no file, import :func:`run` and call it without
-``results_folder``.
+:func:`run` evaluates the reference design and prints its performance and physical
+feasibility. By default, it records its console output in a new
+``RESULTS/quadrotor_uav/<timestamp>`` folder below the current folder. Direct execution calls
+:func:`run` with this default. To write no file, call ``run(results_folder=None)`` or run the
+script with ``--no-save``. The example draws no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import math
 import stat
@@ -786,17 +789,18 @@ def reference_design() -> FloatArray:
     )
 
 
-def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
+def run(*, results_folder: str | Path | None = "RESULTS") -> QuadrotorResult:
     """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
 
-    The function returns its performance and catalogue-hull scores. It uses the default
-    catalogue files beside this module.
+    The function prints and returns its performance and catalogue-hull scores. It uses the
+    default catalogue files beside this module.
 
     Parameters
     ----------
-    results_folder : str | pathlib.Path | None, default=None
-        Optional run root. A timestamped ``quadrotor_uav`` folder records console output.
-        None creates no files. The console prints the run folder when one is created.
+    results_folder : str | pathlib.Path | None, default="RESULTS"
+        Parent of a new timestamped ``quadrotor_uav`` run folder that records the console
+        output. A relative path is relative to the current folder. The console prints the run
+        folder first. None writes no file.
 
     Returns
     -------
@@ -816,10 +820,9 @@ def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
         if archive is not None:
             print(f"Run folder: {archive.path}")
         result = quadrotor_uav_model(reference_design(), 200.0)
-        if archive is not None:
-            print("performance", result.performance)
-            print("physical feasibility", result.physical_feasibility)
-        return result
+        print("performance", result.performance)
+        print("physical feasibility", result.physical_feasibility)
+    return result
 
 
 def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, FloatArray]:
@@ -996,5 +999,13 @@ def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
 
 
 if __name__ == "__main__":
-    # A recorded run() prints its responses into the console log of the run folder.
-    run(results_folder="RESULTS")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Evaluate the reference quadrotor design and record the run below RESULTS in the "
+            "current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no run folder")
+    arguments = parser.parse_args()
+    # run() prints its responses and records them in the run folder.
+    run(results_folder=None if arguments.no_save else "RESULTS")

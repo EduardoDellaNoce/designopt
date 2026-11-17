@@ -7,16 +7,18 @@
 ``three_bar_member_forces`` derives the same bar forces from joint equilibrium by hand, so the
 two answers can be compared. ``run_tube_designs`` evaluates sampled two-bar tube designs, and
 ``meets_strength_limits`` marks the designs whose stress and buckling ratios are at most one.
-Running the module prints the displacements, the stresses, the computed and hand-derived bar
-forces side by side, and the number of sampled tube designs that meet both limits.
+``run`` prints the displacements, the stresses, the computed and hand-derived bar forces side
+by side, and the number of sampled tube designs that meet both limits. The example draws no
+figure.
 
-Direct execution records its console output in a new ``RESULTS/truss_analysis/<timestamp>``
-folder below the current folder. To write no file, import :func:`run` and call it without
-``results_folder``.
+By default, :func:`run` records its console output in a new ``RESULTS/truss_analysis/<timestamp>``
+folder below the current folder. Direct execution calls :func:`run` with this default. To write
+no file, call ``run(results_folder=None)`` or run the script with ``--no-save``.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -34,14 +36,21 @@ from designoptpy.truss import (
 )
 
 
-def run(*, results_folder: str | Path | None = None) -> TrussResult:
-    """Solve a stable planar three-bar truss under a downward point load.
+def run(*, results_folder: str | Path | None = "RESULTS") -> TrussResult:
+    """Solve a planar three-bar truss, compare it with hand statics, and check sampled tubes.
+
+    The function solves the three-bar truss with the stiffness solver and prints its
+    displacements, its stresses, and its bar forces next to the hand-statics forces of
+    :func:`three_bar_member_forces`. It then evaluates the 200 tube designs of
+    :func:`run_tube_designs` and prints how many meet the limits of
+    :func:`meets_strength_limits`.
 
     Parameters
     ----------
-    results_folder : str | pathlib.Path | None, default=None
-        Optional run root. A timestamped ``truss_analysis`` folder records console output.
-        None creates no files. The console prints the run folder when one is created.
+    results_folder : str | pathlib.Path | None, default="RESULTS"
+        Parent of a new timestamped ``truss_analysis`` run folder that records the console
+        output. A relative path is relative to the current folder. The console prints the run
+        folder first. None writes no file.
 
     The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join the
     supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
@@ -56,7 +65,8 @@ def run(*, results_folder: str | Path | None = None) -> TrussResult:
         Nodal displacements in metres and support reactions in newtons, one row per node.
         Bar axial forces in newtons, strains, and stresses in pascals follow the bar order
         bottom, left, right. Positive force and stress mean tension; negative values mean
-        compression.
+        compression. The tube count is printed only; call :func:`run_tube_designs` and
+        :func:`meets_strength_limits` to inspect the tube designs.
 
     Notes
     -----
@@ -82,11 +92,23 @@ def run(*, results_folder: str | Path | None = None) -> TrussResult:
             prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
         )
         result = analyze_truss(model)
-        if archive is not None:
-            print("Nodal displacements (m):", result.displacements)
-            print("Bar axial forces (N), tension positive:", result.axial_force)
-            print("Bar stresses (MPa), tension positive:", result.stress / 1e6)
-        return result
+        print("Nodal displacements (m), one row per node:")
+        print(result.displacements)
+        print("Bar stresses (MPa), tension positive:")
+        print(result.stress / 1e6)
+        print("Bar axial forces (N), tension positive:")
+        print(f"{'bar':<8}{'computed':>14}{'hand statics':>14}")
+        for bar, computed, hand in zip(
+            ("bottom", "left", "right"), result.axial_force, three_bar_member_forces(), strict=True
+        ):
+            print(f"{bar:<8}{computed:>14.2f}{hand:>14.2f}")
+        tube_designs = run_tube_designs()
+        meets = meets_strength_limits(tube_designs)
+        print(
+            f"{int(np.count_nonzero(meets))} of {meets.size} sampled tube designs meet "
+            "the stress and buckling limits."
+        )
+    return result
 
 
 def three_bar_member_forces(
@@ -238,23 +260,13 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
 
 
 if __name__ == "__main__":
-    # Record the console output of the whole script in a new run folder below RESULTS.
-    with RunArchive(folder_name="truss_analysis", results_folder=Path("RESULTS")) as archive:
-        print(f"Run folder: {archive.path}")
-        result = run()
-        print("Nodal displacements (m), one row per node:")
-        print(result.displacements)
-        print("Bar stresses (MPa), tension positive:")
-        print(result.stress / 1e6)
-        print("Bar axial forces (N), tension positive:")
-        print(f"{'bar':<8}{'computed':>14}{'hand statics':>14}")
-        for bar, computed, hand in zip(
-            ("bottom", "left", "right"), result.axial_force, three_bar_member_forces(), strict=True
-        ):
-            print(f"{bar:<8}{computed:>14.2f}{hand:>14.2f}")
-        tube_designs = run_tube_designs()
-        meets = meets_strength_limits(tube_designs)
-        print(
-            f"{int(np.count_nonzero(meets))} of {meets.size} sampled tube designs meet "
-            "the stress and buckling limits."
+    parser = argparse.ArgumentParser(
+        description=(
+            "Analyze the three-bar truss and the sampled tube designs, and record the run "
+            "below RESULTS in the current folder."
         )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no run folder")
+    arguments = parser.parse_args()
+    # run() prints its results and records them in the run folder.
+    run(results_folder=None if arguments.no_save else "RESULTS")
