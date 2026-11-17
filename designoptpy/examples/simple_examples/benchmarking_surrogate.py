@@ -11,7 +11,7 @@ Both policies start from the same initial designs and use the same independent M
 test set. A seed, the initial value of a random generator, makes these designs repeatable.
 The study classifies predicted means against the benchmark limits and records the
 disagreement fraction. It covers random GP sampling and Bayesian-style active learning. This
-example returns and prints curves without writing intermediate models or convergence plots.
+example returns and prints curves. It writes no intermediate models and draws no figure.
 
 A call without options runs the full study: the benchmarks of
 :data:`DEFAULT_BENCHMARK_KEYS`, the checkpoints of :data:`DEFAULT_BUDGETS`, 100,000 test
@@ -20,15 +20,17 @@ with the small settings of :data:`FAST_FIRST_RUN` is short::
 
     from examples.simple_examples.benchmarking_surrogate import (
         FAST_FIRST_RUN,
-        print_surrogate_summary,
         run_surrogate_sweep,
     )
 
-    print_surrogate_summary(run_surrogate_sweep(**FAST_FIRST_RUN))
+    run_surrogate_sweep(**FAST_FIRST_RUN)
 
-That call writes no file. Direct execution runs the full study and records it in a new
+A call, and also direct execution, prints the summary table of :func:`print_surrogate_summary`.
+It records this console output in a new
 ``RESULTS/benchmarking_surrogate_run_surrogate_sweep/<timestamp>`` folder below the current
-folder. ``python benchmarking_surrogate.py --fast-first-run`` records the small study.
+folder. ``results_folder=None``, or the script option ``--no-save``, writes no file. Direct
+execution runs the full study and also prints progress lines.
+``python benchmarking_surrogate.py --fast-first-run`` runs the small study.
 
 GP fitting policy and its tradeoff. By default every GP is a default
 ``GaussianProcessSurrogate``. It compares 20 kernel and basis pairs by five-fold
@@ -504,10 +506,10 @@ def run_surrogate_sweep(
     seed: int = 13,
     active_learning_function: Callable[..., ActiveLearningResult] = train_active,
     progress: Callable[[str, str, int], None] | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
     executor: Executor | None = None,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
-    """Return random-sampling and active-learning error curves for each benchmark.
+    """Print and return random-sampling and active-learning error curves for each benchmark.
 
     The function sorts distinct positive training budgets. Both policies use a common
     independent test set. Both training generators use the seed ``seed + 1``, so they start from
@@ -517,13 +519,10 @@ def run_surrogate_sweep(
 
     The defaults run the full study, which is long. ``run_surrogate_sweep(**FAST_FIRST_RUN)``
     runs a short study with the small settings of :data:`FAST_FIRST_RUN`.
+    At the end, the function prints the summary table of :func:`print_surrogate_summary`.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. The recorded run also
-        prints the summary table of :func:`print_surrogate_summary`, so the log holds it. No
-        files are written when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must have a single desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
@@ -551,7 +550,7 @@ def run_surrogate_sweep(
         Receive ``(benchmark_key, stage, count)`` synchronously while work occurs.
         random-fit and active-fit start requested checkpoints; active-learning starts the
         requested acquisition target in rows; active-round reports completed acquisition rounds.
-        Omitted keeps imported studies quiet. Callback exceptions stop the study. With an
+        Omitted reports no progress. Callback exceptions stop the study. With an
         ``executor``, each task records its reports, and this process passes them to the
         callback when the result of the benchmark arrives, in benchmark order.
     executor : concurrent.futures.Executor, optional
@@ -563,6 +562,11 @@ def run_surrogate_sweep(
         :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice; it needs a
         picklable ``active_learning_function``, such as the default. The total work does not
         fall. A recorded run keeps only the console of this process.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/benchmarking_surrogate_run_surrogate_sweep/
+        <timestamp>`` run folder. A relative path starts at the current folder. The run folder
+        receives ``Console Output.txt``, a copy of the console output of the call, with the
+        summary table. None writes no file.
 
     Returns
     -------
@@ -583,7 +587,30 @@ def run_surrogate_sweep(
     A budget is a cumulative training-design count. Monte Carlo error estimates use
     random validation designs.
     A seed sets the initial random-generator state for reproducible design selection.
+    The checks of the request run before the run folder is created, so an invalid request
+    writes no file. Only the check of the learner result runs later.
     """
+    if (
+        isinstance(n_test_samples, bool)
+        or not isinstance(n_test_samples, (int, np.integer))
+        or n_test_samples < 1
+    ):
+        raise ValueError("n_test_samples must be a positive integer.")
+    if not isinstance(fast_model_fitting, bool):
+        raise ValueError("fast_model_fitting must be True or False.")
+    if (
+        not budgets
+        or any(
+            isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
+            for value in budgets
+        )
+        or len(set(budgets)) != len(budgets)
+    ):
+        raise ValueError("budgets must be nonempty distinct positive integers.")
+    # Check every benchmark first, so an invalid key raises before the run folder exists and
+    # before any work starts.
+    for key in benchmark_keys:
+        _single_limit_benchmark(key)
     with (
         nullcontext()
         if results_folder is None
@@ -594,23 +621,6 @@ def run_surrogate_sweep(
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
 
-        if (
-            isinstance(n_test_samples, bool)
-            or not isinstance(n_test_samples, (int, np.integer))
-            or n_test_samples < 1
-        ):
-            raise ValueError("n_test_samples must be a positive integer.")
-        if not isinstance(fast_model_fitting, bool):
-            raise ValueError("fast_model_fitting must be True or False.")
-        if (
-            not budgets
-            or any(
-                isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
-                for value in budgets
-            )
-            or len(set(budgets)) != len(budgets)
-        ):
-            raise ValueError("budgets must be nonempty distinct positive integers.")
         ordered_budgets = tuple(sorted(budgets))
         settings = (ordered_budgets, n_test_samples, fast_model_fitting, seed)
         results: list[BenchmarkSurrogateResult] = []
@@ -625,9 +635,6 @@ def run_surrogate_sweep(
                     )
                 )
         else:
-            # Check every benchmark first, so an invalid key raises before any task starts.
-            for key in benchmark_keys:
-                _single_limit_benchmark(key)
             futures = [
                 executor.submit(
                     _recorded_benchmark_curves,
@@ -644,9 +651,8 @@ def run_surrogate_sweep(
                     for stage, count in reports:
                         progress(key, stage, count)
                 results.append(result)
-        if archive is not None:
-            print_surrogate_summary(results)
-        return tuple(results)
+        print_surrogate_summary(results)
+    return tuple(results)
 
 
 def _single_limit_benchmark(key: str) -> BenchmarkDefinition:
@@ -866,6 +872,12 @@ if __name__ == "__main__":
         action="store_true",
         help="run the small settings of FAST_FIRST_RUN instead of the full study",
     )
-    settings: SurrogateSweepSettings = FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
-    # The recorded run prints its summary table into the console log.
-    run_surrogate_sweep(**settings, progress=print_surrogate_progress, results_folder="RESULTS")
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    arguments = parser.parse_args()
+    settings: SurrogateSweepSettings = FAST_FIRST_RUN if arguments.fast_first_run else {}
+    # The study prints its summary table at the end; a recorded run keeps it in the console log.
+    run_surrogate_sweep(
+        **settings,
+        progress=print_surrogate_progress,
+        results_folder=None if arguments.no_save else "RESULTS",
+    )

@@ -7,13 +7,18 @@ The tests use known centers, rotated axes, and a three-four-five triangle to ver
 values and input validation.
 
 pytest.mark.parametrize runs a test once for each specified input case.
+The call of the example entry ``run`` passes a temporary results folder, so it writes no file
+into the repository.
 """
+
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from examples.simple_examples.geometric_models import (
     distance_to_centers,
+    run,
     two_ellipses_requirement_space,
 )
 
@@ -143,3 +148,31 @@ def test_distances_reject_incompatible_centers(centers: list[list[float]]) -> No
 
     with pytest.raises(ValueError, match="centers"):
         distance_to_centers([[3.0, 4.0]], centers)
+
+
+def test_run_records_the_center_scores_and_origin_distances_it_prints(tmp_path: Path) -> None:
+    """The example entry returns the analytic values and records its printed values.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that receives the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each default ellipse accepts its own center with the score zero, and the row [3, 4] has
+    radius five. The run folder must hold the printed distances.
+
+    Regression: the entry changing its analytic values, or printing outside the run folder.
+    """
+    performance, feasibility, distances = run(results_folder=tmp_path)
+    np.testing.assert_allclose([performance[0], feasibility[1]], [0.0, 0.0], atol=1e-12)
+    np.testing.assert_allclose(distances, [[0.0], [5.0]], atol=1e-12)
+    (run_folder,) = (tmp_path / "geometric_models").iterdir()
+    log = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
+    assert "distances to the origin:" in log

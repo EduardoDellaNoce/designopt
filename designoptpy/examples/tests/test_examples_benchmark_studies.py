@@ -7,6 +7,8 @@ The compensation study counts feasible and infeasible compensations for two sear
 The surrogate study compares random sampling with active learning at each training budget.
 Requested and observed training counts stay distinct when an injected active learner stops
 early. Progress events arrive while work occurs, not after the study completes.
+
+Every study call passes ``results_folder=None``, so the tests write no file.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from examples.simple_examples import (
 )
 from examples.simple_examples.benchmarking_solution_compensation_spaces import (
     CompensationBenchmarkResult,
+    print_compensation_summary,
     run_compensation_sweep,
 )
 from examples.simple_examples.benchmarking_surrogate import (
@@ -54,7 +57,7 @@ def test_compensation_sweep_returns_one_result_per_requested_benchmark() -> None
     Regression: compensation sweeps dropping or reordering requested benchmarks.
     """
     results = run_compensation_sweep(
-        benchmark_keys=("Booth", "Branin"), n_points_per_run=5, n_runs=1
+        benchmark_keys=("Booth", "Branin"), n_points_per_run=5, n_runs=1, results_folder=None
     )
     assert all(isinstance(result, CompensationBenchmarkResult) for result in results)
     assert [result.benchmark_key for result in results] == ["Booth", "Branin"]
@@ -76,7 +79,9 @@ def test_compensation_sweep_accounts_for_every_sample_in_each_mode() -> None:
 
     Regression: compensation studies losing or double-counting classified samples.
     """
-    (result,) = run_compensation_sweep(benchmark_keys=("Booth",), n_points_per_run=6, n_runs=2)
+    (result,) = run_compensation_sweep(
+        benchmark_keys=("Booth",), n_points_per_run=6, n_runs=2, results_folder=None
+    )
     assert {mode.mode_name for mode in result.mode_results} == {"ModeA", "ModeB"}
     for mode in result.mode_results:
         assert mode.n_samples == 12
@@ -100,9 +105,11 @@ def test_compensation_sweep_is_deterministic_given_the_same_seed() -> None:
 
     Regression: compensation studies ignoring their seed or using ambient random state.
     """
-    first = run_compensation_sweep(benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31)
+    first = run_compensation_sweep(
+        benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31, results_folder=None
+    )
     second = run_compensation_sweep(
-        benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31
+        benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31, results_folder=None
     )
     assert first == second
 
@@ -128,12 +135,18 @@ def test_benchmark_sweeps_do_not_depend_on_an_executor() -> None:
     Regression: an executor that changes a count or an error rate, drops a task, or reports
     progress out of order.
     """
-    compensation = {"benchmark_keys": ("Booth", "Branin"), "n_points_per_run": 4, "n_runs": 2}
+    compensation = {
+        "benchmark_keys": ("Booth", "Branin"),
+        "n_points_per_run": 4,
+        "n_runs": 2,
+        "results_folder": None,
+    }
     surrogate = {
         "benchmark_keys": ("Booth", "Branin"),
         "budgets": (4, 6),
         "n_test_samples": 100,
         "fast_model_fitting": True,
+        "results_folder": None,
     }
     serial_reports: list[tuple[str, str, int]] = []
     pooled_reports: list[tuple[str, str, int]] = []
@@ -174,7 +187,7 @@ def test_compensation_sweep_rejects_an_unknown_benchmark_key() -> None:
     Regression: misspelled benchmark keys silently selecting another study.
     """
     with pytest.raises(KeyError):
-        run_compensation_sweep(benchmark_keys=("NotARealBenchmark",))
+        run_compensation_sweep(benchmark_keys=("NotARealBenchmark",), results_folder=None)
 
 
 def test_compensation_study_rejects_negative_repetitions() -> None:
@@ -195,7 +208,7 @@ def test_compensation_study_rejects_negative_repetitions() -> None:
     Regression: negative study repetition counts producing empty success evidence.
     """
     with pytest.raises(ValueError, match="n_runs"):
-        run_compensation_sweep(n_runs=-1)
+        run_compensation_sweep(n_runs=-1, results_folder=None)
 
 
 def test_surrogate_sweep_returns_one_curve_point_per_budget_for_each_benchmark() -> None:
@@ -219,6 +232,7 @@ def test_surrogate_sweep_returns_one_curve_point_per_budget_for_each_benchmark()
         budgets=(8, 10),
         n_test_samples=50,
         fast_model_fitting=True,
+        results_folder=None,
     )
     assert all(isinstance(result, BenchmarkSurrogateResult) for result in results)
     assert [result.benchmark_key for result in results] == ["Booth", "Branin"]
@@ -245,7 +259,9 @@ def test_surrogate_sweep_rejects_a_benchmark_with_more_than_one_output_limit() -
     Regression: multi-output limits being silently reduced to one classification target.
     """
     with pytest.raises(ValueError):
-        run_surrogate_sweep(benchmark_keys=("TridZakharov",), budgets=(8,), n_test_samples=20)
+        run_surrogate_sweep(
+            benchmark_keys=("TridZakharov",), budgets=(8,), n_test_samples=20, results_folder=None
+        )
 
 
 @pytest.mark.parametrize("budgets", [(), (0,), (8, 8), (1.5,)])
@@ -271,7 +287,7 @@ def test_surrogate_study_rejects_invalid_budgets(budgets: tuple[int | float, ...
     Regression: empty, zero, duplicate, or fractional training budgets entering surrogate studies.
     """
     with pytest.raises(ValueError, match="budgets"):
-        run_surrogate_sweep(budgets=cast(tuple[int, ...], budgets))
+        run_surrogate_sweep(budgets=cast(tuple[int, ...], budgets), results_folder=None)
 
 
 def test_surrogate_study_rejects_an_empty_test_set() -> None:
@@ -292,7 +308,7 @@ def test_surrogate_study_rejects_an_empty_test_set() -> None:
     Regression: empty validation sets producing meaningless classification error estimates.
     """
     with pytest.raises(ValueError, match="n_test_samples"):
-        run_surrogate_sweep(n_test_samples=0)
+        run_surrogate_sweep(n_test_samples=0, results_folder=None)
 
 
 def _stopped_learner(
@@ -432,6 +448,7 @@ def test_checkpoints_reuse_learner_models_without_changing_error_rates() -> None
         "budgets": (4, 6),
         "n_test_samples": 200,
         "fast_model_fitting": True,
+        "results_folder": None,
     }
     reused = run_surrogate_sweep(**settings)  # type: ignore[arg-type]
     refitted = run_surrogate_sweep(  # type: ignore[arg-type]
@@ -463,6 +480,7 @@ def test_early_learning_stop_reports_actual_and_requested_training_counts() -> N
         n_test_samples=8,
         fast_model_fitting=True,
         active_learning_function=_stopped_learner,
+        results_folder=None,
     )
     points = results[0].active_learning
     assert [point.n_training_samples for point in points] == [2, 2]
@@ -494,14 +512,15 @@ def test_unavailable_learning_model_reports_reason_before_fitting_empty_data() -
             budgets=(2,),
             n_test_samples=8,
             active_learning_function=_unavailable_learner,
+            results_folder=None,
         )
 
 
-def test_compensation_progress_precedes_physical_evaluation_and_keeps_imported_calls_quiet(
+def test_compensation_progress_precedes_physical_evaluation_and_prints_only_the_summary(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A live policy event identifies current work before the controlled mapping evaluates
-    rows.
+    rows, and the study prints only its summary.
 
     Parameters
     ----------
@@ -519,9 +538,10 @@ def test_compensation_progress_precedes_physical_evaluation_and_keeps_imported_c
     Notes
     -----
     The controlled affine response is always within its limits. Synchronous progress must
-    identify each policy before that response runs.
+    identify each policy before that response runs. The progress callback prints nothing, so
+    the output of each study call must be exactly its summary.
 
-    Regression: late progress, changed compensation results, or unsolicited output.
+    Regression: late progress, changed compensation results, or output other than the summary.
     """
     current: tuple[str, str, int] | None = None
     observed_modes: set[str] = set()
@@ -590,22 +610,30 @@ def test_compensation_progress_precedes_physical_evaluation_and_keeps_imported_c
         current = (key, mode, repetition)
 
     live = run_compensation_sweep(
-        benchmark_keys=("ProgressFixture",), n_points_per_run=2, n_runs=2, progress=report
+        benchmark_keys=("ProgressFixture",),
+        n_points_per_run=2,
+        n_runs=2,
+        progress=report,
+        results_folder=None,
     )
     assert observed_modes == {"ModeA", "ModeB"}
     assert all(mode.satisfying_count == mode.n_samples for mode in live[0].mode_results)
     progress_required = False
     quiet = run_compensation_sweep(
-        benchmark_keys=("ProgressFixture",), n_points_per_run=2, n_runs=2
+        benchmark_keys=("ProgressFixture",), n_points_per_run=2, n_runs=2, results_folder=None
     )
     assert live == quiet
-    assert not capsys.readouterr().out
+    printed = capsys.readouterr().out
+    print_compensation_summary(quiet)
+    assert printed == 2 * capsys.readouterr().out
 
 
 def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Completed acquisition events reach the observer before the controlled learner returns.
+
+    The study prints only its summary table.
 
     Parameters
     ----------
@@ -620,9 +648,11 @@ def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
     Notes
     -----
     One injected acquisition extends the initial two rows to three. The trace callback runs
-    before the learner returns its model.
+    before the learner returns its model. The progress callback prints nothing, so the output
+    of each study call must be exactly its summary table.
 
-    Regression: learning progress being delayed until return or changing checkpoint results.
+    Regression: learning progress being delayed until return, changing checkpoint results, or
+    output other than the summary table.
     """
     events: list[tuple[str, str, int]] = []
     learner_running = False
@@ -705,8 +735,10 @@ def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
     settings = SurrogateSweepSettings(
         benchmark_keys=("Booth",), budgets=(2, 3), n_test_samples=8, fast_model_fitting=True
     )
-    quiet = run_surrogate_sweep(**settings, active_learning_function=learner)
-    live = run_surrogate_sweep(**settings, active_learning_function=learner, progress=report)
+    quiet = run_surrogate_sweep(**settings, active_learning_function=learner, results_folder=None)
+    live = run_surrogate_sweep(
+        **settings, active_learning_function=learner, progress=report, results_folder=None
+    )
     assert ("Booth", "active-round", 1) in events
     for stage in ("random-fit", "active-fit"):
         assert {count for key, event, count in events if event == stage} == {2, 3}
@@ -720,7 +752,11 @@ def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
             atol=1e-12,
         )
         assert [point.n_training_samples for point in live_curve] == [2, 3]
-    assert not capsys.readouterr().out
+    printed = capsys.readouterr().out
+    print_surrogate_summary(quiet)
+    quiet_summary = capsys.readouterr().out
+    print_surrogate_summary(live)
+    assert printed == quiet_summary + capsys.readouterr().out
 
 
 @pytest.mark.parametrize("study", [run_compensation_sweep, run_surrogate_sweep])
@@ -776,7 +812,13 @@ def test_progress_observer_failure_stops_the_study(
 
     with pytest.raises(RuntimeError, match="controlled_progress_stop"):
         if study is run_compensation_sweep:
-            study(benchmark_keys=("Booth",), n_points_per_run=2, n_runs=1, progress=fail)
+            study(
+                benchmark_keys=("Booth",),
+                n_points_per_run=2,
+                n_runs=1,
+                progress=fail,
+                results_folder=None,
+            )
         else:
             study(
                 benchmark_keys=("Booth",),
@@ -784,4 +826,5 @@ def test_progress_observer_failure_stops_the_study(
                 n_test_samples=3,
                 fast_model_fitting=True,
                 progress=fail,
+                results_folder=None,
             )

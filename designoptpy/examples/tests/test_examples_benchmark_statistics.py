@@ -4,13 +4,17 @@
 """Check benchmark sampling, statistics, and plotted numeric geometry.
 
 One- and two-dimensional benchmarks use structured grids; higher dimensions use random
-samples. Literal Booth and Forrester values give the expected numbers.
+samples. Literal Booth and Forrester values give the expected numbers. The call of the example
+entry ``run`` passes a temporary results folder and ``show_figures=False``, so it writes no file
+into the repository and opens no window.
 """
 
 from __future__ import annotations
 
 import pickle
+from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -26,6 +30,7 @@ from examples.simple_examples.visualize_benchmark_functions import (
     plot_benchmark_2d_projection,
     plot_benchmark_2d_surface,
     print_benchmark_statistics_table,
+    run,
 )
 
 
@@ -612,3 +617,41 @@ def test_concrete_plot_helpers_preserve_supplied_figure_and_caller_content(
     np.testing.assert_allclose(original_line.get_xdata(), [0.0, 1.0], atol=1e-12)
     np.testing.assert_allclose(original_line.get_ydata(), [2.0, 3.0], atol=1e-12)
     returned.canvas.draw()
+
+
+def test_run_with_kept_figures_saves_each_view_and_leaves_it_open(tmp_path: Path) -> None:
+    """A run with ``keep_figures=True`` saves the table and both views and keeps them open.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that receives the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Booth has two variables and one output, so the run draws a surface and a classification
+    projection. The run folder must hold the printed table and one Portable Network Graphics
+    (PNG) file per view. The two figures must stay in the pyplot figure list after the call,
+    so that the caller can show them. The autouse fixture of ``conftest.py`` closes them after
+    the test.
+
+    Regression: kept figures that are closed, unsaved, or not managed by pyplot, or a table
+    that is printed outside the run folder.
+    """
+    open_figures = set(plt.get_fignums())
+    (statistics,) = run(
+        keys=("Booth",), results_folder=tmp_path, show_figures=False, keep_figures=True
+    )
+    assert statistics.benchmark_key == "Booth"
+    (run_folder,) = (tmp_path / "visualize_benchmark_functions").iterdir()
+    for name in ("Booth_surface.png", "Booth_projection.png"):
+        assert (run_folder / name).read_bytes().startswith(b"\x89PNG")
+    assert statistics.display_name in (run_folder / "Console Output.txt").read_text(
+        encoding="utf-8"
+    )
+    assert len(set(plt.get_fignums()) - open_figures) == 2

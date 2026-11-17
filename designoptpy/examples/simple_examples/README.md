@@ -15,7 +15,7 @@ The benchmark studies use more advanced methods than the small examples.
 | --- | --- | --- |
 | [solution_space_sphere.py](solution_space_sphere.py) | How can we find ranges of variables whose combinations lie inside a sphere? | Box bounds and an independent validation purity with its 95 percent Wilson interval, from `estimate_solution_space_purity`. Start here after tutorials 01–02. |
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
-| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. `run(figure_folder=...)` also saves the differential-evolution stage view and the Bayesian frames. |
+| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
@@ -27,7 +27,8 @@ uv run python examples/simple_examples/solution_space_sphere.py
 uv run python examples/simple_examples/product_family_design.py
 ```
 
-These scripts print numerical results and do not need external datasets.
+These scripts need no external datasets.
+
 The validation fraction of the sphere example estimates the fraction of good designs in the box from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
 
@@ -39,11 +40,41 @@ Inspect each phase's status and actual evaluation counts before using the final 
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
 
+## What a run saves and shows
+
+Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
+The folder holds `Console Output.txt`, a copy of the console output.
+`point_optimization.py` runs two workflows, so it saves two folders.
+`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+They save each figure as a Portable Network Graphics (PNG) file in the run folder.
+At the end, they show the figures and wait until you close the windows.
+The other examples draw no figure.
+
+- `--no-save` writes no file. Every script accepts it.
+- `--no-show` opens no window. Only the two scripts with figures accept it.
+
+A call of an entry function from Python saves and shows the same output.
+Its keywords select the same choices:
+
+- `results_folder=None` writes no file. Another path becomes the parent of the run folder instead of `RESULTS`.
+- `show_figures=False` opens no window.
+- `keep_figures=True` keeps the figures open after the call.
+  With `show_figures=True`, the windows open without waiting, so you can work with them at the prompt.
+  With `show_figures=False`, nothing opens until you call `matplotlib.pyplot.show()`.
+
+```python
+from examples.simple_examples.inspect_optimization_decisions import run
+
+results = run(results_folder=None, keep_figures=True)
+```
+
+The windows open only after the run folder closes, because the run folder copies the console output of the whole process while it is open.
+
 ## Benchmark studies and plots
 
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
-| [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table; import its plotting functions to create curves, surfaces, or classification projections. |
+| [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table, and a surface and a classification projection for each of four two-variable benchmarks. Import its plotting functions to create other curves, surfaces, or projections. |
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts for every catalogue benchmark with A-space and B-space variables. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes, measured on 100,000 test designs. Read tutorial 03 first. |
 
@@ -54,10 +85,11 @@ The [run-time table](../README.md#relative-run-times) compares them with the oth
 - Each study module defines `FAST_FIRST_RUN`, the small settings of a short first run.
   These are the former defaults of the study.
 - `uv run python examples/simple_examples/benchmarking_surrogate.py --fast-first-run` runs them directly.
-- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` runs them and writes no file.
-- Direct script execution reports current work and records the run, including the final tables, in a new `RESULTS/<study>/<timestamp>` folder.
-- Imported `run_compensation_sweep` and `run_surrogate_sweep` calls stay quiet by default.
-  With `results_folder`, they also print their summary into the console log of the run folder.
+- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` runs them.
+- `run_compensation_sweep` and `run_surrogate_sweep` print their summary tables at the end and save the console output in a new `RESULTS/<study>/<timestamp>` folder.
+  `results_folder=None` writes no file.
+- Direct script execution also reports current work through a progress callback.
+  Without a callback, a call prints only the run folder and the summary.
 
 Select benchmarks and sample counts explicitly for a bounded study.
 For live surrogate progress in a session, supply a callback:
@@ -87,7 +119,7 @@ Neither callback changes the selected scientific policy.
 
 Scope of the studies:
 
-- The compensation example has no independent B-space witness search and saves no summary plots.
+- The compensation example has no independent B-space witness search and draws no figure.
 - The surrogate example compares random Gaussian-process sampling with active learning only.
 - By default, every Gaussian-process fit of the surrogate example selects its kernel and basis by cross-validation, as the default `GaussianProcessSurrogate` does.
 - `fast_model_fitting=True` fits one fixed family instead (squared-exponential kernel, constant basis).
@@ -119,6 +151,8 @@ finally:
 The helpers add their axes without clearing existing figure content.
 Their defaults and `plot_benchmark` return unmanaged figures for saving or embedding in an application.
 An unmanaged figure has no window controller and cannot display itself with `figure.show()`.
+The entry function `run` passes each figure of `plot_benchmark` to `matplotlib.pyplot.figure(figure)`.
+This call adds the figure to the pyplot figure list and gives it a window controller, so `matplotlib.pyplot.show()` can display it.
 Read the function docstrings, their help text, for other plotting entry points.
 
 `compute_benchmark_statistics` evaluates a complete one- or two-dimensional grid, or random designs in higher dimensions, in one call.

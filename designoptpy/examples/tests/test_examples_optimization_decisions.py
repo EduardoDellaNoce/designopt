@@ -5,8 +5,9 @@
 
 The bounded quadratic has its minimum at [0.25, -0.5]. The one-variable Forrester function
 ``(6x - 2)**2 * sin(12x - 4)`` has its global minimum near x = 0.7572.
-The optional figures come from the library's population-stage and Bayesian one-variable views.
-Each is written as a Portable Network Graphics (PNG) file and closed after saving.
+The figures come from the library's population-stage and Bayesian one-variable views. The test
+passes a temporary results folder and ``show_figures=False``. Each view is then written as a
+Portable Network Graphics (PNG) file in the run folder and closed, and no window opens.
 """
 
 from __future__ import annotations
@@ -36,18 +37,20 @@ def test_decision_example_reaches_known_minima_and_saves_population_and_bayesian
 
     Notes
     -----
-    The figure folder receives one population-stage view and one Bayesian frame for the
+    The run folder receives one population-stage view and one Bayesian frame for the
     initial data plus one per retained iteration. No figure stays open.
 
-    Regression: the decision walkthrough losing known minima, retained frames, or figure cleanup.
+    Regression: the decision walkthrough losing known minima, retained frames, saved views in
+    the run folder, or figure cleanup.
     """
     open_figures = plt.get_fignums()
-    results = run(figure_folder=tmp_path)
+    results = run(results_folder=tmp_path, show_figures=False)
     assert_allclose(results["differential-evolution"].point, [0.25, -0.5], atol=0.05)
     assert_allclose(results["bayesian-optimization"].point, [0.7572], atol=0.05)
-    stages = tmp_path / "differential_evolution_stages.png"
+    (run_folder,) = (tmp_path / "inspect_optimization_decisions").iterdir()
+    stages = run_folder / "differential_evolution_stages.png"
     assert stages.read_bytes().startswith(b"\x89PNG")
-    frames = sorted(tmp_path.glob("bayesian_frame_*.png"))
+    frames = sorted(run_folder.glob("bayesian_frame_*.png"))
     assert len(frames) == 1 + len(results["bayesian-optimization"].history)
     assert all(frame.read_bytes().startswith(b"\x89PNG") for frame in frames)
     assert plt.get_fignums() == open_figures

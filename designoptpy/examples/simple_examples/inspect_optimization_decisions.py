@@ -10,20 +10,26 @@ global minimum near x = 0.7572 with value -6.0207. It has a second, local minimu
 x = 0.14.
 The residual problem fits a line with slope two and intercept one.
 These formula-based results let the histories illustrate each method's decisions.
-Pass ``figure_folder`` to :func:`run` to save the population-stage and Bayesian views.
 
-Direct execution records its console output in a new
-``RESULTS/inspect_optimization_decisions/<timestamp>`` folder below the current folder. To write
-no file, import :func:`run` and call it without ``results_folder``.
+A call of :func:`run`, and also direct execution, prints the decisions and draws two library
+views: the population stages of differential evolution and the Bayesian frames. It records the
+console output and saves the views as Portable Network Graphics (PNG) files in a new
+``RESULTS/inspect_optimization_decisions/<timestamp>`` folder below the current folder. Then it
+shows the views and waits until their windows close. ``results_folder=None``, or the script
+option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
+``keep_figures=True`` keeps the figures open after the call for interactive inspection.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
+import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
@@ -58,14 +64,22 @@ from designoptpy.point.methods.limited_memory_bfgs import (
 )
 from designoptpy.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
 from designoptpy.point.methods.trust_region import TrustRegionIteration, trust_region
+from designoptpy.point.plotting import (
+    PlotResult,
+    plot_bayesian_progress_1d,
+    plot_population_progress,
+)
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import OptimizationResult
 
 
 def run(
-    *, figure_folder: str | Path | None = None, results_folder: str | Path | None = None
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> dict[str, OptimizationResult]:
-    """Return nine optimizer results and print selected retained decisions.
+    """Return nine optimizer results, print selected retained decisions, and draw two views.
 
     The function uses known bounded, constrained, and least-squares problems to explain the
     histories.
@@ -81,19 +95,27 @@ def run(
     which expands compatible length-one array axes. This vectorized residual callback
     computes a complete batch through array arithmetic.
 
+    The function draws two library views. The population-stage view shows the mutation,
+    donor, recombination, and selection stages of the last differential-evolution generation.
+    The Bayesian frames show the surrogate, its uncertainty, and the expected improvement
+    before and after each Bayesian iteration; frame 0 shows the initial data.
+
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
-    figure_folder : str or pathlib.Path, optional
-        Existing folder that receives Portable Network Graphics (PNG) files from two library
-        views. ``differential_evolution_stages.png`` shows the mutation, donor,
-        recombination, and selection stages of the last differential-evolution generation.
-        ``bayesian_frame_<n>.png`` shows the surrogate, its uncertainty, and the expected
-        improvement before and after each Bayesian iteration; frame 0 shows the initial data.
-        Omitted draws no figure unless results_folder is set.
-        Each figure is closed after saving, also after an error.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/inspect_optimization_decisions/<timestamp>`` run
+        folder. A relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call, and the Portable
+        Network Graphics (PNG) files ``differential_evolution_stages.png`` and
+        ``bayesian_frame_<n>.png``. None writes no file.
+    show_figures : bool, default=True
+        Show the views after the run folder closes. Without ``keep_figures``, the call waits
+        until the user closes the windows, and then it closes the figures.
+    keep_figures : bool, default=False
+        Keep the views open as pyplot figures after the call. With ``show_figures``, the
+        windows open without waiting, so the caller can interact with them. Without
+        ``show_figures``, nothing is displayed until the caller calls ``pyplot.show()``.
+        With ``results_folder=None`` and both options False, the call draws no figure.
 
     Returns
     -------
@@ -126,7 +148,12 @@ def run(
     the current model against the exploration of unknown regions. The Forrester function has a
     local minimum that can attract a purely local search.
     The surrogate views need ``retain_surrogates=True``, the default of ``BayesianOptions``.
+
+    The views are shown only after the run folder closes. While the run folder is open, it
+    copies the console output of the whole process, so a waiting window must not hold it open.
+    An error while the views are drawn or saved closes them.
     """
+    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -134,8 +161,6 @@ def run(
     ) as archive:
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
-            if figure_folder is None:
-                figure_folder = archive.path
 
         def bounded_objective(points: FloatArray) -> FloatArray:
             """Return squared distance to [0.25, -0.5] as an (n_samples,) objective vector.
@@ -378,35 +403,55 @@ def run(
             damped_step.damping,
             damped_step.next_damping,
         )
-        if figure_folder is not None:
-            # Matplotlib and the plotting views load only when a figure is requested, so a run
-            # without figures does not pay their import time.
-            import matplotlib.pyplot as plt
-
-            from designoptpy.point.plotting import (
-                PlotResult,
-                plot_bayesian_progress_1d,
-                plot_population_progress,
-            )
-
-            folder = Path(figure_folder)
-            stages = plot_population_progress(evolution_stages, stage="differential_evolution")
-            if not isinstance(stages, PlotResult):
-                raise TypeError("a static population view must return a PlotResult")
-            try:
-                stages.figure.savefig(folder / "differential_evolution_stages.png", dpi=150)
-            finally:
-                plt.close(stages.figure)
-            frames = plot_bayesian_progress_1d(bayesian)
-            try:
-                for index, frame in enumerate(frames):
-                    frame.figure.savefig(folder / f"bayesian_frame_{index}.png", dpi=150)
-            finally:
-                for frame in frames:
-                    plt.close(frame.figure)
-        return results
+        # Without a run folder and without a request to show or keep them, the views are
+        # not drawn.
+        if archive is not None or show_figures or keep_figures:
+            # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+            # a pyplot figure when it is created: before the show step, and also with
+            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
+            with plt.ioff():
+                try:
+                    stages = plot_population_progress(
+                        evolution_stages, stage="differential_evolution"
+                    )
+                    if not isinstance(stages, PlotResult):
+                        raise TypeError("a static population view must return a PlotResult")
+                    figures.append(stages.figure)
+                    frames = plot_bayesian_progress_1d(bayesian)
+                    figures.extend(frame.figure for frame in frames)
+                    if archive is not None:
+                        assert archive.path is not None
+                        stages.figure.savefig(
+                            archive.path / "differential_evolution_stages.png", dpi=150
+                        )
+                        for index, frame in enumerate(frames):
+                            frame.figure.savefig(
+                                archive.path / f"bayesian_frame_{index}.png", dpi=150
+                            )
+                except BaseException:
+                    for figure in figures:
+                        plt.close(figure)
+                    raise
+    if show_figures:
+        # A blocking show returns when the user closes the windows.
+        plt.show(block=not keep_figures)
+    if not keep_figures:
+        for figure in figures:
+            plt.close(figure)
+    return results
 
 
 if __name__ == "__main__":
-    # The run folder receives the console log and the default figures.
-    run(results_folder="RESULTS")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Print the decisions of nine optimization methods, record the run below RESULTS "
+            "in the current folder, and show the population and Bayesian views."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    parser.add_argument("--no-show", action="store_true", help="show no figure window")
+    arguments = parser.parse_args()
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

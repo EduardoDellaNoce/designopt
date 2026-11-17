@@ -8,13 +8,17 @@ paraboloid problem definitions.
 It runs a local search, a pattern-search and local-refinement
 sequence, and a mixed-integer genetic algorithm.
 
-Direct execution runs both workflows with their default settings and records each one in a new
-``RESULTS/<workflow>/<timestamp>`` folder below the current folder. To write no file, import
-:func:`run` and :func:`run_constrained_workflows` and call them without ``results_folder``.
+Direct execution runs both workflows with their default settings. Each workflow call prints
+its results and records this console output in its own new ``RESULTS/<workflow>/<timestamp>``
+folder below the current folder: ``point_optimization`` for :func:`run` and
+``point_optimization_run_constrained_workflows`` for :func:`run_constrained_workflows`.
+``results_folder=None``, or the script option ``--no-save``, writes no file. The example draws
+no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
@@ -229,7 +233,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
 
 def run(
-    *, options: LocalOptions | None = None, results_folder: str | Path | None = None
+    *, options: LocalOptions | None = None, results_folder: str | Path | None = "RESULTS"
 ) -> OptimizationResult:
     """Minimize bounded Rosenbrock and print the final local-search outcome.
 
@@ -239,11 +243,12 @@ def run(
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     options : LocalOptions, optional
         Local-search settings. Omitted allows 100 iterations with the solver's other defaults.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/point_optimization/<timestamp>`` run folder. A
+        relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call. None writes no file.
 
     Returns
     -------
@@ -272,7 +277,7 @@ def run(
             problem, options=LocalOptions(max_iterations=100) if options is None else options
         )
         print(result.status.value, result.point, result.objective_value, result.counts.objective)
-        return result
+    return result
 
 
 def run_constrained_workflows(
@@ -280,9 +285,9 @@ def run_constrained_workflows(
     search_options: PatternSearchOptions | None = None,
     refinement_options: ScipyMinimizeOptions | None = None,
     population_options: GeneticAlgorithmOptions | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
 ) -> tuple[SequentialOptimizationResult, OptimizationResult]:
-    """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
+    """Print and return a sequential constrained search and a mixed-integer genetic search.
 
     The function searches a quadratic objective with pattern search, then refines the search result
     with SciPy Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of
@@ -291,12 +296,10 @@ def run_constrained_workflows(
     is integral. Its random generator starts from a fixed seed, so the result repeats. The
     defaults are the default settings of each solver, so each phase runs until its own stopping
     rules end it. The returned phase statuses are therefore those of complete solver runs.
+    The function prints both final designs, their objectives, and the phase statuses.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     search_options : PatternSearchOptions, optional
         Initial pattern-search settings. Omitted uses ``PatternSearchOptions()``: 100
         iterations and 10,000 objective evaluations at most.
@@ -310,6 +313,11 @@ def run_constrained_workflows(
         ``GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42)``, give a
         shorter run, but they can stop a phase before its own stopping rules and lower the
         solution quality.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/point_optimization_run_constrained_workflows/
+        <timestamp>`` run folder. A relative path starts at the current folder. The run folder
+        receives ``Console Output.txt``, a copy of the console output of the call. None writes
+        no file.
 
     Returns
     -------
@@ -443,10 +451,18 @@ def run_constrained_workflows(
             hybrid.returned_phase,
         )
         print("mixed integer", population.point, population.objective_value)
-        return hybrid, population
+    return hybrid, population
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the local and the constrained workflows and record each run below RESULTS in "
+            "the current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    results_folder = None if parser.parse_args().no_save else "RESULTS"
     # Each workflow records its console output in its own run folder.
-    run(results_folder="RESULTS")
-    run_constrained_workflows(results_folder="RESULTS")
+    run(results_folder=results_folder)
+    run_constrained_workflows(results_folder=results_folder)

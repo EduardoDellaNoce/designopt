@@ -6,7 +6,8 @@
 The example fits a surrogate to noisy observations of an affine system, optimizes a solution
 box on the surrogate, and validates the box on independent noise-free samples. The validation
 fraction (purity) is the share of validation samples that satisfy the requirements. The
-complete workflow is slow, so it runs in the dedicated slow-test group.
+complete workflow is slow, so it runs in the dedicated slow-test group. Every call passes
+``results_folder=None``, so the tests write no file.
 """
 
 from __future__ import annotations
@@ -34,7 +35,9 @@ def test_complete_seeded_workflow_returns_a_validated_box() -> None:
 
     Regression: the noisy-data workflow returning an unvalidated or low-purity solution box.
     """
-    result = run(rng=4, sso_iterations=4, sso_samples=80, validation_samples=500)
+    result = run(
+        rng=4, sso_iterations=4, sso_samples=80, validation_samples=500, results_folder=None
+    )
     assert len(result.cross_validation.folds) == 5
     assert np.all(np.isfinite(result.cross_validation.metrics.rmse))
     assert result.optimum.design.shape == (3,)
@@ -70,4 +73,4 @@ def test_independent_validation_requires_positive_integer_count(count: int | flo
     Regression: invalid validation counts reaching the expensive model-to-region workflow.
     """
     with pytest.raises((TypeError, ValueError), match="validation_samples"):
-        run(validation_samples=count)  # type: ignore[arg-type]
+        run(validation_samples=count, results_folder=None)  # type: ignore[arg-type]

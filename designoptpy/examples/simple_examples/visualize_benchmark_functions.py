@@ -8,19 +8,35 @@ samples that satisfy every output limit.
 One-dimensional plots show function curves. Two-dimensional plots show surfaces and sample
 classifications.
 The module works on selected ``BENCHMARK_REGISTRY`` entries.
-It computes the statistics and draws the one- and two-dimensional plots. It writes no figure
-files and draws no three-dimensional or multi-output comparisons.
+It computes the statistics and draws the one- and two-dimensional plots. It draws no
+comparison of benchmarks with three or more variables or with more than one output.
+
+A call of :func:`run`, and also direct execution, prints the statistics table of
+:data:`DEFAULT_BENCHMARK_KEYS` and draws a surface and a classification projection for each of
+these four two-variable benchmarks. It records the console output and saves the eight figures as
+Portable Network Graphics (PNG) files in a new ``RESULTS/visualize_benchmark_functions/
+<timestamp>`` folder below the current folder. Then it shows the figures and waits until their
+windows close. ``results_folder=None``, or the script option ``--no-save``, writes no file.
+``show_figures=False``, or ``--no-show``, shows no window. ``keep_figures=True`` keeps the figures
+open after the call for interactive inspection.
+
+The plot helpers return unmanaged figures, which open no window. :func:`run` adds each figure to
+the pyplot figure list, so that ``pyplot.show()`` can display it.
 """
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_samples
+from designoptpy.core.io import RunArchive
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 
 if TYPE_CHECKING:
@@ -684,5 +700,131 @@ def plot_benchmark(
     return ()
 
 
+def run(
+    *,
+    keys: Sequence[str] = DEFAULT_BENCHMARK_KEYS,
+    rng: np.random.Generator | int | None = 13,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> tuple[BenchmarkStatistics, ...]:
+    """Print the statistics table of the benchmarks and draw, save, and show their plots.
+
+    The function prints the table of :func:`print_benchmark_statistics_table`. Then it draws
+    the figures of :func:`plot_benchmark` for each benchmark: a curve for one variable, and a
+    surface and a classification projection for two variables. Benchmarks with more variables
+    or outputs give no figure.
+
+    Parameters
+    ----------
+    keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
+        Keys in the stored benchmark list, in table and figure order.
+    rng : numpy.random.Generator | int | None, default=13
+        Generator for the higher-dimensional random sampling and for the subset of points in
+        each projection: a Generator, an integer seed, or None for a fresh generator.
+        ``numpy.random.default_rng`` converts it once. The table draws from it first, so the
+        figures do not change the table values.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/visualize_benchmark_functions/<timestamp>`` run
+        folder. A relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call, and one Portable
+        Network Graphics (PNG) file per figure: ``<key>_curve.png``, ``<key>_surface.png``,
+        and ``<key>_projection.png``. None writes no file.
+    show_figures : bool, default=True
+        Show the figures after the run folder closes. Without ``keep_figures``, the call waits
+        until the user closes the windows, and then it closes the figures.
+    keep_figures : bool, default=False
+        Keep the figures open as pyplot figures after the call. With ``show_figures``, the
+        windows open without waiting, so the caller can interact with them. Without
+        ``show_figures``, nothing is displayed until the caller calls ``pyplot.show()``.
+        With ``results_folder=None`` and both options False, the call draws no figure.
+
+    Returns
+    -------
+    tuple of BenchmarkStatistics
+        One entry per requested benchmark, in the given order.
+
+    Raises
+    ------
+    KeyError
+        If a key is not a registered benchmark. This check runs before the run folder is
+        created, so an unknown key writes no file.
+    ValueError
+        If a benchmark returns an invalid output.
+
+    Notes
+    -----
+    The plot helpers return unmanaged figures. ``pyplot.figure(figure)`` adds each one to the
+    pyplot figure list, which gives it a window controller, so that ``pyplot.show()`` can
+    display it. The figures are shown only after the run folder closes. While the run folder is
+    open, it copies the console output of the whole process, so a waiting window must not hold
+    it open. An error while the figures are drawn or saved closes them.
+    """
+    # Matplotlib loads only when run() is called, so the statistics functions and the plot
+    # helpers can be imported without its import time.
+    import matplotlib.pyplot as plt
+
+    # Look every benchmark up first, so an unknown key raises before the run folder exists.
+    for key in keys:
+        BENCHMARK_REGISTRY[key]
+    generator = np.random.default_rng(rng)
+    figures: list[Figure] = []
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("visualize_benchmark_functions", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        results = print_benchmark_statistics_table(keys, rng=generator)
+        # Without a run folder and without a request to show or keep them, the figures are
+        # not drawn.
+        if archive is not None or show_figures or keep_figures:
+            # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+            # a pyplot figure when pyplot registers it: before the show step, and also with
+            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
+            with plt.ioff():
+                try:
+                    for statistics in results:
+                        views = plot_benchmark(
+                            statistics.benchmark_key, statistics=statistics, rng=generator
+                        )
+                        # plot_benchmark returns a curve for one variable, a surface and a
+                        # projection for two variables, and no figure otherwise.
+                        names = {0: (), 1: ("curve",), 2: ("surface", "projection")}[len(views)]
+                        for name, view in zip(names, views, strict=True):
+                            figure = plt.figure(view)
+                            figures.append(figure)
+                            if archive is not None:
+                                assert archive.path is not None
+                                figure.savefig(
+                                    archive.path / f"{statistics.benchmark_key}_{name}.png",
+                                    dpi=150,
+                                )
+                except BaseException:
+                    for figure in figures:
+                        plt.close(figure)
+                    raise
+    if show_figures:
+        # A blocking show returns when the user closes the windows.
+        plt.show(block=not keep_figures)
+    if not keep_figures:
+        for figure in figures:
+            plt.close(figure)
+    return results
+
+
 if __name__ == "__main__":
-    print_benchmark_statistics_table()
+    parser = argparse.ArgumentParser(
+        description=(
+            "Print benchmark statistics, record the run below RESULTS in the current folder, "
+            "and show the benchmark surfaces and classification projections."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    parser.add_argument("--no-show", action="store_true", help="show no figure window")
+    arguments = parser.parse_args()
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

@@ -15,7 +15,7 @@ compensations.
 A violating returned candidate does not prove that all allowed B-space choices fail.
 ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
 Its three-start cap can reduce work and the chance of finding a satisfying compensation.
-The study has no independent B-space witness search and writes no archived summary figures.
+The study has no independent B-space witness search and draws no figure.
 
 A call without options runs the full study: every benchmark of the catalogue with both
 A-space and B-space variables (:data:`DEFAULT_BENCHMARK_KEYS`), ten repetitions, and 50 A-space
@@ -24,16 +24,18 @@ samples per repetition. This run is long. A fast first run with the small settin
 
     from examples.simple_examples.benchmarking_solution_compensation_spaces import (
         FAST_FIRST_RUN,
-        print_compensation_summary,
         run_compensation_sweep,
     )
 
-    print_compensation_summary(run_compensation_sweep(**FAST_FIRST_RUN))
+    run_compensation_sweep(**FAST_FIRST_RUN)
 
-That call writes no file. Direct execution runs the full study and records it in a new
+A call, and also direct execution, prints the summary of :func:`print_compensation_summary`.
+It records this console output in a new
 ``RESULTS/benchmarking_solution_compensation_spaces_run_compensation_sweep/<timestamp>``
-folder below the current folder. ``python benchmarking_solution_compensation_spaces.py
---fast-first-run`` records the small study.
+folder below the current folder. ``results_folder=None``, or the script option ``--no-save``,
+writes no file. Direct execution runs the full study and also prints a progress line before
+each mode. ``python benchmarking_solution_compensation_spaces.py --fast-first-run`` runs the
+small study.
 
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
@@ -238,10 +240,10 @@ def run_compensation_sweep(
     n_runs: int = 10,
     seed: int = 13,
     progress: Callable[[str, str, int], None] | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
     executor: Executor | None = None,
 ) -> tuple[CompensationBenchmarkResult, ...]:
-    """Return feasibility counts for both compensation configurations on each benchmark.
+    """Print and return the counts of both compensation configurations on each benchmark.
 
     The function draws one Latin hypercube A-space sample for each repetition and gives it to
     both modes. Repetition ``i``, counted from zero, starts its random generator from the seed
@@ -255,13 +257,10 @@ def run_compensation_sweep(
 
     The defaults run the full study, which is long. ``run_compensation_sweep(**FAST_FIRST_RUN)``
     runs a short study with the small settings of :data:`FAST_FIRST_RUN`.
+    At the end, the function prints the summary of :func:`print_compensation_summary`.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. The recorded run also
-        prints the summary of :func:`print_compensation_summary`, so the log holds it. No
-        files are written when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must appear in
         :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
@@ -278,7 +277,7 @@ def run_compensation_sweep(
         Base seed; run ``i`` uses ``seed + i``.
     progress : callable, optional
         Receive ``(benchmark_key, mode_name, repetition)`` immediately before each mode's work.
-        Repetition is one-based. Omitted keeps imported study calls quiet.
+        Repetition is one-based. Omitted reports no progress.
         The callback runs synchronously; its exceptions stop the study. With an ``executor``,
         it runs in this process after the result of a repetition arrives, once per mode, in
         benchmark and repetition order.
@@ -291,6 +290,12 @@ def run_compensation_sweep(
         :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice. The total work
         does not fall. The workers must not print, because a recorded run keeps only the
         console of this process.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new
+        ``<results_folder>/benchmarking_solution_compensation_spaces_run_compensation_sweep/
+        <timestamp>`` run folder. A relative path starts at the current folder. The run folder
+        receives ``Console Output.txt``, a copy of the console output of the call, with the
+        summary. None writes no file.
 
     Returns
     -------
@@ -310,7 +315,16 @@ def run_compensation_sweep(
     estimates use random samples.
     The seed sets the random-generator initial state, making the configured repetitions
     reproducible. One repetition is the work of :func:`_repetition_counts`.
+    The count and key checks run before the run folder is created, so an invalid request
+    writes no file.
     """
+    for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    # Look every benchmark up first, so an unknown key raises before the run folder exists and
+    # before any work starts.
+    for key in benchmark_keys:
+        BENCHMARK_REGISTRY[key]
     with (
         nullcontext()
         if results_folder is None
@@ -322,15 +336,9 @@ def run_compensation_sweep(
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
 
-        for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):
-            if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
-                raise ValueError(f"{name} must be a positive integer.")
         results: list[CompensationBenchmarkResult] = []
         pending = None
         if executor is not None:
-            # Look every benchmark up first, so an unknown key raises before any task starts.
-            for key in benchmark_keys:
-                BENCHMARK_REGISTRY[key]
             pending = [
                 [
                     executor.submit(_repetition_counts, key, seed + run_index, n_points_per_run)
@@ -362,9 +370,8 @@ def run_compensation_sweep(
                 for name, (satisfying, violating, total) in counters.items()
             )
             results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
-        if archive is not None:
-            print_compensation_summary(results)
-        return tuple(results)
+        print_compensation_summary(results)
+    return tuple(results)
 
 
 def _repetition_counts(
@@ -511,10 +518,12 @@ if __name__ == "__main__":
         action="store_true",
         help="run the small settings of FAST_FIRST_RUN instead of the full study",
     )
-    settings: CompensationSweepSettings = (
-        FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
-    )
-    # The recorded run prints its summary into the console log.
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    arguments = parser.parse_args()
+    settings: CompensationSweepSettings = FAST_FIRST_RUN if arguments.fast_first_run else {}
+    # The study prints its summary at the end; a recorded run keeps it in the console log.
     run_compensation_sweep(
-        **settings, progress=print_compensation_progress, results_folder="RESULTS"
+        **settings,
+        progress=print_compensation_progress,
+        results_folder=None if arguments.no_save else "RESULTS",
     )

@@ -118,7 +118,8 @@ def test_constrained_example_returns_phase_outcomes() -> None:
     The constrained solution is [0.25,0.25], and the population example retains an integer
     first coordinate.
 
-    The test passes small search and population budgets, so it stays short.
+    The test passes small search and population budgets, so it stays short. It passes
+    ``results_folder=None``, so it writes no file.
 
     Regression: the hybrid example losing phase results, feasibility, or integer values.
     """
@@ -126,6 +127,7 @@ def test_constrained_example_returns_phase_outcomes() -> None:
         search_options=PatternSearchOptions(max_iterations=5),
         refinement_options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30}),
         population_options=GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42),
+        results_folder=None,
     )
     assert hybrid.search_result is not None and hybrid.refinement_result is not None
     assert np.sum(hybrid.point) <= 0.75 + 1e-6

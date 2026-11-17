@@ -6,13 +6,15 @@
 Optimization and validation use separate random generators.
 The validation purity describes sampled feasibility, with a 95 percent Wilson interval.
 
-Direct execution records its console output in a new ``RESULTS/solution_space_sphere/<timestamp>``
-folder below the current folder. To write no file, import :func:`run` and call it without
-``results_folder``.
+A call of :func:`run`, and also direct execution, prints the box and the validation result. It
+records this console output in a new ``RESULTS/solution_space_sphere/<timestamp>`` folder below
+the current folder. ``results_folder=None``, or the script option ``--no-save``, writes no file.
+The example draws no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 from contextlib import nullcontext
 from pathlib import Path
@@ -37,21 +39,19 @@ def run(
     rng: np.random.Generator | int | None = 11,
     validation_samples: int = 10_000,
     validation_rng: np.random.Generator | int | None = 23,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
 ) -> tuple[Box, SolutionSpacePurityEstimate]:
-    """Search for a box inside the unit sphere and validate it with independent samples.
+    """Search for a box inside the unit sphere, validate it, and print the results.
 
     Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
     Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3``.
     Its random generator starts from a fixed seed, the initial generator value, so the box repeats.
     A second generator draws validation samples from the returned box.
     Finite samples support an empirical result; they cannot prove that every point is feasible.
+    The function prints the box bounds, the validation purity, and its interval.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     options : BoxSsoOptions, optional
         Search settings. Omitted uses 300 samples and 16 iterations, split into ten
         exploration iterations and six consolidation iterations.
@@ -62,6 +62,10 @@ def run(
     validation_rng : numpy.random.Generator, int, or None, default=23
         Validation generator, integer seed, or None for fresh entropy. Keep this separate
         from the search generator so validation does not reuse the search evidence.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/solution_space_sphere/<timestamp>`` run folder. A
+        relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call. None writes no file.
 
     Returns
     -------
@@ -136,17 +140,22 @@ def run(
             rng=np.random.default_rng(validation_rng),
         )
         assert validation is not None
-        return result.candidate_box, validation
+        print(result.candidate_box.as_array())
+        print(f"validation purity: {validation.empirical_purity:.4f}")
+        print(f"95 percent Wilson interval: {validation.purity_interval}")
+    return result.candidate_box, validation
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Find a box inside the unit sphere and record the run below RESULTS in the "
+            "current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers.
     # Display the INFO records, one per iteration, while the search runs.
     logging.basicConfig(level=logging.INFO)
-    # Record the console output of the whole script in a new run folder below RESULTS.
-    with RunArchive(folder_name="solution_space_sphere", results_folder=Path("RESULTS")) as archive:
-        print(f"Run folder: {archive.path}")
-        solution, validation = run()
-        print(solution.as_array())
-        print(f"validation purity: {validation.empirical_purity:.4f}")
-        print(f"95 percent Wilson interval: {validation.purity_interval}")
+    run(results_folder=None if arguments.no_save else "RESULTS")

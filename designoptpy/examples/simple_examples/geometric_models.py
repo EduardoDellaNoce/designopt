@@ -4,10 +4,17 @@
 """Evaluate ellipse scores and distances that define spherical requirement regions.
 
 These dimensionless models show how numerical limits classify designs.
-Running the file prints ellipse scores and distances for small sample sets.
+A call of :func:`run`, and also direct execution, prints ellipse scores and distances for small
+sample sets. It records this console output in a new ``RESULTS/geometric_models/<timestamp>``
+folder below the current folder. ``results_folder=None``, or the script option ``--no-save``,
+writes no file. The example draws no figure.
 """
 
 from __future__ import annotations
+
+import argparse
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -17,6 +24,7 @@ from designoptpy.core.arrays import (
     as_samples,
 )
 from designoptpy.core.geometry import ellipse_2d
+from designoptpy.core.io import RunArchive
 
 
 def two_ellipses_requirement_space(
@@ -124,8 +132,58 @@ def distance_to_centers(designs: ArrayLike, centers: ArrayLike | None = None) ->
     return np.linalg.norm(samples[:, None, :] - reference[None, :, :], axis=2)
 
 
+def run(
+    *, results_folder: str | Path | None = "RESULTS"
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Print and return ellipse scores and origin distances for two small sample sets.
+
+    The two designs ``[11, 5]`` and ``[5, 6]`` are the centers of the default performance and
+    physical-feasibility ellipses. The two designs ``[0, 0]`` and ``[3, 4]`` give the distances
+    zero and five to the origin.
+
+    Parameters
+    ----------
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/geometric_models/<timestamp>`` run folder. A
+        relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call. None writes no file.
+
+    Returns
+    -------
+    performance : ndarray of shape (2,)
+        Performance-ellipse scores of the two ellipse centers. The first value is zero.
+    physical_feasibility : ndarray of shape (2,)
+        Physical-feasibility-ellipse scores of the two ellipse centers. The second value is
+        zero.
+    distances : ndarray of shape (2, 1)
+        Euclidean distances of ``[0, 0]`` and ``[3, 4]`` to the origin: zero and five.
+
+    Notes
+    -----
+    Each ellipse accepts its own center with the score zero. A score no greater than one marks
+    membership in an ellipse.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("geometric_models", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        performance, feasibility = two_ellipses_requirement_space([[11.0, 5.0], [5.0, 6.0]])
+        distances = distance_to_centers([[0.0, 0.0], [3.0, 4.0]])
+        print("ellipse performance scores:", performance)
+        print("ellipse feasibility scores:", feasibility)
+        print("distances to the origin:", distances)
+    return performance, feasibility, distances
+
+
 if __name__ == "__main__":
-    performance, feasibility = two_ellipses_requirement_space([[11.0, 5.0], [5.0, 6.0]])
-    print("ellipse performance scores:", performance)
-    print("ellipse feasibility scores:", feasibility)
-    print("distances to the origin:", distance_to_centers([[0.0, 0.0], [3.0, 4.0]]))
+    parser = argparse.ArgumentParser(
+        description=(
+            "Print ellipse scores and distances and record the run below RESULTS in the "
+            "current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    run(results_folder=None if parser.parse_args().no_save else "RESULTS")

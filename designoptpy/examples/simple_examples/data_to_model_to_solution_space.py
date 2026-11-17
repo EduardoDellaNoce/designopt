@@ -10,13 +10,16 @@ Find a good seed with margin from the requirement
 boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
 
-Direct execution records its console output in a new
-``RESULTS/data_to_model_to_solution_space/<timestamp>`` folder below the current folder. To write
-no file, import :func:`run` and call it without ``results_folder``.
+A call of :func:`run`, and also direct execution, prints the cross-validation error, the box, and
+the validation result. It records this console output in a new
+``RESULTS/data_to_model_to_solution_space/<timestamp>`` folder below the current folder.
+``results_folder=None``, or the script option ``--no-save``, writes no file. The example draws no
+figure.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -172,9 +175,9 @@ def run(
     number_training_samples: int = 80,
     noise_standard_deviation: float = 0.025,
     cross_validation_folds: int = 5,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
 ) -> DataToSolutionSpaceResult:
-    """Generate measurements, fit a model, search a box, and validate it independently.
+    """Generate measurements, fit a model, search a box, validate it, and print the results.
 
     Cross-validate a linear surrogate and optimize a
     good seed with margin from requirement limits.
@@ -183,12 +186,11 @@ def run(
     Check new samples against the noise-free system rather than the learned surrogate.
     The purity estimates sampled feasibility and does
     not prove robust feasibility throughout the box.
+    The function prints the cross-validation root-mean-square error (RMSE), the box bounds,
+    the validation purity, and its interval.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the single random number generator (RNG) shared by data generation,
         cross-validation, SSO, and independent validation, converted once by
@@ -208,12 +210,22 @@ def run(
         Nonnegative standard deviation of independent measurement noise.
     cross_validation_folds : int, default=5
         Number of held-out observation groups used to compare predictions with data.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/data_to_model_to_solution_space/<timestamp>`` run
+        folder. A relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call. None writes no file.
 
     Returns
     -------
     DataToSolutionSpaceResult
         Cross-validation, seed optimization, box optimization, and validation
         results. The accepted interval for both measures is ``[0.70, 1.30]``.
+
+    Raises
+    ------
+    TypeError, ValueError
+        If ``validation_samples`` is not a positive integer. This check runs before the run
+        folder is created, so an invalid count writes no file.
 
     Notes
     -----
@@ -226,6 +238,10 @@ def run(
     ``rng`` sets the random-generator initial state. Monte Carlo validation estimates
     use random samples.
     """
+    if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):
+        raise TypeError("validation_samples must be a positive integer")
+    if validation_samples <= 0:
+        raise ValueError("validation_samples must be a positive integer")
     with (
         nullcontext()
         if results_folder is None
@@ -234,10 +250,6 @@ def run(
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
 
-        if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):
-            raise TypeError("validation_samples must be a positive integer")
-        if validation_samples <= 0:
-            raise ValueError("validation_samples must be a positive integer")
         generator = np.random.default_rng(rng)
         designs, measures = training_data(
             number_samples=number_training_samples,
@@ -295,23 +307,25 @@ def run(
             rng=generator,
         )
         assert validation is not None
-        return DataToSolutionSpaceResult(
-            cross_validation,
-            optimum,
-            solution_space,
-            validation,
-        )
+        print("cross-validation RMSE", cross_validation.metrics.rmse)
+        print("solution box")
+        print(solution_space.candidate_box.as_array())
+        print(f"independent noise-free purity: {validation.empirical_purity:.4f}")
+        print(f"95 percent Wilson interval: {validation.purity_interval}")
+    return DataToSolutionSpaceResult(
+        cross_validation,
+        optimum,
+        solution_space,
+        validation,
+    )
 
 
 if __name__ == "__main__":
-    # Record the console output of the whole script in a new run folder below RESULTS.
-    with RunArchive(
-        folder_name="data_to_model_to_solution_space", results_folder=Path("RESULTS")
-    ) as archive:
-        print(f"Run folder: {archive.path}")
-        result = run()
-        print("cross-validation RMSE", result.cross_validation.metrics.rmse)
-        print("solution box")
-        print(result.solution_space.candidate_box.as_array())
-        print(f"independent noise-free purity: {result.validation.empirical_purity:.4f}")
-        print(f"95 percent Wilson interval: {result.validation.purity_interval}")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Fit a surrogate to noisy data, search a solution box, and record the run below "
+            "RESULTS in the current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    run(results_folder=None if parser.parse_args().no_save else "RESULTS")

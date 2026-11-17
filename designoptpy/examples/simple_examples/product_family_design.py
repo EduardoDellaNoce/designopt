@@ -6,13 +6,15 @@
 Group compatible intervals heuristically and optimize all
 allowed sharing assignments with a common cost function.
 
-Direct execution records its console output in a new ``RESULTS/product_family_design/<timestamp>``
-folder below the current folder. To write no file, import :func:`run` and call it without
-``results_folder``.
+A call of :func:`run`, and also direct execution, prints the heuristic and the optimal
+assignments. It records this console output in a new ``RESULTS/product_family_design/<timestamp>``
+folder below the current folder. ``results_folder=None``, or the script option ``--no-save``,
+writes no file. The example draws no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -60,20 +62,24 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
 
 
-def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxExhaustiveResult]:
-    """Return heuristic interval grouping and exhaustive product-family optimization results.
+def run(
+    *, results_folder: str | Path | None = "RESULTS"
+) -> tuple[BoxGrouping, BoxExhaustiveResult]:
+    """Print and return heuristic interval grouping and exhaustive product-family results.
 
     Three products have one-dimensional good intervals: ``[0, 1]``, ``[0.5, 1.5]``,
     and ``[2, 3]``. Products can share a component value where their intervals intersect.
     The heuristic proposes compatible groups.
     For this single component, enumerate all product-to-group assignments and solve each
     continuous design problem that has a solution using :func:`sharing_cost`.
+    The function prints both assignments, the optimal design, and its cost.
 
     Parameters
     ----------
-    results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/product_family_design/<timestamp>`` run folder. A
+        relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call. None writes no file.
 
     Returns
     -------
@@ -119,16 +125,20 @@ def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxEx
             boxes,
             component_indices=((0,),),
         )
-        return grouping, optimization
-
-
-if __name__ == "__main__":
-    # Record the console output of the whole script in a new run folder below RESULTS.
-    with RunArchive(folder_name="product_family_design", results_folder=Path("RESULTS")) as archive:
-        print(f"Run folder: {archive.path}")
-        heuristic, result = run()
-        best = result.best_by_component[0]
-        print("heuristic assignment:", heuristic.assignment.groups)
+        best = optimization.best_by_component[0]
+        print("heuristic assignment:", grouping.assignment.groups)
         print("optimal assignment:", best.assignment.groups)
         print("optimal design:", best.optimization.design)
         print("optimal cost:", best.optimization.cost)
+    return grouping, optimization
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Compare component sharing for three products and record the run below RESULTS "
+            "in the current folder."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    run(results_folder=None if parser.parse_args().no_save else "RESULTS")
