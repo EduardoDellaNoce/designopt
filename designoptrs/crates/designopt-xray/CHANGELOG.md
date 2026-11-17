@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### A bundle export survives a briefly held file on Windows
+
+- `export_bundle` and `BundleEvidence::write` publish the staged bundle folder with one rename. On Windows, a file
+  scanner or indexer can briefly hold a newly written file, and the rename then fails with "Access is denied".
+  The rename is now tried again, at most 20 times, 50 ms apart. Other errors return at once.
+  Before, about 1 in 15 saved runs of the X-Ray example binaries failed this way.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
