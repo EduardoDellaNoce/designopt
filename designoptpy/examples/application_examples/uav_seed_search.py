@@ -18,13 +18,14 @@ This module contains the seed search and the product definitions, including the 
 of the product family. ``uav_product_family.py`` runs the product-family study; the seeds of
 this module are its starting designs.
 
-Direct execution records its console output in a new ``RESULTS/uav_seed_search/<timestamp>``
-folder below the current folder. To write no file, import :func:`run` and call it without
-``results_folder``.
+:func:`run`, imported or direct, records its console output in a new
+``RESULTS/uav_seed_search/<timestamp>`` folder below the current folder. To write no file, call
+``run(results_folder=None)`` or run ``python uav_seed_search.py --no-save``.
 """
 
 from __future__ import annotations
 
+import argparse
 import functools
 import logging
 import time
@@ -777,47 +778,60 @@ def uav_seed_search(
 def run(
     *,
     feasibility_data_folder: Path | None = None,
-    results_folder: str | Path | None = None,
+    results_folder: str | Path | None = "RESULTS",
 ) -> tuple[UavSeedSearchResult, ...]:
-    """Check the stored starting design of each product and repair the ones that fail.
+    """Check the stored starting design of each product, repair a failing one, print the outcome.
 
     Each product gets one attempt from its stored starting design and needs one seed. The
     default phase I repair runs only for a stored design that fails its requirements.
 
     Parameters
     ----------
-    feasibility_data_folder : pathlib.Path, optional
-        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
-
-    results_folder : str | pathlib.Path | None, default=None
-        Optional run root. A timestamped ``uav_seed_search`` folder records console output.
-        None creates no files. The console prints the run folder when one is created.
+    feasibility_data_folder : pathlib.Path or None, default=None
+        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`; ``None`` uses the
+        adjacent catalogue snapshots.
+    results_folder : str or pathlib.Path or None, default="RESULTS"
+        Parent of a new ``uav_seed_search/<timestamp>`` run folder; a relative path starts at
+        the current folder. The run folder records the console output in
+        ``Console Output.txt``. ``None`` writes no file.
 
     Returns
     -------
     tuple of UavSeedSearchResult
         One search result per product, in the product order of :func:`uav_problem`.
 
+    Raises
+    ------
+    FileNotFoundError, ValueError
+        If a catalogue file of ``feasibility_data_folder`` is absent or malformed. The run
+        folder is not created.
+
     Notes
     -----
-    The function writes one INFO progress record before and one after each product search
-    to the logger of this module. It loads the catalogue facets once at its start, because
-    the repairs call the model with one row at a time; a catalogue file that changes during
-    the run is not detected.
+    The function prints the run folder, one line per product when its search ends, and then
+    the outcome of each product: qualified as stored, qualified after the repair, or no
+    qualified seed, with the largest deficit of the stored start. It also writes one INFO
+    progress record before and one after each product search to the logger of this module.
+
+    It loads the catalogue facets once, before the run folder opens, so a missing catalogue
+    creates no folder. The repairs call the model with one row at a time, so one load saves
+    many file reads; a catalogue file that changes during the run is not detected.
     """
 
+    problem = uav_problem()
+    # The catalogue facets load before the run folder opens, so a missing catalogue creates
+    # no folder.
+    hulls = {
+        name: component_hull_facets(name, data_folder=feasibility_data_folder)
+        for name in QUADROTOR_COMPONENTS
+    }
     with (
         nullcontext()
         if results_folder is None
         else RunArchive(folder_name="uav_seed_search", results_folder=Path(results_folder))
     ) as archive:
         if archive is not None:
-            print(f"Run folder: {archive.path}")
-        problem = uav_problem()
-        hulls = {
-            name: component_hull_facets(name, data_folder=feasibility_data_folder)
-            for name in QUADROTOR_COMPONENTS
-        }
+            print(f"Run folder: {archive.path}", flush=True)
         results: list[UavSeedSearchResult] = []
         for variant, name in enumerate(problem.variant_names):
             _LOGGER.info("Checking the stored starting design of product %s", name)
@@ -838,11 +852,23 @@ def run(
                 result.elapsed_seconds,
             )
             results.append(result)
-            if archive is not None:
-                print(
-                    f"Product {name}: {result.accepted} seed(s) after {result.attempts} attempt(s)"
-                )
-        return tuple(results)
+            print(
+                f"Product {name}: {result.accepted} seed(s) after {result.attempts} attempt(s)",
+                flush=True,
+            )
+        # Outcome of each product: its stored start, and the repair when that start failed.
+        for name, search in zip(problem.variant_names, results, strict=True):
+            start_residual = search.initial_residuals[0]
+            repaired = search.repairs[0] is not None
+            if search.complete:
+                outcome = "qualified after the repair" if repaired else "qualified as stored"
+            else:
+                outcome = "no qualified seed after the repair"
+            start_deficit = (
+                "unavailable" if start_residual is None else f"{float(np.max(start_residual)):.4g}"
+            )
+            print(f"{name}: {outcome}; largest deficit of the stored start {start_deficit}")
+    return tuple(results)
 
 
 def _qualify_design(
@@ -995,20 +1021,18 @@ def _is_integer(value: object, minimum: int) -> bool:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Check the stored starting design of each drone product, repair the ones that "
+            "fail, and record the run below RESULTS."
+        )
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="write no file: no run folder and no console log",
+    )
+    arguments = parser.parse_args()
     # Display the INFO progress records of each product search while it runs.
     logging.basicConfig(level=logging.INFO)
-    # Record the console output of the whole script in a new run folder below RESULTS.
-    with RunArchive(folder_name="uav_seed_search", results_folder=Path("RESULTS")) as archive:
-        print(f"Run folder: {archive.path}")
-        names = uav_problem().variant_names
-        for product, search in zip(names, run(), strict=True):
-            start_residual = search.initial_residuals[0]
-            repaired = search.repairs[0] is not None
-            if search.complete:
-                outcome = "qualified after the repair" if repaired else "qualified as stored"
-            else:
-                outcome = "no qualified seed after the repair"
-            start_deficit = (
-                "unavailable" if start_residual is None else f"{float(np.max(start_residual)):.4g}"
-            )
-            print(f"{product}: {outcome}; largest deficit of the stored start {start_deficit}")
+    run(results_folder=None if arguments.no_save else "RESULTS")

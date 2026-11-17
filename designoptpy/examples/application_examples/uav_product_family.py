@@ -32,7 +32,7 @@ solution space of every product that shares it and inside the component hull.
 :func:`run` runs the full study by default: 300 exploration and 300 consolidation iterations
 with 300 samples each, and the other defaults of :class:`UavFamilyOptions`. The component
 searches of step 2 take most of the time, and a default run is very long. A fast first run with
-the small settings of :data:`FAST_FIRST_RUN` runs every step and writes no file::
+the small settings of :data:`FAST_FIRST_RUN` runs every step::
 
     from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
 
@@ -42,10 +42,13 @@ the small settings of :data:`FAST_FIRST_RUN` runs every step and writes no file:
 The regions of this short run are small, so few products can share a design. To preview the
 stored designs without any search, call ``run(UavFamilyOptions(run_optimization=False))``.
 
-Direct execution runs the full study and records it in a new
-``RESULTS/uav_product_family/<timestamp>`` folder below the current folder: the console log and
-all figures. ``python uav_product_family.py --fast-first-run`` records the small study.
-Importing the module runs no search.
+A run, imported or direct, records itself in a new ``RESULTS/uav_product_family/<timestamp>``
+folder below the current folder: the console log, the summary figures, and the case figures.
+Then it shows the summary figures and waits until their windows close. ``results_folder=None``
+writes no file, ``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the
+summary figures open after :func:`run` returns. ``python uav_product_family.py`` runs the full
+study; ``--fast-first-run`` runs the small study, and ``--no-save`` and ``--no-show`` turn off
+the files and the windows. Importing the module runs no search.
 """
 
 from __future__ import annotations
@@ -120,6 +123,10 @@ from designoptpy.sso.family import (
     vectors_for_assignment_schemes,
 )
 from designoptpy.sso.regions import RegionQuery
+
+if TYPE_CHECKING:
+    # Matplotlib loads only when a run draws figures (see run).
+    from matplotlib.figure import Figure
 
 if TYPE_CHECKING or __package__:
     from .quadrotor_uav import (
@@ -223,18 +230,13 @@ class UavFamilyOptions:
         stream, derived from this seed and the product index or the component and run indices
         (:func:`unit_stream`). The seed and A-space searches of step 4 draw from one study
         stream of this seed in step order.
-    create_figures : bool, default=True
-        Draw the summary figures after the run: for each component, the solution spaces and
-        the family cost against the number of component designs, and with step 6 a
-        run-distribution figure.
-    case_figures : bool or None, default=None
-        Also draw one figure per assignment and the convergence figures of every search.
-        ``None`` draws them only when the run has a run folder. With a run folder, every
-        figure is saved there and closed.
-    keep_figures : bool, default=True
-        Without a run folder, keep the figures open and return them in
-        :attr:`UavFamilyResult.figures`; the caller shows them with ``plt.show()``. ``False``
-        closes them.
+    case_figures : bool, default=True
+        With a run folder, also draw the case figures: one figure per assignment of each
+        family search, the convergence figures of every SSO search, and with step 4 the
+        evaluation count of each product. They number in the hundreds, so each one is saved
+        in the run folder and closed at once; they are never shown or kept. Without a run
+        folder, they are not drawn. ``False`` saves only the summary figures. The keywords of
+        :func:`run` decide where the summary figures go.
     logging_level : str or None, default="info"
         Severity threshold of the SSO progress records (``"debug"``, ``"info"``, ``"warning"``,
         ``"error"``, or ``None``/``"off"``). Configure a log handler to display them.
@@ -342,9 +344,7 @@ class UavFamilyOptions:
     """
 
     random_seed: int | None = 4
-    create_figures: bool = True
-    case_figures: bool | None = None
-    keep_figures: bool = True
+    case_figures: bool = True
     logging_level: str | None = "info"
     run_optimization: bool = True
     use_compensation: bool = False
@@ -3602,7 +3602,8 @@ class UavFamilyResult(ImmutableArrayRecord):
     elapsed_seconds : float
         Run time of the whole run.
     figures : tuple
-        Matplotlib figures kept open (without a run folder and with ``keep_figures``).
+        Summary figures kept open (``keep_figures=True`` of :func:`run`); empty otherwise.
+        Case figures are never kept.
     """
 
     options: UavFamilyOptions
@@ -3826,7 +3827,11 @@ def preview_stored_designs(
 
 
 def run(
-    options: UavFamilyOptions | None = None, *, results_folder: str | Path | None = None
+    options: UavFamilyOptions | None = None,
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
 ) -> UavFamilyResult:
     """Run the product-family study: steps 1 to 7, the cost summary, and the figures.
 
@@ -3835,17 +3840,32 @@ def run(
     options : UavFamilyOptions or None, default=None
         Settings of the run. ``None`` runs the full study; :data:`FAST_FIRST_RUN` holds small
         budgets.
-    results_folder : str or pathlib.Path or None, default=None
-        Parent of a new ``uav_product_family/<timestamp>`` run folder, which records the
-        console output and the figures. ``None`` writes no file.
+    results_folder : str or pathlib.Path or None, default="RESULTS"
+        Parent of a new ``uav_product_family/<timestamp>`` run folder; a relative path starts
+        at the current folder. The run folder records the console output in
+        ``Console Output.txt`` and saves the summary figures and, with
+        :attr:`UavFamilyOptions.case_figures`, the case figures as PNG files. ``None`` writes
+        no file.
+    show_figures : bool, default=True
+        Display the summary figures at the end of the run, after the run folder closes.
+        Without ``keep_figures``, the display blocks until the user closes the windows, and
+        then the figures close.
+    keep_figures : bool, default=False
+        Keep the summary figures open after the function returns, also when they are saved,
+        and return them in :attr:`UavFamilyResult.figures`. With ``show_figures``, the windows
+        open without blocking. Without it, nothing displays until the caller calls
+        ``plt.show()``.
 
     Returns
     -------
     UavFamilyResult
-        Key results of every step, the step times, and the figures kept open.
+        Key results of every step, the step times, and the summary figures kept open.
 
     Raises
     ------
+    FileNotFoundError, ValueError
+        If a catalogue file of ``feasibility_data_folder`` is absent or malformed. The run
+        folder is not created.
     UavFamilyError
         If a seed does not qualify, or if the compensation study cannot keep its family.
 
@@ -3854,17 +3874,32 @@ def run(
     Each product of step 2 and each genetic run of step 6 draws from its own stream of
     ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
     ``random_seed`` in step order (:func:`unit_stream`).
-    With a run folder, every figure is saved there and closed. Without one, the summary
-    figures stay open (``keep_figures``) and the caller shows them with ``plt.show()``.
-    The case figures (one per assignment and the convergence figures of every search) are
-    drawn by default only with a run folder.
+
+    The run draws figures only when it saves, shows, or keeps them. The summary figures show,
+    for each component, the solution spaces, the family cost against the number of component
+    designs, and with step 6 the run distributions. ``results_folder``, ``show_figures``, and
+    ``keep_figures`` decide whether they are saved, shown, and kept. The case figures are
+    only saved (see :attr:`UavFamilyOptions.case_figures`). The preview draws no figure.
+
+    The windows open only after the run folder closes. While the run folder is open, it
+    captures the console output of the whole process. Showing after it closes makes
+    ``Console Output.txt`` complete before any window opens, and releases the console for
+    the time that the windows are open.
 
     The run time grows with the SSO iterations and samples, the padding, and the planar cut
     counts; the component searches of step 2 take most of it. Step 4 adds a second set of
     component searches whose evaluations each run a B-space search.
     """
     settings = UavFamilyOptions() if options is None else options
+    # A figure is useful only when the run saves, shows, or keeps it.
+    draw_figures = results_folder is not None or show_figures or keep_figures
     started = time.perf_counter()
+    # The catalogue facets load before the run folder opens, so a missing catalogue creates
+    # no folder. They load once; a file that changes during the run is not detected.
+    hulls = {
+        name: component_hull_facets(name, data_folder=settings.feasibility_data_folder)
+        for name in COMPONENT_NAMES
+    }
     with (
         nullcontext()
         if results_folder is None
@@ -3889,11 +3924,6 @@ def run(
             "with Ctrl+C and call run(FAST_FIRST_RUN).",
             flush=True,
         )
-        # The catalogue facets load once; a file that changes during the run is not detected.
-        hulls = {
-            name: component_hull_facets(name, data_folder=settings.feasibility_data_folder)
-            for name in COMPONENT_NAMES
-        }
         evaluators = tuple(
             uav_variant_evaluator(problem, variant, hulls=hulls)
             for variant in range(len(problem.variant_names))
@@ -4002,10 +4032,10 @@ def run(
             independent=independent,
             cost_summary=summary,
         )
-        figures: tuple[object, ...] = ()
-        if settings.create_figures:
+        figures: tuple[Figure, ...] = ()
+        if draw_figures:
             step_started = time.perf_counter()
-            # Matplotlib loads only when figures are requested.
+            # Matplotlib loads only when the run draws figures.
             if TYPE_CHECKING or __package__:
                 from .uav_product_family_figures import draw_family_figures
             else:
@@ -4013,20 +4043,37 @@ def run(
             figures = draw_family_figures(
                 result,
                 save_folder=run_folder,
-                case_figures=run_folder is not None
-                if settings.case_figures is None
-                else settings.case_figures,
-                keep_figures=settings.keep_figures,
+                case_figures=settings.case_figures and run_folder is not None,
+                # A shown summary figure must stay open after the run folder closes.
+                keep_figures=show_figures or keep_figures,
             )
             steps["figures"] = time.perf_counter() - step_started
         elapsed = time.perf_counter() - started
         print(f"Elapsed time: {elapsed:.1f} s.")
-        return replace(result, step_seconds=steps, elapsed_seconds=elapsed, figures=figures)
+    # The run folder is closed, so its console log is complete before any window opens.
+    if figures:
+        import matplotlib.pyplot as plt
+
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return replace(
+        result,
+        step_seconds=steps,
+        elapsed_seconds=elapsed,
+        figures=figures if keep_figures else (),
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Run the quadrotor product-family study and record it below RESULTS."
+        description=(
+            "Run the quadrotor product-family study, record it below RESULTS, and show its "
+            "summary figures."
+        )
     )
     parser.add_argument(
         "--fast-first-run",
@@ -4039,6 +4086,16 @@ if __name__ == "__main__":
         default=1,
         help="worker processes of step 2 (default 1); the results do not depend on it",
     )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="write no file: no run folder, console log, or figure file",
+    )
+    parser.add_argument(
+        "--no-show",
+        action="store_true",
+        help="do not display the summary figures at the end of the run",
+    )
     arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers. Display the INFO records,
     # one per SSO iteration, while the searches run.
@@ -4048,5 +4105,6 @@ if __name__ == "__main__":
             FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
             workers=arguments.workers,
         ),
-        results_folder="RESULTS",
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
     )

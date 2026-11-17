@@ -76,7 +76,6 @@ _TINY_STUDY = replace(
     individual_max_evaluations=20,
     commonality_max_iterations=5,
     refinement_iterations=5,
-    create_figures=False,
     logging_level=None,
 )
 
@@ -90,14 +89,15 @@ def tiny_study() -> Iterator[UavFamilyResult]:
     Yields
     ------
     UavFamilyResult
-        Complete result of every step with the settings of ``_TINY_STUDY``; it writes no file.
+        Complete result of every step with the settings of ``_TINY_STUDY``. The run writes no
+        file and shows nothing, so it draws no figure.
 
     Notes
     -----
     The study is the slowest part of these tests, so the module shares one run instead of
     repeating it in every test.
     """
-    yield run(_TINY_STUDY)
+    yield run(_TINY_STUDY, results_folder=None, show_figures=False)
 
 
 def test_racer_speed_and_surveyor_hover_time_suit_the_capped_model() -> None:
@@ -715,8 +715,10 @@ def test_separable_group_searches_give_each_group_one_checked_design(
             assert min(savings) >= 0.0 and max(savings) > 0.0
 
 
-def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:
-    """With a save folder, every figure is written as a file and none stays open.
+def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
+    tiny_study: UavFamilyResult, tmp_path: Path
+) -> None:
+    """With a save folder, every figure is written, and only the kept summary figures stay open.
 
     Parameters
     ----------
@@ -728,19 +730,27 @@ def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_p
     Returns
     -------
     None
-        No return value. Failed assertions report a regression.
+        No return value. Failed assertions report a regression. The autouse fixture of
+        ``conftest.py`` closes the kept figures after the test.
 
     Notes
     -----
     A saved run draws the summary and the case figures of each component and the convergence
-    figures of every search. It returns no figure, and no pyplot window stays open.
+    figures of every search. With ``keep_figures``, it returns the summary figures of the tiny
+    study (a solution-space, a cost, and a run-distribution figure per component) as open
+    pyplot figures, so ``plt.show()`` can display them. The case figures, which number in the
+    hundreds in a full study, are saved and released at once, so no other figure stays open.
+    A summary figure that is not kept follows the same release path as the case figures.
 
-    Regression: saved runs that keep figure windows open or skip the summary figures.
+    Regression: saved runs that skip the summary figures, keep case figures open, or close
+    the summary figures that the caller asked to keep.
     """
     open_before = set(plt.get_fignums())
-    kept = draw_family_figures(tiny_study, save_folder=tmp_path, case_figures=True)
-    assert kept == ()
-    assert set(plt.get_fignums()) == open_before
+    kept = draw_family_figures(
+        tiny_study, save_folder=tmp_path, case_figures=True, keep_figures=True
+    )
+    assert len(kept) == 3 * len(COMPONENT_NAMES)
+    assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
     for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
         folder = tmp_path / f"component-{index}-{name}"
         assert (folder / "solution-spaces.png").is_file()
@@ -765,7 +775,7 @@ def test_preview_runs_no_search() -> None:
 
     Regression: the preview starting the study or reporting a complete status.
     """
-    result = run(UavFamilyOptions(run_optimization=False))
+    result = run(UavFamilyOptions(run_optimization=False), results_folder=None, show_figures=False)
     assert result.status == "model-preview"
     assert result.seeds is None and result.cost_summary is None
     assert result.stored_performance.shape == (5, 5)

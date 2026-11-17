@@ -6,12 +6,17 @@
 :func:`draw_family_figures` draws the summary figures of a result of
 :func:`uav_product_family.run`: for each component, the solution spaces of all products and of
 each product, and the family cost against the number of component designs; with the
-metaheuristic study, a run-distribution figure. With ``case_figures``, it also draws one figure
-per assignment of each family search and the convergence figures of every SSO search.
+metaheuristic study, a run-distribution figure. With ``case_figures``, it also draws the case
+figures: one figure per assignment of each family search, the convergence figures of every SSO
+search, and, with the compensation study, the evaluation count of each product.
 
-With a save folder, every figure is saved as a Portable Network Graphics (PNG) file and closed.
-Without one, the figures use pyplot, so ``plt.show()`` displays them. Importing this module
-imports Matplotlib.
+With a save folder, every figure is saved as a Portable Network Graphics (PNG) file. The
+summary figures can also stay open (``keep_figures``). They are then pyplot figures, so
+``plt.show()`` displays them. The case figures number in the hundreds, so each one is saved and
+closed at once: they need a save folder and never stay open. This module never calls
+``plt.show()``; :func:`uav_product_family.run` decides when to show. The drawing runs with
+pyplot interactive mode off, so no figure displays before that step, also after
+``plt.ion()``. Importing this module imports Matplotlib.
 """
 
 from __future__ import annotations
@@ -80,11 +85,14 @@ SERIES_STYLE: Final[dict[str, tuple[str, str, str, str]]] = {
 
 
 class _FigureSink:
-    """Create, save, and keep or close the figures of one drawing call.
+    """Create, save, and keep or release the figures of one figure group.
 
-    With a save folder, figures are plain :class:`~matplotlib.figure.Figure` objects without
-    a window; they are saved and closed. Without one, figures come from pyplot, so the caller
-    can show them, and ``keep`` decides whether they stay open.
+    A figure that stays open (``keep``) comes from pyplot, so ``plt.show()`` can display it.
+    The sink collects it in ``kept`` when it creates it, so a failed drawing call can close it
+    also before :meth:`finish`. Every other figure is a plain :class:`~matplotlib.figure.Figure`
+    without a window. Pyplot does not register such a figure, so it needs no close and does
+    not count toward the open pyplot figures. With a save folder, each figure is saved before
+    it is kept or released.
     """
 
     def __init__(self, save_folder: Path | None, keep: bool) -> None:
@@ -95,7 +103,8 @@ class _FigureSink:
         save_folder : pathlib.Path or None
             Folder of the saved files; ``None`` saves nothing.
         keep : bool
-            Keep unsaved figures open.
+            Keep the figures open as pyplot figures and collect them in ``kept`` when they are
+            created, also after saving. ``False`` releases each figure after it is saved.
 
         Returns
         -------
@@ -118,14 +127,17 @@ class _FigureSink:
         Returns
         -------
         Figure
-            Figure without a window when saving, else a pyplot figure.
+            Pyplot figure, also added to ``kept``, when the sink keeps its figures, else a
+            figure without a window.
         """
-        if self.save_folder is not None:
-            return Figure(figsize=(width, height), layout="constrained")
-        return plt.figure(figsize=(width, height), layout="constrained")
+        if self.keep:
+            figure = plt.figure(figsize=(width, height), layout="constrained")
+            self.kept.append(figure)
+            return figure
+        return Figure(figsize=(width, height), layout="constrained")
 
     def finish(self, figure: Figure, folder: str, name: str) -> None:
-        """Save the figure into ``folder/name.png`` when saving, then keep or close it.
+        """Save the figure into ``folder/name.png`` when saving, then keep or release it.
 
         Parameters
         ----------
@@ -146,12 +158,11 @@ class _FigureSink:
             target.mkdir(parents=True, exist_ok=True)
             figure.savefig(target / f"{name}.png", dpi=150)
             self.saved += 1
+        # A kept figure is already in kept (see new), so it stays open.
+        if not self.keep:
+            # A figure without a window has no pyplot entry to close. Clearing it releases its
+            # artists at once.
             figure.clear()
-            return
-        if self.keep:
-            self.kept.append(figure)
-        else:
-            plt.close(figure)
 
 
 def draw_family_figures(
@@ -170,22 +181,38 @@ def draw_family_figures(
     save_folder : pathlib.Path or None, default=None
         Folder of the PNG files; ``None`` saves nothing.
     case_figures : bool, default=False
-        Also draw one figure per assignment and the convergence figures of every search.
+        Also draw the case figures: one figure per assignment, the convergence figures of
+        every SSO search, and, with the compensation study, the evaluation count of each
+        product. Each case figure is saved into ``save_folder`` and closed at once, so they
+        need a save folder.
     keep_figures : bool, default=True
-        Without a save folder, keep the figures open and return them.
+        Keep the summary figures open as pyplot figures and return them, also after they are
+        saved. ``False`` releases each summary figure after it is saved.
 
     Returns
     -------
     tuple of Figure
-        Figures kept open; empty with a save folder or with ``keep_figures=False``.
+        Summary figures kept open; empty with ``keep_figures=False``. Case figures are never
+        returned.
 
     Raises
     ------
     ValueError
-        If the result is not complete.
+        If the result is not complete, or if ``case_figures`` is True without a save folder.
 
     Notes
     -----
+    The function never calls ``plt.show()``; the caller shows the returned figures. Pyplot
+    interactive mode (``plt.ion()``) displays a figure when it is created, so the function
+    draws with interactive mode off and restores the previous mode before it returns. No
+    figure therefore displays during the call. A call that fails closes the summary figures
+    that it created before the error propagates.
+
+    The convergence figures are drawn first. Each SSO search opens all its convergence views
+    before it saves and closes them. When this happens before the kept summary figures exist,
+    the number of open pyplot figures stays below 20, the limit above which Matplotlib warns
+    (``figure.max_open_warning``).
+
     A planar region is drawn from its vertices: the region enumerates the intersections of
     its planes (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these
     vertices gives the drawn facets. Each region and the catalogue hull (black, from its facets
@@ -194,28 +221,52 @@ def draw_family_figures(
     """
     if result.status != "complete" or result.component_family is None:
         raise ValueError("draw_family_figures needs a complete study result")
-    sink = _FigureSink(save_folder, keep_figures)
+    if case_figures and save_folder is None:
+        raise ValueError("case figures need a save folder: they are saved and closed at once")
+    summary = _FigureSink(save_folder, keep_figures)
+    # The case figures number in the hundreds; each one is saved and released at once.
+    cases = _FigureSink(save_folder, keep=False)
     # Drawable region hulls of this call, keyed by region identity (see _cached_region_hull).
     hulls: dict[int, Hull] = {}
     data_folder = result.options.feasibility_data_folder
-    for index, name in enumerate(COMPONENT_NAMES):
-        started = time.perf_counter()
-        print(f"Drawing the figures of component {name}.", flush=True)
-        folder = f"component-{index + 1}-{name}"
-        catalogue = _catalogue_hull(name, data_folder)
-        _draw_solution_spaces(sink, result, index, name, catalogue, hulls, folder)
-        _draw_cost_comparison(sink, result, index, name, folder)
-        if case_figures:
-            for family in result.families:
-                _draw_assignments(sink, result, family, index, name, catalogue, hulls, folder)
-        if result.metaheuristic is not None:
-            _draw_run_distributions(sink, result.metaheuristic[index], folder)
-        print(f"Figures of component {name}: {time.perf_counter() - started:.1f} s.", flush=True)
-    if case_figures and result.solution_spaces is not None:
-        _draw_search_metrics(sink, result)
+    try:
+        # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
+        # a pyplot figure when it is created. It would display the kept summary figures before
+        # the caller shows them, and the convergence figures, which are only saved, at all.
+        # plt.ioff() turns it off here and restores it on exit.
+        with plt.ioff():
+            if case_figures and result.solution_spaces is not None:
+                started = time.perf_counter()
+                print("Drawing the convergence figures of every SSO search.", flush=True)
+                _draw_search_metrics(cases, result)
+                print(f"Convergence figures: {time.perf_counter() - started:.1f} s.", flush=True)
+            for index, name in enumerate(COMPONENT_NAMES):
+                started = time.perf_counter()
+                print(f"Drawing the figures of component {name}.", flush=True)
+                folder = f"component-{index + 1}-{name}"
+                catalogue = _catalogue_hull(name, data_folder)
+                _draw_solution_spaces(summary, result, index, name, catalogue, hulls, folder)
+                _draw_cost_comparison(summary, result, index, name, folder)
+                if case_figures:
+                    for family in result.families:
+                        _draw_assignments(
+                            cases, result, family, index, name, catalogue, hulls, folder
+                        )
+                if result.metaheuristic is not None:
+                    _draw_run_distributions(summary, result.metaheuristic[index], folder)
+                print(
+                    f"Figures of component {name}: {time.perf_counter() - started:.1f} s.",
+                    flush=True,
+                )
+    except BaseException:
+        # A failed call returns no figure, so the summary figures that it created, also one
+        # that is not finished, do not stay open.
+        for figure in summary.kept:
+            plt.close(figure)
+        raise
     if save_folder is not None:
-        print(f"Saved {sink.saved} figures in {save_folder}.", flush=True)
-    return tuple(sink.kept)
+        print(f"Saved {summary.saved + cases.saved} figures in {save_folder}.", flush=True)
+    return tuple(summary.kept)
 
 
 @dataclass(frozen=True, slots=True)
@@ -966,7 +1017,7 @@ def _draw_search_metrics(sink: _FigureSink, result: UavFamilyResult) -> None:
     Parameters
     ----------
     sink : _FigureSink
-        Figure handling of the call.
+        Figure handling of the case figures. It has a save folder and keeps no figure.
     result : UavFamilyResult
         Complete study result.
 
@@ -974,35 +1025,25 @@ def _draw_search_metrics(sink: _FigureSink, result: UavFamilyResult) -> None:
     -------
     None
         No return value.
+
+    Notes
+    -----
+    The SSO plotting functions return pyplot figures. Each one is saved and then closed, so no
+    convergence figure stays open.
     """
-    assert result.solution_spaces is not None
+    assert result.solution_spaces is not None and sink.save_folder is not None
     for product, space in enumerate(result.solution_spaces, start=1):
-        for kind, figures in (
-            (
-                "box",
-                plot_box_metrics(
-                    space.box,
-                    save_folder=_metric_folder(sink, product, "box"),
-                    close_after_saving=sink.save_folder is not None,
-                ),
-            ),
-            (
-                "component",
-                plot_component_metrics(
-                    space.component,
-                    save_folder=_metric_folder(sink, product, "component"),
-                    close_after_saving=sink.save_folder is not None,
-                ),
-            ),
-        ):
-            sink.saved += len(figures) if sink.save_folder is not None else 0
-            if sink.save_folder is None:
-                for figure in figures:
-                    if sink.keep:
-                        sink.kept.append(figure)
-                    else:
-                        plt.close(figure)
-            del kind
+        box_figures = plot_box_metrics(
+            space.box,
+            save_folder=_metric_folder(sink.save_folder, product, "box"),
+            close_after_saving=True,
+        )
+        component_figures = plot_component_metrics(
+            space.component,
+            save_folder=_metric_folder(sink.save_folder, product, "component"),
+            close_after_saving=True,
+        )
+        sink.saved += len(box_figures) + len(component_figures)
         if result.compensation is not None:
             series = result.compensation.evaluation_series[product - 1]
             figure = sink.new(6.4, 4.0)
@@ -1027,13 +1068,13 @@ def _draw_search_metrics(sink: _FigureSink, result: UavFamilyResult) -> None:
             sink.finish(figure, f"product-{product}/compensation", "evaluations-per-iteration")
 
 
-def _metric_folder(sink: _FigureSink, product: int, kind: str) -> Path | None:
-    """Return the save folder of the convergence figures of one search.
+def _metric_folder(save_folder: Path, product: int, kind: str) -> Path:
+    """Create and return the save folder of the convergence figures of one search.
 
     Parameters
     ----------
-    sink : _FigureSink
-        Figure handling of the call.
+    save_folder : pathlib.Path
+        Folder of the saved files of the call.
     product : int
         One-based product number.
     kind : str
@@ -1041,11 +1082,9 @@ def _metric_folder(sink: _FigureSink, product: int, kind: str) -> Path | None:
 
     Returns
     -------
-    pathlib.Path or None
-        Created folder, or ``None`` without a save folder.
+    pathlib.Path
+        Created folder ``save_folder/product-<product>/<kind>``.
     """
-    if sink.save_folder is None:
-        return None
-    folder = sink.save_folder / f"product-{product}" / kind
+    folder = save_folder / f"product-{product}" / kind
     folder.mkdir(parents=True, exist_ok=True)
     return folder
