@@ -41,8 +41,9 @@ Options:
 Native selection excludes optional runtime and development packages.
 Python and GUI lanes activate matching python or gui features when present.
 Foreign checks cover Rust only. C++ and Julia require separate compiler and runtime tests.
-Native binaries with a headless runtime policy run without arguments,
-or with the fast-run arguments that package metadata declares.
+Native binaries with a headless runtime policy run with the arguments that package
+metadata declares: first the package-level opt-out list (binary_default_arguments),
+such as --no-save, then the list of the binary (binary_arguments), such as a fast run.
 Unknown GUI-capable binary runtimes require explicit invocation.
 Examples are compiled, never executed.
 No toolchain is installed.
@@ -357,7 +358,7 @@ fn run(mut options: Options) -> Result<bool, String> {
             "Results describe these commands and this source state. They do not establish feature or language parity.".to_owned(),
             "Metadata records declared workspace dependencies, including optional and target-specific edges. It is not a resolved external dependency audit.".to_owned(),
             "Native selection uses explicit package metadata or known Python/GUI dependency and feature markers. Default features remain enabled.".to_owned(),
-            "Binaries with required features take caller-owned input, so this group only compiles them. Native binaries with a headless runtime policy run without arguments, or with the fast-run arguments that package metadata declares. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
+            "Binaries with required features take caller-owned input, so this group only compiles them. Native binaries with a headless runtime policy run with the opt-out arguments that package metadata declares for every binary, then the arguments it declares for one binary, such as a fast run. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
             "Cargo commands use live sources. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
         ],
         error: None,
@@ -832,8 +833,8 @@ impl Runner {
     }
 
     /// Run one check group for a selected package, including an explicit runtime feature.
-    /// Native behavior checks execute binary entry points when the runtime policy is headless, without arguments
-    /// or with the arguments of `package.metadata.qualification.binary_arguments`.
+    /// Native behavior checks execute binary entry points when the runtime policy is headless, with the
+    /// arguments that `binary_arguments` reads from the package metadata (an opt-out list, then per-binary arguments).
     /// Package archives with workspace path dependencies receive listing evidence only.
     fn package_checks(&mut self, group: &str, package: &Package) -> Result<(), String> {
         let mut commands: Vec<(&str, Vec<&str>, &[String])> = match group {
@@ -951,7 +952,8 @@ impl Runner {
                     ]);
                 }
             }
-            // A long study can declare the program arguments of its documented fast run in metadata.
+            // Every executed binary receives the package opt-out arguments, such as `--no-save`.
+            // A long study adds the program arguments of its documented fast run.
             if command[0] == "run" {
                 let program = binary_arguments(package, label)?;
                 if !program.is_empty() {
@@ -1226,15 +1228,35 @@ fn binary_runtime(package: &Package) -> Result<String, String> {
 }
 
 /// Read the program arguments that the behavior group passes to one headless binary.
-/// `package.metadata.qualification.binary_arguments.<binary>` holds a list of strings. A binary without an
-/// entry receives no arguments. Return an error for an entry that is not a list of strings.
+/// The list starts with `package.metadata.qualification.binary_default_arguments`, which every executed
+/// binary of the package receives. A package whose binaries save files or open viewers by default
+/// declares its opt-out here, such as `["--no-save"]`. The list continues with
+/// `package.metadata.qualification.binary_arguments.<binary>`, such as a documented fast run.
+/// A missing entry adds no argument. Return an error for an entry that is not a list of strings.
 fn binary_arguments(package: &Package, binary: &str) -> Result<Vec<String>, String> {
-    let Some(entry) = package
-        .metadata
-        .get("qualification")
+    let qualification = package.metadata.get("qualification");
+    let defaults = qualification.and_then(|metadata| metadata.get("binary_default_arguments"));
+    let specific = qualification
         .and_then(|metadata| metadata.get("binary_arguments"))
-        .and_then(|arguments| arguments.get(binary))
-    else {
+        .and_then(|arguments| arguments.get(binary));
+    let mut arguments = string_list(package, "binary_default_arguments", defaults)?;
+    arguments.extend(string_list(
+        package,
+        &format!("binary_arguments.{binary}"),
+        specific,
+    )?);
+    Ok(arguments)
+}
+
+/// Return the strings of an optional `package.metadata.qualification.<key>` list.
+/// A missing entry gives an empty list. Return an error that names the key for an entry that is not
+/// a list of strings.
+fn string_list(
+    package: &Package,
+    key: &str,
+    entry: Option<&serde_json::Value>,
+) -> Result<Vec<String>, String> {
+    let Some(entry) = entry else {
         return Ok(Vec::new());
     };
     entry
@@ -1247,7 +1269,7 @@ fn binary_arguments(package: &Package, binary: &str) -> Result<Vec<String>, Stri
         })
         .ok_or_else(|| {
             format!(
-                "{}: package.metadata.qualification.binary_arguments.{binary} must be a list of strings",
+                "{}: package.metadata.qualification.{key} must be a list of strings",
                 package.name
             )
         })

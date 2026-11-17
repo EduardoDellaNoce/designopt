@@ -424,6 +424,58 @@ fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
     assert!(stdout.contains("new binary ran with no options"));
 }
 
+/// Every executed binary receives the package opt-out arguments, then its own declared arguments.
+///
+/// Regression: a binary that saved files or opened a viewer during qualification because the
+/// package-level `binary_default_arguments` list was not passed, a per-binary list that replaced the
+/// package list, or a report that recorded fewer arguments than the binary received.
+#[test]
+fn headless_binaries_receive_package_default_then_per_binary_arguments() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_first", "[package.metadata.qualification]\nbinary_runtime = \"headless\"\nbinary_default_arguments = [\"--no-save\"]\nbinary_arguments = { long_study = [\"--fast-first-run\"] }\n");
+    let binaries = fixture.root.join("designoptrs/crates/native_first/src/bin");
+    fs::create_dir(&binaries).expect("create binary source folder");
+    for (name, expected) in [
+        ("plain_lesson", "[\"--no-save\"]"),
+        ("long_study", "[\"--no-save\", \"--fast-first-run\"]"),
+    ] {
+        fs::write(
+            binaries.join(format!("{name}.rs")),
+            format!("/// Fail unless the declared arguments arrive in order.\nfn main() {{ let arguments: Vec<String> = std::env::args().skip(1).collect(); assert_eq!(format!(\"{{arguments:?}}\"), {expected:?}); }}\n"),
+        )
+        .expect("write argument-checking binary");
+    }
+    let output = fixture.execute("test", "binary-arguments", &["--package", "native_first"]);
+    let report = fixture.report("binary-arguments");
+    assert!(
+        output.status.success(),
+        "{}\n{report}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let steps = report["steps"].as_array().expect("command results");
+    for (name, expected) in [
+        ("plain_lesson", vec!["--no-save"]),
+        ("long_study", vec!["--no-save", "--fast-first-run"]),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["label"] == format!("native_first: binary {name}"))
+            .expect("executed binary");
+        assert_eq!(step["status"], "passed");
+        let arguments: Vec<&str> = step["arguments"]
+            .as_array()
+            .expect("recorded arguments")
+            .iter()
+            .map(|value| value.as_str().expect("argument text"))
+            .collect();
+        let separator = arguments
+            .iter()
+            .position(|argument| *argument == "--")
+            .expect("program argument separator");
+        assert_eq!(arguments[separator + 1..], expected[..]);
+    }
+}
+
 /// A headless engine remains native while its optional GUI receives an explicit qualification lane.
 /// Local fixture crates verify dependency selection, GUI feature activation, and unexecuted GUI-capable binaries.
 #[test]

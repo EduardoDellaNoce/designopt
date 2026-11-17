@@ -46,7 +46,8 @@ An existing result directory is an error. Earlier evidence remains intact.
 
 `all` runs behavior tests, static checks, and package qualification in separate groups.
 The behavior group runs current native Cargo binary targets with a headless runtime policy, each with its metadata-declared required features.
-It passes no program arguments, except the arguments that `binary_arguments` declares for a binary (see the package metadata below).
+It passes the program arguments that the package metadata declares (see below): first the package opt-out list, then the list of the binary.
+A binary without declared arguments runs without arguments.
 A manual runtime policy requires an explicit runtime invocation.
 Cargo metadata supplies binary targets. No tutorial or application list requires maintenance.
 Use it after the current workspace reaches a coherent checkpoint.
@@ -126,23 +127,27 @@ Other packages use the native lane.
 Use explicit metadata for a runtime dependency that these markers do not identify.
 The classifier is not a complete runtime dependency audit.
 
-`binary_runtime = "headless"` declares that every binary is headless without program arguments.
+`binary_runtime = "headless"` declares that every binary runs headless with its declared opt-out arguments.
 Such binaries run automatically in the native behavior group, even when the package offers an optional `gui` feature.
 `binary_runtime = "manual"` keeps binary entry points out of automatic execution.
 The inventory records the selected `binary_runtime` policy.
 Without explicit metadata, known GUI-capable packages use manual execution. Other native packages use headless execution.
 Use an explicit headless policy for lessons whose optional GUI requires a separate command-line flag.
 
-A study whose default run is very long can declare the arguments of its documented fast run:
+A plain run of an example binary is made for a person: it saves its results and opens its figures.
+Qualification therefore opts out explicitly. The package declares the opt-out arguments that every executed binary receives.
+A study whose default run is very long also declares the arguments of its documented fast run:
 
 ```toml
 [package.metadata.qualification]
+binary_default_arguments = ["--no-save"]
 binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"] }
 ```
 
-The behavior group then runs `cargo run --bin NAME -- ARGUMENTS` for that binary.
-The entry is a list of strings. Binaries without an entry run without arguments.
-The default run of such a binary is not executed by the behavior group. Run it explicitly when its full result matters.
+The behavior group then runs `cargo run --bin NAME -- DEFAULT_ARGUMENTS BINARY_ARGUMENTS` for each binary.
+For example, the continuous-area study receives `--no-save --fast-first-run`.
+Each entry is a list of strings. A missing entry adds no argument.
+The behavior group does not execute the default run of a binary with a fast-run entry. Run it explicitly when its full result matters.
 
 Native selection rejects nonoptional workspace dependency paths into another lane.
 It also rejects optional paths enabled by default package features.
@@ -292,7 +297,8 @@ The runner never executes Cargo examples in any lane.
 Cargo binary targets and Cargo example targets have different roles here.
 Binary targets under `src/bin` can provide executable native lessons and applications.
 The behavior group runs their main functions after the package's tests.
-It does not pass `--diagnostics` or `--output`, so these lessons write no files by default.
+It passes the declared opt-out arguments. For `designopt-examples`, `--no-save` keeps every lesson from writing files or opening a viewer.
+It does not pass `--diagnostics` or `--output`.
 Each binary follows the selected failure policy and receives its own command evidence.
 An unsuccessful binary exit makes the overall qualification fail.
 Missing binary features fail the explicit Cargo run command.
@@ -341,7 +347,8 @@ The coordinating task must enforce its external deadline.
 Windows child processes use `CREATE_NO_WINDOW`.
 The runner sets `MPLBACKEND=Agg`, `QT_QPA_PLATFORM=offscreen`, and `PYTHONDONTWRITEBYTECODE=1` for children.
 It never runs Cargo example targets or opens a figure itself.
-Automatically executed native binary entry points must not write files or require interaction without arguments.
+Automatically executed native binary entry points must not write files or require interaction when they receive their declared opt-out arguments.
+A package whose binaries save files or open a viewer by default must declare that opt-out in `binary_default_arguments`.
 Package tests and binaries remain responsible for their own process and graphical behavior.
 No process-wide or persistent system environment is changed.
 
