@@ -1,29 +1,70 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Export native scientific diagnostics from explicit numerical evidence, without opening a window.
+//! Export native scientific diagnostics from explicit numerical evidence, save them in a run folder,
+//! and open their figure index.
 //!
-//! Run `cargo run -p designopt-plotting --example scientific_gallery -- OUTPUT_DIRECTORY`.
+//! Run `cargo run -p designopt-plotting --example scientific_gallery` from any folder.
+//! The example writes its SVG files into the new run folder
+//! `RESULTS/scientific_gallery/YYYY-MM-DD_HH-MM-SS` below the current folder. The time is UTC.
+//! It then writes `index.html`, which shows every figure, and opens it in the default viewer.
+//! The viewer is a separate program, so the example ends without waiting for it.
+//!
+//! Options: `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
+//! `--no-show` saves the figures and the index without opening the viewer.
+//! The example exists to export SVG files, so it has no option that skips saving.
 //! Inputs are illustrative. Boundary plots describe sampled fields, not solved feasibility proofs.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::{
-    Band2d, Camera3d, CoordinateOrder, FieldLimits, PlotOptions, ReferenceLine, Result, Series2d,
-    SeriesStyle, TrussData, TrussPlotOptions, contour_svg, contours_2d, diagnostic_svg,
-    isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg, svg_grid,
+    Band2d, Camera3d, CoordinateOrder, DesignOptError, FieldLimits, PlotOptions, ReferenceLine,
+    Result, Series2d, SeriesStyle, TrussData, TrussPlotOptions, contour_svg, contours_2d,
+    diagnostic_svg, isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg, svg_grid,
     truss_diagnostic_svg,
 };
 use ndarray::{Array2, Array3, array};
 
-/// Write a compact scientific gallery to a caller-selected directory and report typed failures.
+/// Read `--output DIRECTORY` and `--no-show` from `arguments` (the process arguments without the
+/// program name). Return the parent of the run folder (default `RESULTS`) and whether to open the
+/// figure index. Return an input error for an unknown argument, a repeated `--output`, or a missing
+/// directory.
+fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, bool)> {
+    let mut parent = None;
+    let mut show = true;
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--output" && parent.is_none() {
+            let directory = arguments.next().ok_or_else(|| {
+                DesignOptError::InvalidInput("--output requires a directory".into())
+            })?;
+            // A missing value must not consume the next option, for example `--output --no-show`.
+            if directory.to_string_lossy().starts_with("--") {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "--output requires a directory, not the option {directory:?}"
+                )));
+            }
+            parent = Some(PathBuf::from(directory));
+        } else if argument == "--no-show" {
+            show = false;
+        } else {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown or repeated argument {argument:?}; use --output DIRECTORY or --no-show"
+            )));
+        }
+    }
+    Ok((parent.unwrap_or_else(|| PathBuf::from("RESULTS")), show))
+}
+
+/// Write a compact scientific gallery into a new run folder, write its figure index, and open the index.
+/// Return a typed input or file failure. A viewer that does not start prints a note and does not fail the run.
 fn main() -> Result<()> {
-    let output = std::env::args_os()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| {
-            designopt_plotting::DesignOptError::InvalidInput("supply an output directory".into())
-        })?;
-    std::fs::create_dir_all(&output)
-        .map_err(|e| designopt_plotting::DesignOptError::Io(e.to_string()))?;
+    // Check the arguments before any folder is created.
+    let (parent, show) = parse_arguments(std::env::args_os().skip(1))?;
+    let output = create_run_folder(&parent, env!("CARGO_BIN_NAME"))?;
+    println!("Run folder: {}", output.display());
     // Retained records use their actual evaluation counts. Missing values break the comparison curve.
     let options = PlotOptions {
         title: "Retained metric comparison".into(),
@@ -147,9 +188,14 @@ fn main() -> Result<()> {
         &PlotOptions::default(),
     )?
     .write(output.join("paired-data.svg"))?;
-    println!(
-        "Exported scientific SVG diagnostics to {}",
-        output.display()
-    );
+    // The index page shows every SVG file of the run folder through relative links.
+    if let Some(index) = write_gallery_index(&output, "Native scientific SVG diagnostics")? {
+        println!("Figure index: {}", index.display());
+        if show && let Err(error) = open_in_default_viewer(&index) {
+            println!(
+                "Note: the figure index did not open ({error}). Open the file above manually."
+            );
+        }
+    }
     Ok(())
 }

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Run folders, figure index, and default viewer
+
+- Add the standard-library `output` module for programs that save and show their figures.
+  `create_run_folder` and `create_run_folder_at` create `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` in UTC,
+  with the `_001`, `_002` collision suffixes of DesignOptPy.
+  `write_gallery_index` writes `index.html` with every SVG file below a folder through relative links,
+  in light and dark colors. `open_in_default_viewer` starts the default program without waiting and
+  returns an error instead of panicking.
+- Plot functions still open no window. The README states the new, explicit viewer exception.
+- Change the `export_gallery` and `scientific_gallery` examples: a plain run now saves into
+  `RESULTS/<example>/<timestamp>` below the current folder, writes `index.html`, and opens it.
+  `--output DIRECTORY` sets the parent folder and `--no-show` skips the viewer.
+  The former positional output-directory argument is removed.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

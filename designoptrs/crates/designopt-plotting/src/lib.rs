@@ -3,6 +3,8 @@
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
 //! are skipped and counted. Axis limits are linear. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
+//! The separate [`output`] module creates run folders, writes a figure index page, and opens
+//! a file in the default viewer for programs that save and show their figures.
 
 #![doc = include_str!("../README.md")]
 
@@ -15,6 +17,7 @@ mod diagnostic;
 mod engineering;
 mod field;
 mod geometry;
+pub mod output;
 mod panels;
 mod scene;
 mod truss_diagnostic;

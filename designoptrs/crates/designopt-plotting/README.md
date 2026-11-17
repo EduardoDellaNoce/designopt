@@ -1,7 +1,8 @@
 # Native numerical SVG plots
 
 `designopt-plotting` returns self-contained scalable vector graphics (SVG) text.
-It does not open windows, call a browser, or start another language runtime.
+Plot functions do not open windows, call a browser, or start another language runtime.
+Only `output::open_in_default_viewer` starts another program, and only when a caller asks for it.
 Inputs use `f64` values and `ndarray` 0.17 views.
 
 Numerical rendering functions accept `&PlotOptions` and return `designopt_core::Result<SvgPlot>`.
@@ -18,6 +19,57 @@ Replacement does not preserve the previous destination's permissions.
 Counts describe emitted finite data, including data outside explicit axes.
 Explicit axes clip the data group. They do not change the input data.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
+
+## Run folders, figure index, and default viewer
+
+The `output` module serves programs that save their figures and show them to a person.
+It uses only the Rust standard library.
+
+| Function | Behavior |
+| --- | --- |
+| `create_run_folder(parent, name)` | Creates and returns the new absolute folder `parent/name/YYYY-MM-DD_HH-MM-SS`. The time is UTC. |
+| `create_run_folder_at(parent, name, time)` | Does the same for a supplied time, for example in a test. |
+| `write_gallery_index(folder, title)` | Writes `folder/index.html` with every SVG file below `folder`. Returns `None` and writes nothing when there is no SVG file. |
+| `open_in_default_viewer(path)` | Starts the default program for an existing file or folder and returns without waiting. |
+
+A run folder that already exists for the same second receives the suffix `_001`, then `_002`, and so on.
+Each folder is created with one operating-system call that fails for an existing folder.
+Thus two runs, also concurrent ones, never share a folder. DesignOptPy uses the same naming and suffix rule.
+The time is Coordinated Universal Time (UTC), because the standard library cannot read the local time zone.
+The parent can contain links. The `name` level must be a real folder, so created folders stay inside the parent.
+`name` must be one portable folder name: not empty, `.`, or `..`, and without `< > : " | ? * / \`.
+
+The figure index shows each SVG file and links to it with a relative link, so it keeps working after the folder moves.
+Files of the folder come first, then each subfolder in sorted order. The search does not follow links.
+The page uses light or dark colors from the viewer's system setting.
+An SVG file or folder name that is not valid Unicode is an input error, because the page cannot link it.
+
+The viewer command is `explorer.exe` on Windows, `open` on macOS, and `xdg-open` on other Unix systems.
+The viewer receives an absolute path in its ordinary form, without the Windows extended-length prefix `\\?\`.
+`std::path::absolute` gives this form. `canonicalize` would add the prefix, which some viewers reject.
+A missing path, an unknown platform, or a viewer that cannot start returns an I/O error. The function never panics.
+It does not wait for the viewer, so it cannot detect a viewer that starts and then fails.
+
+```rust,no_run
+use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
+use designopt_plotting::{PlotOptions, scatter_svg};
+use ndarray::array;
+
+let folder = create_run_folder("RESULTS", "my_study")?;
+let points = array![[0.0, 1.0], [1.0, 2.0]];
+scatter_svg(points.view(), None, &PlotOptions::default())?.write(folder.join("samples.svg"))?;
+if let Some(index) = write_gallery_index(&folder, "My study")? {
+    if let Err(error) = open_in_default_viewer(&index) {
+        println!("Open {} manually: {error}", index.display());
+    }
+}
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+The two package examples follow this pattern. `cargo run -p designopt-plotting --example export_gallery`
+and `--example scientific_gallery` save into `RESULTS/<example>/<timestamp>` below the current folder,
+write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the parent folder.
+`--no-show` saves without opening the viewer. These examples exist to export SVG files, so they always save.
 
 ## Plot functions
 
@@ -208,7 +260,7 @@ All projected plots hide unselected coordinates. They cannot certify a full-dime
 Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspace.
 Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
 Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
-They do not use a window or browser.
+Run-folder tests use temporary folders. They do not use a window or browser.
 
 ## Candidate-region slices
 

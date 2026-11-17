@@ -1,28 +1,68 @@
-//! Export a small native SVG gallery without opening a window.
+//! Export a small native SVG gallery, save it in a run folder, and open its figure index.
 //!
-//! Run `cargo run -p designopt-plotting --example export_gallery -- OUTPUT_DIRECTORY`.
-//! The example creates the supplied directory and writes one SVG per supported numerical display.
+//! Run `cargo run -p designopt-plotting --example export_gallery` from any folder.
+//! The example writes one SVG per supported numerical display into the new run folder
+//! `RESULTS/export_gallery/YYYY-MM-DD_HH-MM-SS` below the current folder. The time is UTC.
+//! It then writes `index.html`, which shows every figure, and opens it in the default viewer.
+//! The viewer is a separate program, so the example ends without waiting for it.
+//!
+//! Options: `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
+//! `--no-show` saves the figures and the index without opening the viewer.
+//! The example exists to export SVG files, so it has no option that skips saving.
 //! All samples are illustrative. They do not represent a solved optimization or structural problem.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::{
-    BoxOverlay, PlotOptions, Result, boxes_svg, heatmap_svg, history_svg, intervals_svg,
-    population_svg, scatter_svg, scatter_svg_colored_with_boxes, surrogate_svg, truss_svg,
+    BoxOverlay, DesignOptError, PlotOptions, Result, boxes_svg, heatmap_svg, history_svg,
+    intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes, surrogate_svg,
+    truss_svg,
 };
 use ndarray::array;
 
-/// Write a small gallery to the first command-line directory, or return a typed file/input failure.
+/// Read `--output DIRECTORY` and `--no-show` from `arguments` (the process arguments without the
+/// program name). Return the parent of the run folder (default `RESULTS`) and whether to open the
+/// figure index. Return an input error for an unknown argument, a repeated `--output`, or a missing
+/// directory.
+fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, bool)> {
+    let mut parent = None;
+    let mut show = true;
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--output" && parent.is_none() {
+            let directory = arguments.next().ok_or_else(|| {
+                DesignOptError::InvalidInput("--output requires a directory".into())
+            })?;
+            // A missing value must not consume the next option, for example `--output --no-show`.
+            if directory.to_string_lossy().starts_with("--") {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "--output requires a directory, not the option {directory:?}"
+                )));
+            }
+            parent = Some(PathBuf::from(directory));
+        } else if argument == "--no-show" {
+            show = false;
+        } else {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown or repeated argument {argument:?}; use --output DIRECTORY or --no-show"
+            )));
+        }
+    }
+    Ok((parent.unwrap_or_else(|| PathBuf::from("RESULTS")), show))
+}
+
+/// Write a small gallery into a new run folder, write its figure index, and open the index.
+/// Return a typed input or file failure. A viewer that does not start prints a note and does not fail the run.
 fn main() -> Result<()> {
-    let output = std::env::args_os()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| {
-            designopt_plotting::DesignOptError::InvalidInput("supply an output directory".into())
-        })?;
-    std::fs::create_dir_all(&output)
-        .map_err(|e| designopt_plotting::DesignOptError::Io(e.to_string()))?;
+    // Check the arguments before any folder is created.
+    let (parent, show) = parse_arguments(std::env::args_os().skip(1))?;
+    let output = create_run_folder(&parent, env!("CARGO_BIN_NAME"))?;
+    println!("Run folder: {}", output.display());
     let options = |title: &str, x: &str, y: &str| PlotOptions {
         title: title.into(),
         x_label: x.into(),
@@ -126,6 +166,14 @@ fn main() -> Result<()> {
         &options("Generic truss geometry and member scalars", "x", "y"),
     )?
     .write(output.join("truss.svg"))?;
-    println!("Native SVG gallery written to {}", output.display());
+    // The index page shows every SVG file of the run folder through relative links.
+    if let Some(index) = write_gallery_index(&output, "Native SVG export gallery")? {
+        println!("Figure index: {}", index.display());
+        if show && let Err(error) = open_in_default_viewer(&index) {
+            println!(
+                "Note: the figure index did not open ({error}). Open the file above manually."
+            );
+        }
+    }
     Ok(())
 }
