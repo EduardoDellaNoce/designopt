@@ -166,8 +166,8 @@ def test_batch_metric_plots_cover_comparisons_and_sensitivities() -> None:
 
     Notes
     -----
-    Comparison lines retain each run; sensitivity lines pair numeric options with final sampled
-    measures.
+    Comparison lines retain each run's measure and purity over the evaluations; sensitivity
+    lines pair numeric options with final sampled measures.
 
     Regression: Keep distinct box histories and correct sensitivity coordinates.
     """
@@ -176,9 +176,8 @@ def test_batch_metric_plots_cover_comparisons_and_sensitivities() -> None:
     figures = plot_batch_box_metrics(cases, (box, variant))
     _assert_plot_series(figures, [4, 9], [1.0, 1.5])
     _assert_plot_series(figures, [4, 9], [2.0, 3.0])
+    _assert_plot_series(figures, [4, 9], [0.5, 0.8])
     _assert_plot_series(figures, [0.1, 0.2], [1.5, 3.0])
-    _assert_plot_series(figures, [0.5, 0.8], [1.0, 1.5])
-    _assert_plot_series(figures, [0.5, 0.8], [2.0, 3.0])
 
 
 def test_component_batch_comparison_and_sensitivity_values() -> None:
@@ -201,9 +200,8 @@ def test_component_batch_comparison_and_sensitivity_values() -> None:
     variant = replace(component, measure_before_trim=np.array([2.4, 3.4]))
     figures = plot_batch_component_metrics(cases, (component, variant), box_result=box)
     _assert_plot_series(figures, [4, 9], [0.8, 17 / 15])
+    _assert_plot_series(figures, [4, 9], [1.6, 34 / 15])
     _assert_plot_series(figures, [0.1, 0.2], [17 / 15, 34 / 15])
-    _assert_plot_series(figures, [0.5, 0.8], [0.8, 17 / 15])
-    _assert_plot_series(figures, [0.5, 0.8], [1.6, 34 / 15])
 
 
 def test_box_component_comparison_retains_each_history() -> None:
@@ -246,7 +244,8 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
     Notes
     -----
     The all-case sensitivity uses the three cases with a numeric gain. The individual comparison
-    uses only the cases that differ from the reference in gain alone.
+    uses only the cases that differ from the reference in gain alone. The single-run views do
+    not take part in the selection, so the test skips them.
 
     Regression: Prevent unrelated option fields from entering individual-option comparisons.
     """
@@ -256,7 +255,11 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
         BatchCase("extra", "base", {"gain": 3, "other": 7}),
         BatchCase("missing", "base", {"other": 9}),
     )
-    figures = plot_batch_box_metrics(cases, (BoxRunMetrics(**_sampled_metrics()),) * len(cases))
+    figures = plot_batch_box_metrics(
+        cases,
+        (BoxRunMetrics(**_sampled_metrics()),) * len(cases),
+        include_run_views=False,
+    )
     lines = [line for figure in figures for axes in figure.axes for line in axes.lines]
     assert any(
         np.allclose(line.get_xdata(), [1, 2, 3], atol=1e-12)
@@ -270,6 +273,57 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
         for line in lines
         if np.shape(line.get_xdata()) == (2,)
     )
+
+
+def test_cross_run_views_alone_open_no_pyplot_figure() -> None:
+    """Without the single-run views, a batch plot returns only unmanaged figures.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each single-run view set adds about ten pyplot figures, so a large batch shown without
+    saving would fill the pyplot figure list. ``include_run_views=False`` must still return
+    the cross-run figures, and pyplot must register none of them.
+
+    Regression: Prevent the cross-run-only mode from opening pyplot figures or returning
+    nothing.
+    """
+    cases, box, _ = _metric_fixture()
+    before = set(plt.get_fignums())
+    figures = plot_batch_box_metrics(cases, (box, box), include_run_views=False)
+    assert figures
+    assert set(plt.get_fignums()) == before
+
+
+def test_batch_without_a_single_reference_still_plots() -> None:
+    """A batch with no reference case, or with two, draws its cross-run views.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The final-value view draws a dotted line for a box run or for exactly one reference run.
+    Without either, it must still draw the runs.
+
+    Regression: Prevent a crash of the final-value view when no reference line exists.
+    """
+    _, box, _ = _metric_fixture()
+    without = (BatchCase("a", "", {}), BatchCase("b", "", {}))
+    two = (BatchCase("a", "a", {}), BatchCase("b", "b", {}))
+    for cases in (without, two):
+        figures = plot_batch_box_metrics(cases, (box, box), include_run_views=False)
+        _assert_plot_series(figures, [4, 9], [1.0, 1.5])
 
 
 def test_final_measure_is_an_explicit_denominator() -> None:

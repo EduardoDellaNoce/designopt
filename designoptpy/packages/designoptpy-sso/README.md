@@ -1582,6 +1582,10 @@ With `reuse_trimmed_grid=True`, the default, a state that draws the same region 
 Metric plotters return figures and close only figures that they created when a step fails. No plotter calls `show`.
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.
+Each run adds about ten such figures. Pass `include_run_views=False` to draw only the cross-run views, for example to inspect a large batch without saving.
+The cross-run views are `PerformanceComparison-Evaluations` (measure and sample purity over the evaluations), `PerformanceComparison-Cost` (last measure against total evaluations, one labeled point per run), `PerformanceComparisonFinal` (one row per run: last measure, last purity, total evaluations), and one `OptionSensitivity/<option>/<reference ID>/Sensitivity` figure per numeric option and reference case.
+Reference runs are dark grey with diamonds. Up to six runs, each other run has its own color, line style, and marker; with more runs, the others become grey context lines. Open markers flag runs whose last sample purity is below 1.
+`plot_sso_comparison_box_component_metrics` keeps its eight views; its box runs are solid lines and its component runs dashed lines, and color and marker give the run position within each method.
 
 ## Box X-Ray engine
 

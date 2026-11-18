@@ -88,6 +88,21 @@
     side by side from its lower to its upper bound, with the end markers of that box, over a light band of the
     design-space range, and keeps the whole normalized range from 0 to 1 in view. Before, it drew a lower and an
     upper line per box across the variables, and the y-axis zoomed in on the data.
+- **Breaking:** `plot_batch_box_metrics` and `plot_batch_component_metrics` draw the cross-run views in the shared style
+  and replace the view set: `PerformanceComparison-Evaluations` (measure and sample purity over total evaluations),
+  `PerformanceComparison-Cost` (last measure against total evaluations, with case labels and the runs that no other
+  run beats on both), `PerformanceComparisonFinal` (one row per run), and one
+  `OptionSensitivity/<option>/<reference ID>/Sensitivity` figure per option. The views
+  `PerformanceComparison-Purity-Measure`, `PerformanceComparison-TotalEvaluations-Measure`,
+  `PerformanceComparisonFinal-Purity-Measure`, the 3-D `PerformanceComparison-TotalEvaluations-Purity-Measure`, and
+  the six `Sensitivity{All,Individual}{Measure,TotalEvaluations,Purity}` files are removed, with no alias.
+- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `include_run_views` (default `True`). `False` draws
+  only the cross-run views, so a large batch shown without saving does not open about ten figures per run.
+- `plot_sso_comparison_box_component_metrics` keeps its eight views. `MeasureRatioPurity` and
+  `EvaluationsPurityNormalizedMeasure` are two-panel views (were a twin-axis view and a 3-D view), and
+  `PurityNormalizedMeasure` draws arrows from the end of exploration to the last state. Default labels are `box 1` and
+  `component 1`; box runs are solid lines and component runs dashed lines.
+- In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
 - `plot_box_metrics` and `plot_component_metrics` gain `target_accepted_fraction`, `reference_measure`, and `reference_label`.
   `target_accepted_fraction` draws the target purity of the growth adaptation in `GrowthRate`.
   `reference_measure` draws a known reference measure, such as an analytic optimum, in `TotalMeasure`.
