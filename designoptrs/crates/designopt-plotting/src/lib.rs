@@ -16,10 +16,12 @@ mod chart;
 mod diagnostic;
 mod engineering;
 mod field;
+mod frame;
 mod geometry;
 pub mod output;
 mod panels;
 mod scene;
+pub mod style;
 mod truss_diagnostic;
 
 pub use candidate::{
@@ -40,12 +42,13 @@ pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
     contours_2d, isosurfaces_3d, level_crossings_1d,
 };
+pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{ellipse_svg, ellipsoid_scene};
 pub use panels::{scatter_matrix_svg, svg_grid};
 pub use scene::{
-    Camera3d, Label3d, Line3d, Point3d, Scene3d, Triangle3d, isosurface_scene, scene3d_svg,
+    Camera3d, Label3d, Line3d, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d,
+    isosurface_scene, scene3d_svg,
 };
-use std::fmt::Write;
 use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 
@@ -71,7 +74,7 @@ pub struct PlotOptions {
 }
 
 impl Default for PlotOptions {
-    /// Return a 900 by 600 pixel dark plot, automatic axes, and a 100000-item limit.
+    /// Return a 900 by 600 pixel plot on white, automatic axes, and a 100000-item limit.
     fn default() -> Self {
         Self {
             title: String::new(),
@@ -170,7 +173,7 @@ fn escape(text: &str) -> String {
 }
 
 /// Track finite axis bounds without overflowing differences between opposite-sign extremes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Axis {
     low: f64,
     high: f64,
@@ -228,79 +231,31 @@ impl Axis {
         (numerator / denominator).clamp(-1.0e12, 1.0e12)
     }
 
-    /// Return a convexly interpolated tick value without overflowing the axis span.
+    /// Return a convexly interpolated value without overflowing the axis span.
     fn tick(self, fraction: f64) -> f64 {
         self.low * (1.0 - fraction) + self.high * fraction
     }
-}
 
-/// An SVG document under construction with linear axes and a clipped data group.
-struct Canvas {
-    svg: String,
-    x: Axis,
-    y: Axis,
-    width: f64,
-    height: f64,
-}
-
-impl Canvas {
-    /// Create a dark plot and five ticks per axis. All labels are XML escaped.
-    fn new(options: &PlotOptions, x: Axis, y: Axis) -> Self {
-        let width = options.width as f64 - 125.0;
-        let height = options.height as f64 - 130.0;
-        let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"#111827\"/><g font-family=\"sans-serif\" font-size=\"12\" fill=\"#e5e7eb\"><text x=\"{}\" y=\"28\" text-anchor=\"middle\" font-size=\"18\">{}</text>",
-            options.width,
-            options.height,
-            options.width,
-            options.height,
-            escape(&options.title),
-            options.width / 2,
-            escape(&options.title)
-        );
-        write!(svg, "<defs><clipPath id=\"data\"><rect x=\"85\" y=\"55\" width=\"{width}\" height=\"{height}\"/></clipPath></defs>").unwrap();
-        for index in 0..=4 {
-            let fraction = index as f64 / 4.0;
-            let px = 85.0 + width * fraction;
-            let py = 55.0 + height * (1.0 - fraction);
-            write!(svg, "<path d=\"M{px:.3},55v{height:.3}M85,{py:.3}h{width:.3}\" stroke=\"#374151\" fill=\"none\"/><text x=\"{px:.3}\" y=\"{}\" text-anchor=\"middle\">{:.3e}</text><text x=\"78\" y=\"{:.3}\" text-anchor=\"end\">{:.3e}</text>", 55.0 + height + 20.0, x.tick(fraction), py + 4.0, y.tick(fraction)).unwrap();
-        }
-        write!(svg, "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\">{}</text><text transform=\"translate(18,{}) rotate(-90)\" text-anchor=\"middle\">{}</text><g clip-path=\"url(#data)\">", 85.0+width/2.0, options.height-20, escape(&options.x_label),55.0+height/2.0,escape(&options.y_label)).unwrap();
+    /// Widen both ends by `fraction` of the span, so markers at the data extremes stay whole.
+    /// A widened end that is not finite keeps its original value.
+    fn padded(self, fraction: f64) -> Self {
+        let margin = (self.high * fraction - self.low * fraction).abs();
+        let low = self.low - margin;
+        let high = self.high + margin;
         Self {
-            svg,
-            x,
-            y,
-            width,
-            height,
+            low: if low.is_finite() { low } else { self.low },
+            high: if high.is_finite() { high } else { self.high },
         }
     }
 
-    /// Map one finite Cartesian pair into SVG screen coordinates.
-    fn point(&self, x: f64, y: f64) -> (f64, f64) {
-        (
-            85.0 + self.width * self.x.fraction(x),
-            55.0 + self.height * (1.0 - self.y.fraction(y)),
-        )
-    }
-
-    /// Close the document and report item counts, including a visible omission note.
-    fn finish(mut self, plotted: usize, skipped: usize) -> SvgPlot {
-        write!(self.svg,"</g><text x=\"85\" y=\"45\" font-size=\"11\">plotted: {plotted}; omitted nonfinite: {skipped}</text></g></svg>").unwrap();
-        SvgPlot {
-            svg: self.svg,
-            plotted,
-            skipped,
+    /// Return an axis with the same center and the given span, if both ends are finite.
+    fn around_center(self, span: f64) -> Self {
+        let center = self.tick(0.5);
+        let (low, high) = (center - span / 2.0, center + span / 2.0);
+        if low.is_finite() && high.is_finite() && low < high {
+            Self { low, high }
+        } else {
+            self
         }
     }
-}
-
-/// Map a normalized finite scalar to a fixed blue-to-orange color without interpolating the data.
-fn color(fraction: f64) -> String {
-    let f = fraction.clamp(0.0, 1.0);
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (59.0 + 190.0 * f) as u8,
-        (130.0 - 15.0 * f) as u8,
-        (246.0 - 224.0 * f) as u8
-    )
 }

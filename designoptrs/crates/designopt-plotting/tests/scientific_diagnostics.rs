@@ -32,6 +32,7 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
         points: vec![[1.0, 2.0], [10.0, f64::NAN], [20.0, 6.0]],
         color: [1, 2, 3],
         style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
+        dashed: false,
     };
     let band = Band2d {
         label: "supplied envelope".into(),
@@ -58,9 +59,19 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
     assert_eq!((plot.plotted, plot.skipped), (4, 2));
     assert!(plot.svg.contains("mean &lt; response"));
     assert!(plot.svg.contains("consolidation"));
-    assert!(plot.svg.contains("cx=\"123.750\""));
-    assert!(plot.svg.contains("cx=\"860.000\""));
-    assert!(plot.svg.contains("M123.750,431.000M860.000,243.000"));
+    // The missing middle record breaks the line: two separate moves, no connecting segment.
+    // Only the clipped data group counts; the legend above it repeats the series style.
+    let data = &plot.svg[plot.svg.find("clip-path=").unwrap()..];
+    let line = data
+        .split("<path d=\"")
+        .find(|element| element.contains("stroke=\"#010203\""))
+        .expect("the series line is drawn");
+    let path = &line[..line.find('"').unwrap()];
+    assert_eq!(
+        (path.matches('M').count(), path.matches('L').count()),
+        (2, 0)
+    );
+    assert_eq!(data.matches("fill=\"#010203\"").count(), 2);
     check_xml(&plot);
     assert!(
         diagnostic_svg(
@@ -83,6 +94,7 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
         diagnostic_svg(
             &[Series2d {
                 style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+                dashed: false,
                 ..reverse
             }],
             &[],

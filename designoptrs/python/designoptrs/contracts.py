@@ -4882,6 +4882,7 @@ class Series2d(TypedDict, total=False):
     color: Color
     style: Literal['line', 'scatter', 'line-and-markers']
     order: CoordinateOrder
+    dashed: bool
 
 class Band2d(TypedDict, total=False):
     """Describe checked native fields for Band2d."""
@@ -4938,12 +4939,19 @@ class Label3d(TypedDict):
     position: Sequence[float]
     text: str
 
+class SceneLegendEntry(TypedDict, total=False):
+    """Describe checked native fields for SceneLegendEntry."""
+    label: Required[str]
+    color: Color
+    symbol: Literal['surface', 'point', 'line', 'dashed-line']
+
 class SceneDefinition(TypedDict):
     """Describe checked native fields for SceneDefinition."""
     points: list[Point3d]
     lines: list[Line3d]
     triangles: list[Triangle3d]
     labels: list[Label3d]
+    legend: list[SceneLegendEntry]
 
 class TrussPlotOptions(TypedDict, total=False):
     """Describe checked native fields for TrussPlotOptions."""

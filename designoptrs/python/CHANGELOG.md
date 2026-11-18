@@ -1,5 +1,11 @@
 # Python interface changes
 
+## Native figure appearance
+
+- Native SVG figures are light (white background, serif text) and use the DesignOptPy color roles.
+  `Series2d` gains the optional key `dashed`. `Scene3d` gains `legend` entries
+  (`SceneLegendEntry`), which `isosurface_scene` fills. See `PLOTTING_INTERFACES.md`.
+
 ## dev-del alignment
 
 - Remove the degenerate-distance policy from prepared, region, boundary, and compensation distance options.

@@ -6,9 +6,12 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::frame::number;
+use crate::frame::{Handle, LegendEntry};
+use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
 use crate::{
-    Axis, Canvas, FieldLimits, PlotOptions, Result, Scene3d, SvgPlot, Triangle3d, invalid,
-    isosurfaces_3d,
+    Axis, Canvas, Decor, FieldLimits, PlotOptions, Result, Scene3d, SceneLegendEntry, SceneSymbol,
+    SvgPlot, Triangle3d, invalid, isosurfaces_3d,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, Array3, ArrayView2};
@@ -117,6 +120,12 @@ impl CandidatePlotOptions {
 #[derive(Debug, Clone, Default)]
 pub struct CandidateSliceData {
     pub dimensions: Vec<usize>,
+    /// Queried plot envelope of each displayed coordinate as `[lower, upper]`, in display order.
+    /// Rendering uses it as the default axis range and draws it as a dashed frame.
+    pub envelope: Vec<[f64; 2]>,
+    /// The full design row of the slice: displayed entries hold the envelope center, all other
+    /// entries hold the fixed values of the slice. Rendering states the fixed values in a note.
+    pub fixed_variables: Vec<f64>,
     pub query_count: usize,
     pub classification_batches: usize,
     pub intervals: Vec<[f64; 2]>,
@@ -206,8 +215,19 @@ where
         }
         Some(stride) => coarse_to_fine(&grid, stride, &mut classify)?,
     };
+    let mut slice = fixed_variables.to_vec();
+    for (displayed, &axis) in dimensions.iter().enumerate() {
+        slice[axis] = envelope.lower()[displayed] * 0.5 + envelope.upper()[displayed] * 0.5;
+    }
     let mut result = CandidateSliceData {
         dimensions: dimensions.to_vec(),
+        envelope: envelope
+            .lower()
+            .iter()
+            .zip(envelope.upper())
+            .map(|(&low, &high)| [low, high])
+            .collect(),
+        fixed_variables: slice,
         query_count,
         classification_batches: batches,
         ..Default::default()
@@ -868,7 +888,14 @@ fn closed_surface(
 }
 
 /// Render detached 1D or 2D candidate geometry with native scalable vector graphics (SVG).
-/// Intervals share y=0. Filled triangles use their original physical coordinates. No model query occurs.
+/// The candidate region holds the accepted designs, so it is green, named in the legend.
+/// The queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame,
+/// so rejected parts of the slice stay visible. A note names the fixed coordinates of the slice
+/// by their zero-based index, as `dimensions` does. A 2D region has a dark-green boundary.
+/// When both axis labels end with the same unit in parentheses, both axes use one screen scale.
+/// In 1D, intervals are thick green bars on one line, with end marks; the vertical axis carries
+/// no meaning and is not drawn. In 2D, filled triangles use their original physical coordinates
+/// with one opaque light-green fill, so shared triangle edges leave no seams. No model query occurs.
 /// Appearance comes from PlotOptions. Its generic max_points field does not add a candidate-output admission rule.
 pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> Result<SvgPlot> {
     options.validate()?;
@@ -894,29 +921,141 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
     if coordinates.iter().flatten().any(|value| !value.is_finite()) {
         return Err(invalid("candidate slice geometry must be finite"));
     }
-    let x = Axis::from_values(coordinates.iter().map(|point| point[0]), options.x_limits);
-    let y = Axis::from_values(coordinates.iter().map(|point| point[1]), options.y_limits);
-    let mut canvas = Canvas::new(options, x, y);
+    // The queried envelope is the default axis range, so rejected parts of the slice stay visible.
+    let envelope: Option<Vec<[f64; 2]>> = (data.envelope.len() == k
+        && data
+            .envelope
+            .iter()
+            .all(|[low, high]| low.is_finite() && high.is_finite() && low <= high))
+    .then(|| data.envelope.clone());
+    let range = |displayed: usize, limits: Option<(f64, f64)>| match (limits, &envelope) {
+        (Some((low, high)), _) => Axis { low, high },
+        (None, Some(bounds)) => Axis::from_values(bounds[displayed].into_iter(), None),
+        (None, None) => Axis::from_values(coordinates.iter().map(|point| point[displayed]), None),
+    };
+    let x = range(0, options.x_limits);
+    let y = if k == 1 {
+        options.y_limits.map_or(
+            Axis {
+                low: -1.0,
+                high: 1.0,
+            },
+            |(low, high)| Axis { low, high },
+        )
+    } else {
+        range(1, options.y_limits)
+    };
+    let fill = hex(region_fill());
+    let mut legend = vec![LegendEntry {
+        text: "candidate region (accepted by the classifier)".into(),
+        handle: if k == 1 {
+            Handle::Line {
+                color: GOOD_COLOR,
+                width: 6.0,
+                dash: None,
+                marker: None,
+            }
+        } else {
+            Handle::Patch {
+                fill: fill.clone(),
+                opacity: 1.0,
+                stroke: Some(GOOD_COLOR),
+            }
+        },
+    }];
+    if envelope.is_some() {
+        legend.push(LegendEntry {
+            text: "queried envelope".into(),
+            handle: Handle::Line {
+                color: NEUTRAL_COLOR,
+                width: 1.2,
+                dash: Some("1.5 3.5"),
+                marker: None,
+            },
+        });
+    }
+    // Name the fixed coordinates of a slice through a higher-dimensional design space.
+    let fixed: Vec<String> = data
+        .fixed_variables
+        .iter()
+        .enumerate()
+        .filter(|(axis, _)| !data.dimensions.contains(axis))
+        .map(|(axis, &value)| format!("coordinate {axis} = {}", number(value)))
+        .collect();
+    let grid = format!("{} grid points classified", data.query_count);
+    let note = if fixed.is_empty() {
+        grid
+    } else if fixed.len() <= 6 {
+        format!("{grid}; slice with fixed {}", fixed.join(", "))
+    } else {
+        format!("{grid}; slice with {} fixed coordinates", fixed.len())
+    };
+    let decor = Decor {
+        legend,
+        note,
+        vertical_axis: k == 2,
+        // A one-dimensional slice needs only a strip.
+        max_data_height: (k == 1).then_some(70.0),
+        // Coordinates in one physical unit keep the shape of the region.
+        equal_aspect: k == 2 && crate::frame::shared_unit(options),
+        items: if k == 1 { "intervals" } else { "triangles" },
+        ..Decor::default()
+    };
+    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    if let Some(bounds) = &envelope {
+        let (left, bottom) = canvas.point(bounds[0][0], if k == 2 { bounds[1][0] } else { -0.6 });
+        let (right, top) = canvas.point(bounds[0][1], if k == 2 { bounds[1][1] } else { 0.6 });
+        write!(
+            canvas.svg,
+            "<path d=\"M{left:.3},{bottom:.3}H{right:.3}V{top:.3}H{left:.3}Z\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+    }
     if k == 1 {
+        let good = hex(GOOD_COLOR);
         for &[lower, upper] in &data.intervals {
             let (a, y) = canvas.point(lower, 0.0);
             let (b, _) = canvas.point(upper, 0.0);
             write!(
                 canvas.svg,
-                "<path d=\"M{a:.3},{y:.3}H{b:.3}\" stroke=\"#60a5fa\" stroke-width=\"2\"/>"
+                "<path d=\"M{a:.3},{y:.3}H{b:.3}\" stroke=\"{good}\" stroke-width=\"10\"/><path d=\"M{a:.3},{:.3}v24M{b:.3},{:.3}v24\" stroke=\"{good}\" stroke-width=\"1.6\"/>",
+                y - 12.0,
+                y - 12.0
             )
             .unwrap();
         }
     } else {
+        // One path with all triangles avoids the seams of separately anti-aliased shapes.
+        let mut path = String::new();
         for triangle in &data.filled_triangles {
             let [a, b, c] = triangle.map(|point| canvas.point(point[0], point[1]));
-            write!(canvas.svg, "<path d=\"M{:.3},{:.3}L{:.3},{:.3}L{:.3},{:.3}Z\" fill=\"#60a5fa\" fill-opacity=\"0.25\"/>", a.0,a.1,b.0,b.1,c.0,c.1).unwrap();
+            write!(
+                path,
+                "M{:.3},{:.3}L{:.3},{:.3}L{:.3},{:.3}Z",
+                a.0, a.1, b.0, b.1, c.0, c.1
+            )
+            .unwrap();
         }
+        // A wide dark-green stroke under the opaque fill leaves only its outer half visible: the
+        // boundary of the region, without the inner triangle edges.
+        write!(
+            canvas.svg,
+            "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{fill}\" fill-rule=\"nonzero\" stroke=\"{fill}\" stroke-width=\"0.3\"/>",
+            hex(GOOD_COLOR)
+        )
+        .unwrap();
     }
     Ok(canvas.finish(count, 0))
 }
 
+/// Light opaque tint of the good color for filled candidate regions: 40 % green, 60 % white.
+fn region_fill() -> [u8; 3] {
+    GOOD_COLOR.map(|channel| (channel as f64 * 0.4 + 255.0 * 0.6).round() as u8)
+}
+
 /// Copy a detached 3D slice into a native scene without a model query or a hidden triangle-count cap.
+/// The triangles take the good color (green), because the candidate region holds accepted designs.
 /// Require valid face indices, finite vertices, and opacity in `[0,1]`. Rendering retains its separate explicit PlotOptions.
 pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<Scene3d> {
     if data.dimensions.len() != 3
@@ -943,10 +1082,15 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             .iter()
             .map(|face| Triangle3d {
                 points: face.map(|index| data.vertices[index]),
-                color: [96, 165, 250],
+                color: GOOD_COLOR,
                 opacity,
             })
             .collect(),
+        legend: vec![SceneLegendEntry {
+            label: "candidate region (accepted by the classifier)".into(),
+            color: GOOD_COLOR,
+            symbol: SceneSymbol::Surface,
+        }],
         ..Default::default()
     })
 }

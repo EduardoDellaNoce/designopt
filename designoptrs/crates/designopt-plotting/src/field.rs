@@ -5,7 +5,9 @@
 //!
 //! These boundaries approximate the sampled interpolant. They do not certify the underlying model.
 
-use crate::diagnostic::{CoordinateOrder, Series2d, SeriesStyle, check_order, diagnostic_svg};
+use crate::diagnostic::{
+    CoordinateOrder, DiagnosticExtras, Series2d, SeriesStyle, check_order, diagnostic_layout,
+};
 use crate::{PlotOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView2, ArrayView3};
 use std::collections::BTreeSet;
@@ -48,6 +50,9 @@ pub struct ContourData {
     pub segments: Vec<ContourSegment>,
     /// Rectangular cells omitted because at least one scalar corner is nonfinite.
     pub skipped_cells: usize,
+    /// The omitted cells as `[lower-left, upper-right]` corners, in row order. `contour_svg`
+    /// hatches them, so line breaks at missing data do not read as dashed lines.
+    pub omitted_cells: Vec<[[f64; 2]; 2]>,
 }
 
 /// An inspectable three-dimensional level triangle.
@@ -153,6 +158,7 @@ pub fn contours_2d(
             ];
             if v.iter().any(|v| !v.is_finite()) {
                 output.skipped_cells += 1;
+                output.omitted_cells.push([p[0], p[2]]);
                 continue;
             }
             for (k, &level) in levels.iter().enumerate() {
@@ -188,33 +194,55 @@ pub fn contours_2d(
     Ok(output)
 }
 
-/// Render supplied contours with a distinct labeled color for every requested level.
+/// Render supplied contours with one labeled color per requested level.
+/// Levels are ordered quantities, so their colors follow a light-to-dark blue ramp from the lowest
+/// to the highest level, and the legend lists them in ascending order with three significant digits.
+/// Each level also carries one inline label at a middle segment. When both axis labels end with
+/// the same unit in parentheses, such as "(mm)", both axes use one screen scale.
+/// Omitted source cells (`data.omitted_cells`) get a grey hatch, named in the legend.
 /// Returns segment counts. Missing source-cell counts remain available in `ContourData`.
 pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot> {
     if data.segments.len() > options.max_points / 2 {
         return Err(invalid("contour endpoints exceed plot point limit"));
     }
-    let mut series = Vec::<Series2d>::new();
+    if data.omitted_cells.len() > options.max_points
+        || data.omitted_cells.iter().any(|[low, high]| {
+            low.iter().chain(high).any(|v| !v.is_finite()) || low[0] > high[0] || low[1] > high[1]
+        })
+    {
+        return Err(invalid(
+            "omitted contour cells must be finite ordered rectangles within the point limit",
+        ));
+    }
+    let mut levels = Vec::<f64>::new();
     for segment in &data.segments {
         if !segment.level.is_finite() || segment.points.iter().flatten().any(|v| !v.is_finite()) {
             return Err(invalid("contour geometry must be finite"));
         }
-        // Format the level once per segment. The series search compares this one label.
-        let label = segment.level.to_string();
-        let found = series.iter().position(|s| s.label == label);
-        if found.is_none() && series.len() >= 64 {
-            return Err(invalid("contour display exceeds 64 levels"));
+        if !levels.contains(&segment.level) {
+            if levels.len() >= 64 {
+                return Err(invalid("contour display exceeds 64 levels"));
+            }
+            levels.push(segment.level);
         }
-        let index = found.unwrap_or_else(|| {
-            let index = series.len();
-            series.push(Series2d {
-                label,
-                points: Vec::new(),
-                color: palette(index),
-                style: SeriesStyle::Line(CoordinateOrder::AsProvided),
-            });
-            index
-        });
+    }
+    levels.sort_by(f64::total_cmp);
+    let mut series: Vec<Series2d> = levels
+        .iter()
+        .enumerate()
+        .map(|(index, &level)| Series2d {
+            label: format!("level {}", number_text(level)),
+            points: Vec::new(),
+            color: level_color(index, levels.len()),
+            style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+            dashed: false,
+        })
+        .collect();
+    for segment in &data.segments {
+        let index = levels
+            .iter()
+            .position(|&level| level == segment.level)
+            .expect("every segment level is listed");
         series[index]
             .points
             .extend([segment.points[0], segment.points[1], [f64::NAN, f64::NAN]]);
@@ -225,14 +253,33 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         .max_points
         .checked_add(data.segments.len())
         .ok_or_else(|| invalid("contour size overflow"))?;
-    let mut plot = diagnostic_svg(&series, &[], &[], &expanded)?;
+    // Each level gets one inline label at the middle segment of its list, in the level color.
+    let labels = levels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &level)| {
+            let segments: Vec<_> = data.segments.iter().filter(|s| s.level == level).collect();
+            let middle = segments.get(segments.len() / 2)?;
+            let point = [
+                middle.points[0][0] * 0.5 + middle.points[1][0] * 0.5,
+                middle.points[0][1] * 0.5 + middle.points[1][1] * 0.5,
+            ];
+            Some((point, number_text(level), level_color(index, levels.len())))
+        })
+        .collect();
+    let extras = DiagnosticExtras {
+        equal_aspect: crate::frame::shared_unit(options),
+        line_width: Some(1.5),
+        labels,
+        items: "records",
+        gap_marks: false,
+        missing_cells: data.omitted_cells.clone(),
+    };
+    let mut plot = diagnostic_layout(&series, &[], &[], &expanded, &extras)?;
     plot.svg = plot.svg.replace(
+        &crate::frame::count_note("records", plot.plotted, plot.skipped),
         &format!(
-            "plotted: {}; omitted nonfinite: {}",
-            plot.plotted, plot.skipped
-        ),
-        &format!(
-            "segments: {}; omitted source cells: {}",
+            "segments shown: {}; source cells omitted as nonfinite: {}",
             data.segments.len(),
             data.skipped_cells
         ),
@@ -438,16 +485,28 @@ fn point_key<const N: usize>(point: [f64; N]) -> [u64; N] {
     point.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
 }
 
-/// Choose one of eight accessible categorical colors. Repetition starts after eight levels.
-pub(crate) fn palette(index: usize) -> [u8; 3] {
-    [
-        [86, 180, 233],
-        [230, 159, 0],
-        [0, 158, 115],
-        [240, 228, 66],
-        [0, 114, 178],
-        [213, 94, 0],
-        [204, 121, 167],
-        [220, 220, 220],
-    ][index % 8]
+/// Return the color of level `index` of `count` ascending levels on the sequential blue ramp.
+/// The ramp starts at 0.35, not 0, so the lowest level keeps contrast on white.
+pub(crate) fn level_color(index: usize, count: usize) -> [u8; 3] {
+    if count <= 1 {
+        return crate::style::BLUE;
+    }
+    crate::style::sequential_color(0.35 + 0.65 * index as f64 / (count - 1) as f64)
+}
+
+/// Format a value with three significant digits as plain text, for labels escaped later.
+/// Values from 0.001 to below 100000 use decimals; others use "a.bc×10^k".
+pub(crate) fn number_text(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return crate::frame::number(value);
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    if (-3..5).contains(&exponent) {
+        crate::frame::number(value)
+    } else {
+        let mantissa =
+            crate::frame::signed(crate::frame::scale_by_power_of_ten(value, -exponent), 2);
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        format!("{mantissa}×10^{}", crate::frame::signed(exponent as f64, 0))
+    }
 }

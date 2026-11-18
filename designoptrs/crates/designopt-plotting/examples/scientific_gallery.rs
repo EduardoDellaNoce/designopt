@@ -19,6 +19,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
+use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, YELLOW};
 use designopt_plotting::{
     Band2d, Camera3d, CoordinateOrder, DesignOptError, FieldLimits, PlotOptions, ReferenceLine,
     Result, Series2d, SeriesStyle, TrussData, TrussPlotOptions, contour_svg, contours_2d,
@@ -77,21 +78,23 @@ fn main() -> Result<()> {
             Series2d {
                 label: "before trimming".into(),
                 points: vec![[10.0, 0.1], [30.0, 0.35], [80.0, f64::NAN], [160.0, 0.55]],
-                color: [86, 180, 233],
+                color: BLUE,
                 style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
+                dashed: true,
             },
             Series2d {
                 label: "after trimming".into(),
                 points: vec![[10.0, 0.08], [30.0, 0.3], [80.0, 0.4], [160.0, 0.5]],
-                color: [0, 158, 115],
+                color: CYAN,
                 style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
+                dashed: false,
             },
         ],
         &[],
         &[ReferenceLine::Vertical {
             value: 80.0,
             label: "consolidation starts".into(),
-            color: [204, 121, 167],
+            color: NEUTRAL_COLOR,
         }],
         &options,
     )?;
@@ -103,20 +106,22 @@ fn main() -> Result<()> {
             Series2d {
                 label: "predicted mean".into(),
                 points: x.iter().map(|&x| [x, x * x]).collect(),
-                color: [86, 180, 233],
+                color: BLUE,
                 style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
+                dashed: false,
             },
             Series2d {
                 label: "training observations".into(),
                 points: vec![[-1.0, 1.1], [0.0, 0.05], [1.0, 0.9]],
-                color: [230, 159, 0],
+                color: YELLOW,
                 style: SeriesStyle::Scatter,
+                dashed: false,
             },
         ],
         &[Band2d {
             label: "supplied uncertainty envelope".into(),
             values: x.iter().map(|&x| [x, x * x - 0.15, x * x + 0.15]).collect(),
-            color: [86, 180, 233],
+            color: BLUE,
             order: CoordinateOrder::StrictlyIncreasing,
         }],
         &[],
@@ -173,6 +178,12 @@ fn main() -> Result<()> {
         &TrussPlotOptions {
             member_numbers: true,
             response_label: "Member stress (MPa)".into(),
+            // This camera looks at the plane of the three nodes almost face-on.
+            camera: Some(Camera3d {
+                azimuth: -60.0,
+                elevation: 30.0,
+                ..Camera3d::default()
+            }),
             ..TrussPlotOptions::default()
         },
         &PlotOptions {

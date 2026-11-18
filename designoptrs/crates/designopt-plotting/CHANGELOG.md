@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+### Figure appearance (light theme and shared color roles)
+
+- Result signal (appearance): every SVG figure now has a white background, dark text, and a
+  Computer-Modern-like serif font stack, instead of the dark theme. Colors follow the color roles
+  of DesignOptPy (Paul Tol "bright"): green only for good designs, red crosses only for bad
+  designs, blue/cyan/yellow/purple for series, greys for references.
+- Add the public `style` module: `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `BLUE`, `CYAN`,
+  `YELLOW`, `PURPLE`, `NEUTRAL_COLOR`, `PHASE_COLOR`, `FONT_FAMILY`, `item_color`, `darker_color`,
+  `is_light_color`, `sequential_color`, and `diverging_color`.
+- Interface change: `Series2d` gains `dashed: bool` (dashed = "before" or alternative state).
+- Add `Scene3d::legend` with `SceneLegendEntry` and `SceneSymbol`; `isosurface_scene` and
+  `candidate_slice_scene` fill it.
+- Add `CandidateSliceData::envelope` and `CandidateSliceData::fixed_variables`;
+  `candidate_slice_svg` spans and frames the queried envelope and names fixed coordinates.
+- Layout: legends above the axes; nice ticks without e-notation and a shared ×10^k factor;
+  4 % axis margins; color keys with nice ticks and min/max labels, stepped for integer keys.
+- Equal-scale figures (truss, ellipse, surrogate, 3D scenes, and spatial views whose axis labels
+  share a unit such as "(mm)") share one tick step and shrink their height to wide content;
+  `PlotOptions::height` is an upper bound for them.
+- Result signal (SVG text): the count note now names its items, for example
+  `samples shown: N; omitted as nonfinite: M`. `SvgPlot::plotted` and `skipped` do not change.
+- `heatmap_svg` and `truss_svg` draw a color key; missing heatmap cells are hatched and counted
+  in the legend. `truss_svg` draws the undeformed members dashed when a displacement is given.
+- `scatter_svg` shows a legend with the count per label. Rows colored `BAD_COLOR` in
+  `scatter_svg_colored*` and scene points in `BAD_COLOR` are crosses.
+- `surrogate_svg` uses one shared range and scale (identity line at 45 degrees).
+- `population_svg` colors ranks dark (rank 0, drawn last) to light; up to eight ranks get
+  one marker shape each.
+- `boxes_svg` colors more than four boxes by input row, with a key.
+- `intervals_svg` labels every row when space allows, shortens figures with few rows, and marks a
+  missing row "interval unavailable".
+- History plots and `diagnostic_svg` mark unavailable values with a triangle on the horizontal axis.
+- `diagnostic_svg` labels reference lines directly, and gives several dense curves sparse markers.
+- `contour_svg` and `isosurface_scene` order levels on a sequential ramp; contours carry inline
+  level labels. Add `ContourData::omitted_cells`; `contour_svg` hatches these cells grey.
+- `diagnostic_svg` (curves with an increasing x order) and the history plots mark an unavailable
+  value with a triangle on the horizontal axis, in the series color when there are several series.
+  `AsProvided` curves keep using missing records as plain line breaks.
+- 3D scene labels that would overlap an earlier label are left out and counted in a note; result
+  signal: `SvgPlot::plotted` of `scene3d_svg` no longer counts these left-out labels.
+- Diverging keys with asymmetric limits (for example truss `response_limits = (-1, 3)`) keep zero
+  grey and each sign on its own arm.
+- `svg_grid` accepts panels from 100 pixels high, because fitted figures can be shorter than
+  `PlotOptions::height`.
+- `scatter_matrix_svg` uses one range per variable, so the panels of a matrix row or column align.
+- A finite record between two missing records gets a small marker in dense histories and curves.
+- `contour_svg` rejects nonfinite or reversed `omitted_cells`, and automatic axes include them.
+- Tick generation ends for axes near the limit of floating-point resolution (for example
+  `[1e16, 1e16 + 4]`) and for subnormal equal-scale spans.
+- `Scene3d::legend` is available from Python (`Scene3d(legend=...)`, `definition["legend"]`).
+- `scatter_matrix_svg` aligns panels as a matrix (row = vertical variable, column = horizontal
+  variable) with outer labels only, one left margin, and one count note; panels are at least
+  280 by 240 pixels.
+- 3D scenes: no meaningless tick labels, an orientation triad in the left margin, Lambert
+  shading, dashed references first and labels last; `truss_diagnostic_svg` member widths have a
+  1.5 px display floor.
+
 ### Run folders, figure index, and default viewer
 
 - Add the standard-library `output` module for programs that save and show their figures.

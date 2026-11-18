@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
+use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, PHASE_COLOR};
 use designopt_plotting::{
     BoxOverlay, DesignOptError, PlotOptions, Result, boxes_svg, heatmap_svg, history_svg,
     intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes, surrogate_svg,
@@ -86,17 +87,17 @@ fn main() -> Result<()> {
     scatter_svg_colored_with_boxes(
         samples.view(),
         &[
-            [52, 211, 153],
-            [52, 211, 153],
-            [156, 163, 175],
-            [251, 146, 60],
-            [248, 113, 113],
-            [248, 113, 113],
+            GOOD_COLOR,
+            GOOD_COLOR,
+            PHASE_COLOR,
+            BAD_COLOR,
+            BAD_COLOR,
+            BAD_COLOR,
         ],
         &[BoxOverlay {
             lower: [0.0, 0.3],
             upper: [0.4, 0.8],
-            color: [96, 165, 250],
+            color: BLUE,
         }],
         &options(
             "Categories and a solution rectangle",

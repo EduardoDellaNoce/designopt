@@ -60,6 +60,7 @@ use designopt_examples::uav_product_family::{
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_plotting::style::{BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{BoxOverlay, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
@@ -69,14 +70,9 @@ use rand_chacha::ChaCha8Rng;
 
 type Error = Box<dyn std::error::Error>;
 
-/// One color per product, in product order, for the figures.
-const PRODUCT_COLORS: [[u8; 3]; 5] = [
-    [96, 165, 250],
-    [52, 211, 153],
-    [248, 113, 113],
-    [251, 191, 36],
-    [192, 132, 252],
-];
+/// One color per product, in product order, for the figures: the four item colors and dark grey.
+/// Green and red stay reserved for good and bad designs.
+const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
 
 /// Command-line inputs: the catalogue folder, the study settings, and the run options.
 struct Arguments {
@@ -459,12 +455,12 @@ fn write_figures(
                 },
             )?,
         )?;
-        // Family cost against the number of component designs: box assignments blue, component green.
+        // Family cost against the number of component designs: box assignments blue, component purple.
         let mut points = Vec::new();
         let mut colors = Vec::new();
         for (result, color) in [
-            (&box_families[index], PRODUCT_COLORS[0]),
-            (&component_families[index].family, PRODUCT_COLORS[1]),
+            (&box_families[index], BLUE),
+            (&component_families[index].family, PURPLE),
         ] {
             for candidate in result.candidates.as_deref().unwrap_or_default() {
                 if let Some(cost) = candidate.cost {
@@ -481,14 +477,14 @@ fn write_figures(
                 &colors,
                 &[],
                 &PlotOptions {
-                    title: format!("{component:?}: family cost (box blue, component green)"),
+                    title: format!("{component:?}: family cost (box blue, component purple)"),
                     x_label: "Number of component designs".into(),
                     y_label: "Family cost".into(),
                     ..Default::default()
                 },
             )?,
         )?;
-        // GA run costs: the run that reaches the best cost green, the others orange.
+        // GA run costs: the runs that reach the best cost green, the others blue.
         if let Some(study) = metaheuristic {
             let runs = &study[index].runs;
             let best = study[index].statistics.best_cost;
@@ -514,9 +510,9 @@ fn write_figures(
                 .map(|(_, cost)| {
                     if best.is_some_and(|value| (cost - value).abs() <= 1e-8 * value.abs().max(1.0))
                     {
-                        PRODUCT_COLORS[1]
+                        GOOD_COLOR
                     } else {
-                        PRODUCT_COLORS[3]
+                        BLUE
                     }
                 })
                 .collect();

@@ -4,12 +4,14 @@
 //! Structural diagrams from supplied geometry and finite-element results, without solving a truss.
 
 use crate::diagnostic::label_check;
+use crate::frame::{Colorbar, Handle, LegendEntry, number, scalar_key};
+use crate::scene::render_scene;
+use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR};
 use crate::{
-    Axis, Camera3d, Label3d, Line3d, PlotOptions, Point3d, Result, Scene3d, SvgPlot, color, escape,
-    invalid, scene3d_svg,
+    Axis, Camera3d, Label3d, Line3d, PlotOptions, Point3d, Result, Scene3d, SvgPlot, escape,
+    invalid,
 };
 use ndarray::ArrayView2;
-use std::fmt::Write;
 
 /// Borrowed structural geometry and optional numerical evidence.
 pub struct TrussData<'a> {
@@ -67,7 +69,11 @@ impl Default for TrussPlotOptions {
 /// Finite positive areas determine widths. Supplied response limits determine color saturation.
 /// Missing responses omit the corresponding displayed members; the undeformed dashed reference stays visible.
 /// Returned counts describe members, excluding reference segments, markers, and text labels.
-/// A response color scale reports the numerical range. This function performs no structural analysis.
+/// Responses with both signs, such as tension and compression, use a diverging map centered at
+/// zero (blue negative, grey zero, ochre positive); one-signed responses use a light-to-dark blue
+/// ramp. A color key reports the numerical range. The undeformed geometry is a dashed light grey
+/// line, named in the legend with the deformation scale. Member numbers get a white halo.
+/// This function performs no structural analysis.
 pub fn truss_diagnostic_svg(
     data: &TrussData<'_>,
     style: &TrussPlotOptions,
@@ -137,18 +143,16 @@ pub fn truss_diagnostic_svg(
     let all_equal = data
         .areas
         .is_none_or(|v| v.first().is_none_or(|first| v.iter().all(|a| a == first)));
-    let responses = Axis::from_values(
-        data.responses.into_iter().flat_map(|v| v.iter().copied()),
-        style.response_limits,
-    );
+    let response_values = data.responses.unwrap_or(&[]);
+    let (responses, map) = scalar_key(response_values.iter().copied(), style.response_limits);
     let mut scene = Scene3d::default();
     let mut omitted = 0;
     for (i, &[a, b]) in data.members.iter().enumerate() {
         if data.displacement.is_some() {
             scene.lines.push(Line3d {
                 points: [original[a], original[b]],
-                color: [156, 163, 175],
-                width: 1.0,
+                color: PHASE_COLOR,
+                width: 1.2,
                 dashed: true,
             });
         }
@@ -165,13 +169,13 @@ pub fn truss_diagnostic_svg(
         } else {
             (style.max_line_width
                 * (data.areas.expect("areas exist for unequal areas")[i] / area_max))
-                .max(style.max_line_width.min(0.1))
+                .max(style.max_line_width.min(1.5))
                 .min(style.max_line_width)
         };
         let rgb_color = if data.responses.is_some() {
-            scalar_rgb(responses.fraction(response))
+            crate::frame::key_color(map, responses, response)
         } else {
-            [96, 165, 250]
+            BLUE
         };
         scene.lines.push(Line3d {
             points: [deformed[a], deformed[b]],
@@ -191,7 +195,7 @@ pub fn truss_diagnostic_svg(
             .points
             .extend(deformed.iter().map(|&position| Point3d {
                 position,
-                color: [229, 231, 235],
+                color: NEUTRAL_COLOR,
                 radius: 2.5,
             }));
     }
@@ -206,60 +210,60 @@ pub fn truss_diagnostic_svg(
             Camera3d::default()
         }
     });
-    let mut plot = scene3d_svg(&scene, &camera, options)?;
-    let note = format!(
-        "plotted: {}; omitted nonfinite: {}",
-        plot.plotted, plot.skipped
-    );
+    let mut legend = Vec::new();
+    let mut note = String::new();
+    if data.displacement.is_some() {
+        legend.push(LegendEntry {
+            text: "undeformed".into(),
+            handle: Handle::Line {
+                color: PHASE_COLOR,
+                width: 1.6,
+                dash: Some("6 4"),
+                marker: None,
+            },
+        });
+        legend.push(LegendEntry {
+            text: format!(
+                "deformed, displacement × {}",
+                number(style.deformation_scale)
+            ),
+            handle: Handle::Line {
+                color: if data.responses.is_some() {
+                    NEUTRAL_COLOR
+                } else {
+                    BLUE
+                },
+                width: 3.0,
+                dash: None,
+                marker: None,
+            },
+        });
+    }
+    if data.areas.is_some() && !all_equal {
+        note = "line width proportional to member area".into();
+    }
+    if style.response_limits.is_some() {
+        if !note.is_empty() {
+            note.push_str("; ");
+        }
+        note.push_str("colors saturate outside the key range");
+    }
+    let colorbar = data
+        .responses
+        .is_some_and(|values| values.iter().any(|v| v.is_finite()))
+        .then(|| Colorbar {
+            axis: responses,
+            label: escape(&style.response_label),
+            map,
+            integer: false,
+        });
+    let mut plot = render_scene(&scene, &camera, options, legend, colorbar, &note)?;
+    let note = crate::frame::count_note("primitives", plot.plotted, plot.skipped);
     plot.plotted = data.members.len() - omitted;
     plot.skipped = omitted;
     plot.svg = plot.svg.replace(
         &note,
-        &format!(
-            "displayed members: {}; omitted response members: {}",
-            plot.plotted, plot.skipped
-        ),
+        &crate::frame::count_note("members", plot.plotted, plot.skipped),
     );
-    if data
-        .responses
-        .is_some_and(|values| values.iter().any(|v| v.is_finite()))
-    {
-        append_colorbar(&mut plot, responses, &style.response_label, options);
-    }
     Ok(plot)
-}
-
-/// Map scalar fractions to the same colors used by the crate's sampled-grid plots.
-fn scalar_rgb(f: f64) -> [u8; 3] {
-    let f = f.clamp(0.0, 1.0);
-    [
-        (59.0 + 190.0 * f) as u8,
-        (130.0 - 15.0 * f) as u8,
-        (246.0 - 224.0 * f) as u8,
-    ]
-}
-
-/// Append a numerical color key outside the data clip. The title identifies units and saturation.
-pub(crate) fn append_colorbar(plot: &mut SvgPlot, axis: Axis, label: &str, options: &PlotOptions) {
-    let x = options.width as f64 - 30.0;
-    let height = (options.height as f64 - 160.0).max(40.0);
-    let mut legend = format!(
-        "<g font-family=\"sans-serif\" font-size=\"10\" fill=\"#e5e7eb\"><title>{}: colors saturate outside [{}, {}]</title>",
-        escape(label),
-        axis.low,
-        axis.high
-    );
-    for i in 0..64 {
-        let f = i as f64 / 63.0;
-        write!(
-            legend,
-            "<rect x=\"{x}\" y=\"{}\" width=\"10\" height=\"{}\" fill=\"{}\"/>",
-            80.0 + height * (1.0 - f),
-            height / 63.0 + 0.1,
-            color(f)
-        )
-        .unwrap();
-    }
-    write!(legend,"<text transform=\"translate({}, {}) rotate(-90)\" text-anchor=\"middle\">{} [{:.3e}, {:.3e}]</text></g>",x-3.0,80.0+height/2.0,escape(label),axis.low,axis.high).unwrap();
-    plot.svg.insert_str(plot.svg.len() - 6, &legend);
 }

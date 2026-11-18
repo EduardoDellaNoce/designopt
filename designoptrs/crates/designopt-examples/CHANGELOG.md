@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Figure colors for the light SVG theme
+
+- The figures of `application_continuous_area_stiffness` and `application_uav_product_family` use
+  the shared color roles of `designopt_plotting::style`: item colors for methods and products
+  (the fifth product is dark grey), green only for the best GA cost, and a dashed line for the box
+  reference method. White nodes, which were invisible on the white background, are dark grey; the
+  load arrow is purple instead of the red of bad designs.
+
 ### Binaries save their results and show their figures (breaking)
 
 - A plain run of every binary now saves its results. It creates the run folder `RESULTS/NAME/YYYY-MM-DD_HH-MM-SS`

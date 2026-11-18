@@ -20,6 +20,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignOptError, InterpolationCurve, InterpolationMethod,
     MappedDesignEvaluator, MappingResponse, Result, sample_box,
 };
+use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PHASE_COLOR, PURPLE};
 use designopt_plotting::{
     CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
@@ -194,13 +195,20 @@ impl ContinuousAreaMethod {
         }
     }
 
-    /// Return the red, green, and blue figure color. Box is light, because the SVG plots are dark.
+    /// Return the red, green, and blue figure color: one item color per method, never the
+    /// green or red of good and bad designs.
     fn color(self) -> [u8; 3] {
         match self {
-            Self::Box => [230, 230, 230],
-            Self::Planar => [170, 51, 119],
-            Self::Corner => [102, 204, 238],
+            Self::Box => BLUE,
+            Self::Planar => PURPLE,
+            Self::Corner => CYAN,
         }
+    }
+
+    /// Return whether the method's figure lines are dashed. The box is the reference before
+    /// trimming, so its line is dashed; the trimming methods have solid lines.
+    fn dashed(self) -> bool {
+        self == Self::Box
     }
 
     /// Read a short name. Return an input error for any other text.
@@ -1093,6 +1101,7 @@ pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFig
                         .collect(),
                     color: method.color(),
                     style: SeriesStyle::LineAndMarkers(CoordinateOrder::Nondecreasing),
+                    dashed: method.dashed(),
                 });
             }
         }
@@ -1138,6 +1147,7 @@ pub fn normalized_measure_plots(runs: &[ContinuousAreaRun]) -> Result<MeasureFig
                 .collect(),
             color: method.color(),
             style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
+            dashed: method.dashed(),
         });
     }
     let tendency = diagnostic_svg(
@@ -1211,7 +1221,7 @@ pub fn area_distribution_plot(
         }
     };
     let sample_color = ContinuousAreaMethod::Corner.color();
-    let grey = [187, 187, 187];
+    let grey = PHASE_COLOR;
     let mut series = Vec::new();
     // A NaN record after each design breaks the line, so one series holds all designs of one bar.
     for bar in 0..2 {
@@ -1234,6 +1244,7 @@ pub fn area_distribution_plot(
             points,
             color: sample_color,
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+            dashed: false,
         });
     }
     for bar in 0..2 {
@@ -1248,8 +1259,9 @@ pub fn area_distribution_plot(
                 .zip(heights(truss_count, bar))
                 .map(|(position, height)| [position, height])
                 .collect(),
-            color: [51, 102, 119],
+            color: BLUE,
             style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
+            dashed: false,
         });
     }
     // The bars, the nodes, the walls, and the load of the truss sketch.
@@ -1259,6 +1271,7 @@ pub fn area_distribution_plot(
             points,
             color,
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+            dashed: false,
         });
     };
     sketch("Bars 1 and 2", vec![[0.0, 0.0], [1.0, 0.0]], grey);
@@ -1266,8 +1279,8 @@ pub fn area_distribution_plot(
     for node in [0.0, 0.5, 1.0] {
         nodes.extend([[node, 0.2], [node, -0.01], [node, f64::NAN]]);
     }
-    sketch("Nodes", nodes, [255, 255, 255]);
-    sketch("Load", vec![[0.5, -0.01], [0.7, -0.01]], [238, 102, 119]);
+    sketch("Nodes", nodes, NEUTRAL_COLOR);
+    sketch("Load", vec![[0.5, -0.01], [0.7, -0.01]], PURPLE);
     let interior: Vec<[f64; 2]> = (0..2)
         .flat_map(|bar| {
             let values = positions(bar);
@@ -1352,6 +1365,7 @@ pub fn case_comparison_plots(run: &ContinuousAreaRun) -> Result<Vec<(&'static st
                 .collect(),
             color: search.method.color(),
             style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
+            dashed: search.method.dashed(),
         };
         measure.push(series(
             rows.iter()

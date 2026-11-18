@@ -38,14 +38,17 @@ struct PyScene3d {
 }
 #[pymethods]
 impl PyScene3d {
-    /// Copy point, line, triangle, and label dictionaries; rendering applies native work and appearance validation.
+    /// Copy point, line, triangle, label, and legend dictionaries; rendering applies native work and appearance validation.
+    /// A legend entry has `label`, optional `color` (default blue), and optional `symbol`:
+    /// "surface" (default), "point", "line", or "dashed-line".
     #[new]
-    #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None))]
+    #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None))]
     fn new(
         points: Option<Vec<Bound<'_, PyDict>>>,
         lines: Option<Vec<Bound<'_, PyDict>>>,
         triangles: Option<Vec<Bound<'_, PyDict>>>,
         labels: Option<Vec<Bound<'_, PyDict>>>,
+        legend: Option<Vec<Bound<'_, PyDict>>>,
     ) -> PyResult<Self> {
         let mut result = Scene3d::default();
         for item in points.unwrap_or_default() {
@@ -56,7 +59,7 @@ impl PyScene3d {
                     .get_item("color")?
                     .map(|v| checked_extract(&v))
                     .transpose()?
-                    .unwrap_or([70, 170, 240]),
+                    .unwrap_or(designopt_plotting::style::BLUE),
                 radius: item
                     .get_item("radius")?
                     .map(|v| checked_extract(&v))
@@ -72,7 +75,7 @@ impl PyScene3d {
                     .get_item("color")?
                     .map(|v| checked_extract(&v))
                     .transpose()?
-                    .unwrap_or([70, 170, 240]),
+                    .unwrap_or(designopt_plotting::style::BLUE),
                 width: item
                     .get_item("width")?
                     .map(|v| checked_extract(&v))
@@ -93,7 +96,7 @@ impl PyScene3d {
                     .get_item("color")?
                     .map(|v| checked_extract(&v))
                     .transpose()?
-                    .unwrap_or([70, 170, 240]),
+                    .unwrap_or(designopt_plotting::style::BLUE),
                 opacity: item
                     .get_item("opacity")?
                     .map(|v| checked_extract(&v))
@@ -106,6 +109,35 @@ impl PyScene3d {
             result.labels.push(Label3d {
                 position: checked_extract(&required(&item, "position")?)?,
                 text: required(&item, "text")?.extract()?,
+            });
+        }
+        for item in legend.unwrap_or_default() {
+            check_keys(&item, &["label", "color", "symbol"])?;
+            let symbol = match item
+                .get_item("symbol")?
+                .map(|v| v.extract::<String>())
+                .transpose()?
+                .as_deref()
+                .unwrap_or("surface")
+            {
+                "surface" => SceneSymbol::Surface,
+                "point" => SceneSymbol::Point,
+                "line" => SceneSymbol::Line,
+                "dashed-line" => SceneSymbol::DashedLine,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "legend symbol must be surface, point, line, or dashed-line",
+                    ));
+                }
+            };
+            result.legend.push(SceneLegendEntry {
+                label: required(&item, "label")?.extract()?,
+                color: item
+                    .get_item("color")?
+                    .map(|v| checked_extract(&v))
+                    .transpose()?
+                    .unwrap_or(designopt_plotting::style::BLUE),
+                symbol,
             });
         }
         Ok(Self { inner: result })
@@ -146,10 +178,27 @@ impl PyScene3d {
             item.set_item("text", &v.text)?;
             labels.append(item)?;
         }
+        let legend = PyList::empty(py);
+        for v in &self.inner.legend {
+            let item = PyDict::new(py);
+            item.set_item("label", &v.label)?;
+            item.set_item("color", v.color)?;
+            item.set_item(
+                "symbol",
+                match v.symbol {
+                    SceneSymbol::Surface => "surface",
+                    SceneSymbol::Point => "point",
+                    SceneSymbol::Line => "line",
+                    SceneSymbol::DashedLine => "dashed-line",
+                },
+            )?;
+            legend.append(item)?;
+        }
         output.set_item("points", points)?;
         output.set_item("lines", lines)?;
         output.set_item("triangles", triangles)?;
         output.set_item("labels", labels)?;
+        output.set_item("legend", legend)?;
         Ok(output)
     }
     /// Render parallel viewing rays and native depth sorting; this display approximation has no geometric visibility certificate.

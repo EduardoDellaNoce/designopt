@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+- `diagnostic_svg` series accept the optional key `dashed` (default `False`). A series without
+  `color` takes the item color of its position (blue, cyan, yellow, purple). Bands default to blue,
+  reference lines to dark grey, and scene primitives to blue, for the light figure theme.
+- `Scene3d` accepts `legend` entries (`label`, optional `color`, optional `symbol`: `surface`,
+  `point`, `line`, or `dashed-line`), and `definition` returns them under `legend`.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

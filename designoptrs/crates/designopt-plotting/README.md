@@ -19,6 +19,48 @@ Replacement does not preserve the previous destination's permissions.
 Counts describe emitted finite data, including data outside explicit axes.
 Explicit axes clip the data group. They do not change the input data.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
+Every figure ends with a grey count note that names its items, for example
+`samples shown: 2000; omitted as nonfinite: 0`.
+
+## Figure style
+
+Figures have a white background, dark text, and the font stack `'CMU Serif', 'Latin Modern Roman',
+'Computer Modern', 'Times New Roman', serif`. A viewer without a Computer Modern font uses Times New
+Roman or its default serif font. The public `style` module holds the shared color roles of
+DesignOptRs and DesignOptPy, from Paul Tol's colorblind-safe "bright" palette:
+
+| Name | Color | Meaning |
+| --- | --- | --- |
+| `GOOD_COLOR` | green `#228833` | Good, accepted, or feasible designs, and only those. |
+| `BAD_COLOR` | red `#EE6677` | Bad, rejected, or infeasible designs, and only those. Markers in this color are crosses. |
+| `ITEM_COLORS` | blue, cyan, yellow, purple | Series that only need to be told apart (`item_color(i)`). |
+| `NEUTRAL_COLOR` | dark grey `#444444` | References and annotations. |
+| `PHASE_COLOR` | light grey `#BBBBBB` | Shading and undeformed reference geometry. |
+
+`sequential_color` maps an ordered quantity to a light-to-dark blue ramp; `diverging_color` maps a
+signed quantity to blue (negative), grey (zero), and ochre (positive). Neither contains green or red.
+A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each sign has its own arm.
+`darker_color` and `is_light_color` give outlines for the light colors.
+
+Layout rules:
+
+- The title, an optional method note, and the legend sit above the data area, so a legend never
+  covers data. A legend that leaves less than 60 pixels of data height returns an error.
+- Ticks are 1, 2, or 5 times a power of ten. Values from 10^-3 to below 10^5 are written plainly;
+  others share one ×10^k factor at the axis end. Minus signs are typographic.
+- Automatic axes add 4 % on each side, so markers at the extremes stay whole. Heatmaps and interval
+  rows keep their exact extent.
+- Equal-area markers (circle, square, diamond, triangle) tell series apart without color. Dense
+  data (more than 40 records per series) use thinner lines; several dense curves get about eight
+  staggered markers each; dense scatter uses smaller translucent markers. A finite record between
+  two missing records always gets a small marker, because it has no line segment.
+- In a history or a curve with an increasing x order, a value with a finite coordinate and a missing
+  response is marked by a triangle on the horizontal axis, outside the data area, and counted in the
+  legend. Curves with `CoordinateOrder::AsProvided` and scatters can use such records as line breaks.
+- Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `surrogate_svg`, 3D
+  scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
+  "(mm)") share one tick step. Wide content makes such a figure shorter than `height`; tall content
+  is centered at the full `width`. Thus `height` is an upper bound for these figures.
 
 ## Run folders, figure index, and default viewer
 
@@ -75,18 +117,18 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 
 | Function | Inputs and meaning |
 | --- | --- |
-| `scatter_svg` | Two-column sample rows and optional Boolean labels. Green means true. Orange means false. |
+| `scatter_svg` | Two-column sample rows and optional Boolean labels. True is good: green circles. False is bad: red crosses. The legend counts both. |
 | `scatter_svg_colored` | Two-column samples with one RGB color per row. Caller defines categories. |
 | `scatter_svg_colored_with_boxes` | Colored samples with finite `BoxOverlay` rectangles using the same axes. Counts describe samples only. |
 | `history_svg` | Values at equally spaced record indices `0,1,2,...`. Nonfinite values break the connecting line. |
 | `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule. |
 | `intervals_svg` | Matching lower and upper slices. Each interval occupies its input index on the vertical axis. |
 | `boxes_svg` | Matching two-column lower and upper matrices, with one projected box per row. |
-| `heatmap_svg` | Strictly increasing x/y cell edges and a matrix with y cells per row and x cells per column. |
+| `heatmap_svg` | Strictly increasing x/y cell edges and a matrix with y cells per row and x cells per column. The color key reads "cell value"; missing cells are hatched. |
 | `heatmap_with_colorbar_svg` | The same sampled cells with a labeled scalar color key and units. |
-| `population_svg` | Objective rows, two objective column indices, and optional caller-supplied ranks. |
-| `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line. |
-| `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. |
+| `population_svg` | Objective rows, two objective column indices, and optional caller-supplied ranks. Rank 0 is darkest and on top; up to eight ranks get one marker shape each. |
+| `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line at 45 degrees (one shared range and scale). |
+| `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key "member value"; the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera. |
@@ -100,7 +142,7 @@ Overlays retain caller-defined geometric meaning. They do not classify samples.
 Automatic axes include these rectangles.
 
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, and `max_points`.
-Use `PlotOptions::default()` for a 900 by 600 pixel dark plot and 100000-item input limit.
+Use `PlotOptions::default()` for a 900 by 600 pixel plot on white and 100000-item input limit.
 Image width must be at least 240 pixels. Height must be at least 200 pixels.
 There is no fixed upper image-size cap; dimensions must remain representable.
 Optional axis bounds must be finite and strictly increasing.
@@ -169,16 +211,21 @@ Finite band lower bounds cannot exceed upper bounds. Missing records split each 
 Automatic x bounds include finite coordinates with missing responses.
 Counts include series and band records once each. Reference lines do not count as observations.
 The combined record count must fit `max_points`. The combined layer count cannot exceed 64.
-Long legend labels are abbreviated. SVG titles retain complete labels.
-An overflowing legend returns an error. Increase figure height or split the figure into panels.
+Legend labels longer than 60 characters are abbreviated. SVG titles retain complete labels.
+A legend that leaves no room for the data returns an error. Increase figure height or split the figure into panels.
+`Series2d::dashed` draws a line dashed, for a "before" or alternative state; solid lines show the main state.
+Series `i` uses marker shape `i mod 4` (circle, square, diamond, triangle).
+Reference lines are dotted, behind the data, and labeled directly at the line instead of in the legend.
 
 This route covers retained SSO metrics, batch comparisons, surrogate sections, and uncertainty envelopes.
 The caller selects actual record coordinates and supplies missing evidence explicitly.
 It also selects uncertainty bounds. Shading alone does not establish probability calibration.
 `svg_grid(plots, columns)` combines at most 64 generated panels and 64 MiB of source SVG.
+Panels are 240 to 8192 pixels wide and 100 to 8192 pixels high, because fitted figures can be shorter than `height`.
 Child view boxes retain their axes and spacing. Independent identifiers prevent cross-panel clipping errors.
 Counts sum child counts. Repeated observations count once per displayed panel.
 `scatter_matrix_svg` renders distinct column pairs with supplied names and optional lower-triangle selection.
+Each variable has one range from all its finite values, so panels of one matrix row or column align.
 Its total repeated sample records must fit `max_points`.
 Cross-validation output panels can similarly combine individual `surrogate_svg` results with `svg_grid`.
 
@@ -194,7 +241,9 @@ One-dimensional crossings use linear interpolation. Exact on-level nodes appear 
 Constant on-level intervals return their supplied nodes. Missing scalar values break intervals.
 Two-dimensional extraction splits each cell along its lower-left/upper-right diagonal.
 This fixed triangulation resolves saddle ambiguity. It can differ from bilinear contour placement.
-`ContourData` contains distinct `ContourSegment { level, points }` values and omitted source-cell counts.
+`ContourData` contains distinct `ContourSegment { level, points }` values, omitted source-cell counts,
+and the omitted cells as `[lower-left, upper-right]` corners (`omitted_cells`), which `contour_svg` hatches grey.
+`contour_svg` labels each level once inline, in the level color.
 Three-dimensional extraction splits each voxel into six tetrahedra along the 000-to-111 diagonal.
 This method is marching tetrahedra. Linear edge intersections produce triangles for the scalar level.
 `IsosurfaceData` contains `LevelTriangle { level, points }` values and omitted voxel counts.
@@ -211,7 +260,12 @@ It accepts at most one million triangles and 64 levels.
 These primitives support classifier samples/support markers, spatial trajectories, hull facets, and candidate-region boundaries.
 `Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
 The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
-An orientation triad identifies the original axes. Uniform screen scaling preserves projected shape.
+An orientation triad left of the scene identifies the original axes. Uniform screen scaling preserves projected shape.
+Screen coordinates are dimensionless, so scenes have no tick labels. A note states the camera.
+Triangles are shaded by their angle to the viewing direction. Dashed segments are drawn first and labels last.
+A label that would overlap an earlier label is left out; a note under the scene counts such labels,
+and they do not count in `plotted`.
+`Scene3d::legend` holds optional `SceneLegendEntry { label, color, symbol }` entries; `isosurface_scene` names its levels there.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
@@ -285,5 +339,7 @@ Affine exactness therefore requires unchanged, sign-consistent scores.
 Boundary-vertex bounds do not certify triangle interiors or features smaller than the grid.
 A fixed planar three-dimensional envelope gives one sheet; line or point envelopes give no triangles.
 The renderer does not widen fixed geometry.
-`CandidateSliceData` retains detached geometry and actual node/batch counts.
+`CandidateSliceData` retains detached geometry, actual node/batch counts, the queried `envelope`, and the `fixed_variables` row.
+`candidate_slice_svg` spans the queried envelope by default, draws it as a dashed frame, colors the accepted region green
+with a dark-green boundary, and names fixed coordinates of a slice through more dimensions in a note.
 Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.

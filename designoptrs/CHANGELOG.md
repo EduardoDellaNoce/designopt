@@ -1,5 +1,16 @@
 # Changelog
 
+## Native SVG figure appearance
+
+- `designopt-plotting`: light theme (white background, dark serif text) instead of the dark theme,
+  and the color roles of DesignOptPy in the new public `style` module. Legends sit above the axes,
+  ticks are nice numbers without e-notation, equal-scale figures share one tick step and fit their
+  content, and count notes name their items. Interface additions: `Series2d::dashed`,
+  `Scene3d::legend` (`SceneLegendEntry`, `SceneSymbol`), `CandidateSliceData::envelope` and
+  `fixed_variables`. See `crates/designopt-plotting/CHANGELOG.md`.
+- `designopt-examples`, `designopt-python`, and the Python package follow these colors and the new
+  `dashed` key.
+
 ## Performance audit, wave 2D
 
 - 17 changes from the performance audit: `designopt-sso` 3, `designopt-bridge` 9, `designopt-python` 4, `designopt-regions` 4, `designopt-core` 3, `designopt-point` 2, `designopt-xray` 12, Python package 4, `designopt-surrogate` 2, `designopt-examples` 8. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".

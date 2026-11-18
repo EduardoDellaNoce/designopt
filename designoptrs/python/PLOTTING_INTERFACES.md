@@ -7,6 +7,12 @@ Connected lines break at missing records. Input ordering is preserved and checke
 Image layout requires at least 240 by 200 pixels; the fixed 8,192-pixel upper bound is removed.
 Record, field-node, and generated-primitive limits remain specific to their APIs.
 
+Figures have a white background, dark serif text (Computer Modern when installed), and the
+Paul Tol "bright" colors of DesignOptPy. Green marks good designs and red marks bad designs, drawn
+as crosses. A `Series2d` without `color` takes the item color of its position (blue, cyan, yellow,
+purple). `dashed: True` draws a series line dashed, for a "before" or alternative state.
+Bands default to blue and reference lines to dark grey.
+
 ```python
 Color: TypeAlias = Sequence[int]
 
@@ -33,6 +39,7 @@ class Series2d(TypedDict, total=False):
     color: Color
     style: Literal['line', 'scatter', 'line-and-markers']
     order: CoordinateOrder
+    dashed: bool
 
 class Band2d(TypedDict, total=False):
     values: Required[ArrayLike]
@@ -80,11 +87,17 @@ class Label3d(TypedDict):
     position: Sequence[float]
     text: str
 
+class SceneLegendEntry(TypedDict, total=False):
+    label: Required[str]
+    color: Color
+    symbol: Literal['surface', 'point', 'line', 'dashed-line']
+
 class SceneDefinition(TypedDict):
     points: list[Point3d]
     lines: list[Line3d]
     triangles: list[Triangle3d]
     labels: list[Label3d]
+    legend: list[SceneLegendEntry]
 
 class TrussPlotOptions(TypedDict, total=False):
     deformation_scale: float
@@ -138,7 +151,7 @@ class IsosurfaceData:
 
 class Scene3d:
 
-    def __new__(cls, *, points: Sequence[Point3d] | None=None, lines: Sequence[Line3d] | None=None, triangles: Sequence[Triangle3d] | None=None, labels: Sequence[Label3d] | None=None) -> Scene3d:
+    def __new__(cls, *, points: Sequence[Point3d] | None=None, lines: Sequence[Line3d] | None=None, triangles: Sequence[Triangle3d] | None=None, labels: Sequence[Label3d] | None=None, legend: Sequence[SceneLegendEntry] | None=None) -> Scene3d:
         ...
 
     @property

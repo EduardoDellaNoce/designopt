@@ -3,14 +3,17 @@
 
 //! Sampled curve and surface primitives for numerical geometry displays.
 
+use crate::diagnostic::{DiagnosticExtras, diagnostic_layout};
+use crate::style::BLUE;
 use crate::{
     CoordinateOrder, FieldLimits, PlotOptions, Result, Scene3d, Series2d, SeriesStyle, SvgPlot,
-    Triangle3d, diagnostic_svg, invalid,
+    Triangle3d, invalid,
 };
 
 /// Draw a rotated ellipse, including a circle when both radii are equal.
 /// Center and rotation are finite; radii are finite and nonnegative. At least eight segments are required.
 /// Polygon chords approximate the curve. Segment count controls display resolution, without a model error guarantee.
+/// Both screen axes use one scale, so a circle looks round.
 pub fn ellipse_svg(
     center: [f64; 2],
     radii: [f64; 2],
@@ -42,16 +45,23 @@ pub fn ellipse_svg(
         points.push(p);
     }
     points.push(points[0]);
-    diagnostic_svg(
+    diagnostic_layout(
         &[Series2d {
             label: String::new(),
             points,
-            color: [86, 180, 233],
+            color: BLUE,
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+            dashed: false,
         }],
         &[],
         &[],
         options,
+        &DiagnosticExtras {
+            equal_aspect: true,
+            items: "vertices",
+            gap_marks: false,
+            ..DiagnosticExtras::default()
+        },
     )
 }
 
@@ -124,14 +134,14 @@ pub fn ellipsoid_scene(
             if i > 0 {
                 scene.triangles.push(Triangle3d {
                     points: [points[a], points[b], points[d]],
-                    color: [86, 180, 233],
+                    color: BLUE,
                     opacity: 0.45,
                 });
             }
             if i + 1 < latitude {
                 scene.triangles.push(Triangle3d {
                     points: [points[b], points[c], points[d]],
-                    color: [86, 180, 233],
+                    color: BLUE,
                     opacity: 0.45,
                 });
             }

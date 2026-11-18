@@ -51,14 +51,7 @@ fn colored_projection_retains_categories_overlays_and_missing_counts() {
 fn history_gaps_and_extreme_axes_remain_truthful() {
     let plot = history_svg(&[1., f64::NAN, 3., 4.], &PlotOptions::default()).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
-    let path = plot
-        .svg
-        .split("<path d=\"")
-        .last()
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
+    let (_, path) = history_display(&plot);
     assert_eq!(path.matches('M').count(), 2);
     assert_eq!(path.matches('L').count(), 1);
     check_svg(&plot);
@@ -70,30 +63,30 @@ fn history_gaps_and_extreme_axes_remain_truthful() {
     check_svg(&plot);
 }
 
-/// Read displayed horizontal point positions, numerical tick text, and the history line from valid SVG.
+/// Read displayed horizontal marker positions and the history line from valid SVG.
 /// Numerical parsing avoids depending on decimal formatting or fixed plot margins.
-fn history_display(plot: &SvgPlot) -> (Vec<f64>, Vec<f64>, String) {
+fn history_display(plot: &SvgPlot) -> (Vec<f64>, String) {
     let mut reader = quick_xml::Reader::from_str(&plot.svg);
     let mut positions = Vec::new();
-    let mut ticks = Vec::new();
     let mut line = String::new();
     loop {
         match reader.read_event().unwrap() {
             quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) => {
-                for attribute in tag.attributes() {
-                    let attribute = attribute.unwrap();
-                    let value = std::str::from_utf8(&attribute.value).unwrap();
-                    if tag.name().as_ref() == b"circle" && attribute.key.as_ref() == b"cx" {
-                        positions.push(value.parse::<f64>().unwrap());
-                    }
-                    if tag.name().as_ref() == b"path" && attribute.key.as_ref() == b"d" {
-                        line = value.to_owned();
-                    }
+                let attributes: Vec<(Vec<u8>, String)> = tag
+                    .attributes()
+                    .map(|attribute| {
+                        let attribute = attribute.unwrap();
+                        let value = std::str::from_utf8(&attribute.value).unwrap().to_owned();
+                        (attribute.key.as_ref().to_vec(), value)
+                    })
+                    .collect();
+                let value = |key: &[u8]| attributes.iter().find(|a| a.0 == key).map(|a| &a.1);
+                if tag.name().as_ref() == b"circle" {
+                    positions.push(value(b"cx").unwrap().parse::<f64>().unwrap());
                 }
-            }
-            quick_xml::events::Event::Text(text) => {
-                if let Ok(value) = std::str::from_utf8(text.as_ref()).unwrap().parse::<f64>() {
-                    ticks.push(value);
+                // The history line is the one path with rounded joins.
+                if tag.name().as_ref() == b"path" && value(b"stroke-linejoin").is_some() {
+                    line = value(b"d").unwrap().clone();
                 }
             }
             quick_xml::events::Event::Eof => break,
@@ -101,7 +94,7 @@ fn history_display(plot: &SvgPlot) -> (Vec<f64>, Vec<f64>, String) {
         }
     }
     positions.sort_by(f64::total_cmp);
-    (positions, ticks, line)
+    (positions, line)
 }
 
 /// Nonuniform coordinates retain their relative positions, range, and missing-record line gaps.
@@ -119,10 +112,9 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &options,
     )
     .unwrap();
-    let (positions, ticks, _) = history_display(&complete);
+    let (positions, _) = history_display(&complete);
     let displayed_fraction = (positions[1] - positions[0]) / (positions[2] - positions[0]);
     assert!((displayed_fraction - 9.0 / 19.0).abs() < 1e-5);
-    assert!(ticks.contains(&1.0) && ticks.contains(&20.0));
     check_svg(&complete);
 
     let missing_middle = history_xy_svg(
@@ -132,7 +124,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &options,
     )
     .unwrap();
-    let (remaining, _, line) = history_display(&missing_middle);
+    let (remaining, line) = history_display(&missing_middle);
     assert_eq!((missing_middle.plotted, missing_middle.skipped), (2, 1));
     assert_eq!(remaining, vec![positions[0], positions[2]]);
     assert_eq!(line.matches('M').count(), 2);
@@ -146,10 +138,10 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &options,
     )
     .unwrap();
-    let (remaining, ticks, _) = history_display(&missing_first);
+    // Equal screen positions show that the horizontal range still includes coordinate 1.
+    let (remaining, _) = history_display(&missing_first);
     assert_eq!((missing_first.plotted, missing_first.skipped), (2, 1));
     assert_eq!(remaining, vec![positions[1], positions[2]]);
-    assert!(ticks.contains(&1.0) && ticks.contains(&20.0));
     let missing_coordinate = history_xy_svg(
         &[1., f64::NAN, 20.],
         &[100., 200., 300.],
@@ -162,7 +154,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         (2, 1)
     );
     assert_eq!(
-        history_display(&missing_coordinate).2.matches('M').count(),
+        history_display(&missing_coordinate).1.matches('M').count(),
         2
     );
 }
@@ -285,4 +277,20 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
     assert!(heatmap_svg(&[0., 0.], &[0., 1.], array![[1.]].view(), &options).is_err());
     assert!(intervals_svg(&[2.], &[1.], &options).is_err());
     assert!(surrogate_svg(&[0.], &[0.], Some(&[-1.]), &options).is_err());
+}
+
+/// Axis spans that floating-point numbers resolve poorly still produce a finite SVG.
+/// Regression: tick loops did not end near 1e16, where k and k + 1 round to the same number, and
+/// the equal-scale tick search did not end for subnormal spans.
+#[test]
+fn nearly_unresolvable_axes_still_finish() {
+    let options = PlotOptions {
+        x_limits: Some((1e16, 1e16 + 4.0)),
+        ..PlotOptions::default()
+    };
+    check_svg(&history_svg(&[1.0, 2.0], &options).unwrap());
+    check_svg(
+        &designopt_plotting::ellipse_svg([0.0; 2], [5e-323; 2], 0.0, 8, &PlotOptions::default())
+            .unwrap(),
+    );
 }

@@ -253,8 +253,11 @@ fn py_diagnostic(
     let mut native_series = Vec::new();
     let mut native_bands = Vec::new();
     let mut native_references = Vec::new();
-    for record in series {
-        check_keys(&record, &["label", "points", "color", "style", "order"])?;
+    for (index, record) in series.into_iter().enumerate() {
+        check_keys(
+            &record,
+            &["label", "points", "color", "style", "order", "dashed"],
+        )?;
         let label = record
             .get_item("label")?
             .map(|v| v.extract::<String>())
@@ -264,7 +267,12 @@ fn py_diagnostic(
             .get_item("color")?
             .map(|v| checked_extract(&v))
             .transpose()?
-            .unwrap_or([70, 170, 240]);
+            .unwrap_or_else(|| style::item_color(index));
+        let dashed = record
+            .get_item("dashed")?
+            .map(|v| v.extract::<bool>())
+            .transpose()?
+            .unwrap_or(false);
         let order = coordinate_order(
             &record
                 .get_item("order")?
@@ -293,6 +301,7 @@ fn py_diagnostic(
             color,
             style,
             points: matrix_rows(required(&record, "points")?.extract()?)?,
+            dashed,
         });
     }
     for record in bands.unwrap_or_default() {
@@ -307,7 +316,7 @@ fn py_diagnostic(
                 .get_item("color")?
                 .map(|v| checked_extract(&v))
                 .transpose()?
-                .unwrap_or([100, 130, 200]),
+                .unwrap_or(style::BLUE),
             order: coordinate_order(
                 &record
                     .get_item("order")?
@@ -330,7 +339,7 @@ fn py_diagnostic(
             .get_item("color")?
             .map(|v| checked_extract(&v))
             .transpose()?
-            .unwrap_or([180, 180, 180]);
+            .unwrap_or(style::NEUTRAL_COLOR);
         native_references.push(
             match required(&record, "axis")?.extract::<String>()?.as_str() {
                 "x" => ReferenceLine::Vertical {
