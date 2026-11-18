@@ -703,7 +703,7 @@ def test_print_failure_restores_layout_engine_and_dependent_properties(
             figure,
             tmp_path / "failed",
             size=(3.0, 2.0),
-            figure_options={"dpi": 144, "constrained_layout": True},
+            figure_options={"dpi": 144, "layout_engine": "constrained"},
         )
     assert figure.get_layout_engine() is original_layout_engine
     assert figure.dpi == original_dpi

@@ -54,9 +54,27 @@ if TYPE_CHECKING:
         plot_sphere_3d,
     )
     from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
+    from designoptpy.core.plotting.style import (
+        BAD_COLOR,
+        GOOD_COLOR,
+        ITEM_COLORS,
+        NEUTRAL_COLOR,
+        PHASE_COLOR,
+        TOL_BRIGHT,
+        darker_color,
+        figure_style,
+        is_light_color,
+        item_color,
+    )
 
 __all__: list[str] = [
+    "BAD_COLOR",
+    "GOOD_COLOR",
+    "ITEM_COLORS",
+    "NEUTRAL_COLOR",
+    "PHASE_COLOR",
     "SSO_COLORS",
+    "TOL_BRIGHT",
     "activate_graphics_object",
     "color_palette_ibm",
     "color_palette_okabe_ito",
@@ -67,8 +85,12 @@ __all__: list[str] = [
     "convert_color_name_or_hexcode_to_rgb",
     "convert_hexcode_to_rgb",
     "crosses_level",
+    "darker_color",
+    "figure_style",
     "format_figure_text",
     "is_hex_color",
+    "is_light_color",
+    "item_color",
     "legend_valid",
     "marching_tetrahedra",
     "plot_circle_2d",
@@ -123,6 +145,18 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "plot_sphere_3d",
     ),
     "level_sets": ("crosses_level", "marching_tetrahedra"),
+    "style": (
+        "BAD_COLOR",
+        "GOOD_COLOR",
+        "ITEM_COLORS",
+        "NEUTRAL_COLOR",
+        "PHASE_COLOR",
+        "TOL_BRIGHT",
+        "darker_color",
+        "figure_style",
+        "is_light_color",
+        "item_color",
+    ),
 }
 _EXPORT_SUBMODULE: dict[str, str] = {
     name: submodule for submodule, names in _SUBMODULE_EXPORTS.items() for name in names

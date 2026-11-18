@@ -25,6 +25,37 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   dotless i (U+0131) raised `ValueError`, and `false` spelled with the long s (U+017F) gave `False`. Both are now text.
 - **Breaking:** `color_palette_tum_lpl` and its institutional TUM/LPL color table are removed from `designoptpy.core.plotting`.
   Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
+- New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
+  constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
+  `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.
+- Visible change: `SSO_COLORS` (and `sso_color`) use the color roles of `designoptpy.core.plotting.style`, from Paul Tol's
+  colorblind-safe "bright" palette. `feasible` is `#228833` (`GOOD_COLOR`, before `#168A75`), `infeasible` is `#EE6677`
+  (`BAD_COLOR`, before `#D6544D`), `candidate` is `#4477AA` (Tol blue, before `#2E6FBB`), `reference` is `#444444`
+  (`NEUTRAL_COLOR`, before `#6E7781`), `warning` is `#CCBB44` (Tol yellow, before `#D99B2B`), and `accent` is `#AA3377`
+  (Tol purple, before `#7457A6`). Feasible and infeasible samples now have the good and bad colors of every other figure.
+- Visible change: the geometry plotters in `designoptpy.core.plotting.geometry` take their default color from the color cycle
+  of the caller's axes. `plot_ellipse_2d` and `plot_circle_2d` draw a translucent face (opacity 0.25) with an opaque outline
+  of one color; before, the face was opaque and always the first cycle color, and it hid the data behind it.
+  `plot_convex_hull_3d` draws facets at opacity 0.15 with thin, darker facet edges; before, the facets had opacity 0.25
+  and no edges. `plot_convex_hull_2d` takes the next cycle color and closes its corners with round caps and joins.
+  `plot_convex_hull_1d` marks the interval bounds with vertical bars instead of circles.
+  `plot_line_with_shaded_region` gives each band the color of its own line, behind the line and without an outline; before,
+  every band had the first cycle color, so a second line and its band had different colors.
+  `plot_ellipsoid_3d` and `plot_sphere_3d` draw a translucent surface (opacity 0.5) without edge lines at the full grid
+  resolution; before, the surface was opaque and Matplotlib downsampled the grid to 50 by 50.
+  A light cycle color (Tol cyan or yellow) gets a darker outline or line, so it stays visible on white.
+  A `facecolor` or `edgecolor` option replaces only that part, and `color` replaces both.
+- Visible change: `style_axes` and `format_figure_text` use the sizes of `figure_style()`. `style_axes` now defaults to
+  `font_size=12.0` (before 11.0), sets axis labels and titles to 1.125 times and legend text to 0.92 times that size,
+  draws a lighter grid behind the data (opacity 0.3, width 0.6 points), and hides the top and right spines of
+  two-dimensional axes, and removes the frame of an existing legend. It raises `ValueError` for a font size that is not positive and finite. `format_figure_text` defaults
+  to 12, 12, 13.5, 13.5, and 11.04 points for text, tick labels, axis labels, titles, and legends (before 11, 11, 13, 13,
+  and 11). Both functions keep the font family of the existing text. `format_figure_text` gives each text object one size:
+  tick labels, axis labels, titles, and legend texts get only their category size. Before, the general text size was
+  applied first, so under `use_minimum_font_size=True` a larger general size won over the category size.
+  On three-dimensional axes, `style_axes` also sets the z-label size and only switches the 3-D grid on or off.
+- `colormap_cmocean` hides the `MatplotlibDeprecationWarning` "Passing 'N' to ListedColormap is deprecated" that cmocean
+  emits while it is imported under Matplotlib 3.11. Only that warning of that module is hidden.
 - The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar.
 - `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
 - Result-signal change: the inferred hull facet tolerance is `max(10, d + 2)` spacings of the local magnitude instead of 10, for `d`

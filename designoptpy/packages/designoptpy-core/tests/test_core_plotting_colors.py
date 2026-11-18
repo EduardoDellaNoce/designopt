@@ -663,3 +663,29 @@ def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
     assert_allclose(colormap_viridis(), original, atol=1e-12)
     with pytest.raises(ValueError, match="colormap"):
         colormap_viridis("../viridis")
+
+
+def test_sso_palette_uses_the_good_bad_and_neutral_style_roles() -> None:
+    """Check that the SSO purpose colors equal the color roles of the shared style module.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``designoptpy.core.plotting.colors`` repeats the role values, because it must not import
+    Matplotlib through the style module.
+
+    Regression: Feasible and infeasible samples must keep the good (green) and bad (red) colors
+    of every other DesignOptPy figure, and the neutral roles must never become green or red.
+    """
+    from designoptpy.core.plotting import SSO_COLORS
+    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, ITEM_COLORS, NEUTRAL_COLOR
+
+    assert SSO_COLORS["feasible"] == GOOD_COLOR
+    assert SSO_COLORS["infeasible"] == BAD_COLOR
+    assert SSO_COLORS["reference"] == NEUTRAL_COLOR
+    for name in ("candidate", "warning", "accent"):
+        assert SSO_COLORS[name] in ITEM_COLORS

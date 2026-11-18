@@ -3,8 +3,10 @@
 
 """Select visualization palettes and convert colors to normalized RGB channels.
 
-RGB means red, green, and blue. The original Solution Space Optimization (SSO) palette assigns
-colors to names that describe each color's purpose, such as accepted or rejected samples. Other
+RGB means red, green, and blue. The Solution Space Optimization (SSO) palette assigns colors to
+names that describe each color's purpose, such as feasible or infeasible samples. Its colors are
+the color roles of :mod:`designoptpy.core.plotting.style`, taken from Paul Tol's "bright"
+palette, which stays distinguishable for the common forms of color-vision deficiency. Other
 functions select named palettes, decode hexadecimal values, or interpolate ordered color maps.
 Packaged data and fixed tables hold the channel values of each palette. Color names resolve
 through Matplotlib.
@@ -17,6 +19,7 @@ channel raises ValueError that names number_digits.
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from importlib.resources import files
@@ -45,14 +48,22 @@ type InterpolationMethod = Literal[
 ]
 type InterpolationOptions = InterpolationMethod | Sequence[object] | Mapping[str, object] | None
 
+# The values repeat the roles of designoptpy.core.plotting.style. This module does not import
+# that module, because the style module loads Matplotlib and color conversion must not.
 SSO_COLORS: Final[dict[str, str]] = {
-    "feasible": "#168A75",
-    "infeasible": "#D6544D",
-    "candidate": "#2E6FBB",
-    "reference": "#6E7781",
-    "warning": "#D99B2B",
-    "accent": "#7457A6",
+    "feasible": "#228833",  # GOOD_COLOR: Tol green
+    "infeasible": "#EE6677",  # BAD_COLOR: Tol red
+    "candidate": "#4477AA",  # first item color: Tol blue
+    "reference": "#444444",  # NEUTRAL_COLOR: dark grey
+    "warning": "#CCBB44",  # Tol yellow
+    "accent": "#AA3377",  # Tol purple
 }
+"""Colors by purpose: green for feasible, red for infeasible, and neutral roles for the rest.
+
+Green and red keep the meanings of ``GOOD_COLOR`` and ``BAD_COLOR`` in
+:mod:`designoptpy.core.plotting.style`. Yellow (``"warning"``) is light: give it a darker
+outline on white, for example with :func:`designoptpy.core.plotting.style.darker_color`.
+"""
 
 
 def sso_color(name: str) -> str:
@@ -916,7 +927,14 @@ def colormap_cmocean(
         raise TypeError("invert must be bool")
     normalized_name = map_name.casefold()
     try:
-        import cmocean.cm as cmocean_colormaps
+        # cmocean 3.0.3 builds its colormaps at import with an argument that Matplotlib 3.11
+        # deprecates. Hide only that warning of the dependency; this function reads only
+        # its name list and data files.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="Passing 'N' to ListedColormap is deprecated", module="cmocean"
+            )
+            import cmocean.cm as cmocean_colormaps
     except ImportError as error:
         raise ImportError(
             "cmocean palettes require the optional dependency: "

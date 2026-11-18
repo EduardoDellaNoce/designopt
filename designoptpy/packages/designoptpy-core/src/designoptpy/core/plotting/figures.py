@@ -26,13 +26,14 @@ from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.plotting.style import figure_style
 
 if TYPE_CHECKING:
     from PIL import Image
 
 
-def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axes:
-    """Format the supplied axes using local properties.
+def style_axes(axes: Axes, *, font_size: float = 12.0, grid: bool = True) -> Axes:
+    """Give existing axes the sizes, grid, and frame of a DesignOptPy figure.
 
     Local changes preserve Matplotlib global defaults and other figures.
 
@@ -40,8 +41,9 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
     ----------
     axes : matplotlib.axes.Axes
         Axes to modify.
-    font_size : float, default=11.0
-        Base point size for ticks, labels, and legend.
+    font_size : float, default=12.0
+        Positive base text size in points, as in
+        :func:`designoptpy.core.plotting.style.figure_style`.
     grid : bool, default=True
         Whether to show the axes grid.
 
@@ -50,21 +52,48 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
     matplotlib.axes.Axes
         The same modified axes, so the caller can pass it to another operation.
 
+    Raises
+    ------
+    ValueError
+        If ``font_size`` is not positive and finite.
+
     Notes
     -----
-    The function sets tick and x/y label sizes to ``font_size`` and the title size to
-    ``font_size + 1``. It applies the optional translucent grid (opacity 0.25) and resizes
-    existing legend text.
+    The sizes follow :func:`designoptpy.core.plotting.style.figure_style`: tick labels use
+    ``font_size``, axis labels and the title use ``1.125 * font_size``, and legend text uses
+    ``0.92 * font_size``. The grid is light (opacity 0.3, width 0.6 points) and lies behind the
+    data. The top and right spines (frame lines) of two-dimensional axes are hidden. An existing
+    legend loses its frame, as legends of :func:`designoptpy.core.plotting.style.figure_style`
+    do. Three-dimensional axes also get the z-label size; their grid keeps Matplotlib's 3-D
+    style, because ``Axes3D.grid`` only switches the grid on or off.
+
+    The function keeps the font family. A figure created inside
+    ``matplotlib.pyplot.rc_context(figure_style())`` also gets the Computer Modern font; the
+    family must be set when the text is created.
     """
+    if not np.isfinite(font_size) or font_size <= 0:
+        raise ValueError("font_size must be finite and positive")
+    style = figure_style(font_size=font_size)
+    label_size = cast(float, style["axes.labelsize"])
     axes.tick_params(labelsize=font_size)
-    axes.xaxis.label.set_fontsize(font_size)
-    axes.yaxis.label.set_fontsize(font_size)
-    axes.title.set_fontsize(font_size + 1)
-    axes.grid(True, alpha=0.25) if grid else axes.grid(False)
+    axes.xaxis.label.set_fontsize(label_size)
+    axes.yaxis.label.set_fontsize(label_size)
+    axes.title.set_fontsize(cast(float, style["axes.titlesize"]))
+    if isinstance(axes, Axes3D):
+        axes.zaxis.label.set_fontsize(label_size)
+        axes.grid(grid)
+    else:
+        if grid:
+            axes.grid(True, alpha=style["grid.alpha"], linewidth=style["grid.linewidth"])
+            axes.set_axisbelow(True)
+        else:
+            axes.grid(False)
+        axes.spines[["top", "right"]].set_visible(False)
     legend = axes.get_legend()
     if legend is not None:
+        legend.set_frame_on(False)
         for text in legend.get_texts():
-            text.set_fontsize(font_size)
+            text.set_fontsize(cast(float, style["legend.fontsize"]))
     return axes
 
 
@@ -110,11 +139,11 @@ def format_figure_text(
     figure: Figure,
     *,
     interpreter: str = "latex",
-    text_font_size: float = 11.0,
-    axes_font_size: float = 11.0,
-    label_font_size: float = 13.0,
-    title_font_size: float = 13.0,
-    legend_font_size: float = 11.0,
+    text_font_size: float = 12.0,
+    axes_font_size: float = 12.0,
+    label_font_size: float = 13.5,
+    title_font_size: float = 13.5,
+    legend_font_size: float = 11.04,
     use_minimum_font_size: bool = True,
 ) -> Figure:
     """Apply text sizes and math parsing to text objects within one figure.
@@ -127,15 +156,15 @@ def format_figure_text(
         Figure whose existing text objects are modified.
     interpreter : {"latex", "tex", "none"}, default="latex"
         Enable or disable Matplotlib math parsing for text.
-    text_font_size : float, default=11.0
+    text_font_size : float, default=12.0
         Positive size in points applied to general text objects.
-    axes_font_size : float, default=11.0
+    axes_font_size : float, default=12.0
         Positive tick-label size in points.
-    label_font_size : float, default=13.0
+    label_font_size : float, default=13.5
         Positive axis-label size in points.
-    title_font_size : float, default=13.0
+    title_font_size : float, default=13.5
         Positive axes-title size in points.
-    legend_font_size : float, default=11.0
+    legend_font_size : float, default=11.04
         Positive legend-text size in points.
     use_minimum_font_size : bool, default=True
         Preserve an existing larger size instead of replacing it.
@@ -152,9 +181,14 @@ def format_figure_text(
 
     Notes
     -----
-    Visit existing text objects, then apply category sizes to ticks, labels, titles, and legends.
+    Each text object gets one size: tick labels, axis labels, titles, and legend texts get their
+    category size, and every other text object gets ``text_font_size``.
     With use_minimum_font_size=True, take the larger of the stored and requested sizes.
     The latex and tex settings enable Matplotlib's math parsing; none disables it.
+
+    The default sizes are those of :func:`designoptpy.core.plotting.style.figure_style` with its
+    default base size of 12 points: axis labels and titles are 1.125 times and legends 0.92
+    times the base size. The function keeps the font family of each text object.
     """
 
     sizes = np.asarray(
@@ -186,23 +220,27 @@ def format_figure_text(
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
 
-    for text in figure.findobj(match=Text):
-        apply(text, text_font_size)
+    # Each text gets exactly one category size. Applying the general size first would let a
+    # larger general size win under the minimum-size policy, for example in legends.
+    categorized: list[tuple[Text, float]] = []
     for axes in figure.axes:
         if not use_minimum_font_size:
             axes.tick_params(labelsize=axes_font_size)
         for axis in (axes.xaxis, axes.yaxis, *([axes.zaxis] if hasattr(axes, "zaxis") else [])):
-            for label in axis.get_ticklabels(which="both"):
-                apply(label, axes_font_size)
-        apply(axes.xaxis.label, label_font_size)
-        apply(axes.yaxis.label, label_font_size)
-        if hasattr(axes, "zaxis"):
-            apply(axes.zaxis.label, label_font_size)
-        apply(axes.title, title_font_size)
-        legend = axes.get_legend()
-        if legend is not None:
-            for text in legend.get_texts():
-                apply(text, legend_font_size)
+            categorized.extend(
+                (label, axes_font_size) for label in axis.get_ticklabels(which="both")
+            )
+            categorized.append((axis.label, label_font_size))
+        categorized.append((axes.title, title_font_size))
+    # Axes legends and figure-level legends (``figure.legend``) are both legend texts.
+    for legend in figure.findobj(match=Legend):
+        categorized.extend((text, legend_font_size) for text in legend.get_texts())
+    category_ids = {id(text) for text, _ in categorized}
+    for text in figure.findobj(match=Text):
+        if id(text) not in category_ids:
+            apply(text, text_font_size)
+    for text, size in categorized:
+        apply(text, size)
     return figure
 
 
