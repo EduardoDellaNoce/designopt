@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+- **Breaking:** `plot_box_metrics` and `plot_component_metrics` draw a revised set of views, so some saved file names change.
+  - `TotalMeasureNormalized` is removed. `TotalMeasure` shows the normalized measure on its right axis.
+  - `TotalEvaluationsPurityNormalizedMeasure` is removed. `NumberLabelSamplePoints` and `TotalMeasure` show the cumulative
+    evaluations on a top axis (`TotalMeasure` only when the evaluations per iteration vary).
+  - `TotalMeasureRelativeRatio` is renamed `TotalMeasureRelativeChange`. On one axis it draws the signed relative change of
+    the measure after trimming, the fraction kept by trimming, and the sample purity. A change above the axis range is marked
+    on the top edge with its value in percent.
+  - The new `IntervalBounds` view of `plot_box_metrics` draws where the box sits in the design space, one panel per variable
+    (up to six). It needs a `BoxOptimizationResult` whose iterations keep their boxes (`save_candidate_box_before_trim` and
+    `save_candidate_box_after_trim`). Before, only the interval widths were drawn, so a box that moved sideways was hidden.
+  - The new `CumulativeTimeElapsed` view draws the cumulative run time with the cumulative time of each stage stacked under it,
+    and writes the mean time per iteration of each phase on the curve, so slowdowns show as bends. `TotalTimeElapsed` is
+    drawn only when stage times are recorded; its former cumulative fallback is this view.
+- The metric views use the Computer Modern font (Matplotlib mathtext, no LaTeX installation) and the colorblind-safe Paul Tol
+  "bright" palette. Green and red mean good and bad samples only; variables, components, and stages take blue, cyan,
+  yellow, and purple. Every view over the iterations shades the consolidation phase. Line styles, marker shapes, and
+  hatching repeat the color distinctions, so the views stay readable in grayscale.
+- Long runs stay readable: above 40 iterations, lines drop their per-iteration markers and get thinner, bars become step
+  areas, and the size-purity points take their iteration as color (with a colorbar) over a faded path.
+- The metric views explain more of the run:
+  - `TotalMeasure` fills the part removed by trimming and labels the final measure.
+  - `GrowthRate` draws the sample purity that drives the growth rate in a panel below it, with a band of two binomial
+    standard deviations of sampling noise around the target purity.
+  - `NumberLabelSamplePoints` stacks good (green) and bad (red, hatched) samples when no requirement space is used. It
+    stacks the recorded good counts (`number_good_designs`); before, it stacked the acceptable-and-useful counts and called
+    them good, so a good but physically infeasible sample counted as bad. Without recorded good counts, the counts are
+    drawn as lines with their own names ("acceptable and useful samples").
+  - Infinite measures, purities, and times are drawn as unavailable (gaps), not used in arithmetic.
+  - `IntervalSizeNormalized` and `ComponentMeasures` name each line at its right end.
+  - `NormalizedMeasureSample` draws the size-purity path in iteration order, with direction arrows, milestone iteration
+    numbers, and callouts at the first and the last iteration. Its measure axis is logarithmic when the measure spans more
+    than a factor of 100, as it often does with many design variables.
+  - `IntervalBounds` grows the figure by 1.1 inch for each panel beyond two, so up to six panels stay readable.
+  - The final-measure label and the reference label of `TotalMeasure` write numbers outside 0.001 to 10 000 with a power
+    of ten, such as 2.37 × 10⁻⁵, instead of `2.37e-05`.
+  - When the returned measure (`final_measure`, for example after a final leanness step) differs from the last
+    post-trim measure, `TotalMeasure` labels both values instead of calling the last one final.
+  - A run without iterations gives no figures. A run without exploration iterations is shaded as consolidation from its
+    first iteration. Stage times that were not recorded, or a zero run time, give one line per stage and the cumulative
+    run time instead of stacked bars with invented zeros.
+  - `TimeElapsed` and `TotalTimeElapsed` name the algorithm stages, merge stages under 2 % of the run time, and show the time
+    not attributed to a stage. When the largest stage takes more than ten times any other, `TotalTimeElapsed` adds a detail
+    axis that repeats the other stages on their own scale. Each time value takes its own unit (for example 284 µs), and
+    durations below one millisecond are given in microseconds.
+- The geometry views follow the same look and color roles (green good, red bad, blue for the box or region, grey for
+  references):
+  - `plot_projection`: requirement violations are red crosses (`requirement_colors` default red, was `"C3"`),
+    model-rejected rows dark-grey plus signs (`rejected_color` default dark grey, was `"C4"`), valid rows green dots.
+    Markers shrink and crosses get thinner above 400 rows, so dense projections stay readable. The solution box is
+    dark blue on a white under-stroke (was black), the color family of a computed result, and lies above the lighter
+    grey interval guides. The box and the first guide carry the labels "solution box" and "box intervals", so a legend
+    of the axes names them in their drawn styles.
+  - `plot_selective_projection` draws its own figure with the shared style: square panels of about 3.3 inches with the
+    same tick rule on both axes, and one legend above all panels. The legend lists good (or valid) designs first and
+    leaves out a category without points. Its title gives the number of samples per panel and, for more than two
+    variables, says that the other variables are sampled inside the solution box. Fewer projections than `columns`
+    take one column each, so no empty panel is left; `plot_options["plot_grid"]` reports the layout used. Default axis
+    labels are one-based, `$x_1$` (was `x0`).
+  - `plot_component_evolution` draws the region at the start of an iteration as a dashed outline, the grown region as
+    a light fill with a hairline, and the trimmed region as a darker fill with an outline, in a square (or cubic) axes
+    box. The legend takes a second, empty axes right of the plot axes, so a figure with a legend holds two axes.
+    Acceptable samples are green dots (`acceptable_points_color` default green, was `"C2"`). Not acceptable samples are
+    red (`unacceptable_points_color` default red, was `"C3"`), split by the regions after trimming: outside the
+    trimmed region of the component (crosses), excluded by the trimmed region of another component (plus signs), or
+    inside every trimmed region (filled crosses). Before, every not acceptable sample looked the same, so one inside
+    the drawn region seemed to contradict the trimming. When the grown and the trimmed region look the same on the
+    drawing grid, the legend says "no change on the drawing grid" instead of naming a grown region hidden under the
+    trimmed one. The legend names only the drawn states; its keys copy the drawn artists, and a fill key shows the
+    color its region takes, with the drawn fills stacked in drawing order. A color sequence for the samples gives one
+    color per sample of its class. One coordinate draws each state as a row of intervals above a row of acceptable and
+    a row of not acceptable samples, each named with its count (before, all states and samples shared one line). Three
+    coordinates draw no region at the start (an invisible surface before) and draw the samples over the surfaces, as
+    the legend title states. `scatter_point_size` is 12 (was 40). Labels and titles are one-based: `$x_1$` and
+    "component 1, exploration, iteration k = 1".
+  - `plot_candidate_space_1d`, `_2d`, `_3d` and `plot_region` draw in the Tol blue: 3-point intervals (were black,
+    2 points), 2-D fills with a thin darker outline, and 3-D surfaces shaded by the direction of each triangle (was
+    flat). A 3-D surface is opaque by default (was opacity 0.25), with edges in the face colors that close the seams
+    between triangles; a supplied `alpha` draws it translucent without edges.
+  - `plot_box` draws in the Tol blue when `color` is `None` (was black).
+  - `plot_intervals` shows each design-space range as a light-grey bar with the interval as a blue bar on it. The
+    interval values sit below and above the ends of the blue bar, off the path of the guide lines, so a guide never
+    crosses a digit. By default (`text_formatting=None`, was `" %.g"`), all values of a figure take the same number of
+    decimals and a true minus sign, and equal design-space bounds of all variables are written once. The comparison of several boxes draws, per variable, one bar per box
+    side by side from its lower to its upper bound, with the end markers of that box, over a light band of the
+    design-space range, and keeps the whole normalized range from 0 to 1 in view. Before, it drew a lower and an
+    upper line per box across the variables, and the y-axis zoomed in on the data.
+- `plot_box_metrics` and `plot_component_metrics` gain `target_accepted_fraction`, `reference_measure`, and `reference_label`.
+  `target_accepted_fraction` draws the target purity of the growth adaptation in `GrowthRate`.
+  `reference_measure` draws a known reference measure, such as an analytic optimum, in `TotalMeasure`.
+  `reference_label` names that line in the legend; the default is `"reference"`.
+  An invalid target or reference measure raises `ValueError`.
 - **Breaking:** the distribution is `designoptpy-sso` and the import namespace is `designoptpy.sso`. Before, they were
   `designopt-sso` and `designopt.sso`. No alias keeps the old names.
 - **Breaking:** SSO batch tables and `sso_stochastic_options` name every option with the field name of the selected option record,

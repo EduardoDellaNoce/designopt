@@ -22,6 +22,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.style import NEUTRAL_COLOR
 from designoptpy.sso._projection import classify_projection_evaluation
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
@@ -1321,7 +1322,7 @@ def test_projection_draws_model_rejection_as_its_own_category(
             row_groups.append((matches.any(axis=0), artist.get_facecolors()))
         expected_groups = {
             "gray": ([False, False, True, False], to_rgba("0.6")),
-            "rejected": ([False, False, False, True], to_rgba("C4")),
+            "rejected": ([False, False, False, True], to_rgba(NEUTRAL_COLOR)),
         }
         for membership_expected, color in expected_groups.values():
             matching = [
@@ -1569,7 +1570,7 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
 
 
 def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
-    """Without any caller-supplied labels the generic x{i} fallback still applies.
+    """Without any caller-supplied labels the one-based x_i fallback still applies.
 
     No call-time inputs.
 
@@ -1597,8 +1598,9 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
     assert len(projections) == 1
     (subplot,) = figure.axes
     assert subplot.has_data()
-    assert "0" in subplot.get_xlabel()
-    assert "1" in subplot.get_ylabel()
+    # One-based variable names, as in the other DesignOptPy figures: x_1 and x_2.
+    assert "1" in subplot.get_xlabel()
+    assert "2" in subplot.get_ylabel()
     assert subplot.get_xlabel() != subplot.get_ylabel()
     plt.close(figure)
 

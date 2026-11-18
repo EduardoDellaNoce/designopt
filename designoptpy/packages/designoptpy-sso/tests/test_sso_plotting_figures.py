@@ -21,13 +21,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.axes import Axes
-from matplotlib.collections import Collection
+from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_rgba
+from matplotlib.container import BarContainer
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.image import imread
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
@@ -39,6 +40,7 @@ from designoptpy.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
     BoxRunMetrics,
+    BoxSsoOptions,
     CandidateRegion,
     ComponentLayout,
     ComponentOptimizationResult,
@@ -49,6 +51,7 @@ from designoptpy.sso import (
     PlanarRegion,
     RegionDefinition,
     SamplingResult,
+    optimize_box,
     optimize_components,
 )
 from designoptpy.sso.models import ComponentIterationRecord
@@ -1245,16 +1248,18 @@ def _full_component_metrics() -> ComponentRunMetrics:
 def _assert_series(
     figures: tuple[Figure, ...], expected: list[float], *, linewidth: float | None = None
 ) -> None:
-    """Require a literal metric series among publicly exposed plotted lines.
+    """Require a literal metric series among the publicly exposed plotted lines or bars.
 
     Parameters
     ----------
     figures : tuple[Figure, ...]
-        Figures whose public line data will be inspected.
+        Figures whose public line and bar data will be inspected.
     expected : list[float]
-        Expected one-dimensional vertical metric series to find among the public plotted lines.
+        Expected one-dimensional vertical metric series to find among the plotted lines, or
+        among the bar heights of one bar series (a stacked bar series has its own heights).
     linewidth : float | None
-        Expected line width for matching series, or None to check values only. Default: None.
+        Expected line width for matching lines, or None to check values only. Default: None.
+        A width check requires the series to be drawn as a line.
 
     Returns
     -------
@@ -1274,7 +1279,16 @@ def _assert_series(
         if np.shape(line.get_ydata()) == np.shape(expected)
         and np.allclose(line.get_ydata(), expected, atol=1e-12)
     ]
-    assert matches
+    bar_matches = [
+        container
+        for figure in figures
+        for axis in figure.axes
+        for container in axis.containers
+        if isinstance(container, BarContainer)
+        and len(container.patches) == len(expected)
+        and np.allclose([patch.get_height() for patch in container.patches], expected, atol=1e-12)
+    ]
+    assert matches or (bar_matches and linewidth is None)
     if linewidth is not None:
         np.testing.assert_allclose(
             [line.get_linewidth() for line in matches], linewidth, atol=1e-12
@@ -1293,7 +1307,8 @@ def test_box_metric_series_are_rendered() -> None:
 
     Notes
     -----
-    Each populated core view must expose lines with the original metric values.
+    Each populated core view must draw data (lines, bars, or point collections), and the core
+    series must appear with their original values.
 
     Regression: Prevent core box measure and purity histories from disappearing from metric figures.
     """
@@ -1304,7 +1319,7 @@ def test_box_metric_series_are_rendered() -> None:
     _assert_series(figures, [0.5, 0.8])
     for figure in figures:
         assert isinstance(figure, Figure)
-        assert any(axis.lines for axis in figure.axes)
+        assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
 def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
@@ -1325,10 +1340,12 @@ def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
     Regression: Prevent purity from being used to fabricate acceptable-and-useful sample counts.
     """
     figures = plot_box_metrics(_box_metrics())
-    labels = {line.get_label() for figure in figures for axis in figure.axes for line in axis.lines}
-    assert "sample size" in labels
-    assert "number of good samples" not in labels
-    assert "number of acceptable & useful samples" not in labels
+    labels = {
+        text.get_text() for figure in figures for legend in figure.legends for text in legend.texts
+    }
+    assert "samples evaluated" in labels
+    assert "good samples" not in labels
+    assert "acceptable and useful samples" not in labels
 
 
 def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
@@ -1357,6 +1374,49 @@ def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
     _assert_series(figures, [0.4, 0.6])
     _assert_series(figures, [6.0, 9.0])
     _assert_series(figures, [0.01, 0.02])
+
+
+def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
+    """A run that keeps its boxes draws each bound as a position in the design space.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The design space ``[-2, 2] ** 2`` maps a bound ``b`` to ``(b + 2) / 4``, so 0 is the lower
+    and 1 the upper design-space bound. The expected series come from the saved boxes of the
+    run, not from the drawing code.
+
+    Regression: Prevent the ``IntervalBounds`` view from disappearing, or from drawing raw
+    bounds instead of normalized positions, when a box result keeps its candidate boxes.
+    """
+    design_space = Box(np.full(2, -2.0), np.full(2, 2.0))
+    result = optimize_box(
+        BatchEvaluator(),
+        np.zeros(2),
+        design_space,
+        options=BoxSsoOptions(
+            number_samples=20,
+            maximum_iterations=3,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=1,
+            save_candidate_box_before_trim=True,
+            save_candidate_box_after_trim=True,
+        ),
+        rng=0,
+    )
+    figures = plot_box_metrics(result)
+    for record_box in ("box_before_trim", "box_after_trim"):
+        boxes = [getattr(record, record_box) for record in result.iterations]
+        for variable in range(2):
+            for side in ("lower", "upper"):
+                positions = [(getattr(box, side)[variable] + 2.0) / 4.0 for box in boxes]
+                _assert_series(figures, positions)
 
 
 def test_save_options_write_each_requested_image_format(tmp_path: Path) -> None:
@@ -1506,8 +1566,8 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
 
     Notes
     -----
-    Iteration indices align the before/after histories; the first consolidation boundary is
-    displayed explicitly.
+    Iteration indices align the before/after histories. The consolidation phase is shaded
+    from the midpoint after the last exploration iteration (1.5) to the end of the axis.
 
     Regression: Preserve both trim-stage measures and the exploration/consolidation boundary.
     """
@@ -1526,7 +1586,200 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
             and np.allclose(y, expected, atol=1e-12)
             for x, y in plotted
         )
-    assert any(x.shape == (2,) and np.allclose(x, [1.0, 1.0], atol=1e-12) for x, _ in plotted)
+    shading_starts = [
+        patch.get_x()
+        for figure in figures
+        for axis in figure.axes
+        for patch in axis.patches
+        if isinstance(patch, Rectangle) and patch.get_label() != "_nolegend_"
+    ]
+    assert any(np.isclose(start, 1.5, atol=1e-12) for start in shading_starts)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"measure_after_trim": np.array([1.0, np.nan])},
+        {"measure_before_trim": np.array([1.0, 1.0]), "measure_after_trim": np.array([1.0, 1.0])},
+        {
+            "time_elapsed_grow": np.zeros(2),
+            "time_elapsed_trim": np.zeros(2),
+            "time_elapsed_iteration": np.zeros(2),
+        },
+        {"time_elapsed_grow": np.array([np.nan, np.nan])},
+        {"measure_after_trim": np.array([1.0, np.inf]), "cumulative_time": np.array([0.1, np.inf])},
+        {
+            "cumulative_time": np.array([np.inf, 0.2]),
+            "time_elapsed_grow": None,
+            "time_elapsed_trim": None,
+            "time_elapsed_iteration": None,
+        },
+    ],
+    ids=[
+        "unavailable-final-measure",
+        "unchanged-measure",
+        "zero-run-time",
+        "unrecorded-stage",
+        "infinite-history",
+        "infinite-cumulative-time-only",
+    ],
+)
+def test_degenerate_metric_histories_still_draw_every_view(
+    changes: dict[str, FloatArray | None],
+) -> None:
+    """Unavailable, constant, or zero histories draw their views instead of failing.
+
+    Parameters
+    ----------
+    changes : dict of str to FloatArray or None
+        Metric fields that replace those of the full two-iteration record: an unavailable
+        last measure, a measure that never changes, a run time of zero, a stage whose
+        times were not recorded, infinite (unavailable) measure and time values, or a
+        cumulative run time without stage times whose first value is infinite.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every view still draws data. An unrecorded stage time must not appear as a measured
+    zero, so its run falls back to one line per stage. Floating-point errors raise inside
+    the call, so an infinite value must not reach any arithmetic.
+
+    Regression: Prevent a NaN final measure, an all-zero run time, an unchanged measure, or an
+    infinite history from raising, and prevent unrecorded stage times from being drawn as
+    zeros.
+    """
+    with np.errstate(all="raise"):
+        figures = plot_box_metrics(replace(_full_box_metrics(), **changes))  # type: ignore[arg-type]
+    assert figures
+    for figure in figures:
+        assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
+    grow_times = changes.get("time_elapsed_grow")
+    if grow_times is not None and np.all(np.isnan(grow_times)):
+        labels = {
+            text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
+        }
+        assert not any(label.startswith("0.00 ") for label in labels)
+
+
+def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
+    """The good and bad stack uses the recorded good counts.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Good means good performance, also for a physically infeasible design. With 8 and 9 good
+    samples of 10, of which only 5 and 6 are also acceptable and useful, the stack must show
+    8 and 9 good samples and 2 and 1 bad samples.
+
+    Regression: Prevent good but physically infeasible samples from being drawn as bad.
+    """
+    metrics = replace(
+        _box_metrics(),
+        number_good_designs=np.array([8, 9]),
+        number_acceptable_and_useful_designs=np.array([5, 6]),
+    )
+    figures = plot_box_metrics(metrics)
+    _assert_series(figures, [8.0, 9.0])
+    _assert_series(figures, [2.0, 1.0])
+
+
+def test_end_label_points_at_the_last_recorded_width() -> None:
+    """A width history that ends early is labeled at its last recorded iteration.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The second width of each variable is unrecorded (NaN), so the label of each line must
+    point with a leader at iteration 1, where its recorded values end, not at the right axis
+    edge.
+
+    Regression: Prevent end labels from pointing at values that were never recorded.
+    """
+    metrics = replace(
+        _full_box_metrics(),
+        normalized_interval_size_after_trim=np.array([[0.3, 0.4], [np.nan, np.nan]]),
+        normalized_interval_size_before_trim=np.array([[0.4, 0.5], [np.nan, np.nan]]),
+    )
+    figures = plot_box_metrics(metrics)
+    labels = [
+        text
+        for figure in figures
+        for axis in figure.axes
+        for text in axis.texts
+        if text.get_text() in {"$x_{1}$", "$x_{2}$"} and hasattr(text, "xy")
+    ]
+    assert labels
+    # Each label has a leader to its last recorded value, at iteration 1.
+    assert all(label.arrow_patch is not None and float(label.xy[0]) == 1.0 for label in labels)
+
+
+def test_metric_views_of_a_run_without_iterations_are_empty() -> None:
+    """A run without iterations has no history, so it creates no figure.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Regression: Prevent empty figures and an identical-axis-limits warning for a run that
+    stopped before its first iteration.
+    """
+    empty = replace(
+        _box_metrics(),
+        phase=(),
+        evaluations=np.array([], dtype=int),
+        cumulative_evaluations=np.array([], dtype=int),
+        purity=np.array([]),
+        measure_before_trim=np.array([]),
+        measure_after_trim=np.array([]),
+        normalized_measure=np.array([]),
+        growth_rate=np.array([]),
+        cumulative_time=np.array([]),
+    )
+    assert plot_box_metrics(empty) == ()
+
+
+def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -> None:
+    """The measure view names both values when the returned measure is not the last one.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A final leanness step can change the returned geometry after the last iteration. The
+    last post-trim measure is 1.6; the returned measure 1.2 must appear as its own value.
+
+    Regression: Prevent the view from reporting the last iteration as the returned result.
+    """
+    figures = plot_box_metrics(replace(_box_metrics(), final_measure=1.2))
+    texts = " ".join(
+        text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
+    )
+    assert "returned $V = 1.2$" in texts
+    assert "last iteration $V = 1.6$" in texts
 
 
 def test_component_metric_series_are_rendered() -> None:
@@ -1551,7 +1804,7 @@ def test_component_metric_series_are_rendered() -> None:
     _assert_series(figures, [0.6, 0.8])
     _assert_series(figures, [0.2, 2 / 7])
     for figure in figures:
-        assert any(axis.lines for axis in figure.axes)
+        assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
 def test_optional_component_metric_series_are_rendered(tmp_path: Path) -> None:
@@ -1792,6 +2045,139 @@ def test_component_evolution_preserves_evaluated_points() -> None:
         assert np.any(np.isclose(observed, coordinate, rtol=0, atol=1e-12))
     for figure in figures:
         plt.close(figure)
+
+
+def test_evolution_names_why_a_not_acceptable_sample_lies_inside_the_region() -> None:
+    """Not acceptable samples are split by the regions after trimming.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two one-dimensional components keep the interval [0.2, 0.8]. In the figure of component
+    1, the not acceptable sample (0.9, 0.5) lies outside its trimmed region, (0.5, 0.9) lies
+    inside it but outside the region of component 2, and (0.3, 0.4) lies inside both.
+
+    Regression: Prevent a not acceptable sample inside the drawn region from looking like a
+    failed trim, and prevent a sample that every region keeps from being hidden.
+    """
+    region = PlanarRegion(Box([0], [1])).generated([[0.2], [0.8]])
+    samples = np.array([[0.5, 0.5], [0.9, 0.5], [0.5, 0.9], [0.3, 0.4]])
+    record = ComponentIterationRecord(
+        phase=OptimizationPhase.CONSOLIDATION,
+        growth_rate=None,
+        number_evaluated_samples=4,
+        number_good_designs=1,
+        number_physically_feasible_designs=4,
+        number_acceptable_and_useful_designs=1,
+        number_acceptable_designs=1,
+        number_useful_designs=4,
+        measure_before_trim=1,
+        measure_after_trim=0.6,
+        purity=0.25,
+        evaluated_samples=samples,
+        is_acceptable=np.array([True, False, False, False]),
+        candidate_regions_before_trim=(region, region),
+        candidate_regions_after_trim=(region, region),
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box([0.2, 0.2], [0.8, 0.8]),
+        design_space=Box([0, 0], [1, 1]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=(record,),
+        candidate_regions=(region, region),
+        component_indices=(np.array([0]), np.array([1])),
+    )
+    (figure,) = plot_component_evolution(result, component_indices=(0,))
+    points = {
+        str(artist.get_label()): sorted(np.asarray(artist.get_offsets())[:, 0].tolist())
+        for artist in figure.axes[0].collections
+        if isinstance(artist, PathCollection)
+    }
+    assert points == {
+        "acceptable sample": [0.5],
+        "not acceptable, outside the trimmed region": [0.9],
+        "not acceptable, excluded by another component": [0.5],
+        "not acceptable, inside every trimmed region": [0.3],
+    }
+    plt.close(figure)
+
+
+def test_supplied_region_and_interval_styles_are_drawn() -> None:
+    """Caller styles that replace a default color or label are drawn, not rejected.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A single ``facecolor`` for a surface, a colormap for an evolution state, and a label
+    for the interval bars each replace a default that the functions add.
+
+    Regression: Prevent a ``KeyError`` for a single surface face color, a ``ValueError``
+    for an evolution colormap, and a duplicate-keyword ``TypeError`` for an interval label.
+    """
+    surface = PlanarRegion(Box([0, 0, 0], [1, 1, 1])).generated([[0.2] * 3, [0.8] * 3])
+    figure = plt.figure()
+    try:
+        collection = plot_candidate_space_3d(
+            figure.add_subplot(projection="3d"), surface, step_size=0.25, facecolor="red"
+        )
+        assert isinstance(collection, Poly3DCollection)
+    finally:
+        plt.close(figure)
+    region = PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.2], [0.8, 0.8]])
+    record = ComponentIterationRecord(
+        phase=OptimizationPhase.EXPLORATION,
+        growth_rate=None,
+        number_evaluated_samples=0,
+        number_good_designs=0,
+        number_physically_feasible_designs=0,
+        number_acceptable_and_useful_designs=0,
+        number_acceptable_designs=0,
+        number_useful_designs=0,
+        measure_before_trim=0.36,
+        measure_after_trim=0.36,
+        purity=1.0,
+        candidate_regions_before_trim=(region,),
+        candidate_regions_after_trim=(region,),
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box([0.2, 0.2], [0.8, 0.8]),
+        design_space=Box([0, 0], [1, 1]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=(record,),
+        candidate_regions=(region,),
+        component_indices=(np.array([0, 1]),),
+    )
+    figures = plot_component_evolution(
+        result, plot_evaluated_points=False, step_size=0.1, grown_options={"cmap": "viridis"}
+    )
+    assert figures
+    for each in figures:
+        plt.close(each)
+    _figure, axes = plt.subplots()
+    try:
+        plot_intervals(
+            axes,
+            np.array([[0.2, 0.3], [0.8, 0.9]]),
+            domain=np.array([[0.0, 0.0], [1.0, 1.0]]),
+            design_intervals_options={"label": "optimized"},
+        )
+        assert "optimized" in axes.get_legend_handles_labels()[1]
+    finally:
+        plt.close(_figure)
 
 
 def test_evolution_consumes_independent_acceptable_mask() -> None:

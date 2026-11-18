@@ -17,11 +17,18 @@ from typing import Any, cast
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.colors import to_rgba
+from matplotlib.colors import to_hex, to_rgba
 from matplotlib.patches import Rectangle
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designoptpy.core.plotting.colors import sso_color
+from designoptpy.core.plotting.style import (
+    ITEM_COLORS,
+    NEUTRAL_COLOR,
+    PHASE_COLOR,
+    darker_color,
+    is_light_color,
+    item_color,
+)
 
 
 def _box_array(box: object) -> np.ndarray:
@@ -79,7 +86,8 @@ def plot_box(
     box : object
         Lower and upper bounds for each design coordinate.
     color : str | None
-        A Matplotlib color or a color sequence aligned with the plotted series.
+        A Matplotlib color for the edges and the fill. ``None`` selects the blue of the Paul
+        Tol palette, the color of a computed result in the DesignOptPy figures.
     alpha : float
         Matplotlib opacity in the inclusive range ``[0, 1]``.
     line_width : float
@@ -121,7 +129,7 @@ def plot_box(
         raise ValueError("alpha must be between zero and one")
     if not np.isfinite(line_width) or line_width <= 0.0:
         raise ValueError("line_width must be finite and positive")
-    selected_color = color or "black"
+    selected_color = color or ITEM_COLORS[0]
     style = dict(cast(dict[str, Any], kwargs))
     if dimension == 1:
         y_value = np.asarray(style.pop("y_value", 0.0))
@@ -194,7 +202,7 @@ def plot_intervals(
     design_space_upper_bound: object | None = None,
     variable_labels: Sequence[str] | None = None,
     label_options: dict[str, Any] | None = None,
-    text_formatting: str = " %.g",
+    text_formatting: str | None = None,
     text_options: dict[str, Any] | None = None,
     plot_corridor: bool = True,
     line_options: dict[str, Any] | None = None,
@@ -205,10 +213,16 @@ def plot_intervals(
 ) -> tuple[Artist, ...]:
     """Plot design intervals and their design-space ranges.
 
-    The single-box view can normalize each variable independently, draw the design-space and
-    interval verticals, connect both interval boundaries, and annotate all four values. The
-    multi-box view draws several boxes on shared axes as a compact comparison. ``domain`` is
-    shorthand for both design-space bounds.
+    The single-box view can normalize each variable independently, draw the design-space range
+    as a light grey bar and the interval as a blue bar on top of it, connect both interval
+    boundaries, and annotate all four values (design-space bounds left of the bar in grey,
+    interval bounds below and above the ends of the blue bar). When every variable has the
+    same design-space bounds, only the first variable shows them. The multi-box view draws
+    several boxes on shared axes as a compact comparison: per variable, one thin bar per box
+    from its lower to its upper bound, side by side, in the color and end marker of that box.
+    With ``domain``, a
+    light band behind each group shows the design-space range. ``domain`` is shorthand for
+    both design-space bounds.
     A corridor is the pair of lines connecting lower and upper bounds across variables.
     These lines show how interval endpoints vary between variables. They do not add shaded area.
 
@@ -235,8 +249,10 @@ def plot_intervals(
         Axis labels, one per variable, in the single-box view.
     label_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval labels.
-    text_formatting : str
-        Numeric format string for the interval annotations.
+    text_formatting : str | None, default=None
+        Numeric ``%`` format string for the value annotations, such as ``"%.1f"``. ``None``
+        gives every value of the figure the same number of decimals, so that the largest
+        magnitude has three significant digits, and writes a true minus sign.
     text_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval annotations.
     plot_corridor : bool
@@ -258,7 +274,9 @@ def plot_intervals(
     Returns
     -------
     tuple[Artist, ...]
-        Interval, corridor, design-space, and annotation artists in creation order.
+        Interval, corridor, design-space, and annotation artists in creation order. In the
+        multi-box view: the design-space bands (with ``domain``), then one bar per box and
+        variable.
 
     Raises
     ------
@@ -328,12 +346,65 @@ def plot_intervals(
     scale = np.where(scale_upper > scale_lower, scale_upper - scale_lower, 1.0)
     artists: list[Artist] = []
     style = cast(dict[str, Any], kwargs)
+    positions = np.arange(1, dimension + 1, dtype=float)
+    markers = ("o", "s", "D", "^", "v", "P", "X")
+    count = len(arrays)
+    # Each variable holds one thin bar per box, side by side, from the lower to the upper
+    # bound: the encoding of the single-box view, repeated per box. Lines that join the
+    # variables would suggest a relation between them, and lower and upper lines look alike.
+    spacing = min(0.18, 0.7 / count)
+    half_group = 0.5 * spacing * count
+    if reference is not None:
+        space_low = (reference[0] - scale_lower) / scale if normalize else reference[0]
+        space_high = (reference[1] - scale_lower) / scale if normalize else reference[1]
+        for index, position in enumerate(positions):
+            band = Rectangle(
+                (position - half_group, space_low[index]),
+                2.0 * half_group,
+                space_high[index] - space_low[index],
+                facecolor=to_rgba(PHASE_COLOR, 0.35),
+                edgecolor="none",
+                label="design space" if index == 0 else "_nolegend_",
+            )
+            axes.add_patch(band)
+            artists.append(band)
     for index, values in enumerate(arrays):
         shown = (values - scale_lower) / scale if normalize else values
-        label = labels[index] if labels is not None and not single_input else None
-        artists.extend(axes.plot(np.arange(dimension), shown[0], marker="v", label=label, **style))
-        artists.extend(axes.plot(np.arange(dimension), shown[1], marker="^", **style))
-    axes.set_xticks(np.arange(dimension))
+        label = labels[index] if labels is not None else "_nolegend_"
+        color = cast(str, style.get("color", item_color(index)))
+        # The end markers keep the boxes apart also without color; light colors get a darker
+        # marker edge, so they stay visible on white.
+        line_style = {
+            "color": color,
+            "marker": markers[index % len(markers)],
+            "markersize": 4.5,
+            "markeredgecolor": to_hex(darker_color(color)) if is_light_color(color) else color,
+            "linewidth": 2.5 if count <= 4 else 1.6,
+            "solid_capstyle": "butt",
+            **{key: value for key, value in style.items() if key != "color"},
+        }
+        offset = (index - 0.5 * (count - 1)) * spacing
+        for variable, position in enumerate(positions):
+            artists.extend(
+                axes.plot(
+                    [position + offset, position + offset],
+                    shown[:, variable],
+                    label=label if variable == 0 else "_nolegend_",
+                    **line_style,
+                )
+            )
+    axes.set_xticks(positions, [f"$x_{{{index + 1}}}$" for index in range(dimension)])
+    axes.set_xlim(0.5, dimension + 0.5)
+    axes.grid(False, axis="x")
+    if normalize:
+        # The whole design space stays in view, so the share of it that each box covers
+        # is not exaggerated.
+        axes.set_ylim(-0.04, 1.04)
+        axes.set_ylabel(
+            "position in the design space\n(0: lower, 1: upper bound)"
+            if reference is not None
+            else "position in the range of the boxes\n(0: lowest, 1: highest bound)"
+        )
     return tuple(artists)
 
 
@@ -347,7 +418,7 @@ def _plot_single_interval_box(
     design_space_lower_bound: object | None,
     design_space_upper_bound: object | None,
     label_options: dict[str, Any] | None,
-    text_formatting: str,
+    text_formatting: str | None,
     text_options: dict[str, Any] | None,
     plot_corridor: bool,
     line_options: dict[str, Any] | None,
@@ -389,7 +460,7 @@ def _plot_single_interval_box(
         If a design-space lower bound is not below its upper bound, an interval leaves the
         design space, or the label count differs from the dimension.
     TypeError
-        If ``text_formatting`` is not text.
+        If ``text_formatting`` is neither ``None`` nor text.
     """
 
     dimension = intervals.shape[1]
@@ -407,8 +478,33 @@ def _plot_single_interval_box(
         if len(labels) != dimension:
             raise ValueError("variable labels must match the interval dimension")
         tick_labels = tuple(str(label) for label in labels)
-    if not isinstance(text_formatting, str):
-        raise TypeError("text_formatting must be text")
+    if text_formatting is not None and not isinstance(text_formatting, str):
+        raise TypeError("text_formatting must be None or text")
+    values = np.concatenate((lower, upper, intervals.ravel()))
+    largest = float(np.max(np.abs(values)))
+    # Without a format, every value gets the decimals that give the largest magnitude three
+    # significant digits, and mathematical text draws a true minus sign.
+    decimals = 2 if largest == 0.0 else int(max(0.0, 2.0 - np.floor(np.log10(largest))))
+
+    def value_text(value: float) -> str:
+        """Return the annotation text of one value.
+
+        Parameters
+        ----------
+        value : float
+            Finite bound value.
+
+        Returns
+        -------
+        str
+            The value formatted with ``text_formatting``, or with the shared decimals as
+            mathematical text when ``text_formatting`` is ``None``.
+        """
+        if text_formatting is not None:
+            return text_formatting % value
+        text = f"{value:.{decimals}f}"
+        # A value that rounds to zero is written without a sign.
+        return f"${text.lstrip('-') if float(text) == 0.0 else text}$"
 
     span = upper - lower
     shown_intervals = (intervals - lower) / span if normalize else intervals
@@ -417,19 +513,28 @@ def _plot_single_interval_box(
     positions = np.arange(1, dimension + 1, dtype=float)
     shared = dict(line_options or {})
     shared.update(extra_line_options)
+    interval_color = ITEM_COLORS[0]
+    # The corridor is a thin dashed guide between neighboring interval ends.
     corridor_style: dict[str, Any] = {
-        "linewidth": 1.5,
-        "marker": "o",
-        "color": sso_color("candidate"),
+        "linewidth": 1.0,
+        "linestyle": "--",
+        "color": interval_color,
+        "alpha": 0.7,
     }
     corridor_style.update(shared)
     corridor_style.update(corridor_options or {})
-    space_style: dict[str, Any] = {"linewidth": 1.5, "color": "black"}
+    # The design space is a wide light-grey bar; the interval is a narrower blue bar on it.
+    space_style: dict[str, Any] = {
+        "linewidth": 9.0,
+        "color": PHASE_COLOR,
+        "solid_capstyle": "butt",
+    }
     space_style.update(shared)
     space_style.update(design_space_options or {})
     interval_style: dict[str, Any] = {
-        "linewidth": 1.5,
-        "color": sso_color("feasible"),
+        "linewidth": 5.0,
+        "color": interval_color,
+        "solid_capstyle": "butt",
     }
     interval_style.update(shared)
     interval_style.update(design_intervals_options or {})
@@ -437,38 +542,83 @@ def _plot_single_interval_box(
     if plot_corridor:
         artists.extend(axes.plot(positions, shown_intervals[0], **corridor_style))
         artists.extend(axes.plot(positions, shown_intervals[1], **corridor_style))
-    configured_text: dict[str, Any] = {
-        "fontsize": 12,
-        "horizontalalignment": "left",
-        "verticalalignment": "center",
-    }
+    configured_text: dict[str, Any] = {"fontsize": 10.5}
     configured_text.update(text_options or {})
+    # Equal design-space bounds of every variable are written once, at the first variable.
+    shared_space = bool(np.all(lower == lower[0]) and np.all(upper == upper[0]))
     for index, position in enumerate(positions):
         artists.extend(
             axes.plot(
                 [position, position],
                 [shown_lower[index], shown_upper[index]],
-                **space_style,
+                # One legend entry per bar kind; a supplied label names the first bar.
+                **{
+                    **space_style,
+                    "label": space_style.get("label", "design space")
+                    if index == 0
+                    else "_nolegend_",
+                },
             )
         )
         artists.extend(
             axes.plot(
                 [position, position],
                 shown_intervals[:, index],
-                **interval_style,
+                **{
+                    **interval_style,
+                    "label": interval_style.get("label", "box interval")
+                    if index == 0
+                    else "_nolegend_",
+                },
             )
         )
-        for shown, raw in (
-            (shown_lower[index], lower[index]),
-            (shown_upper[index], upper[index]),
-            (shown_intervals[0, index], intervals[0, index]),
-            (shown_intervals[1, index], intervals[1, index]),
-        ):
-            artists.append(axes.text(position, shown, text_formatting % raw, **configured_text))
+        # Design-space bounds left of the bar in grey, interval bounds right of it in the
+        # interval color, so the four numbers never overlap.
+        # Each entry: shown and raw value, text offset in points, alignments, color.
+        annotated = (
+            (shown_lower[index], lower[index], (-7.0, 0.0), ("right", "center"), NEUTRAL_COLOR),
+            (shown_upper[index], upper[index], (-7.0, 0.0), ("right", "center"), NEUTRAL_COLOR),
+            (
+                shown_intervals[0, index],
+                intervals[0, index],
+                (0.0, -5.5),
+                ("center", "top"),
+                interval_color,
+            ),
+            (
+                shown_intervals[1, index],
+                intervals[1, index],
+                (0.0, 5.5),
+                ("center", "bottom"),
+                interval_color,
+            ),
+        )
+        for shown, raw, offset, (across, along), color in annotated[
+            2 if shared_space and index else 0 :
+        ]:
+            artists.append(
+                axes.annotate(
+                    value_text(float(raw)),
+                    xy=(position, shown),
+                    xytext=offset,
+                    textcoords="offset points",
+                    # Caller text options override the position and color defaults. The
+                    # interval values sit below and above the ends of the blue bar, off the
+                    # path of the guide lines, which leave the bar ends sideways.
+                    **{
+                        "horizontalalignment": across,
+                        "verticalalignment": along,
+                        "color": to_hex(darker_color(color, 0.7)),
+                        "zorder": 4,
+                        **configured_text,
+                    },
+                )
+            )
     axes.set_xticks(positions, tick_labels, **(label_options or {}))
-    axes.set_xlim(0.5, dimension + 0.5)
+    axes.set_xlim(0.4, dimension + 0.6)
     axes.set_yticks([])
     axes.spines["left"].set_visible(False)
+    axes.grid(False)
     return tuple(artists)
 
 
