@@ -1642,7 +1642,9 @@ def test_unsafe_theme_declarations_produce_no_color_evidence(tmp_path: Path) -> 
     filename = tmp_path / "unsafe-theme.xlsx"
     _write_xray_workbook(filename, theme=b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>")
     domain, _ = parse_xray_workbook(filename)
-    assert_allclose(domain.quantities_of_interest[0].violation_color, [1.0, 0.0, 0.0])
+    assert_allclose(
+        domain.quantities_of_interest[0].violation_color, [238 / 255, 102 / 255, 119 / 255]
+    )
 
 
 @pytest.mark.parametrize(

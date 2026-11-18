@@ -50,6 +50,7 @@ from ._xray_domain import (
 )
 from ._xray_runtime import XRaySession, _box_options_from_mapping
 from ._xray_types import (
+    _BAD_RGB,
     DesignParameter,
     DesignVariable,
     Evaluator,
@@ -1619,7 +1620,8 @@ def _workbook_color(
         cells.get("colorofpointswhereviolated"),
         theme_colors,
     )
-    return (1.0, 0.0, 0.0) if fill_color is None else fill_color
+    # Without a resolved fill color, the red of bad designs.
+    return _BAD_RGB if fill_color is None else fill_color
 
 
 # Excel theme color indices 0-3 address the first four scheme entries in swapped pairs.

@@ -103,6 +103,10 @@
   `PurityNormalizedMeasure` draws arrows from the end of exploration to the last state. Default labels are `box 1` and
   `component 1`; box runs are solid lines and component runs dashed lines.
 - In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
+- X-Ray domain defaults follow the color roles. A violated quantity defaults to the red of bad designs (`#EE6677`; was
+  pure red), also for a workbook violation cell without a resolved fill. The draggable bound lines default to the blue
+  of a computed result (`#4477AA`; was `"b"`). `XRayDomain.from_samples` gives its quantities red, purple, and darker
+  shades of both (was the Okabe-Ito palette, which includes a green, the color of good designs).
 - `plot_box_metrics` and `plot_component_metrics` gain `target_accepted_fraction`, `reference_measure`, and `reference_label`.
   `target_accepted_fraction` draws the target purity of the growth adaptation in `GrowthRate`.
   `reference_measure` draws a known reference measure, such as an analytic optimum, in `TotalMeasure`.

@@ -34,6 +34,21 @@ type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]
 type Sampler = Callable[..., object]
 
+# The red of bad designs (``BAD_COLOR``, #EE6677, of designoptpy.core.plotting.style) as
+# red, green, and blue channels in [0, 1]: the default color of a violated quantity. It is
+# written out here, so this module does not import Matplotlib.
+_BAD_RGB: tuple[float, float, float] = (238 / 255, 102 / 255, 119 / 255)
+
+# Default colors of the quantities of ``XRayDomain.from_samples``, cycled: the red of bad
+# designs, Tol purple, and darker shades of both. No green, which means good, and no blue,
+# which marks the box.
+_VIOLATION_RGB: tuple[tuple[float, float, float], ...] = (
+    _BAD_RGB,
+    (170 / 255, 51 / 255, 119 / 255),
+    (0.7 * 238 / 255, 0.7 * 102 / 255, 0.7 * 119 / 255),
+    (0.7 * 170 / 255, 0.7 * 51 / 255, 0.7 * 119 / 255),
+)
+
 # The fixed cap on the pairs times the samples per pair of one X-Ray projection request.
 # It equals the default ``maximum_total_samples`` of
 # :func:`designoptpy.sso.plotting.evaluate_selective_projection`.
@@ -444,7 +459,7 @@ class QuantityOfInterest:
         Physical unit label. Empty text means that no unit is specified.
     violation_color : tuple[float, float, float]
         Red-green-blue (RGB) color, each component in [0, 1], of samples that violate
-        this quantity.
+        this quantity. The default is the red of bad designs (#EE6677).
     violation_text : str
         Legend label of samples that violate this quantity.
 
@@ -460,7 +475,7 @@ class QuantityOfInterest:
     display_name: str | None = None
     description: str = ""
     unit: str = ""
-    violation_color: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    violation_color: tuple[float, float, float] = _BAD_RGB
     violation_text: str = "violated"
 
     def __post_init__(self) -> None:

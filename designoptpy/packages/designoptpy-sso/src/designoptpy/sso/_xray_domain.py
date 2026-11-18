@@ -44,6 +44,7 @@ from designoptpy.core.validation import validate_integer
 
 from ._xray_data import XRaySampleData
 from ._xray_types import (
+    _VIOLATION_RGB,
     DesignParameter,
     DesignVariable,
     Evaluator,
@@ -244,7 +245,8 @@ class XRayDomain:
         Matplotlib ``Text`` keywords of the axis labels, such as ``fontsize``, and
         ``Axes.legend`` keywords of the legends.
     draggable_lines_color : object
-        Matplotlib color of the draggable bound lines.
+        Matplotlib color of the draggable bound lines. The default is the blue of a computed
+        result (#4477AA).
     draggable_line_options : PlotOptions
         Matplotlib ``Line2D`` keywords of the draggable bound lines. A ``color`` key here
         replaces ``draggable_lines_color``.
@@ -300,7 +302,7 @@ class XRayDomain:
     plot_options_box: PlotOptions = field(default_factory=dict)
     axis_labels_options: PlotOptions = field(default_factory=dict)
     legend_options: PlotOptions = field(default_factory=dict)
-    draggable_lines_color: object = "b"
+    draggable_lines_color: object = "#4477AA"
     draggable_line_options: PlotOptions = field(default_factory=dict)
     patch_relative_width: float = 0.01
     patch_alpha: float = 0.01
@@ -424,7 +426,8 @@ class XRayDomain:
 
         ``data`` supplies direct numeric matrices. Missing names become ``x1``, ``x2``,
         and ``q1``, ``q2``. Scalar or per-quantity lower and upper limits default to no
-        requirement. ``quantity_colors`` supplies one RGB triple per quantity.
+        requirement. ``quantity_colors`` supplies one RGB triple per quantity. Without it,
+        the quantities cycle through the red of bad designs, purple, and darker shades of both.
         ``design_space`` and ``solution_box`` accept finite ``Box`` values or two-row
         bound matrices. Further keywords set ordinary domain options.
 
@@ -478,11 +481,10 @@ class XRayDomain:
         upper_limits = np.broadcast_to(
             as_float_array(quantity_upper, name="quantity_upper"), (len(quantities),)
         )
+        colors: tuple[ArrayLike, ...]
         if quantity_colors is None:
-            from designoptpy.core.plotting.colors import color_palette_okabe_ito
-
-            palette = color_palette_okabe_ito()
-            colors = tuple(palette[i % len(palette)] for i in range(len(quantities)))
+            # Violation colors read as bad: shades of red and purple, never green.
+            colors = tuple(_VIOLATION_RGB[i % len(_VIOLATION_RGB)] for i in range(len(quantities)))
         else:
             colors = tuple(quantity_colors)
             if len(colors) != len(quantities):
