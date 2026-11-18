@@ -100,6 +100,15 @@ Checks that the lesson provides:
   A value above one proves that part of the box lies outside the circle.
 - The figure shows the circle, the reference square, the returned box, and the labeled samples of the last iteration.
 
+The lesson also shows the usual SSO convergence views from `plot_box_metrics`: one figure per metric over the iterations.
+The metrics include the box measure, the interval widths and bounds, the growth rate, the sample purity,
+the evaluation count, and the elapsed time.
+They show how the exploration phase grows the box and the consolidation phase trims it.
+The measure view draws the area of the largest square as a reference, and the purity panel draws the target purity.
+No box inside the circle has a larger area.
+A final measure above the reference therefore proves that the box holds bad designs that the finite samples did not find.
+A saved run keeps these views in the `metrics` subfolder of the run folder.
+
 **Prerequisites:** Tutorial 01.
 
 ### Tutorial 03: Surrogate models

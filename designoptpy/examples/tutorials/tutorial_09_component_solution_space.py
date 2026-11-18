@@ -245,32 +245,74 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
+            from matplotlib.colors import to_hex
 
+            from designoptpy.core.plotting.style import (
+                ITEM_COLORS,
+                NEUTRAL_COLOR,
+                PHASE_COLOR,
+                darker_color,
+                figure_style,
+            )
             from designoptpy.sso.plotting import plot_region
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
             # a pyplot figure when it is created: before the show step, and also with
             # show_figures=False. plt.ioff() turns it off here and restores it on exit.
-            with plt.ioff():
+            # figure_style() gives the figure the font, sizes, and layout of the library views.
+            with plt.ioff(), plt.rc_context(figure_style()):
                 # pyplot registers the figure, so plt.show() can display it in a window.
-                figure = plt.figure(figsize=(6.0, 3.0))
+                figure = plt.figure(figsize=(6.4, 3.2))
                 try:
                     axes = figure.subplots()
-                    for level, (item, (lower, upper)) in enumerate(
+                    count = len(ANALYTIC_INTERVALS)
+                    for index, (item, (lower, upper)) in enumerate(
                         zip(result.candidate_regions, ANALYTIC_INTERVALS, strict=True)
                     ):
+                        # x_1 is the top row. The exact acceptable interval is a wide
+                        # light-grey bar; the region the search returned (blue, from
+                        # plot_region) lies on it.
+                        level = float(count - 1 - index)
                         axes.plot(
                             [lower, upper],
                             [level, level],
-                            color="tab:gray",
-                            linewidth=8,
-                            alpha=0.4,
+                            color=PHASE_COLOR,
+                            linewidth=10,
+                            solid_capstyle="butt",
+                            label="exact acceptable interval" if index == 0 else "_nolegend_",
                         )
-                        plot_region(axes, cast(CandidateRegion, item), y_value=float(level))
-                    axes.set_yticks([0, 1], ["x[0]", "x[1]"])
-                    axes.set_ylim(-0.5, 1.5)
-                    axes.set_xlabel("Component value")
-                    axes.set_title("Component regions (black) over exact intervals (gray)")
+                        lines = plot_region(axes, cast(CandidateRegion, item), y_value=level)
+                        if not isinstance(lines, tuple) or not lines:
+                            continue
+                        if index == 0:
+                            lines[0].set_label("component region (search result)")
+                        # The bounds of the search result (above the bar) and of the exact
+                        # interval (below it) make small differences readable.
+                        found = np.concatenate([np.asarray(line.get_xdata()) for line in lines])
+                        for value, shift, color in (
+                            (float(found.min()), 7.0, to_hex(darker_color(ITEM_COLORS[0]))),
+                            (float(found.max()), 7.0, to_hex(darker_color(ITEM_COLORS[0]))),
+                            (lower, -7.0, NEUTRAL_COLOR),
+                            (upper, -7.0, NEUTRAL_COLOR),
+                        ):
+                            axes.annotate(
+                                f"${value:.3f}$",
+                                xy=(value, level),
+                                xytext=(0.0, shift),
+                                textcoords="offset points",
+                                horizontalalignment="center",
+                                verticalalignment="bottom" if shift > 0 else "top",
+                                color=color,
+                                fontsize=10,
+                            )
+                    axes.set_yticks(
+                        [float(count - 1 - index) for index in range(count)],
+                        [f"$x_{{{index + 1}}}$" for index in range(count)],
+                    )
+                    axes.set_ylim(-0.6, count - 0.4)
+                    axes.set_xlabel("variable value")
+                    axes.grid(visible=False, axis="y")
+                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
                     if archive is not None:
                         assert archive.path is not None
                         figure.savefig(archive.path / "figure.png", dpi=150)

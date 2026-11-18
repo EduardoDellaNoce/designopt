@@ -90,7 +90,7 @@ def test_invalid_lesson_input_creates_no_run_folder(tmp_path: Path) -> None:
 
 
 def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
-    """``keep_figures=True`` saves the figure in the run folder and leaves it open in pyplot.
+    """``keep_figures=True`` saves every lesson figure in the run folder and leaves it open.
 
     Parameters
     ----------
@@ -104,10 +104,11 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
 
     Notes
     -----
-    ``show_figures=False`` opens no window. The autouse fixture in ``conftest.py`` closes
-    the kept figure after the test.
+    ``show_figures=False`` opens no window. The box lesson draws its box figure and its SSO
+    convergence views; each saved PNG file must belong to one figure that stays open. The
+    autouse fixture in ``conftest.py`` closes the kept figures after the test.
 
-    Regression: keeping figures skipping the save, or closing the figure before the caller
+    Regression: keeping figures skipping the save, or closing a figure before the caller
     can use it.
     """
     open_figures = set(plt.get_fignums())
@@ -120,7 +121,9 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
     )
     (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(b"\x89PNG")
-    assert len(set(plt.get_fignums()) - open_figures) == 1
+    saved_figures = list(tmp_path.rglob("*.png"))
+    assert len(saved_figures) > 1
+    assert len(set(plt.get_fignums()) - open_figures) == len(saved_figures)
 
 
 def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:

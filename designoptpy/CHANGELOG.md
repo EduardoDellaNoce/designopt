@@ -58,7 +58,18 @@ Each component distribution and the X-Ray application has its own changelog:
     (`xray_session.run` and `xray_stored_data.run`), and the fields `create_figures` and `keep_figures` of `UavFamilyOptions`.
     A lesson saves its figures in the run folder, for example `figure.png`, or `dashboard.png` and `line_search.png` in tutorial 06.
   - Tutorials 02 and 09 and `starting_recipes.run_region` create their figure with `matplotlib.pyplot.figure`, so it can be shown.
+    Tutorial 02 also draws the usual SSO convergence views of its search with `plot_box_metrics` (one figure per metric:
+    measure, interval widths and bounds, growth rate, purity, evaluations, and time over the iterations). The measure view
+    draws the area of the largest square as a reference, and the purity panel draws the target purity. The tutorial saves
+    the views in the `metrics` subfolder of the run folder and shows and keeps them with its box figure. Its default
+    options also keep the candidate box of every iteration before and after trimming, for the bounds view.
     `inspect_optimization_decisions.run` saves and shows all eight figures: the differential-evolution stage view and seven Bayesian frames.
+  - The figures of tutorials 02 and 09 use the shared figure style (`designoptpy.core.plotting.style.figure_style`:
+    Computer Modern text and Paul Tol colors with fixed roles: green good, red bad, blue a computed result, grey a
+    reference). Tutorial 02 states the purity of the returned box on 10,000 new uniform samples in the box. It draws the
+    box area outside the circle in red and magnifies one corner in an inset, because the samples of the search did not
+    reveal those bad designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of
+    the exact interval at the bar ends.
   - `continuous_area_stiffness.run` gains `show_figures`. `keep_figures` now keeps the summary figures open and returns them in
     `study.figures`; its default changes from `True` to `False`. `case_figures` is a `bool` with the default `True`
     (formerly `bool | None`, where `None` meant `True` with a run folder): the case figures are saved only with a run folder.
