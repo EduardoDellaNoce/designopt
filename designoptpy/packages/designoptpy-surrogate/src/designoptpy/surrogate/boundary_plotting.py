@@ -15,19 +15,219 @@ surface.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, cast
 
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.colors import LightSource
+from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.surrogate.model_protocols import (
     RetainedPredictionModel,
     _real_numeric_array,
     _selected_mean,
 )
+
+# Default looks of the predicted boundary. A level set is a prediction, not a good or bad
+# design, so it takes the neutral dark grey (a line or markers) or the first item color (a
+# surface). Caller options replace each default.
+_CROSSING_STYLE: dict[str, object] = {
+    "linestyle": "none",
+    "marker": "o",
+    "markersize": 7.0,
+    "color": NEUTRAL_COLOR,
+    "markerfacecolor": "white",
+    "markeredgewidth": 1.6,
+    "zorder": 3,
+}
+_CONTOUR_STYLE: dict[str, object] = {"colors": NEUTRAL_COLOR, "linewidths": 1.8}
+_SURFACE_STYLE: dict[str, object] = {
+    "facecolors": item_color(0),
+    "edgecolor": "none",
+    "alpha": 0.35,
+    "shade": True,
+    "lightsource": LightSource(azdeg=315.0, altdeg=45.0),
+}
+
+
+def _number(value: float) -> str:
+    """Return a number with three significant digits for a label, without ``e`` notation.
+
+    Parameters
+    ----------
+    value : float
+        Number to show. NaN and infinity give ``"unavailable"`` and ``"$\\infty$"``.
+
+    Returns
+    -------
+    str
+        Text such as ``"0.466"``, ``"$-12.3$"``, or ``"$2.37 \\times 10^{-5}$"``. Magnitudes
+        from 0.001 to below 10 000 (and zero) keep the plain form; others use a power of ten,
+        because Python's ``"2.37e-05"`` reads poorly in a figure. The text is mathematical
+        text, because the Computer Modern text font has no minus sign.
+    """
+    if np.isnan(value):
+        return "unavailable"
+    if np.isinf(value):
+        return "$-\\infty$" if value < 0 else "$\\infty$"
+    if value == 0.0:
+        return "$0$"
+    if 1e-3 <= abs(value) < 1e3:
+        return f"${value:#.3g}$".replace(".$", "$")
+    if 1e3 <= abs(value) < 1e4:
+        # Four integer digits, rounded to three significant digits: 1234.5 gives 1230.
+        return f"${float(f'{value:.3g}'):.0f}$"
+    mantissa, exponent = f"{value:.2e}".split("e")
+    return rf"${mantissa} \times 10^{{{int(exponent)}}}$"
+
+
+def _with_defaults(defaults: dict[str, object], options: dict[str, object]) -> dict[str, Any]:
+    """Return the caller options on top of the default style of one boundary type.
+
+    Parameters
+    ----------
+    defaults : dict
+        Default Matplotlib properties of the artist.
+    options : dict
+        Caller properties. Each one replaces its default.
+
+    Returns
+    -------
+    dict
+        Combined properties. A caller property also removes the defaults of its aliases,
+        for example ``facecolor`` removes the default ``facecolors``. A caller color
+        (``color``, ``colors``, ``cmap``, ``facecolor``, or ``facecolors``) also removes the
+        default surface shading, so the caller color is drawn exactly as given;
+        ``shade=True`` with ``facecolors`` requests the shading again.
+
+    Notes
+    -----
+    Matplotlib rejects a property together with its alias, and ``colors`` together with
+    ``cmap`` in a contour, so a default steps aside for any caller property of its group.
+    """
+    groups = (
+        {"c", "color", "colors", "cmap", "facecolor", "facecolors", "fc", "shade", "lightsource"},
+        {"edgecolor", "edgecolors", "ec"},
+        {"linewidth", "linewidths", "lw"},
+        {"linestyle", "linestyles", "ls"},
+        {"markerfacecolor", "mfc"},
+        {"markeredgecolor", "mec"},
+        {"markeredgewidth", "mew"},
+        {"markersize", "ms"},
+    )
+    combined = dict(defaults)
+    for group in groups:
+        given = group & set(options)
+        if given and given != {"shade"} and given != {"lightsource"}:
+            for key in group:
+                combined.pop(key, None)
+    combined.update(options)
+    return combined
+
+
+def _oriented_triangles(
+    triangles: Sequence[np.ndarray],
+    grids: Sequence[np.ndarray],
+    values: np.ndarray,
+    elevation: float,
+    azimuth: float,
+) -> np.ndarray:
+    """Return isosurface triangles oriented consistently, with the near side facing the camera.
+
+    Parameters
+    ----------
+    triangles : sequence of ndarray of shape (3, 3)
+        Triangles from :func:`~designoptpy.core.plotting.level_sets.marching_tetrahedra`,
+        one vertex per row, in the coordinates of ``grids``.
+    grids : sequence of three ndarray
+        Coordinate arrays of the grid in ``"ij"`` indexing, as given to the extraction.
+    values : ndarray
+        Field values on the grid, with the shape of each coordinate array.
+    elevation, azimuth : float
+        Camera angles of the three-dimensional axes, in degrees.
+
+    Returns
+    -------
+    ndarray of shape (n_triangles, 3, 3)
+        The same triangles, some with their vertex order reversed. All normals point to
+        the same side of the surface: the side that the camera sees on the half of the
+        surface nearer to it. No input gives an empty ``(0, 3, 3)`` array.
+
+    Notes
+    -----
+    The extraction does not order the vertices of a triangle consistently. A shaded
+    surface computes each face brightness from the face normal, which follows the
+    vertex order by the right-hand rule, so mixed orders give a speckled surface. The
+    function compares each normal with the field gradient at the grid node nearest to
+    the triangle centroid and reverses the triangles that point the other way. The
+    gradient uses central differences in grid-index units, divided by the grid step; a
+    zero step (a constant coordinate) counts as one.
+
+    Pointing toward larger values is outward for a field that grows outward and inward
+    for one that grows inward, such as a classifier score that is positive inside. The
+    light source would then light the surface from above in one case and from below in
+    the other. The function therefore reverses all triangles when the near half of the
+    surface faces away from the camera, so the shading never depends on the sign
+    convention of the field. Coordinates are divided by the grid extent first, because
+    the axes draw each coordinate range at a similar length.
+    """
+    array = np.asarray(triangles, dtype=float).reshape(-1, 3, 3)
+    if array.shape[0] == 0:
+        return array
+    axes_values = [np.asarray(grid, dtype=float) for grid in grids]
+    origins = np.array([grid.flat[0] for grid in axes_values])
+    steps = np.array(
+        [
+            axes_values[0][1, 0, 0] - axes_values[0][0, 0, 0],
+            axes_values[1][0, 1, 0] - axes_values[1][0, 0, 0],
+            axes_values[2][0, 0, 1] - axes_values[2][0, 0, 0],
+        ]
+    )
+    steps = np.where(steps == 0.0, 1.0, steps)
+    gradient = np.stack(np.gradient(values), axis=-1) / steps
+    nodes = np.rint((array.mean(axis=1) - origins) / steps).astype(int)
+    nodes = np.clip(nodes, 0, np.array(values.shape) - 1)
+    local = gradient[nodes[:, 0], nodes[:, 1], nodes[:, 2]]
+    normals = np.cross(array[:, 1] - array[:, 0], array[:, 2] - array[:, 0])
+    flip = np.einsum("ij,ij->i", normals, local) < 0.0
+    array[flip] = array[flip][:, ::-1]
+    extent = np.array([np.ptp(grid) for grid in axes_values])
+    scaled = array / np.where(extent > 0.0, extent, 1.0)
+    camera = _camera_direction(elevation, azimuth)
+    depth = scaled.mean(axis=1) @ camera
+    near = depth >= np.median(depth)
+    facing = np.cross(scaled[:, 1] - scaled[:, 0], scaled[:, 2] - scaled[:, 0]) @ camera
+    if np.mean(facing[near]) < 0.0:
+        array = array[:, ::-1].copy()
+    return array
+
+
+def _camera_direction(elevation: float, azimuth: float) -> np.ndarray:
+    """Return the unit vector from the center of three-dimensional axes to the camera.
+
+    Parameters
+    ----------
+    elevation, azimuth : float
+        Camera angles in degrees, as in :meth:`Axes3D.view_init`.
+
+    Returns
+    -------
+    ndarray of shape (3,)
+        Direction ``(cos e cos a, cos e sin a, sin e)``.
+    """
+    elevation_radians, azimuth_radians = np.radians(elevation), np.radians(azimuth)
+    return np.array(
+        [
+            np.cos(elevation_radians) * np.cos(azimuth_radians),
+            np.cos(elevation_radians) * np.sin(azimuth_radians),
+            np.sin(elevation_radians),
+        ]
+    )
 
 
 def plot_surrogate_boundary(
@@ -80,7 +280,14 @@ def plot_surrogate_boundary(
     **artist_options : object
         Keyword properties forwarded to :meth:`Axes.plot` in one dimension,
         :meth:`Axes.contour` in two dimensions, or
-        :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three.
+        :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three. They replace the
+        defaults: white circles with a dark grey edge for the crossings, a dark grey line
+        of 1.8 points for the contour, and a blue surface, 35 % opaque, shaded by a
+        light from the upper left. A caller color also turns off the default shading.
+        The crossings default to the legend label ``"predicted crossings of <level>"``
+        and the surface to ``"predicted level <level>"``; ``label`` replaces them. A
+        contour set has no legend entry in Matplotlib, so a caller names it with a proxy
+        line.
 
     Returns
     -------
@@ -103,7 +310,11 @@ def plot_surrogate_boundary(
     Notes
     -----
     The method modifies ``axes`` in place. Training extrema define the default
-    domain; explicit domain_bounds select a larger or smaller plotting box.
+    domain; explicit domain_bounds select a larger or smaller plotting box. With two free
+    coordinates and a drawn contour, the axes limits become the plotting box widened by
+    3 % on each side, so that markers on the box faces stay whole. With three free
+    coordinates, the axes limits become the plotting box, and each axis gets at most
+    four round ticks, so that the tick labels of neighbouring axes do not collide.
     The function never closes caller-created figures or axes. Exact sampled level points are
     emitted once; a constant-on-level 1-D field emits all sampled nodes. The
     three-dimensional isosurface reuses the package's marching-tetrahedra level-set
@@ -119,7 +330,10 @@ def plot_surrogate_boundary(
     Marching tetrahedra splits each grid cell into four-corner solids and interpolates
     edges crossing that response level.
     The caller creates the supplied axes and remains responsible for closing their
-    figure.
+    figure. The function changes no font or axis label, so the figure keeps the caller's
+    style; it uses only the colors of :mod:`designoptpy.core.plotting.style`. The
+    boundary is a prediction, so it takes neutral colors and never the green or red of
+    good and bad designs.
     """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")
@@ -185,11 +399,12 @@ def plot_surrogate_boundary(
                 )
             )
         )
-        options = cast(dict[str, Any], artist_options)
+        options = _with_defaults(
+            {**_CROSSING_STYLE, "label": f"predicted crossings of {_number(performance_limit)}"},
+            artist_options,
+        )
         return tuple(
-            axes.plot(
-                crossing_values, np.full(crossing_values.size, float(y_value)), ".", **options
-            )
+            axes.plot(crossing_values, np.full(crossing_values.size, float(y_value)), **options)
         )
     if free.size == 3:
         grids = np.meshgrid(*intervals, indexing="ij")
@@ -204,20 +419,43 @@ def plot_surrogate_boundary(
             prediction,
             float(performance_limit),
         )
-        collection = Poly3DCollection(triangles, **cast(dict[str, Any], artist_options))
+        camera_axes = cast(Any, axes)
+        faces = _oriented_triangles(
+            triangles, grids, prediction, float(camera_axes.elev), float(camera_axes.azim)
+        )
+        surface_options = _with_defaults(
+            {**_SURFACE_STYLE, "label": f"predicted level {_number(performance_limit)}"},
+            artist_options,
+        )
+        if len(faces) == 0:
+            # Shading needs at least one face; an empty surface has nothing to shade.
+            surface_options.pop("shade", None)
+        collection = Poly3DCollection(faces, **surface_options)
         surface_axes = cast(Any, axes)
         surface_axes.add_collection3d(collection)
         surface_axes.set_xlim(float(intervals[0][0]), float(intervals[0][-1]))
         surface_axes.set_ylim(float(intervals[1][0]), float(intervals[1][-1]))
         surface_axes.set_zlim(float(intervals[2][0]), float(intervals[2][-1]))
+        # At most four round ticks per axis keep the tick labels of neighbouring axes apart.
+        for coordinate_axis in (surface_axes.xaxis, surface_axes.yaxis, surface_axes.zaxis):
+            coordinate_axis.set_major_locator(
+                MaxNLocator(nbins=3, steps=[1.0, 2.0, 2.5, 5.0, 10.0])
+            )
         return (collection,)
     first, second = np.meshgrid(intervals[0], intervals[1])
     complete = np.tile(fixed, (first.size, 1))
     complete[:, free[0]] = first.ravel()
     complete[:, free[1]] = second.ravel()
     prediction = _selected_mean(model, complete, measure_index).reshape(first.shape)
-    options = cast(dict[str, Any], artist_options)
+    options = _with_defaults(_CONTOUR_STYLE, artist_options)
     if not np.min(prediction) <= performance_limit <= np.max(prediction):
         return ()
     contours = axes.contour(first, second, prediction, levels=[performance_limit], **options)
+    # The contour sets tight limits; a margin of 3 % keeps markers on the box faces whole.
+    for set_limits, interval in ((axes.set_xlim, intervals[0]), (axes.set_ylim, intervals[1])):
+        # A constant coordinate gets a margin from its magnitude, so the limits differ.
+        margin = 0.03 * float(interval[-1] - interval[0]) or 0.03 * max(
+            abs(float(interval[0])), 1.0
+        )
+        set_limits(float(interval[0]) - margin, float(interval[-1]) + margin)
     return (contours,)

@@ -126,7 +126,9 @@ Comparison of the models:
 
 - The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
 - The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
-- The figure shows both predictions, the training points, and the true response.
+- The figure shows both predictions, the training points, and the true response. A band of two standard deviations
+  around the Gaussian-process prediction shows where the model is uncertain: it is narrow at the training points
+  and widens between them.
 
 **Prerequisites:** Tutorial 01.
 

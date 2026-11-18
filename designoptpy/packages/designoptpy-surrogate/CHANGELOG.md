@@ -8,6 +8,35 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
 
 - **Breaking:** the distribution is `designoptpy-surrogate` and the import namespace is `designoptpy.surrogate`. Before, they were
   `designopt-surrogate` and `designopt.surrogate`. No alias keeps the old names.
+- Plots follow the shared DesignOptPy figure style (`designoptpy.core.plotting.style`). Green marks only accepted or good
+  designs and red only rejected or bad designs, always with a cross or hatch as a second cue; predictions and boundaries
+  use dark grey or the item colors. Default display names are `$x_{i}$` and `$f_{i}$`. Figure-creating functions draw
+  in Computer Modern with a legend above the axes and grow with their panel count; dense data gets smaller markers.
+  - `plot_data_scatter_full` shares the axes of each grid row and column and labels only the outer panels (top row and
+    right column of the upper triangle); the empty triangle states the sample and column counts.
+  - `plot_cross_validation_predictions` draws equal ranges on both axes and, with the new option `show_metrics`
+    (default `True`), writes the out-of-fold R^2 (or `1 - R^2` near a perfect fit), RMSE, and the sample and fold counts.
+  - `plot_surrogate_sections` shares axes per row and column and, with the new option `show_uncertainty` (default
+    `True`), shades the band of two predicted standard deviations. This option calls `predict` instead of the cheaper
+    mean-only prediction; `show_uncertainty=False` restores the mean-only path.
+  - `plot_top_down_iteration_progress` hatches the region predicted to violate a limit, marks training designs with an
+    observed violation by a red cross, shows the selected designs as yellow diamonds, keeps the design-space box as a
+    fixed view, and greys the area that the default `plot_domain="training"` does not predict. The lower-limit boundary
+    is blue and dashed, the upper-limit boundary purple and solid (before: red and blue). Titles read
+    `"Iteration N: <measure>, model before the update"` with the training-design count (before:
+    `"Iteration N; Measure M"`). New options: `design_variable_names`, `measure_names`, and `equal_aspect`.
+    In three dimensions, the upper-limit surface is a faint fill with contour rings, so the two limit surfaces differ
+    also without color, and the legend states the violated side as an inequality.
+    `interpolation_points` defaults to 80 instead of 50. Tradeoff: each snapshot predicts 6400 instead of 2500 grid
+    designs, and the contours lose the straight segments that the coarser grid showed near sharp bends.
+  - `plot_surrogate_boundary` and the classifier plots keep the caller's font and labels. They draw dark grey boundaries,
+    white crossing circles, and shaded, half-transparent blue surfaces; a caller color replaces the default color and
+    the shading. Training data: accepted are green circles, rejected red crosses, support vectors dark grey rings, each
+    with a legend label. Two-dimensional views add a 3 % margin so that edge markers stay whole. One-dimensional
+    crossings and three-dimensional surfaces carry a default legend label, and three-dimensional views use at most
+    four round ticks per axis. Shaded surfaces are lit from the camera side whatever the sign of the field, and
+    `plot_classifier_decision_boundary_3d` uses the camera of the other 3-D views (elevation 24, azimuth -55; before:
+    30 and -37.5).
 - Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
   box-boundary step could round one unit in the last place past a face, for example to `-6.000000000000001` for the bound `-6`,

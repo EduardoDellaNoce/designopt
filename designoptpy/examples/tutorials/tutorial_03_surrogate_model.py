@@ -57,8 +57,9 @@ def run(
     It checks them on withheld interval midpoints, so validation uses points absent from
     training.
     The function prints the errors and the fitted Gaussian-process settings. It then draws
-    one figure: the Gaussian-process prediction with the training points (the library view
-    ``plot_surrogate_sections``), the polynomial prediction, and the true response.
+    one figure: the Gaussian-process prediction with its band of two standard deviations and
+    the training points (the library view ``plot_surrogate_sections``), the polynomial
+    prediction, and the true response.
 
     Parameters
     ----------
@@ -182,6 +183,7 @@ def run(
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
 
+            from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style, item_color
             from designoptpy.surrogate.plotting import plot_surrogate_sections
 
             # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
@@ -190,23 +192,54 @@ def run(
             with plt.ioff():
                 # The library view draws on a pyplot figure, so plt.show() can display it.
                 figure = plot_surrogate_sections(
-                    gaussian, design_variable_names=["x"], measure_names=["response"]
+                    gaussian, design_variable_names=["$x$"], measure_names=["response"]
                 )
                 try:
-                    # The library view draws one prediction line and one set of training points.
+                    # The library view draws one prediction line, its uncertainty band and the
+                    # training points (in this order), and a legend above the axes.
                     axes = figure.axes[0]
                     (gaussian_line,) = axes.get_lines()
-                    (training_points,) = axes.collections
+                    band, training_points = axes.collections
                     gaussian_line.set_label("Gaussian-process prediction")
-                    training_points.set_label("Training data")
+                    band.set_label("Gaussian process $\\pm 2$ standard deviations")
                     grid = np.linspace(-1.0, 1.0, 200)[:, None]
-                    axes.plot(grid[:, 0], true_response(grid)[:, 0], "k--", label="True response")
-                    axes.plot(
-                        grid[:, 0],
-                        polynomial.predict(grid).mean[:, 0],
-                        label="Polynomial prediction",
-                    )
-                    axes.legend()
+                    # An artist keeps the font and sizes active when it is created, so the added
+                    # lines and the new legend use the library style (figure_style). Grey marks
+                    # a reference; the item colors tell models apart without a good/bad meaning.
+                    with plt.rc_context(figure_style()):
+                        # The true response lies on top, so it stays visible where the
+                        # Gaussian-process prediction follows it closely.
+                        (true_line,) = axes.plot(
+                            grid[:, 0],
+                            true_response(grid)[:, 0],
+                            color=NEUTRAL_COLOR,
+                            linestyle="--",
+                            linewidth=1.4,
+                            zorder=4,
+                            label="true response",
+                        )
+                        (polynomial_line,) = axes.plot(
+                            grid[:, 0],
+                            polynomial.predict(grid).mean[:, 0],
+                            color=item_color(3),
+                            linestyle="-.",
+                            label="polynomial prediction",
+                        )
+                        # Replace the library legend with one that also names the added lines.
+                        for legend in list(figure.legends):
+                            legend.remove()
+                        figure.legend(
+                            handles=[
+                                gaussian_line,
+                                band,
+                                training_points,
+                                true_line,
+                                polynomial_line,
+                            ],
+                            loc="outside upper center",
+                            ncols=2,
+                            frameon=False,
+                        )
                     if archive is not None:
                         assert archive.path is not None
                         figure.savefig(archive.path / "figure.png", dpi=150)

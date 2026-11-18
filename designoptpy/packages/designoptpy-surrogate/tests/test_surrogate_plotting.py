@@ -150,7 +150,7 @@ def assert_sum_contour(contour: QuadContourSet, coordinate_sum: float) -> None:
 
 
 def contours_of(figures: Sequence[Figure]) -> list[QuadContourSet]:
-    """Return the contour sets drawn on every axes of the figures.
+    """Return the contour line sets drawn on every axes of the figures.
 
     Parameters
     ----------
@@ -160,15 +160,15 @@ def contours_of(figures: Sequence[Figure]) -> list[QuadContourSet]:
     Returns
     -------
     list[QuadContourSet]
-        ``[artist for figure in figures for axis in figure.axes for artist in axis.collections if
-        isinstance(artist, QuadContourSet)]``.
+        The line contour sets on the figures. Filled contour sets, such as the shading of a
+        predicted violation region, are left out.
     """
     return [
         artist
         for figure in figures
         for axis in figure.axes
         for artist in axis.collections
-        if isinstance(artist, QuadContourSet)
+        if isinstance(artist, QuadContourSet) and not artist.filled
     ]
 
 
@@ -1595,8 +1595,8 @@ def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None
     figures = plot_top_down_iteration_progress(
         result, interpolation_points=4, measure_indices=[1], iterations=[3, 1]
     )
-    titles = [figure.axes[0].get_title() for figure in figures]
-    assert titles == ["Iteration 1; Measure 2", "Iteration 3; Measure 2"]
+    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    assert titles == ["Iteration 1: $f_{2}$", "Iteration 3: $f_{2}$"]
     with pytest.raises(ValueError, match="iterations"):
         plot_top_down_iteration_progress(result, interpolation_points=4, iterations=[4])
     with pytest.raises(ValueError, match="measure_indices"):
@@ -1726,7 +1726,9 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
         ):
             artist = next(item for item in collections if item.get_gid() == identifier)
             assert_allclose(artist.get_offsets(), expected, atol=1e-12)
-        contours = [item for item in collections if isinstance(item, QuadContourSet)]
+        contours = [
+            item for item in collections if isinstance(item, QuadContourSet) and not item.filled
+        ]
         for limit in (0.25, 0.75):
             contour = next(item for item in contours if np.isclose(item.levels[0], limit))
             vertices = np.vstack([path.vertices for path in contour.get_paths()])
