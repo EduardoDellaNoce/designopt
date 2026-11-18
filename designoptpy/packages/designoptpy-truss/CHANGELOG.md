@@ -31,6 +31,35 @@ This distribution provides truss analysis, plotting, and parametric design model
 - Row-level rejection signals: a design that the model cannot evaluate gets `+inf` performance and a `+inf` structural-rejection deficit.
   The other rows of the batch remain usable.
 - Plotting on caller axes: `plot_truss_deformation` and `plot_truss_element_response` in `designoptpy.truss.plotting`.
+- Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.
+  With displacements, `plot_truss_deformation` draws the deformed truss as solid Tol blue lines and the undeformed truss as a
+  light grey reference at half the area-scaled width, dashed for at most 60 elements and solid for denser trusses.
+  Before, both were Tol blue at full width, solid and dotted. Without displacements, the truss stays solid Tol blue.
+  Bar numbers are small grey text with a white outline. On two-dimensional axes with a deformed truss, they are drawn
+  above the reference and below the deformed lines, so their outlines never cut the result.
+- Visible change: `plot_truss_element_response` colors responses of both signs with the diverging `SIGNED_RESPONSE_CMAP`
+  (blue, grey at zero, purple) on limits symmetric about zero. Negative elements with at least 10 % of the largest
+  magnitude are dashed (new option `negative_linestyle`, default `"--"`; None turns it off), a second cue for the sign
+  that survives grayscale printing. Responses of one sign use the sequential `SINGLE_SIGN_RESPONSE_CMAP`
+  (pale to dark blue) on a scale from zero to the extreme response (new option `include_zero`, default True; False uses the
+  observed extremes). Before, the default was viridis between the observed extremes, so zero had no fixed color and a pale
+  element could still carry a large load. A `cmap`, `norm`, or `linestyles` option still replaces the default.
+- Visible change: `plot_truss_element_response` draws its default endpoint markers as neutral dark grey joints; before, each
+  marker had the response color of its element, so a shared node had the color of the element drawn last.
+  Pass `markerfacecolor=None` for the former coloring. On two-dimensional axes, the default colorbar is a thin bar with the
+  height of the axes box; before, it spanned the layout cell and was several times taller than a flat truss.
+- New options of `plot_truss_element_response`: `colorbar_options` (keyword arguments for `Figure.colorbar`, such as `label`
+  or `location`), and `show_values` with `value_options`, which write each signed response value at its element midpoint,
+  on a rounded white box. All values of one plot share one rounding position, which gives the largest magnitude three
+  significant digits; a value that rounds to zero has no sign. The text is a second cue for the sign that survives
+  grayscale printing. On two-dimensional axes, a placement keyword in `colorbar_options` (such as `location`, `shrink`,
+  or `pad`) selects Matplotlib's colorbar placement.
+- `plot_truss_deformation` and `plot_truss_element_response` remove everything they added and restore the axes limits
+  when a text or colorbar option fails after the elements are drawn, so the caller's axes stay unchanged.
+  `plot_truss_element_response` raises `TypeError` for an unknown `colorbar_options` keyword before it draws anything.
+  Limitation: a colorbar keyword value that Matplotlib rejects after it placed the colorbar can leave that layout change.
+- Visible change: both truss plots draw endpoint markers of 4 points by default only for at most 60 elements
+  (`DENSE_ELEMENT_COUNT`); denser trusses have no default markers. Before, every truss had markers of the axes default size.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
   The distribution has no optional extras.
 - Limits: the supported numeric domain is ordinary engineering magnitudes in double precision.

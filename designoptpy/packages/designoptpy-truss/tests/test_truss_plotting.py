@@ -130,7 +130,8 @@ def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figur
 
     assert deformed is not None
     assert deformed is not None
-    assert_allclose(undeformed.get_linewidths(), [1.0, 3.0])
+    # The undeformed reference keeps the area scaling at REFERENCE_WIDTH_FACTOR (0.5).
+    assert_allclose(undeformed.get_linewidths(), [0.5, 1.5])
     assert_allclose(deformed.get_linewidths(), [1.0, 3.0])
     assert_allclose(undeformed.get_segments()[1], [[1.0, 0.0], [1.0, 1.0]])
     assert_allclose(deformed.get_segments()[1], [[1.2, 0.4], [1.4, 1.6]])
@@ -361,6 +362,7 @@ def test_constant_scales_are_finite_and_direct_options_remain_supported(figure: 
         minimum_linewidth=0.5,
         maximum_linewidth=2.0,
         show_colorbar=False,
+        include_zero=False,
         linewidth=4.0,
         marker="none",
     )
@@ -404,6 +406,54 @@ def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure
     )
 
     assert_allclose(collection.get_linewidths(), [1.0, 3.0])
+
+
+def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) -> None:
+    """Verify color limits include zero and the sign has cues besides color.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent zero from moving off the neutral center of the diverging color scale,
+    which would give equal tension and compression magnitudes unequal colors. Prevent a
+    one-sign scale from starting at its smallest value, which makes a loaded element look
+    unloaded, and prevent all-negative responses from giving the pale color to the largest
+    magnitude. Prevent the sign from depending on color alone: grayscale printing loses it, so
+    negative elements are dashed and value labels carry the sign.
+    """
+    axes = figure.subplots()
+    nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
+    signed = plot_truss_element_response(
+        axes, nodes, [[0, 1], [1, 2]], [-1.0, 3.0], show_colorbar=False, show_values=True
+    )
+    one_sign = plot_truss_element_response(
+        axes, nodes, [[0, 1], [1, 2]], [1.0, 3.0], show_colorbar=False
+    )
+    compression = plot_truss_element_response(
+        axes, nodes, [[0, 1], [1, 2]], [-1.0, -3.0], show_colorbar=False
+    )
+
+    assert_allclose(signed.get_clim(), [-3.0, 3.0])
+    assert_allclose(one_sign.get_clim(), [0.0, 3.0])
+    assert_allclose(compression.get_clim(), [-3.0, 0.0])
+    # In both one-sign plots the larger magnitude gets the darker color.
+    for collection, small_then_large in ((one_sign, [1.0, 3.0]), (compression, [-1.0, -3.0])):
+        small, large = collection.to_rgba(np.array(small_then_large))
+        assert np.sum(large[:3]) < np.sum(small[:3])
+    negative_dashes, positive_dashes = (dashes for _, dashes in signed.get_linestyles())
+    assert negative_dashes is not None
+    assert positive_dashes is None
+    assert [text.get_text() for text in axes.texts] == ["$-1.00$", "$+3.00$"]
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
@@ -519,6 +569,43 @@ def test_invalid_plot_option_preserves_caller_artist_and_limits(
     assert_allclose(axes.get_xlim(), [-4.0, 5.0], atol=1e-12)
     assert_allclose(axes.get_ylim(), [-7.0, 9.0], atol=1e-12)
     assert not axes.collections
+
+
+def test_invalid_label_or_colorbar_option_leaves_caller_axes_unchanged(figure: Figure) -> None:
+    """Verify an option that fails after drawing removes everything the call added.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent value-label or colorbar keywords, which Matplotlib checks only when it
+    creates those artists, from leaving partial truss graphics or a stray colorbar behind.
+    """
+    axes = figure.subplots()
+    axes.set_xlim(-4.0, 5.0)
+    axes.set_ylim(-7.0, 9.0)
+    for bad_options in (
+        {"value_options": {"not_a_text_property": 1}},
+        {"colorbar_options": {"not_a_colorbar_keyword": 1}},
+    ):
+        with pytest.raises((AttributeError, TypeError)):
+            plot_truss_element_response(
+                axes, [[0.0, 0.0], [1.0, 0.0]], [[0, 1]], [1.0], show_values=True, **bad_options
+            )
+        assert not axes.collections
+        assert not axes.texts
+        assert figure.axes == [axes]
+        assert_allclose(axes.get_xlim(), [-4.0, 5.0], atol=1e-12)
+        assert_allclose(axes.get_ylim(), [-7.0, 9.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
