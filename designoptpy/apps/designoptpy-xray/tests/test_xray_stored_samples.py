@@ -93,8 +93,8 @@ def test_stored_selection_and_legend_name_the_response_source() -> None:
         legend = controller.legend_axes.get_legend()
         assert legend is not None
         labels = [artist.get_text() for artist in legend.get_texts()]
-        assert "rejected row" in labels
-        assert "model rejected" not in labels
+        assert "Rejected row" in labels
+        assert "Model rejected" not in labels
     finally:
         controller.close()
 

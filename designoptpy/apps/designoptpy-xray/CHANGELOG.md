@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Projection look: the projections follow the shared DesignOptPy figure style.
+  - Valid (good) samples are green filled circles, physically infeasible samples are red open rings, and
+    model-rejected (or stored rejected) samples are dark gray open squares; before, they were gray filled circles and
+    purple crosses. One common bad class, now named **Bad design**, and a requirement without a color use the shared red.
+  - Each violated requirement has a filled shape with a darker edge: an upward triangle, a square, a downward triangle, a
+    diamond, a cross, then a plus. Before, the thin x, +, and three-armed strokes merged into dots on a small or dense
+    projection. The Quantities tab shows the same filled shapes.
+  - The classes have about the same visual weight, and the Small marker size also thins the marker edges. **Auto** chooses
+    Small markers when the markers would cover half of the plot area (before: all of it).
+  - A projection with many samples draws its classes in up to 16 interleaved layers, so in a crowded region each
+    class shows about in proportion to its sample count. Before, the valid class, drawn last, covered the others.
+    Inside one layer, the valid samples lie lowest, so a region with bad designs never looks good. Every layer lies
+    below the box outlines. A class with a configured `zorder`, or with a property per sample, stays in one piece.
+  - The guides at the sample-box bounds are gray dotted lines behind the samples. The black box of the last plot update
+    is thinner, and the dashed current box has no white gaps, so two equal boxes read as one dashed line.
+  - The text of the projections and of a saved legend uses Computer Modern. The saved legend has no frame, its font is at
+    most the axis-label size, its markers have one readable size also for dense projections, and every legend text
+    starts with a capital letter, for example **Physically infeasible**. An entry shows the ring around a requirement
+    shape of a sample that is infeasible and also bad. Its last line, smaller and gray, states what each projection
+    samples and which violated requirement a bad sample shows. A saved figure shows current evidence, so its two box
+    outlines lie on each other; its legend shows them once, as **Solution box of the shown samples**. The window legend
+    strip also shows the combined mark, and the window explanation names the violated requirement that a bad sample
+    shows. When the projections fit in one row, a saved figure puts the legend beside
+    them, and a saved matrix puts it in a column at the right, instead of in a row of its own.
+  - The domain plot options still override each of these defaults, one property at a time: a configured color, line
+    width (also as `lw` or `linewidths`), marker, size, or `zorder` replaces only its own default.
 - **Breaking:** the distribution and its console command are `designoptpy-xray`, and the import namespace is
   `designoptpy.xray`. Before, they were `designopt-xray` and `designopt.xray`. No alias keeps the old names.
 - **Breaking:** plot option keys reach Matplotlib unchanged, so the window uses the exact Matplotlib keyword names of the
@@ -27,7 +53,7 @@ The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations
   A bound drag redraws only the box lines of the projections that show the moved variable, so it stays fast with many samples.
 - Matrix view: a **Matrix view** layout shows every ordered pair of design variables, with variable i on the vertical axis of row i.
   It evaluates the missing pairs in a background job, or opens without new samples when the shown projections hold every pair or its transpose.
-  Another layout returns to the earlier projections. A save exports the matrix figure, with the legend in its own first row.
+  Another layout returns to the earlier projections. A save exports the matrix figure, with the legend in a column at its right.
   The domain option `initial_view`, with the same name in the workbook, can start the window in the matrix view.
   The status counts the projections that show the samples of their transposed pair.
 - Readability: labeled design-space and solution-box rows, rendered subscripts in the controls, descriptions on the pages,

@@ -79,7 +79,7 @@ What the window shows in this mode:
   Panels can contain different numbers of rows.
 - The panel title states the number of shown rows and the total, such as **615 of 5,000 points**, including **0 of 5,000 points** for an empty panel.
 - The window says "point" instead of "sample", for example **Selected point** and **Inspect a point**.
-- Selected rows use **Stored response**, and the legend uses **rejected row**.
+- Selected rows use **Stored response**, and the legend uses **Rejected row**.
 - A positive infinite measure marks an explicit rejection. NaN remains an input error.
 
 **Update Plot** selects and labels the stored rows again under the current limits.
@@ -287,7 +287,7 @@ The projection panel holds, from top to bottom:
   When the shown projections hold every pair or its transpose, the view opens without new samples.
   Another layout returns to the earlier projections: the same samples while they are current, or else the matrix samples of the same pairs.
   Outdated samples stay outdated and the notice says so; a view change evaluates only pairs that no retained result holds.
-  While a job runs, the change between the two views waits. A save exports what is shown: the matrix figure, with the legend in its own first row, and every shown pair in the table and the archive.
+  While a job runs, the change between the two views waits. A save exports what is shown: the matrix figure, with the legend in a column at its right, and every shown pair in the table and the archive.
   `initial_view` (`normal`, the default, or `matrix`; the workbook uses the same name) selects the first view, so a session that starts in the matrix view evaluates its pairs once.
   While a job runs, a pale layer dims the plots; the notice states that they show the previous result.
 
@@ -316,12 +316,16 @@ Each projection holds two box outlines:
 - The dashed box is the current solution box. Drag one of its edges to move that bound. The full-length line of a bound shows while you drag it.
 
 The two outlines separate when you move a bound. This shows that the samples do not describe the current box.
-The black outline is wider, and the dashes have white gaps, so both outlines stay visible when the boxes match.
+The black outline is wider, so it shows in the gaps of the dashes, and the two outlines read as one dashed line when the boxes match.
 A gray band outside the white design space shows where no sample can lie, so a bound at the edge of the design space stays visible.
 Large values use prefixes, such as `250k` and `1M`, on the axes and on the sliders, which share their tick positions.
-Each violated requirement has its own marker shape as well as its own color, so the classes stay distinct without color.
-Good-design dots have a thin edge in a darker shade of their own color.
-The **Auto** marker size draws small markers in a projection whose normal markers would together cover more than its plot area, and normal markers otherwise.
+Each violated requirement has its own filled marker shape (an upward triangle, a square, a downward triangle, a diamond, a cross, then a plus) as well as its own color, so the classes stay distinct without color.
+Filled shapes keep their outline at small sizes, where the strokes of a thin cross would merge into a dot. A triangle and a square come first, because their corners stay visible at a few pixels.
+Good-design dots and requirement shapes have a thin edge in a darker shade of their own color.
+The classes have about the same marker area, so no class looks more frequent only because its marker is larger.
+A projection with many samples draws its classes in up to 16 interleaved layers, so in a crowded region each class shows about in proportion to its sample count.
+Inside one layer, the valid samples lie lowest, so a region that holds bad designs never looks good.
+The **Auto** marker size draws small markers in a projection whose normal markers would together cover more than half of its plot area, and normal markers otherwise.
 The rule uses the tile size and the number of samples. It changes only the display: every sample stays drawn.
 A long axis, as in the single-projection view, uses up to 10 round tick intervals.
 
@@ -442,12 +446,15 @@ Nearest-sample selection:
 The window draws each projection with `designoptpy.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
 Axis labels use 12 points from the first draw, unless `axis_labels_options` overrides the size.
 
-The sample categories are:
+The sample categories, with their default marks, are:
 
-- physically infeasible samples;
-- samples that violate a requirement, each in its quantity color;
-- model-rejected samples;
-- valid samples.
+- physically infeasible samples: red open rings;
+- samples that violate a requirement: a filled shape per requirement, in its quantity color;
+- model-rejected samples: dark gray open squares;
+- valid samples: green filled circles.
+
+Green means good and red means bad, as in every DesignOptPy figure.
+A sample that is physically infeasible and also violates a requirement shows its requirement shape inside the ring.
 
 A valid design is good and physically feasible.
 A good design meets every performance requirement.
@@ -459,7 +466,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
 
 `XRayController.save` creates a timestamped folder containing:
 
-- `projections.png`, the combined projection figure. A save adds the legend as the first tile, so the image explains its marks.
+- `projections.png`, the combined projection figure. A save adds the legend as the first tile, or beside the projections when they fit in one row, so the image explains its marks. In the matrix view, the legend takes a column at the right. A legend entry shows the ring around a requirement shape when a sample is physically infeasible and also bad. A save needs current evidence, so the two box outlines lie on each other, and the legend shows them once as the solution box of the shown samples. The last legend line, smaller and gray, states what each projection samples and which violated requirement a bad sample shows.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
 - `results.csv`, a comma-separated values (CSV) table with one row per sample.
   Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.

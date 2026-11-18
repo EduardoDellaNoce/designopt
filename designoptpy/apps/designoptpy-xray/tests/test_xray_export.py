@@ -219,9 +219,10 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) ->
 
     Notes
     -----
-    A width of 3.01 inches at 300 dots per inch gives 902.9999999999999 pixels in floating
-    point. Matplotlib renders 903 pixels, because it rounds up a size within 1e-8 pixel below
-    an integer. The pixel check of the save must use the same rule.
+    The export puts the legend beside the one projection, so it is two tiles of 3.01 inches
+    wide. At 300 dots per inch, 6.02 inches give 1805.9999999999998 pixels in floating point.
+    Matplotlib renders 1806 pixels, because it rounds up a size within 1e-8 pixel below an
+    integer. The pixel check of the save must use the same rule.
 
     Regression: a save that raised "the export render does not have the expected pixel size"
     for window sizes whose export size lies just below a whole pixel.
@@ -232,7 +233,7 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) ->
         controller.refresh(evaluate=False)
         folder = controller.save(tmp_path / "export")
         with Image.open(folder / "projections.png") as image:
-            assert image.width == 903
+            assert image.width == 1806
     finally:
         controller.close()
 

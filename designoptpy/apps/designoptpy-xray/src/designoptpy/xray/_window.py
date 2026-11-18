@@ -284,7 +284,7 @@ MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
 )
 # Marker shapes of the violated-requirement classes, in requirement order. Shapes separate the
 # classes also for a reader who cannot separate their colors.
-_REQUIREMENT_MARKERS = ("x", "+", "1", "2", "3", "4")
+_REQUIREMENT_MARKERS = ("^", "s", "v", "D", "X", "P")
 
 # Buttons share one flat style. Keyboard focus shows as the ring of FocusRing on every control,
 # so the style sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
@@ -579,13 +579,24 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
     -------
     str
         Matplotlib marker code. A marker in ``plot_options_bad`` applies to every class. Without
-        it, each requirement has its own shape, so the plots and the Quantities tab show the
-        same shape for one requirement. One requirement, or one common bad class, uses ``x``.
+        it, each requirement has its own filled shape (an upward triangle, a square, a downward
+        triangle, a diamond, a cross, and a plus), so the plots and the Quantities tab show the
+        same shape for one requirement. One requirement, or one common bad class, uses the
+        upward triangle ``^``.
+
+    Notes
+    -----
+    Filled shapes keep their outline at the small marker sizes of a dense projection. The
+    strokes of a thin cross or plus would merge into a dot there, and the shape would no longer
+    separate the classes for a reader who cannot separate their colors. A triangle and a square
+    come first, because their corners stay visible at a few pixels, where a filled plus or
+    cross rasterizes to a disc. The first two shapes differ by more than their orientation, so
+    two requirements with the same default color stay apart.
     """
     if "marker" in domain.plot_options_bad:
         return str(domain.plot_options_bad["marker"])
     if domain.marker_colors_criterion is None or len(domain.quantities_of_interest) <= 1:
-        return "x"
+        return _REQUIREMENT_MARKERS[0]
     return _REQUIREMENT_MARKERS[index % len(_REQUIREMENT_MARKERS)]
 
 
@@ -2067,11 +2078,13 @@ class XRayWindow(QMainWindow):
         for index, (label, quantity) in enumerate(
             zip(self._shape_labels, domain.quantities_of_interest, strict=False)
         ):
-            path = _marker_path(requirement_marker(index, domain))
+            code = requirement_marker(index, domain)
+            path = _marker_path(code)
             if path is None:
                 label.clear()
                 continue
-            label.setPixmap(marker_icon(path, to_hex(quantity.violation_color), False))
+            filled = MarkerStyle(code).is_filled()
+            label.setPixmap(marker_icon(path, to_hex(quantity.violation_color), filled))
 
     def _values_page(self, domain: XRayDomain) -> QWidget:
         """Create the read-only values of a selected sample, its class, and its QoI states.
@@ -3168,6 +3181,31 @@ class XRayWindow(QMainWindow):
         self.hint_label.setText(self._hint_text(self.values_tab_active()))
         self._reserve_text_heights()
 
+    def _violation_rule(self) -> str:
+        """Return the sentence that names which violated requirement a bad mark shows.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            A sentence with a leading space, or an empty string with at most one quantity of
+            interest or with one common bad class.
+
+        Notes
+        -----
+        A sample can violate several requirements, but its mark shows one of them. The
+        ``marker_colors_criterion`` of the domain chooses it: the worst violation, or one
+        violation at random.
+        """
+        noun = self._noun
+        criterion = self._domain.marker_colors_criterion
+        if len(self._domain.quantities_of_interest) <= 1 or criterion is None:
+            return ""
+        if criterion == "random":
+            return f" A bad {noun} shows one violated requirement, chosen at random."
+        return f" A bad {noun} shows its worst violated requirement."
+
     def _hint_text(self, inspect: bool) -> str:
         """Return the hint above the projections for one kind of tab in the current view.
 
@@ -3207,8 +3245,9 @@ class XRayWindow(QMainWindow):
         else:
             text = (
                 f"Each projection shows one {noun} per mark; its color and shape give its class, "
-                f"as the legend explains. {evidence} Drag a dashed box edge to move a bound; open "
-                f"Inspect (I) to select a {noun}; ◀ ▶ show one projection at a time."
+                f"as the legend explains.{self._violation_rule()} {evidence} Drag a dashed box "
+                f"edge to move a bound; open Inspect (I) to select a {noun}; ◀ ▶ show one "
+                "projection at a time."
             )
         index = self.go_to_box.currentIndex() if hasattr(self, "go_to_box") else 0
         if index > 0:

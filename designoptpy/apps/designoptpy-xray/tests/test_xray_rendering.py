@@ -131,6 +131,41 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
         controller.close()
 
 
+def test_box_outlines_lie_above_every_sample_of_a_dense_projection() -> None:
+    """Both solution-box outlines lie above every sample marker of a dense projection.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A dense projection draws its sample classes in interleaved layers, so each class shows
+    about in proportion to its count. 2,000 samples give the largest number of layers.
+
+    Regression: the upper sample layers drawn above the box outlines, which hid the solution
+    box of a dense projection.
+    """
+    domain = zero_measure_domain()
+    domain.configure(number_samples_per_plot=2_000)
+    controller = create_xray_gui(domain, show=False)
+    try:
+        axes = controller.axes[(0, 1)]
+        outlines = [line for line in axes.get_lines() if len(line.get_xdata()) == 5]
+        # The solid box of the shown samples and the dashed current box.
+        assert len(outlines) == 2
+        samples = [item for item in axes.collections if len(item.get_offsets())]
+        assert sum(len(item.get_offsets()) for item in samples) == 2_000
+        assert max(item.get_zorder() for item in samples) < min(
+            line.get_zorder() for line in outlines
+        )
+    finally:
+        controller.close()
+
+
 def test_default_violation_color_uses_worst_configured_requirement() -> None:
     """The larger normalized violation identifies its declared quantity color.
 

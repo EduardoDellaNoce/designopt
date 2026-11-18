@@ -19,7 +19,7 @@ import io
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
@@ -38,21 +38,29 @@ from matplotlib.backend_bases import Event, MouseButton, MouseEvent
 from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.mathtext import MathTextParser
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MarkerPath
-from matplotlib.ticker import FixedLocator
+from matplotlib.ticker import EngFormatter, FixedLocator
 from matplotlib.transforms import Bbox
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
 from designoptpy.core.configuration import (
     ConfigurationCapture,
     capture_configuration,
     configuration_status,
+)
+from designoptpy.core.plotting.style import (
+    BAD_COLOR,
+    GOOD_COLOR,
+    NEUTRAL_COLOR,
+    darker_color,
+    figure_style,
 )
 from designoptpy.sso.models import ProjectionPanel, StoredProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
@@ -114,22 +122,66 @@ _LEGEND_INSET = 0.12
 _LEGEND_CHARACTERS = 28
 # Smallest and largest legend font sizes, in points. The legend takes the largest size in this
 # range that fits its tile, so it fills a large tile and stays inside a small one.
-_LEGEND_FONT_RANGE = (7.0, 13.0)
+_LEGEND_FONT_RANGE = (7.0, 12.0)
 # Line widths, in points, of the solution box at the last plot update and of the current box. The
 # solid box is wider, so it stays visible on both sides of the dashed box when the two match.
-_SAMPLE_BOX_WIDTH = 3.2
+_SAMPLE_BOX_WIDTH = 2.2
 _CURRENT_BOX_WIDTH = 1.6
 # Each axis extends this fraction of its design-space length beyond the design space. A bound at
 # the edge of the design space then stays visible beside the axes frame.
 _AXIS_PADDING = 0.02
 # Color outside the design space, inside the padded axes.
 _OUTSIDE_COLOR = "#ececec"
-# Line width of the line-shaped requirement markers, such as + and the three-armed shapes. The
-# default width makes them hard to see on a small tile.
+# Line width of line-shaped requirement markers, such as a configured x or +. The default width
+# makes them hard to see on a small tile.
 _REQUIREMENT_LINE_WIDTH = 1.8
+# Edge width, in points, of the filled requirement shapes at marker scale 1.
+_FILLED_EDGE_WIDTH = 0.5
+# Marker area, in square points, of the model-rejected class and of a requirement shape that is not
+# listed in _SHAPE_AREAS.
+_REQUIREMENT_AREA = 20.0
+# Marker areas of the filled requirement shapes. Matplotlib sizes each shape by its bounding
+# square, and a triangle fills half of it, a cross or plus about two thirds, and a square or a
+# diamond all of it. The areas give each shape about the ink of a 16 square-point valid circle.
+_SHAPE_AREAS: dict[str, float] = {"^": 22.0, "v": 22.0, "s": 13.0, "D": 13.0, "X": 18.0, "P": 18.0}
+# Drawing order of the sample classes. Valid samples lie lowest, so a bad sample in a mixed
+# region stays visible: a box that holds bad designs must not look good. Physically infeasible
+# rings follow, then the requirement classes, then the rare model-rejected rows.
+_VALID_ZORDER = 1.0
+_INFEASIBLE_ZORDER = 1.1
+_REQUIREMENT_ZORDER = 1.2
+_REJECTED_ZORDER = 1.4
 # Edge color of a good-design dot, as a fraction of its fill color. A darker edge of the same hue
 # separates a dot from the markers around it and keeps the full fill saturation.
 _VALID_EDGE_SHADE = 0.55
+# Default look of the sample classes; the plot options of the domain override each key. Green
+# filled circles are valid designs and red open rings are physically infeasible designs, so the
+# fill (filled or open) separates the two classes also in grayscale. A ring stays open, so a
+# requirement cross drawn on the same row stays visible inside it. Model-rejected rows have no
+# model result, which is neither good nor bad, so they are dark gray open squares.
+_VALID_STYLE: dict[str, object] = {"c": GOOD_COLOR, "marker": "o", "s": 16, "linewidths": 0.5}
+_INFEASIBLE_STYLE: dict[str, object] = {
+    "facecolors": "none",
+    "edgecolors": BAD_COLOR,
+    "marker": "o",
+    "s": 22,
+    "linewidths": 0.9,
+    "zorder": _INFEASIBLE_ZORDER,
+}
+_REJECTED_MARKER = "s"
+# Matplotlib keyword names of the scatter colors, edge colors, and line widths, with their aliases.
+# "c" and "color" belong to the face colors here; _class_style treats them as both.
+_FACE_COLOR_KEYS = frozenset({"c", "color", "facecolor", "facecolors", "fc"})
+_EDGE_COLOR_KEYS = frozenset({"edgecolor", "edgecolors", "ec"})
+_LINE_WIDTH_KEYS = frozenset({"linewidth", "linewidths", "lw"})
+# Marker area, in square points, of every sample class in the export legend at marker scale 1.
+_LEGEND_MARKER_AREA = 30.0
+# Largest number of drawing layers of a projection, and the smallest number of samples per layer.
+# A projection with fewer than two layers of samples draws each class in one piece.
+_DRAW_LAYERS = 16
+_LAYER_SAMPLES = 100
+# Marker coverage above which the Auto marker size chooses Small markers.
+_AUTO_COVERAGE = 0.5
 # Plain-language meaning of each termination reason of a box optimization, and whether the stop
 # is a convergence. The reason states why the stochastic search stopped. It is not a proof that
 # every design in the box is good. Every other stop is reported as a warning, because the box is
@@ -493,6 +545,8 @@ class XRayController:
     _legend_entries: tuple[list[Any], list[str]] = field(
         init=False, default_factory=lambda: ([], []), repr=False
     )
+    # The sampling note of the export legend, so the export can find and quiet its text.
+    _export_note: str = field(init=False, default="", repr=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
@@ -870,27 +924,29 @@ class XRayController:
         self._selection_markers.clear()
         self._overlays.clear()
         self._background = None
-        for pair, axes in self.axes.items():
-            axes.clear()
-            projection = projection_map.get(pair)
-            if projection is not None:
-                try:
-                    self._plot_projection(axes, projection)
-                except Exception as error:
-                    self.last_error = error
-                    rendered = False
-                    axes.clear()
-                    axes.text(
-                        0.5,
-                        0.5,
-                        "Rendering failed; edit settings and refresh",
-                        transform=axes.transAxes,
-                        ha="center",
-                        wrap=True,
-                    )
-            self._format_axes(axes, pair)
-            self._plot_boundaries(axes, pair)
-            self._plot_selection_marker(axes, pair)
+        # The artists take the font of the DesignOptPy figures when they are created.
+        with _plot_style():
+            for pair, axes in self.axes.items():
+                axes.clear()
+                projection = projection_map.get(pair)
+                if projection is not None:
+                    try:
+                        self._plot_projection(axes, projection)
+                    except Exception as error:
+                        self.last_error = error
+                        rendered = False
+                        axes.clear()
+                        axes.text(
+                            0.5,
+                            0.5,
+                            "Rendering failed; edit settings and refresh",
+                            transform=axes.transAxes,
+                            ha="center",
+                            wrap=True,
+                        )
+                self._format_axes(axes, pair)
+                self._plot_boundaries(axes, pair)
+                self._plot_selection_marker(axes, pair)
         selected_pair = self._selected_pair
         if (
             self.runtime.selected_values is not None
@@ -912,7 +968,8 @@ class XRayController:
                     "projections; create a new controller to show the changed pairs"
                 )
         try:
-            self._draw_legend()
+            with _plot_style():
+                self._draw_legend()
         except Exception as error:  # Keep the window available for correction.
             self.last_error = error
             rendered = False
@@ -1825,7 +1882,7 @@ class XRayController:
             quantities = self.domain.quantities_of_interest
             if self.domain.marker_colors_criterion is None:
                 parts.append("Bad design")
-                labels.append("bad")
+                labels.append("Bad design")
             elif violated <= len(quantities):
                 parts.append(quantities[violated - 1].violation_text)
                 labels.append(f"{_REQUIREMENT_GID}{violated}")
@@ -2077,7 +2134,7 @@ class XRayController:
 
     @contextmanager
     def _export_layout(self) -> Iterator[None]:
-        """Show the legend as the first tile of the figure while a save writes it.
+        """Show the legend in the figure while a save writes it.
 
         No explicit inputs.
 
@@ -2089,10 +2146,13 @@ class XRayController:
         Notes
         -----
         The window shows the legend in a strip outside the figure, but a saved figure must hold
-        its own legend. The method adds one tile for the legend, grows the figure by the rows that
-        this tile needs, so every tile keeps its size, and places the axes again. In the matrix
-        view, the legend takes the whole first row, so row ``i + 1`` still holds variable ``i``
-        on every vertical axis, also when the window shows one projection. At the end it
+        its own legend. The method adds one tile for the legend, before the first projection,
+        grows the figure by the rows that this tile needs, so every tile keeps its size, and
+        places the axes again. When the projections fill at most one row, the legend takes one
+        more column of that row instead, so the export has no row that holds the legend alone.
+        In the matrix view, the legend takes one more column at the right, as high as the matrix,
+        so row ``i`` still holds variable ``i`` on every vertical axis, also when the window shows
+        one projection. At the end it
         restores the size and the layout of the window and redraws the canvas, so the kept pixels
         of the window match the window again.
         """
@@ -2111,12 +2171,24 @@ class XRayController:
             columns = matrix_grid[1]
             self._grid_shape = matrix_grid
             export_width = height * columns / rows
+        if self._matrix_view:
+            # The legend column at the right has the width of one tile.
+            export_width = export_width / columns * (columns + 1)
+        elif len(self.axes) <= columns:
+            # One row of projections: the legend takes one more column in the same row, so the
+            # export has no row that holds the legend alone.
+            export_width = width / columns * (len(self.axes) + 1)
+            columns = len(self.axes) + 1
+            self._grid_shape = (rows, columns)
         export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
         figure.set_size_inches(export_width, height * export_rows / rows, forward=False)
         legend_axes.set_visible(True)
         try:
             self._place_axes(legend_tile=True)
-            self._fit_legend_tile()
+            with _plot_style():
+                self._fit_legend_tile()
+            _even_legend_markers(legend_axes.get_legend())
+            _quiet_entry(legend_axes.get_legend(), self._export_note)
             yield
         finally:
             legend_axes.set_visible(False)
@@ -2820,13 +2892,16 @@ class XRayController:
         figure = Figure(figsize=(size * columns, size * rows), dpi=self.render_policy.render_dpi)
         canvas: Any = cast(Any, FigureCanvasQTAgg)(figure)
         self._figure = figure
-        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
-        if pairs:
-            self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
-            # Only an export shows these axes; the window shows the legend strip.
-            self.legend_axes.set_visible(False)
-        else:
-            figure.text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
+        with _plot_style():
+            self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
+            if pairs:
+                self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
+                # Only an export shows these axes; the window shows the legend strip.
+                self.legend_axes.set_visible(False)
+            else:
+                figure.text(
+                    0.5, 0.5, "At least two variables are needed for projections", ha="center"
+                )
         self._place_axes()
         save_root = self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"
         tiles = max(len(self.domain.desired_pairs), 1)
@@ -2965,10 +3040,11 @@ class XRayController:
         """
         self._matrix_view = matrix
         pairs = self._view_pairs()
-        for axes in self.axes.values():
-            axes.clear()
-            axes.set_visible(False)
-        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
+        with _plot_style():
+            for axes in self.axes.values():
+                axes.clear()
+                axes.set_visible(False)
+            self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
         for axes in self.axes.values():
             axes.set_visible(True)
         rows, columns = self._default_grid(max(len(pairs), 1))
@@ -3132,15 +3208,18 @@ class XRayController:
 
         In an export, the legend takes the first tile. It has no tick labels, so it uses the
         whole tile, with a small inset, instead of the square plot area. The grid then has one
-        more tile; see :meth:`_export_layout`.
+        more tile; see :meth:`_export_layout`. In the matrix view, the legend takes one more
+        column at the right instead, as high as the whole matrix.
         """
         rows, columns = self._grid_shape
         lead = self._legend_tiles() if legend_tile else 0
         if legend_tile:
             rows = ceil((len(self.axes) + lead) / columns)
+        # The matrix export holds the legend in one more column at the right.
+        side_legend = legend_tile and self._matrix_view and self.legend_axes is not None
         width, height = self.figure.get_size_inches()
         top = _MARGIN_TOP_WITH_TITLE if self._stored_source else _MARGIN_TOP
-        tile_width, tile_height = width / columns, height / rows
+        tile_width, tile_height = width / (columns + int(side_legend)), height / rows
         horizontal = tile_width - _MARGIN_LEFT - _MARGIN_RIGHT
         vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
@@ -3151,8 +3230,17 @@ class XRayController:
         plot_width = max(horizontal, 0.1) if wide else side
         plot_height = max(vertical, 0.1) if wide else side
         tiles: list[Axes | None] = list(self.axes.values())
-        if legend_tile and self.legend_axes is not None:
-            tiles[:0] = [self.legend_axes] + [None] * (lead - 1)
+        if lead and self.legend_axes is not None:
+            tiles[:0] = [self.legend_axes]
+        if side_legend and self.legend_axes is not None:
+            self.legend_axes.set_position(
+                (
+                    (columns * tile_width + _LEGEND_INSET) / width,
+                    _LEGEND_INSET / height,
+                    max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
+                    max(height - top - _LEGEND_INSET, 0.1) / height,
+                )
+            )
         for index, axes in enumerate(tiles):
             if axes is not None and axes is not self.legend_axes:
                 axes.set_visible(focus is None or index == focus)
@@ -3188,10 +3276,10 @@ class XRayController:
         Returns
         -------
         int
-            1 for the legend tile, or the column count in the matrix view, where the legend
-            takes a whole row so the rows keep their variables.
+            1 for the legend tile, or 0 in the matrix view, where the legend takes a column at
+            the right, so row ``i`` keeps variable ``i`` on its vertical axes.
         """
-        return self._grid_shape[1] if self._matrix_view else 1
+        return 0 if self._matrix_view else 1
 
     def _focused_tile(self) -> int | None:
         """Return the projection that the single-projection view shows, or None for the grid.
@@ -3258,14 +3346,15 @@ class XRayController:
         Returns
         -------
         float
-            The Small factor when the normal markers would together cover more than the plot
-            area, else 1.0 (Normal).
+            The Small factor when the normal markers would together cover more than half of
+            the plot area (``_AUTO_COVERAGE``), else 1.0 (Normal).
 
         Notes
         -----
         The coverage is the sum of the normal marker areas, in square points, divided by the
-        plot area in square points. Above 1, the markers must overlap heavily, so small markers
-        show more single shapes; below 1, normal markers stay readable. The rule depends on the
+        plot area in square points. Above one half, the markers of random samples overlap so much
+        that most shapes touch another shape, so small markers show more single shapes; below
+        it, normal markers stay readable. The rule depends on the
         tile size and on the number of samples, so a large tile or a small sample keeps normal
         markers. Only the display changes: every sample stays drawn.
         """
@@ -3279,7 +3368,7 @@ class XRayController:
             if isinstance(collection, PathCollection) and np.size(collection.get_sizes())
         )
         small = cast(float, dict(MARKER_SCALES)["Small"])
-        return small if area <= 0 or covered > area else 1.0
+        return small if area <= 0 or covered > _AUTO_COVERAGE * area else 1.0
 
     def _rescale_auto_markers(self, axes: Axes) -> None:
         """Resize the markers of one projection after its tile size changed, for Auto.
@@ -3308,7 +3397,7 @@ class XRayController:
             return
         for collection in axes.collections:
             if isinstance(collection, PathCollection):
-                collection.set_sizes(np.asarray(collection.get_sizes()) * (scale / applied))
+                _scale_markers(collection, scale / applied)
         self._applied_marker_scale[axes] = scale
 
     def _plot_projection(self, axes: Axes, panel: ProjectionPanel) -> None:
@@ -3340,18 +3429,36 @@ class XRayController:
         recolor samples. Each requirement uses its quantity's violation color and text. With
         the criterion None, every violated row is drawn as one class in one common color.
 
-        The solid black box shows the box of these samples, and thin gray dashed guides extend its
+        The solid black box shows the box of these samples, and thin gray dotted guides extend its
         bounds across the plot. They stay when the user moves a draggable line. A difference
         between the two shows that the samples do not describe the current box.
 
-        The window changes five defaults of the library plot, and the domain plot options still
-        override each of them. Valid samples are filled circles with a thin edge in a darker shade
-        of their fill color, so they keep their full color and stay visible among the crosses.
-        Each violated requirement has its own marker shape as well as its own color, so a reader
-        who cannot separate the colors can still separate the classes; see
-        ``requirement_marker``. Line-shaped markers are slightly thicker. The guides are thin and
-        gray, so the two box outlines stand out. The marker size choice of the window then scales
-        every marker area.
+        The window changes these defaults of the library plot, and the domain plot options still
+        override each of them. The colors follow :mod:`designoptpy.core.plotting.style`: green
+        means good and red means bad in every DesignOptPy figure.
+
+        - Valid samples are green filled circles with a thin edge in a darker shade of their
+          fill color, so they keep their full color and stay visible among the crosses.
+        - Physically infeasible samples are red open rings. The open shape separates them from
+          the filled valid circles also in grayscale. A row that also violates a requirement
+          shows its requirement cross inside the ring.
+        - Each violated requirement has its own filled marker shape as well as its own color, so
+          a reader who cannot separate the colors can still separate the classes; see
+          ``requirement_marker``. A darker edge of the fill color outlines each shape. A
+          configured line-shaped marker, such as ``x``, is slightly thicker instead. The quantity
+          records set the colors. A missing color, and the one common bad class, use red.
+        - Model-rejected samples are dark gray open squares. Such a row has no model result, so
+          it is neither good nor bad.
+        - The guides are thin gray dotted lines behind the samples, so the two box outlines
+          stand out.
+
+        The classes have about the same marker area, so no class looks more frequent only
+        because its marker is larger. The valid samples lie lowest, and the bad classes lie on
+        top of them, so a region that holds bad designs never looks good. Among the requirement
+        classes, the most frequent one lies lowest, so a rare class stays visible. A dense class
+        is drawn in up to 16 interleaved layers, so in a crowded region each class shows about in
+        proportion to its sample count; see ``_interleave_layers``. The marker size choice of
+        the window then scales every marker area and every edge width.
         """
 
         projection = (
@@ -3370,58 +3477,122 @@ class XRayController:
                 projection,
                 requirement_violated=np.minimum(projection.requirement_violated, 1),
             )
-            colors, labels = ("C3",), ("bad",)
+            colors, labels = (BAD_COLOR,), ("Bad design",)
         artists = plot_projection(
             axes,
             projection,
-            requirement_colors=colors or ("C3",),
+            requirement_colors=colors or (BAD_COLOR,),
             requirement_labels=labels,
+            rejected_color=NEUTRAL_COLOR,
             plot_intervals=True,
             plot_solution_box=False,
-            valid_options={
-                "marker": "o",
-                "s": 13,
-                "linewidths": 0.6,
-                **dict(self.domain.plot_options_valid),
-            },
+            valid_options=_class_style(_VALID_STYLE, self.domain.plot_options_valid),
             bad_options=self.domain.plot_options_bad,
-            infeasible_options=self.domain.plot_options_physically_infeasible,
+            infeasible_options=_class_style(
+                _INFEASIBLE_STYLE, self.domain.plot_options_physically_infeasible
+            ),
             interval_options={
-                "color": "0.45",
+                "color": NEUTRAL_COLOR,
+                "alpha": 0.7,
                 "linewidth": 0.8,
-                "linestyle": (0, (3, 3)),
+                "linestyle": (0, (1, 2)),
+                "zorder": 0.5,
                 **dict(self.domain.plot_options_intervals),
             },
             fix_navigation=False,
         )
-        edge_keys = {"edgecolor", "edgecolors", "ec"}
-        if not edge_keys & set(self.domain.plot_options_valid):
-            for artist in artists:
-                faces = np.atleast_2d(artist.get_facecolor())
-                # Unfilled valid markers have no face color to shade, so they keep their edge.
-                if artist.get_label() in ("Valid design", "Good design") and faces.size:
-                    shade = (*(np.asarray(faces[0][:3]) * _VALID_EDGE_SHADE), 1.0)
-                    artist.set_edgecolor([shade])
+        # plot_projection returns the classes in a fixed order: physically infeasible, one per
+        # requirement, model rejected (only with a rejected row), and valid. A configured label
+        # can rename a class, so the positions identify the classes.
+        infeasible_artist, valid_artist = artists[0], artists[-1]
+        rejected_rows = projection.model_rejected
+        rejected_artist = (
+            artists[-2]
+            if rejected_rows is not None and bool(np.any(rejected_rows)) and len(artists) > 2
+            else None
+        )
+        if not _EDGE_COLOR_KEYS & set(self.domain.plot_options_valid):
+            faces = np.atleast_2d(valid_artist.get_facecolor())
+            # Unfilled valid markers have no face color to shade, so they keep their edge.
+            if faces.size:
+                shade = (*(np.asarray(faces[0][:3]) * _VALID_EDGE_SHADE), 1.0)
+                valid_artist.set_edgecolor([shade])
         configured = set(self.domain.plot_options_bad)
         # The collections after the physically infeasible one hold the requirement classes, in
         # requirement order, so each requirement keeps its shape in every projection.
+        requirement_artists: list[PathCollection] = []
         for index, artist in enumerate(artists[1 : 1 + len(labels)]):
             if artist.get_label() != labels[index]:
                 continue
+            requirement_artists.append(artist)
             # Violation texts need not be unique, so the selection finds a class by this id.
             artist.set_gid(f"{_REQUIREMENT_GID}{index + 1}")
+            # A configured marker keeps its own value, which can be a number or a path.
+            code: Any = (
+                self.domain.plot_options_bad["marker"]
+                if "marker" in configured
+                else requirement_marker(index, self.domain)
+            )
             if "marker" not in configured:
-                marker = MarkerStyle(requirement_marker(index, self.domain))
+                marker = MarkerStyle(code)
                 artist.set_paths([marker.get_path().transformed(marker.get_transform())])
-            if not configured & {"linewidth", "linewidths", "lw"}:
+            if "s" not in configured:
+                artist.set_sizes([_SHAPE_AREAS.get(str(code), _REQUIREMENT_AREA)])
+            shown = [color for color in np.atleast_2d(artist.get_facecolor()) if color[3] > 0]
+            if MarkerStyle(code).is_filled() and shown:
+                # A filled shape keeps its outline at a small size, where the strokes of a
+                # cross would merge into a dot. A darker edge separates touching shapes.
+                if not configured & (_EDGE_COLOR_KEYS | {"color"}):
+                    artist.set_edgecolor([darker_color(to_hex(shown[0]), _VALID_EDGE_SHADE)])
+                if not configured & _LINE_WIDTH_KEYS:
+                    artist.set_linewidth(_FILLED_EDGE_WIDTH)
+            elif not configured & _LINE_WIDTH_KEYS:
                 artist.set_linewidth(_REQUIREMENT_LINE_WIDTH)
+        # The most frequent requirement class lies lowest, so a rare class stays visible on top
+        # of a frequent one. The legend keeps the requirement order. A configured drawing order
+        # (zorder) replaces this order.
+        if "zorder" not in configured:
+            counts = [len(np.asarray(artist.get_offsets())) for artist in requirement_artists]
+            ranking = sorted(range(len(counts)), key=lambda position: -counts[position])
+            for rank, position in enumerate(ranking):
+                requirement_artists[position].set_zorder(_REQUIREMENT_ZORDER + 0.01 * rank)
+        if "zorder" not in self.domain.plot_options_valid:
+            valid_artist.set_zorder(_VALID_ZORDER)
+        if rejected_artist is not None:
+            artist = rejected_artist
+            if "zorder" not in configured:
+                artist.set_zorder(_REJECTED_ZORDER)
+            # An open dark gray square: the row has no model result, so it has no class color.
+            # Each configured property replaces its default alone.
+            if "marker" not in configured:
+                marker = MarkerStyle(_REJECTED_MARKER)
+                artist.set_paths([marker.get_path().transformed(marker.get_transform())])
+                if not configured & _FACE_COLOR_KEYS:
+                    artist.set_facecolor("none")
+            if not configured & (_FACE_COLOR_KEYS | _EDGE_COLOR_KEYS):
+                artist.set_edgecolor(NEUTRAL_COLOR)
+            if not configured & _LINE_WIDTH_KEYS:
+                artist.set_linewidth(1.0)
+            if "s" not in configured:
+                artist.set_sizes([_REQUIREMENT_AREA])
         scale = self._marker_scale
         if scale is None:
             scale = self._auto_marker_scale(axes, 1.0)
         self._applied_marker_scale[axes] = scale
         if scale != 1.0:
             for artist in artists:
-                artist.set_sizes(np.asarray(artist.get_sizes()) * scale)
+                _scale_markers(artist, scale)
+        rows = sum(len(np.asarray(artist.get_offsets())) for artist in artists)
+        layers = max(min(_DRAW_LAYERS, rows // _LAYER_SAMPLES), 1)
+        for artist in artists:
+            if artist is valid_artist:
+                options = self.domain.plot_options_valid
+            elif artist is infeasible_artist:
+                options = self.domain.plot_options_physically_infeasible
+            else:
+                options = self.domain.plot_options_bad
+            if "zorder" not in options:
+                _interleave_layers(axes, artist, layers)
         x, y = projection.dimensions
         box = projection.solution_box
         cast(Any, axes).plot(
@@ -3457,7 +3628,8 @@ class XRayController:
         -----
         A projection can lack a class that another projection shows, so the legend collects the
         classes over all projections. A class without any sample has no legend entry. The order is
-        the valid class, then the other classes in drawing order, then the two box outlines, the
+        the valid class, then the other classes in drawing order, then the combined mark of an
+        infeasible and bad sample (see :meth:`_compound_entry`), then the two box outlines, the
         selection ring, and the gray band. The solid black line is the solution box at the last
         plot update, which the shown samples describe. The dashed line is the current solution
         box. Both entries are needed, because the two boxes separate after an edit, and the reader
@@ -3486,8 +3658,15 @@ class XRayController:
             self.window.legend_strip.set_entries([])
             return
         valid_labels = ("Valid design", "Good design")
-        labels = sorted(entries, key=lambda label: label not in valid_labels)
-        handles = [entries[label] for label in labels]
+        keys = sorted(entries, key=lambda label: label not in valid_labels)
+        handles = [entries[key] for key in keys]
+        # Every legend text starts with a capital letter, also the class names of the library
+        # plot, such as "physically infeasible".
+        labels = [key[:1].upper() + key[1:] for key in keys]
+        compound = self._compound_entry(handles, labels)
+        if compound is not None:
+            handles.append(compound[0])
+            labels.append(compound[1])
         handles.append(
             Line2D(
                 [],
@@ -3545,7 +3724,12 @@ class XRayController:
         dict[str, Any]
             Matplotlib legend keywords.
         """
-        return {"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)}
+        return {
+            "loc": "upper left",
+            "borderaxespad": 0.0,
+            "frameon": False,
+            **dict(self.domain.legend_options),
+        }
 
     def _fit_legend_tile(self) -> None:
         """Draw the export legend with the largest font size that fits its tile.
@@ -3564,17 +3748,34 @@ class XRayController:
         labels of the next projection. The legend size grows in proportion to its font size,
         because its spacing is defined in font units. One measurement at a reference size
         therefore gives the fitting size, and a second measurement confirms it. Saved images omit
-        the selection ring, so the export legend omits its entry.
+        the selection ring, so the export legend omits its entry. A saved figure has no status
+        line, so the last entry, without a marker, states what each projection samples; see
+        :meth:`_sampling_note`. An export needs current evidence, so its current solution box
+        normally lies on the box of the shown samples. The two outlines then draw one black line
+        with blue dashes, and the legend shows that line once, as the solution box of the shown
+        samples.
         """
         legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
         if legend_axes is None or not all_handles:
             return
-        kept = [
-            (handle, label)
-            for handle, label in zip(all_handles, all_labels, strict=True)
-            if label not in ("Selected sample", "Selected point")
-        ]
-        handles, labels = [handle for handle, _ in kept], [label for _, label in kept]
+        # The last four entries are the marks: the box of the shown samples, the current box,
+        # the selection ring, and the band outside the design space. A violation text can
+        # repeat one of their texts, so their positions identify them.
+        handles, labels = list(all_handles[:-4]), list(all_labels[:-4])
+        sampled, current, _, band = all_handles[-4:]
+        if self._boxes_coincide():
+            # The two outlines lie on each other, so the legend shows them as they are drawn.
+            handles.append((sampled, current))
+            labels.append("Solution box of the shown samples")
+        else:
+            handles += [sampled, current]
+            labels += list(all_labels[-4:-2])
+        handles.append(band)
+        labels.append(all_labels[-1])
+        # A saved figure has no status line, so the legend states what each projection samples.
+        handles.append(Line2D([], [], linestyle="none"))
+        labels.append(wrap_text_to_limit(self._sampling_note(), _LEGEND_CHARACTERS))
+        self._export_note = labels[-1]
         options = self._legend_options()
         if "fontsize" in options or "prop" in options:
             cast(Any, legend_axes).legend(handles, labels, **options)
@@ -3605,6 +3806,106 @@ class XRayController:
         cast(Any, legend_axes).legend(
             handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
         )
+
+    def _boxes_coincide(self) -> bool:
+        """Return whether the current solution box equals the box of every shown projection.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True when every retained projection was sampled with the current solution box, so
+            its solid and dashed outlines lie on each other.
+        """
+        box = self.domain.solution_box
+        return all(
+            np.array_equal(item.solution_box.lower, box.lower)
+            and np.array_equal(item.solution_box.upper, box.upper)
+            for item in self.runtime.projections
+        )
+
+    def _compound_entry(
+        self, handles: Sequence[object], labels: Sequence[str]
+    ) -> tuple[tuple[object, object], str] | None:
+        """Return the legend entry of a sample that is physically infeasible and also bad.
+
+        Parameters
+        ----------
+        handles : Sequence[object]
+            Legend handles of the export, in legend order.
+        labels : Sequence[str]
+            Legend texts of the export, one per handle.
+
+        Returns
+        -------
+        tuple of (tuple of two handles, str) or None
+            A pair of handles, the ring and the first requirement shape, which the legend draws
+            on top of each other, and its text, wrapped as the other legend texts. The text
+            says that the ring can surround the shape of any violated requirement. None when no
+            shown row is both physically infeasible and bad, or the legend has no such classes.
+
+        Notes
+        -----
+        A row can be physically infeasible and violate a requirement at once. The projection
+        then draws the requirement shape inside the ring. The legend lists the two classes
+        separately, so this entry shows the combined mark and names its meaning.
+        """
+        both = any(
+            bool(np.any(~item.is_feasible & (item.requirement_violated > 0)))
+            for item in self.runtime.projections
+        )
+        if not both or "Physically infeasible" not in labels:
+            return None
+        ring = handles[labels.index("Physically infeasible")]
+        shapes = [
+            handle
+            for handle in handles
+            if isinstance(handle, PathCollection)
+            and (
+                str(handle.get_gid() or "").startswith(_REQUIREMENT_GID)
+                or handle.get_label() == "Bad design"
+            )
+        ]
+        if not shapes:
+            return None
+        text = "Physically infeasible and bad (ring around the mark)"
+        return (ring, shapes[0]), wrap_text_to_limit(text, _LEGEND_CHARACTERS)
+
+    def _sampling_note(self) -> str:
+        """Return the sentence that states what the samples of each projection are.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            For a model source, the number of samples of each projection, or their range, and
+            the box of the other variables, if any. For stored rows, the rule that selects the
+            rows. Then the requirement that a bad sample shows when it violates several.
+        """
+        others = len(self.domain.variables) > 2
+        if self._stored_source:
+            note = (
+                "Each projection shows the stored points inside the solution box in the other "
+                "variables."
+                if others
+                else "Each projection shows every stored point."
+            )
+        else:
+            counts = sorted({len(item.samples) for item in self.runtime.projections})
+            if not counts:
+                return "No samples."
+            amount = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
+            note = f"Each projection: {amount} random samples"
+            note += "; the other variables vary inside the solution box." if others else "."
+        criterion = self.domain.marker_colors_criterion
+        noun = "point" if self._stored_source else "sample"
+        if len(self.domain.quantities_of_interest) > 1 and criterion == "worst":
+            note += f" A bad {noun} shows its worst violated requirement."
+        elif len(self.domain.quantities_of_interest) > 1 and criterion == "random":
+            note += f" A bad {noun} shows one violated requirement, chosen at random."
+        return note
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Apply variable limits, labels, units, tick format, and a square axes aspect.
@@ -3669,16 +3970,18 @@ class XRayController:
         axes.set_box_aspect(None if self._focused_tile() is not None else 1)
         for spine in axes.spines.values():
             spine.set_visible(False)
-        axes.tick_params(direction="out", length=3, labelsize=9, pad=3, color="0.5")
+        axes.grid(False)
+        axes.tick_params(direction="out", length=3, labelsize=9.5, pad=3, color="0.5")
         axes.ticklabel_format(useMathText=True)
         self._set_ticks(axes, pair)
         for axis, (lower, upper) in (
             (axes.xaxis, (x_lower, x_upper)),
             (axes.yaxis, (y_lower, y_upper)),
         ):
-            formatter = tick_formatter(lower, upper)
-            if formatter is not None:
-                axis.set_major_formatter(formatter)
+            if tick_formatter(lower, upper) is not None:
+                # The prefix rule of the sliders, written as math text: the text font of the
+                # projections has no minus sign, and math text draws it from the math font.
+                axis.set_major_formatter(EngFormatter(sep="", useMathText=True))
 
     def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Choose round ticks for the design spaces of a projection and its current size.
@@ -3737,6 +4040,10 @@ class XRayController:
                 # No interval count keeps the labels apart: one interval shows the two limits.
                 ticks = tick_values(lower, upper, 1)
             axis.set_major_locator(FixedLocator(ticks))
+            # A draw creates the missing tick labels with the settings of that moment, so the
+            # labels are created here, in the font of the other texts.
+            with _plot_style():
+                axis.get_major_ticks(len(ticks))
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Draw four draggable solution-box lines and register their bound identities.
@@ -3813,16 +4120,15 @@ class XRayController:
         Returns
         -------
         dict[str, Any]
-            Matplotlib line keywords: the draggable-lines color, a dashed style with white gaps,
-            the width, and the domain options. The white gaps keep the dashes distinct where the
-            current box lies on the black box of the last plot update.
+            Matplotlib line keywords: the draggable-lines color, a dashed style, the width, and
+            the domain options. Where the current box lies on the wider black box of the last
+            plot update, the black line shows in the gaps, so the two read as one dashed line.
         """
         return cast(
             dict[str, Any],
             {
                 "color": self.domain.draggable_lines_color,
-                "linestyle": "--",
-                "gapcolor": "white",
+                "linestyle": (0, (3.0, 2.0)),
                 "linewidth": linewidth,
                 **dict(self.domain.draggable_line_options),
             },
@@ -5428,6 +5734,239 @@ def _parse_number(text: str) -> float:
         raise ValueError(f"{text.strip()!r} is not a number") from None
 
 
+def _class_style(
+    defaults: Mapping[str, object], configured: Mapping[str, object]
+) -> dict[str, Any]:
+    """Merge the plot options of a domain over the window style of one sample class.
+
+    Parameters
+    ----------
+    defaults : Mapping[str, object]
+        Window style of the class, as ``Axes.scatter`` keywords, such as ``_VALID_STYLE``.
+    configured : Mapping[str, object]
+        Plot options of the domain for the class. Each key replaces the default key.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``Axes.scatter`` keywords. A configured face color (``facecolors`` or an alias) removes
+        the default face color, a configured edge color (``edgecolors`` or an alias) removes the
+        default edge color, and ``c`` or ``color`` removes both, so a configured color applies
+        alone. A blue ``edgecolors`` on the open infeasible ring therefore gives a blue ring.
+        A configured line width key, such as ``lw``, removes the default line widths. A
+        configured line marker, such as ``x``, turns an open default (no face color) into the
+        marker color, because Matplotlib draws a line marker with its face color. The marker
+        color is then the configured edge color, or else the default edge color.
+
+    Notes
+    -----
+    Matplotlib rejects ``c`` together with ``color``, and ``linewidth`` together with
+    ``linewidths``, and it ignores ``facecolors`` when ``c`` is given. A default next to a
+    configured alias could therefore raise an error or hide the configured value.
+    """
+    style = dict(defaults)
+    keys = set(configured)
+    # "c" and "color" set the fill and the edge; the other keys set one of them.
+    replaced: frozenset[str] = frozenset()
+    if keys & _FACE_COLOR_KEYS:
+        replaced |= _FACE_COLOR_KEYS
+    if keys & ({"c", "color"} | _EDGE_COLOR_KEYS):
+        replaced |= _EDGE_COLOR_KEYS
+    if keys & {"c", "color"}:
+        replaced |= _FACE_COLOR_KEYS
+    style = {key: value for key, value in style.items() if key not in replaced}
+    if _LINE_WIDTH_KEYS & keys:
+        style = {key: value for key, value in style.items() if key not in _LINE_WIDTH_KEYS}
+    line_marker = "marker" in keys and not MarkerStyle(cast(Any, configured["marker"])).is_filled()
+    if line_marker and style.get("facecolors") == "none":
+        # A line marker, such as x, takes its color from the face color, so an open face would
+        # hide it. The edge color becomes the marker color: a configured one, or the default.
+        edges = [configured[key] for key in ("edgecolors", "edgecolor", "ec") if key in configured]
+        style["c"] = edges[0] if edges else style.pop("edgecolors")
+        style.pop("edgecolors", None)
+        del style["facecolors"]
+    return {**style, **configured}
+
+
+def _scale_markers(collection: PathCollection, factor: float) -> None:
+    """Scale the marker areas and the edge widths of one scatter collection.
+
+    Parameters
+    ----------
+    collection : matplotlib.collections.PathCollection
+        Scatter collection of one sample class.
+    factor : float
+        Positive factor on the marker areas.
+
+    Returns
+    -------
+    None
+        No return value. The collection changes in place.
+
+    Notes
+    -----
+    The edge widths take the same factor. A smaller factor is a denser projection, where the
+    markers touch; thinner dark edges then cover less of the fill colors, so a crowded region
+    keeps about the colors of the legend. A larger factor gives thicker edges for large markers.
+    """
+    collection.set_sizes(np.asarray(collection.get_sizes()) * factor)
+    collection.set_linewidth((np.asarray(collection.get_linewidth()) * factor).tolist())
+
+
+def _interleave_layers(axes: Axes, collection: PathCollection, layers: int) -> None:
+    """Split a sample class into layers that interleave with the layers of the other classes.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Projection axes that hold the collection.
+    collection : matplotlib.collections.PathCollection
+        Scatter collection of one sample class, with its final style and drawing order
+        (``zorder``) between 1 and 2.
+    layers : int
+        Positive number of layers of the projection, the same for every class. One keeps the
+        class in one piece.
+
+    Returns
+    -------
+    None
+        No return value. The collection keeps its first layer, and the axes receive one new
+        collection, with the same style, label, and identifier, for each further layer.
+
+    Notes
+    -----
+    Markers drawn later cover markers drawn earlier. If each class were drawn in one piece, the
+    class drawn last would cover a crowded region, and it would look more frequent than it is.
+    The function therefore deals the rows of the class to ``k = layers`` layers, row ``i`` to
+    layer ``i mod k``. The caller chooses ``k`` from the samples of the whole projection, at most
+    ``_DRAW_LAYERS`` and with at least ``_LAYER_SAMPLES`` samples per layer, so every class of
+    a projection has the same layers, and a rare class is spread over them like a frequent one.
+    Layer ``j`` of every class lies above layer ``j - 1`` of every class, and the class order
+    holds only inside one layer. Every layer lies below the box outlines and the selection
+    ring, so the boxes stay visible on any number of samples. The top layer then holds about
+    the same fraction of each class, so the visible area of a class follows its sample count.
+    The rows are dealt by their index, so a redraw gives the same picture and draws no random
+    numbers.
+
+    A copied layer takes the style, the label, and the identifier of the class, so the legend,
+    the selection, and the marker size choice treat it as part of the class. A class with a
+    property per sample, such as configured sizes or mapped colors, stays in one piece, and
+    the caller keeps a class with a configured drawing order (``zorder``) in one piece.
+    """
+    offsets = np.asarray(collection.get_offsets())
+    # Every layer lies between 1 and 1.9, below the box outlines at 2. The class order, from 1 to
+    # 1.4, shrinks to a fifth of one layer step, so it holds only inside one layer.
+    step = 0.9 / layers
+    collection.set_zorder(1.0 + 0.5 * step * (collection.get_zorder() - 1.0))
+    # A property with one value per sample, such as configured sizes or mapped colors, would
+    # need the same split as the coordinates. Such a class stays in one piece.
+    per_sample = collection.get_array() is not None or any(
+        len(np.atleast_1d(values)) > 1
+        for values in (
+            collection.get_sizes(),
+            np.atleast_2d(collection.get_facecolor()),
+            np.atleast_2d(collection.get_edgecolor()),
+            np.atleast_1d(collection.get_linewidth()),
+        )
+    )
+    if layers < 2 or per_sample:
+        return
+    collection.set_offsets(offsets[0::layers])
+    for layer in range(1, min(layers, len(offsets))):
+        copy = PathCollection(
+            collection.get_paths(),
+            sizes=collection.get_sizes(),
+            offsets=offsets[layer::layers],
+            offset_transform=collection.get_offset_transform(),
+        )
+        # The copy takes the colors, the widths, the transform, the clipping, and the label of
+        # the class. Scatter markers are sized in points, so the transform matters.
+        copy.update_from(collection)
+        copy.set_rasterized(collection.get_rasterized())
+        copy.set_zorder(collection.get_zorder() + step * layer)
+        copy.set_gid(collection.get_gid())
+        axes.add_collection(copy, autolim=False)
+
+
+def _quiet_entry(legend: Legend | None, note: str) -> None:
+    """Draw the legend text of the sampling note smaller and in gray.
+
+    Parameters
+    ----------
+    legend : matplotlib.legend.Legend or None
+        Export legend, or None when the figure has no legend.
+    note : str
+        Text of the sampling note, as the legend shows it.
+
+    Returns
+    -------
+    None
+        No return value. The legend text equal to ``note`` changes in place; the legend can
+        list its entries in any order, for example with ``reverse=True``.
+
+    Notes
+    -----
+    The note explains the samples; the entries above it identify the marks. A smaller gray
+    note keeps the marks first in the reading order. The legend was fitted with the larger
+    note, so the smaller note still fits its tile.
+    """
+    if legend is None:
+        return
+    for text in legend.get_texts():
+        if text.get_text() == note:
+            text.set_fontsize(0.85 * float(text.get_fontsize()))
+            text.set_color(NEUTRAL_COLOR)
+
+
+def _even_legend_markers(legend: Legend | None) -> None:
+    """Give every sample-class marker of a legend one readable area.
+
+    Parameters
+    ----------
+    legend : matplotlib.legend.Legend or None
+        Export legend, or None when the figure has no legend.
+
+    Returns
+    -------
+    None
+        No return value. The markers of the legend change in place.
+
+    Notes
+    -----
+    A legend copies the marker areas of its scatter collections. The marker size choice of the
+    window shrinks these areas for a dense projection, so a cross in the legend would shrink to
+    a dot that no reader can match with a class. The legend therefore shows each class at
+    ``_LEGEND_MARKER_AREA`` times the square of its marker scale, so the markers grow with the
+    legend font and have equal areas.
+    """
+    if legend is None:
+        return
+    area = _LEGEND_MARKER_AREA * float(legend.markerscale) ** 2
+    for handle in legend.legend_handles:
+        if isinstance(handle, PathCollection):
+            handle.set_sizes([area])
+
+
+def _plot_style() -> AbstractContextManager[None]:
+    """Return the Matplotlib settings context in which the window creates its plot artists.
+
+    No inputs.
+
+    Returns
+    -------
+    contextlib.AbstractContextManager[None]
+        ``matplotlib.rc_context`` with :func:`designoptpy.core.plotting.style.figure_style`.
+
+    Notes
+    -----
+    An artist reads the font and the math font when it is created, so every text that the
+    window creates inside this context uses Computer Modern, as the other DesignOptPy figures
+    do. The context sets no layout engine: the window places its axes itself, and the figure
+    exists before the first context. The explicit font sizes of the window stay.
+    """
+    return cast(AbstractContextManager[None], mpl.rc_context(cast(Any, figure_style())))
+
+
 def _outline(
     x_lower: float, x_upper: float, y_lower: float, y_upper: float
 ) -> tuple[list[float], list[float]]:
@@ -5456,19 +5995,36 @@ def _legend_icon(handle: object) -> QPixmap:
     Parameters
     ----------
     handle : object
-        Scatter collection, line, or patch of the legend.
+        Scatter collection, line, or patch of the legend, or a tuple of them for a combined
+        mark.
 
     Returns
     -------
     QPixmap
-        Marker icon for a sample class or a ring, line icon for a box outline, and rectangle
-        icon for an area. Other handles give an empty icon.
+        Marker icon for a sample class or a ring, line icon for a box outline, rectangle icon
+        for an area, and the icons of its parts on top of each other for a tuple, with a later
+        marker drawn smaller, so it shows inside the first. Other
+        handles give an empty icon.
 
     Notes
     -----
     The icons use the renderer of the Quantities and Inspect pages, so a class marker has one
     look everywhere in the window.
     """
+    if isinstance(handle, tuple):
+        # A combined mark: the icons of its parts, drawn on top of each other. A marker after the
+        # first is drawn at 9 of 16 pixels, so the ring of the first shows around it.
+        icon = QPixmap(22, 16)
+        icon.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(icon)
+        for index, part in enumerate(handle):
+            marker = _collection_marker(part) if isinstance(part, Collection) else None
+            if index and marker is not None:
+                painter.drawPixmap(0, 4, marker_icon(*marker, size=9, width=22))
+            else:
+                painter.drawPixmap(0, 0, _legend_icon(part))
+        painter.end()
+        return icon
     if isinstance(handle, Collection):
         marker = _collection_marker(handle)
         if marker is not None:
