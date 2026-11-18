@@ -39,6 +39,7 @@ from point_plot_fixtures import (
 )
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.point import (
     BayesianOptions,
     EvaluationOptions,
@@ -1302,7 +1303,7 @@ def test_constraint_boundaries_reuse_the_constraint_values_of_the_merit_grid() -
     )
     assert sum(rows) == 25
     assert any(
-        item.get_label() == "Inequality Constraint 1"
+        item.get_label() == "inequality boundary 1"
         for axis in plot.axes
         for item in axis.collections
         if isinstance(item, QuadContourSet)
@@ -1380,14 +1381,20 @@ def test_stationary_unbounded_history_has_drawable_contours(
     plotted.figure.canvas.draw()
     vertices = contour_vertices(plotted.axes)
     assert np.all(np.isfinite(vertices))
+    # Filled bands have one path per band, not per level; the line sets carry the levels.
     contours = [
         artist
         for axis in plotted.axes
         for artist in axis.collections
-        if isinstance(artist, QuadContourSet)
+        if isinstance(artist, QuadContourSet) and not artist.filled
     ]
     if plotter is plot_point_optimization_results:
-        assert any(contour.colorbar is not None for contour in contours)
+        assert any(
+            artist.colorbar is not None
+            for axis in plotted.axes
+            for artist in axis.collections
+            if isinstance(artist, QuadContourSet)
+        )
     for contour in contours:
         for level, path in zip(contour.levels, contour.get_paths(), strict=True):
             if path.vertices.size:
@@ -1633,21 +1640,21 @@ def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() ->
     assert len(inequality) == 2
     assert len(equality) == 1
     assert [handle.get_label() for handle in inequality] == [
-        "Inequality Constraint 1",
-        "Inequality Constraint 2",
+        "inequality boundary 1",
+        "inequality boundary 2",
     ]
-    assert equality[0].get_label() == "Equality Constraint 1"
+    assert equality[0].get_label() == "equality boundary 1"
     for handle, coordinate, expected in ((inequality[0], 0, 0.25), (inequality[1], 1, -0.5)):
         vertices = np.vstack([path.vertices for path in handle.get_paths() if path.vertices.size])
         assert_allclose(vertices[:, coordinate], expected, atol=1e-12)
         assert handle.axes is axis
         assert handle.get_gid() == "OptimizationInequalityConstraintBoundary"
-        assert_allclose(handle.get_edgecolors(), [to_rgba("tab:red")], atol=1e-12)
-        assert_allclose(handle.get_linewidths(), [2.0], atol=1e-12)
+        assert_allclose(handle.get_edgecolors(), [to_rgba(NEUTRAL_COLOR)], atol=1e-12)
+        assert_allclose(handle.get_linewidths(), [1.6], atol=1e-12)
     vertices = np.vstack([path.vertices for path in equality[0].get_paths() if path.vertices.size])
     assert_allclose(vertices[:, 0] - vertices[:, 1], 0.0, atol=1e-12)
     assert equality[0].get_gid() == "OptimizationEqualityConstraintBoundary"
-    assert_allclose(equality[0].get_edgecolors(), [to_rgba("tab:blue")], atol=1e-12)
+    assert_allclose(equality[0].get_edgecolors(), [to_rgba(item_color(3))], atol=1e-12)
     assert existing_line in axis.lines
     assert not other_axis.collections
     assert plt.gca() is other_axis
@@ -1667,7 +1674,7 @@ def test_public_constraint_boundaries_accept_absent_constraint_kinds() -> None:
     )
     assert inequality == ()
     assert len(equality) == 1
-    assert equality[0].get_label() == "Equality Constraint 1"
+    assert equality[0].get_label() == "equality boundary 1"
 
 
 def test_public_constraint_boundaries_reject_misaligned_values_before_drawing() -> None:

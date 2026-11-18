@@ -27,10 +27,12 @@ import numpy as np
 from matplotlib.animation import AbstractMovieWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.plotting.style import PHASE_COLOR
 from designoptpy.point.problem import _as_real_scalar
 
 from .base import _close_new_figures_on_error, _savefig_keywords
@@ -53,7 +55,8 @@ class SliderOptions:
     height : float
         Slider height, in figure-relative coordinates (0 to 1).
     label : str
-        Text label displayed next to the slider.
+        Text label displayed next to the slider. Default ``"frame"``: the slider selects a
+        recorded frame, and the figure title names its iteration or trial.
     initial_frame : int
         Zero-based (first index is 0) index of the frame shown when the animation is created.
         Negative indices count from the end. Default -1 shows the last frame.
@@ -70,7 +73,7 @@ class SliderOptions:
     bottom: float = 0.04
     width: float = 0.8
     height: float = 0.04
-    label: str = "Iteration"
+    label: str = "frame"
     initial_frame: int = -1
 
     def __post_init__(self) -> None:
@@ -530,8 +533,21 @@ def plot_create_gif_video_slider(
         Controller containing the ``FuncAnimation``, optional slider, synchronized
         frame callback, export policy, and current frame.
 
+    Raises
+    ------
+    ValueError
+        If ``frame_count`` is not positive, ``selected_frames`` is empty or repeats a frame,
+        ``figure_size_inches`` or the frame dpi is not finite and positive, or a caller
+        constrained-layout rectangle leaves less than 5 percent of the figure height above the
+        slider.
+
     Notes
     -----
+    The slider sits below the panels: with a constrained layout (the figures of this package),
+    the layout rectangle leaves the slider room; otherwise the subplot bottom moves up. A
+    caller layout rectangle keeps its sides and top; only its bottom rises above the slider.
+    The slider track is light grey; its number is hidden because the title of each view
+    names the iteration or trial of the shown frame.
     The update callback supplies the artists for each zero-based frame index.
     Playback and slider changes call the same controller method.
     The slider starts at the last frame unless its initial-frame option selects another frame.
@@ -578,12 +594,23 @@ def plot_create_gif_video_slider(
 
     slider: Slider | None = None
     if slider_configuration.enabled and frame_count > 1:
-        figure.subplots_adjust(
-            bottom=max(
-                figure.subplotpars.bottom,
-                slider_configuration.bottom + slider_configuration.height + 0.04,
-            )
-        )
+        reserved = slider_configuration.bottom + slider_configuration.height + 0.04
+        engine = figure.get_layout_engine()
+        if isinstance(engine, ConstrainedLayoutEngine):
+            # The constrained layout places the panels inside its rectangle; the slider sits
+            # below that rectangle, outside the managed panels.
+            # Keep a caller rectangle; only raise its bottom above the slider.
+            left, bottom, width, height = engine.get().get("rect") or (0.0, 0.0, 1.0, 1.0)
+            top = bottom + height
+            bottom = max(bottom, reserved)
+            if top - bottom < 0.05:
+                raise ValueError(
+                    "The constrained-layout rectangle leaves no panel space above the slider; "
+                    "raise its top or disable the slider."
+                )
+            engine.set(rect=(left, bottom, width, top - bottom))
+        else:
+            figure.subplots_adjust(bottom=max(figure.subplotpars.bottom, reserved))
         slider_axis = figure.add_axes(
             (
                 slider_configuration.left,
@@ -599,7 +626,14 @@ def plot_create_gif_video_slider(
             frame_count - 1,
             valinit=initial_frame,
             valstep=1,
+            color=PHASE_COLOR,
+            track_color="#EEEEEE",
+            initcolor="none",
+            valfmt="%d",
         )
+        # The slider position selects a frame; the figure title names its iteration or trial,
+        # so a second, zero-based number beside the slider would contradict it.
+        slider.valtext.set_visible(False)
     # Playback and animation export: FuncAnimation requests the redraw after each frame itself.
     animation = FuncAnimation(
         figure,

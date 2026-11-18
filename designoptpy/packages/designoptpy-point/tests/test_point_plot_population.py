@@ -21,7 +21,7 @@ import pytest
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.quiver import Quiver
 from PIL import Image
-from point_plot_assertions import assert_xy_data, contour_vertices
+from point_plot_assertions import assert_xy_data
 from point_plot_fixtures import (
     population_stage_result,
     population_trace_result,
@@ -176,8 +176,8 @@ def test_default_stage_keeps_the_generic_current_next_projection() -> None:
 
     Notes
     -----
-    Each ordered coordinate pair projects the same stored members with the requested
-    variable labels.
+    Two variables give one panel with the first variable across; it projects the stored
+    members with the requested variable labels.
     """
 
     result = population_stage_result("genetic_algorithm")
@@ -190,62 +190,13 @@ def test_default_stage_keeps_the_generic_current_next_projection() -> None:
         ("current_population", result.history[-2].population),
         ("next_population", result.history[-1].population),
     ):
-        for first, second in ((0, 1), (1, 0)):
+        for first, second in ((0, 1),):
             pair_axes = [
                 axis
                 for axis in plotted.axes
                 if (axis.get_xlabel(), axis.get_ylabel()) == (names[first], names[second])
             ]
             assert_xy_data(pair_axes, identifier, expected[:, [first, second]])
-
-
-def test_two_variable_progress_evaluates_one_contour_grid_for_both_panels() -> None:
-    """Both ordered-pair panels of a two-variable problem show one evaluated contour grid.
-
-    Regression: Prevent the swapped panel from evaluating the objective grid a second time,
-    and prevent its contour from losing the mirror geometry of the first panel.
-
-    No explicit inputs.
-
-    Returns
-    -------
-    None
-        No return value. Assertions raise if the documented behavior changes.
-
-    Notes
-    -----
-    A 5 x 5 grid costs 25 objective rows. The panel with axes (x1, x0) shows the grid of the
-    panel with axes (x0, x1) with its axes swapped, so its contour vertices are the vertices of
-    the other panel with the two columns exchanged.
-    """
-    rows: list[int] = []
-
-    def objective(points: FloatArray) -> FloatArray:
-        """Record the batch size and return ``x0**2 + 2 * x1**2``.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design rows, shape (n_rows, 2).
-
-        Returns
-        -------
-        FloatArray
-            One objective value per row, shape (n_rows,).
-        """
-        rows.append(points.shape[0])
-        return points[:, 0] ** 2 + 2.0 * points[:, 1] ** 2
-
-    recorded = population_stage_result("genetic_algorithm")
-    result = replace(recorded, problem=replace(recorded.problem, objective=objective))
-    plotted = plot_population_progress(result, contour_resolution=5)
-    assert not isinstance(plotted, AnimationController)
-    assert sum(rows) == 25
-    first_panel, second_panel = (contour_vertices([axis]) for axis in plotted.axes)
-    # Every vertex of each panel lies on a vertex of the other panel after the axis swap.
-    distances = np.linalg.norm(first_panel[:, None, :] - second_panel[None, :, ::-1], axis=2)
-    assert np.max(np.min(distances, axis=1)) < 1e-12
-    assert np.max(np.min(distances, axis=0)) < 1e-12
 
 
 def test_population_progress_uses_all_ordered_pairs_and_style_overrides() -> None:
@@ -392,7 +343,7 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
         show_contour=False,
         style_options=ProgressStyleOptions(current_population={"gid": "controlled-start"}),
     )
-    assert_xy_data((plotted.axes[0],), "controlled-start", [[2.0, 1.0], [4.0, 3.0]])
+    assert_xy_data((plotted.axes[0],), "controlled-start", [[1.0, 2.0], [3.0, 4.0]])
     empty = replace(result, history=(), n_iterations=0)
     initial = plot_population_progress(
         empty,

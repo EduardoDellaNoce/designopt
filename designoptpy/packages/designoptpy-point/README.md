@@ -1768,6 +1768,13 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | Populations | `plot_population`, `animate_population`, or `plot_population_progress` | `PopulationIteration` records |
 
 The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
+
+Figure style:
+
+- A plot that creates its own figure uses the shared DesignOptPy style (`designoptpy.core.plotting.style.figure_style`): the Computer Modern font, Paul Tol's colorblind-safe colors, and the constrained layout. A plot that draws into a supplied `ax` keeps the caller's font and sizes.
+- Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, always with a second cue (marker shape, fill, or hatching). Other series take blue, cyan, yellow, and purple.
+- Objective backgrounds are a light field with thin contour lines. A level count places the levels at value quantiles, so steep fields still show their valleys; the colorbar says so.
+- Legends sit above the panels. Dense histories drop their markers. Converged populations in static population figures are zoomed, and the title says so.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
 The other views create their own figure.
 Constraint boundaries:
@@ -1775,7 +1782,8 @@ Constraint boundaries:
 - `plot_constraint_boundaries_2d(ax, x_grid, y_grid, inequality_values, equality_values)` adds zero-level constraint contours to existing axes and returns separate tuples of contour handles.
 - Residual rows follow NumPy row order: `[x_grid.ravel()[k], y_grid.ravel()[k]]` for row `k`.
 - An absent constraint kind accepts `None` or an empty array and returns an empty tuple.
-- Default inequality boundaries are red and equality boundaries are blue, with numbered labels `Inequality Constraint <k>` and `Equality Constraint <k>`.
+- Default inequality boundaries are solid dark grey lines and equality boundaries are dashed purple lines, with numbered labels `inequality boundary <k>` and `equality boundary <k>`.
+  Red is kept for infeasible designs: the result dashboard and the constraint-progress plot shade the region where an inequality is violated with red hatching.
 - The result dashboard and constraint-progress plot use the same boundary function.
 - The contours interpolate sampled values. A coarse grid can miss small features, and a zero without a sign change need not produce a boundary.
   Solver feasibility tolerances do not move these contours.

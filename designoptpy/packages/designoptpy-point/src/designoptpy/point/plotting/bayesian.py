@@ -24,7 +24,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import as_float_array
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting import color_palette_tol
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.point.methods.bayesian_optimization import (
     BayesianIteration,
     SurrogateModel,
@@ -36,10 +36,39 @@ from .base import (
     PlotOptions,
     PlotResult,
     _close_new_figures_on_error,
+    _figure_context,
     _finalize_plot,
-    _set_grid,
+    _finish_owned_figure,
+    _legend_above,
     _target_axes,
 )
+
+_BAND_ALPHA = 0.2
+"""Opacity of a prediction uncertainty band."""
+
+_NEW_POINT: dict[str, object] = {
+    "linestyle": "None",
+    "marker": "D",
+    "markersize": 8.0,
+    "markerfacecolor": item_color(2),
+    "markeredgecolor": NEUTRAL_COLOR,
+    "markeredgewidth": 1.0,
+    "zorder": 4.0,
+    "clip_on": False,
+}
+"""Marker of a newly evaluated design: a yellow diamond with a dark edge."""
+
+_OLD_POINT: dict[str, object] = {
+    "linestyle": "None",
+    "marker": "o",
+    "markersize": 6.0,
+    "markerfacecolor": NEUTRAL_COLOR,
+    "markeredgecolor": "white",
+    "markeredgewidth": 0.8,
+    "zorder": 3.5,
+    "clip_on": False,
+}
+"""Marker of an earlier evaluated design: a dark circle with a white edge."""
 
 
 @_close_new_figures_on_error
@@ -72,9 +101,11 @@ def plot_bayesian(
     Notes
     -----
     The function predicts on 400 equally spaced points across the design bounds.
-    It draws the mean and ``mean +/- 1.96 * standard_deviation``.
+    It draws the mean as a blue line and ``mean +/- 1.96 * standard_deviation`` as a light blue
+    band, with the evaluated designs as dark points on top.
     This approximates a central 95-percent interval for a Gaussian predictive response.
-    It is not the one-standard-deviation display used by the progress plot.
+    It is not the one-standard-deviation display used by the progress plot. A supplied axes
+    keeps the font of its caller; ``None`` creates a figure in the package style.
     """
 
     if result.problem.bounds.dimension != 1:
@@ -84,41 +115,42 @@ def plot_bayesian(
         -1, 1
     )
     prediction = model.predict(grid)
-    figure, axis = _target_axes(ax)
-    axis.plot(grid[:, 0], prediction.mean, label="surrogate")
-    axis.fill_between(
-        grid[:, 0],
-        prediction.mean - 1.96 * prediction.standard_deviation,
-        prediction.mean + 1.96 * prediction.standard_deviation,
-        alpha=0.25,
-        label="95% interval",
-    )
-    axis.scatter(result.evaluated_points[:, 0], result.evaluated_objectives, label="evaluated")
-    axis.legend()
-    axis.grid(True)
-    figure.tight_layout()
+    with _figure_context(ax is None):
+        figure, axis = _target_axes(ax)
+        axis.fill_between(
+            grid[:, 0],
+            prediction.mean - 1.96 * prediction.standard_deviation,
+            prediction.mean + 1.96 * prediction.standard_deviation,
+            color=item_color(0),
+            alpha=_BAND_ALPHA,
+            linewidth=0.0,
+            label=r"95 % interval, mean $\pm 1.96\,\sigma$",
+        )
+        axis.plot(
+            grid[:, 0], prediction.mean, color=item_color(0), linewidth=1.6, label="surrogate mean"
+        )
+        axis.scatter(
+            result.evaluated_points[:, 0],
+            result.evaluated_objectives,
+            s=30.0,
+            color=NEUTRAL_COLOR,
+            edgecolors="white",
+            linewidths=0.6,
+            zorder=3.0,
+            clip_on=False,
+            label="evaluated design",
+        )
+        axis.set_xlim(float(grid[0, 0]), float(grid[-1, 0]))
+        axis.set_xlabel("$x_{1}$")
+        axis.set_ylabel("objective")
+        _legend_above(axis)
+    if ax is None:
+        _finish_owned_figure(figure)
+    elif figure.get_layout_engine() is None:
+        figure.tight_layout()
     return _finalize_plot(
         PlotResult(figure=figure, axes=(axis,)), plot_options, "bayesian_surrogate.png"
     )
-
-
-def _tol_color(name: str) -> tuple[float, float, float]:
-    """Return a named Paul Tol bright color as three red, green, and blue component values.
-
-    The function converts the palette's three components into a red, green, blue (RGB) tuple.
-
-    Parameters
-    ----------
-    name : str
-        Named color accepted by color_palette_tol in the Paul Tol palette.
-
-    Returns
-    -------
-    tuple[float, float, float]
-        Red, green, and blue components in the interval [0, 1].
-    """
-    channels = np.asarray(color_palette_tol(name), dtype=np.float64).reshape(-1)
-    return float(channels[0]), float(channels[1]), float(channels[2])
 
 
 def _saved_model(model: object) -> SurrogateModel:
@@ -151,12 +183,18 @@ def _saved_model(model: object) -> SurrogateModel:
 
 
 def _bayesian_progress_frame(
-    grid: np.ndarray, objective_values: np.ndarray, model: object, title: str
-) -> tuple[Figure, Axes]:
+    grid: np.ndarray,
+    objective_values: np.ndarray,
+    model: object,
+    title: str,
+    *,
+    with_acquisition: bool,
+) -> tuple[Figure, Axes, Axes]:
     """Draw the objective, surrogate mean, and uncertainty band of one frame.
 
     The function calls the saved model's ``predict`` method on the supplied grid.
-    It draws dotted limits one prediction standard deviation above and below the mean.
+    It draws the objective as a dark dashed line, the mean as a blue line, and a light blue
+    band one prediction standard deviation above and below the mean.
     It rejects a frame whose model does not retain prediction support.
 
     Parameters
@@ -169,11 +207,15 @@ def _bayesian_progress_frame(
         Retained Gaussian-process model with a ``predict`` method.
     title : str
         Figure title.
+    with_acquisition : bool
+        True leaves the lower panel, on the same design axis, for the acquisition curve; False
+        writes there that the initial designs have no acquisition.
 
     Returns
     -------
-    tuple[Figure, Axes]
-        New figure and its axes. The band uses the model's default response uncertainty.
+    tuple[Figure, Axes, Axes]
+        New figure, its prediction axes, and its acquisition axes. The band uses the model's
+        default response uncertainty.
 
     Raises
     ------
@@ -181,42 +223,64 @@ def _bayesian_progress_frame(
         The result did not retain a model for this frame.
     """
     prediction = _saved_model(model).predict(grid)
-    figure, axis = plt.subplots()
+    # An iteration frame predicts with the model updated by that iteration's evaluation, while
+    # its expected improvement comes from the model before it.
+    mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
+    # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
+    figure, (axis, acquisition_axis) = plt.subplots(
+        2, 1, sharex=True, figsize=(6.4, 5.6), height_ratios=(3.0, 1.2)
+    )
+    if not with_acquisition:
+        acquisition_axis.text(
+            0.5,
+            0.5,
+            "expected improvement is not evaluated during initialization",
+            transform=acquisition_axis.transAxes,
+            ha="center",
+            va="center",
+            color=NEUTRAL_COLOR,
+            fontsize=0.9 * plt.rcParams["font.size"],
+        )
+        acquisition_axis.tick_params(left=False, labelleft=False)
+        acquisition_axis.grid(False)
+    axis.fill_between(
+        grid[:, 0],
+        prediction.mean - prediction.standard_deviation,
+        prediction.mean + prediction.standard_deviation,
+        color=item_color(0),
+        alpha=_BAND_ALPHA,
+        linewidth=0.0,
+        label=r"mean $\pm$ 1 standard deviation",
+    )
     axis.plot(
         grid[:, 0],
         objective_values,
-        "-",
-        color=_tol_color("blue"),
-        linewidth=2.0,
-        label="Objective Function",
+        "--",
+        color=NEUTRAL_COLOR,
+        linewidth=1.3,
+        label="objective (true)",
     )
     axis.plot(
         grid[:, 0],
         prediction.mean,
         "-",
-        color=_tol_color("green"),
-        linewidth=2.0,
-        label="Model Prediction",
-    )
-    axis.plot(
-        grid[:, 0],
-        prediction.mean + prediction.standard_deviation,
-        ":",
-        color=_tol_color("red"),
-        linewidth=2.0,
-    )
-    axis.plot(
-        grid[:, 0],
-        prediction.mean - prediction.standard_deviation,
-        ":",
-        color=_tol_color("red"),
-        linewidth=2.0,
-        label="Standard Deviation",
+        color=item_color(0),
+        linewidth=1.8,
+        label=mean_label,
     )
     axis.set_xlim(float(np.min(grid)), float(np.max(grid)))
-    axis.set_title(title)
-    _set_grid(axis, "minor")
-    return figure, axis
+    axis.set_ylabel("objective")
+    figure.suptitle(title)
+    acquisition_axis.set_ylabel("EI")
+    acquisition_axis.set_title(
+        "acquisition: expected improvement (EI) of the previous model"
+        if with_acquisition
+        else "acquisition",
+        loc="left",
+        fontsize=plt.rcParams["legend.fontsize"],
+    )
+    acquisition_axis.set_xlabel("$x_{1}$")
+    return figure, axis, acquisition_axis
 
 
 @_close_new_figures_on_error
@@ -275,6 +339,12 @@ def plot_bayesian_progress_1d(
 
     Notes
     -----
+    Each frame shows the true objective (dark dashed line), the surrogate mean (blue line), its
+    one-standard-deviation band (light blue), earlier evaluated designs (dark circles), and the
+    newly evaluated design (yellow diamond). A lower panel on the same design axis shows the
+    expected improvement of the previous model, with a dotted line at the new design; the
+    initial frame keeps that panel empty with a note, so every frame has the same layout.
+
     The function evaluates the objective once on the shared grid. The initial figure uses the
     initial design of experiments and its saved model. Each selected iteration uses its updated
     model for prediction. Expected improvement uses the previous model, previous best value, and
@@ -335,7 +405,7 @@ def plot_bayesian_progress_1d(
         figure : Figure
             Completed frame figure to save, retain, or close under the enclosing plot options.
         axis : Axes
-            Frame axes receiving an optional lower-left legend.
+            Frame axes receiving an optional legend above them.
         filename : str
             Frame filename relative to the configured output folder; unused when no folder is
             configured.
@@ -347,73 +417,84 @@ def plot_bayesian_progress_1d(
             retained figure handles or closes the figure according to the configured policy.
         """
         if include_legend:
-            axis.legend(loc="lower left")
+            _legend_above(axis)
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
             with staged_output_files((folder / filename,)) as (staged,):
                 figure.savefig(staged, **keyword_save_options)
             if close_figure_after_saving:
                 plt.close(figure)
+        _finish_owned_figure(figure)
         if retain_figures:
             plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
         else:
             plt.close(figure)
 
-    figure, axis = _bayesian_progress_frame(
-        grid, objective_values, result.initial_surrogate, "Initial Data"
-    )
-    axis.plot(
-        evaluated[:offset, 0],
-        objectives[:offset],
-        ".",
-        color=_tol_color("cyan"),
-        markersize=20.0,
-        label="Evaluated Points",
-    )
-    finish(figure, axis, "InitialData.png")
-    for index, record in enumerate(iterations):
-        if index % frame_stride and index != len(iterations) - 1:
-            continue
-        previous_best = record.previous_best_value
-        if record.evaluation_offset is None or previous_best is None:
-            raise ValueError("acquisition chronology evidence is unavailable.")
-        offset = record.evaluation_offset
-        improvement = expected_improvement(
+    with _figure_context(True):
+        figure, axis, _ = _bayesian_progress_frame(
             grid,
-            _saved_model(record.previous_surrogate),
-            float(previous_best),
-            record.exploration,
-        )
-        figure, axis = _bayesian_progress_frame(
-            grid, objective_values, record.surrogate, f"Iteration {record.iteration}"
+            objective_values,
+            result.initial_surrogate,
+            f"Bayesian optimization, initial data ({offset} designs)",
+            with_acquisition=False,
         )
         axis.plot(
             evaluated[:offset, 0],
             objectives[:offset],
-            ".",
-            color="black",
-            markersize=20.0,
-            label="Previous Points",
+            label="evaluated design",
+            **cast(dict[str, Any], _OLD_POINT),
         )
-        # The last record of a run that found no new candidate holds no evaluated point.
-        if record.evaluated_points.shape[0]:
-            axis.plot(
-                record.evaluated_points[:, 0],
-                np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
-                ".",
-                color=_tol_color("cyan"),
-                markersize=20.0,
-                label="Newly Evaluated Points",
+        finish(figure, axis, "InitialData.png")
+        for index, record in enumerate(iterations):
+            if index % frame_stride and index != len(iterations) - 1:
+                continue
+            previous_best = record.previous_best_value
+            if record.evaluation_offset is None or previous_best is None:
+                raise ValueError("acquisition chronology evidence is unavailable.")
+            offset = record.evaluation_offset
+            improvement = expected_improvement(
+                grid,
+                _saved_model(record.previous_surrogate),
+                float(previous_best),
+                record.exploration,
             )
-        acquisition_axis = axis.twinx()
-        acquisition_axis.set_ylabel("Expected improvement")
-        acquisition_axis.plot(
-            grid[:, 0],
-            improvement,
-            "-",
-            color=_tol_color("purple"),
-            linewidth=2.0,
-            label="Previous Expected Improvement",
-        )
-        finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
+            figure, axis, acquisition_axis = _bayesian_progress_frame(
+                grid,
+                objective_values,
+                record.surrogate,
+                f"Bayesian optimization, iteration {record.iteration}",
+                with_acquisition=True,
+            )
+            axis.plot(
+                evaluated[:offset, 0],
+                objectives[:offset],
+                label="earlier design",
+                **cast(dict[str, Any], _OLD_POINT),
+            )
+            # The last record of a run that found no new candidate holds no evaluated point.
+            if record.evaluated_points.shape[0]:
+                axis.plot(
+                    record.evaluated_points[:, 0],
+                    np.asarray(record.evaluated_objectives, dtype=np.float64).reshape(-1),
+                    label="new design",
+                    **cast(dict[str, Any], _NEW_POINT),
+                )
+                for design in record.evaluated_points[:, 0]:
+                    acquisition_axis.axvline(
+                        float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0
+                    )
+            acquisition_axis.fill_between(
+                grid[:, 0], 0.0, improvement, color=item_color(3), alpha=0.15, linewidth=0.0
+            )
+            acquisition_axis.plot(
+                grid[:, 0],
+                improvement,
+                "-",
+                color=item_color(3),
+                linewidth=1.5,
+                label="expected improvement (previous model)",
+            )
+            top = float(np.max(improvement)) if improvement.size else 0.0
+            acquisition_axis.set_ylim(0.0, 1.05 * top if top > 0.0 else 1.0)
+            finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)

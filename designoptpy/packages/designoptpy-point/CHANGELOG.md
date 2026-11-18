@@ -7,6 +7,36 @@ This distribution provides point optimization: the search for one best design. I
 
 - **Breaking:** the distribution is `designoptpy-point` and the import namespace is `designoptpy.point`. Before, they were
   `designopt-point` and `designopt.point`. No alias keeps the old names.
+- Plots: every point plot that creates its own figure uses the shared DesignOptPy figure style (Computer Modern, Paul Tol colors, constrained layout).
+  Caller axes keep the caller's style. Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, each with a second cue.
+  Legends sit above the panels. Default variable names are math text (`$x_{1}$`).
+- Plots: an integer `contour_levels` places the levels at value quantiles of the sampled field, and backgrounds are a light filled field with thin contour lines.
+  Before, Matplotlib chose evenly spaced levels, and steep fields showed few levels in their valleys. Colorbars state "levels at quantiles".
+- Plots: `plot_constraint_boundaries_2d` draws inequality boundaries dark grey and equality boundaries dashed purple (were red and blue), width 1.6 (was 2), with labels `inequality boundary <k>` and `equality boundary <k>` (were `Inequality Constraint <k>` and `Equality Constraint <k>`).
+  The dashboard and the constraint-progress plot shade the inequality-infeasible region with red hatching.
+- Plots: `plot_constraint_optimization_progress` shows three panels for two variables (design space, objective, largest violation) instead of two, and marks feasible designs with green circles and infeasible designs with red crosses (`ConstraintValues.feasible`).
+  The `initial_point` and `final_point` style options take line-marker properties, as in `plot_point_gradient_progress`.
+- Plots: the dashboard objective panel shows the objective with a dotted final-value line; the separate "Final-value error" line is removed. Peer "final minus current" panels share one y scale, and per-variable panels keep the variable's marker.
+- Plots: `plot_objective_value_progress_nd` arranges its panels in a grid of up to three columns and colors recorded designs by iteration (light is early), also in the objective history. Before, the colors showed the objective value without a key.
+- Plots: `plot_point_gradient_progress` zooms its left panel to the current step and names the gradient norm, step length, and arrow scale.
+- Plots: the dashboard's schematic gradient arrow starts at the start design and is shortened to stay inside the plotted slice (it started at the lower grid corner). The constraint-progress reference arrow is drawn only when `arrow_scale` is at least 0.03.
+- Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
+- Plots: `plot_population_progress` shows one panel for two variables (it showed both axis orders) and a scatterplot matrix of at most five variables otherwise. Stage figures show at most three coordinate pairs (particle swarm: nine), and the title names the cap.
+  Static population figures zoom each variable whose central designs (1 to 99 percent quantiles) span at most 15 percent of its axis, keep the bounds for a population collapsed to a point, and state the zoom and the markers outside the views in the title.
+- Plots: the constraint-progress plot draws the feasibility of the latest shown design on top, names the shared feasibility tolerance, and draws it as a dotted line when it is visible on the violation axis.
+  The violation axis is symmetric logarithmic (linear up to the tolerance) when the violations span more than two decades, so small violations of infeasible designs stay apart from zero. The history-only view (other than two variables) also draws the start objective at iteration 0.
+- Plots: `plot_point_optimization_contour_2d` samples the objective twice as densely by default (`grid_relative_step_size=0.005`, was 0.01), so narrow curved valleys get smooth contour tips. Tradeoff: four times the objective evaluations of the default grid.
+- Plots: in animations, legend entries that describe the end of the run (final value, final design, accepted step) carry "(at end)", and their reference lines are drawn from the first frame.
+- Plots: `plot_bayesian_progress_1d` draws expected improvement in a lower panel on the same design axis (was a twin y-axis), also as an empty panel with a note in the initial frame, and draws the one-standard-deviation limits as a band.
+- Plots: the animation slider label defaults to `"frame"` (line search: `"trial"`), and the slider hides its zero-based number; the figure title names the iteration or trial.
+  The slider keeps a caller's constrained-layout rectangle and only raises its bottom; a rectangle without panel space above the slider raises `ValueError`.
+- Plots: positive histories (objective values, gradient norms, step lengths) whose values span more than two decades use a logarithmic axis. Histories of more than 40 points drop their markers; in variable histories, neighboring variables then take different line styles.
+- Plots: objective panels of the constraint-progress plot mark infeasible designs with red crosses. In the history-only view, a start objective far outside the recorded range sits on the axis edge as a triangle with its value, so the history keeps its detail.
+- Plots: the differential-evolution and genetic-algorithm stage figures write the number of designs of each survivor decision into the survivor legend.
+- Plots: the Pareto colorbar follows a caller colormap, a fixed caller color gets no colorbar, and an empty Pareto archive draws empty panels (it raised an error).
+- Plots: a `levels` entry in the contour options replaces the level count, and more than 256 contour bands no longer exceed the colormap. A caller `label` in the constraint-boundary options names the boundaries in the legend. `legend_options` keep the legend entries, title, and fonts, and their `fontsize` and `title_fontsize` resize them.
+- Plots: caller style options replace the plot defaults instead of raising a duplicate-keyword error. This covers `cmap`, `norm`, `vmin`, and `vmax` of colored points, a `label` of the violation history, and the arrow geometry of gradient arrows.
+  A gradient arrow without a visible color gets no legend key, and the Pareto view rings every final member that is not exactly an archive row.
 - `simplex` reports `INFEASIBLE` only with a separating certificate that holds on the supplied rows. Compensated sums evaluate the certificate, and each sum has a cancellation error bound.
   A positive Phase I objective without this proof gives `NUMERICAL_ERROR`, because it can be cancellation noise on a feasible problem. `solve_quadratic_program` start repair reports the same status.
 - `simplex` forms the lower-bound shift with one compensated sum, so a small product survives when large products cancel. Fixed coordinates `[1, 1e16, -1e16]` on `x1 + x2 + x3 = 1` no longer report a false `INFEASIBLE`.

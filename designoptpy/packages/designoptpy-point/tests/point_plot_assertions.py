@@ -100,13 +100,15 @@ def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> Flo
     Notes
     -----
     The helper combines the vertices of each matching contour path. It requires at least one
-    nonempty path.
+    nonempty path. Filled contour sets are skipped: their paths enclose bands between levels,
+    so their vertices do not lie on one level.
     """
     paths = [
         path.vertices
         for axis in axes
         for artist in axis.collections
         if isinstance(artist, QuadContourSet)
+        and not artist.filled
         and (identifier is None or artist.get_gid() == identifier)
         for path in artist.get_paths()
         if path.vertices.size

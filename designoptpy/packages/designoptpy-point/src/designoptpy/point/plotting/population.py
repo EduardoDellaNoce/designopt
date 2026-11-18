@@ -10,7 +10,8 @@ each generation.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -19,7 +20,9 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .animation import (
@@ -29,23 +32,39 @@ from .animation import (
     plot_create_gif_video_slider,
 )
 from .base import (
+    DENSE_POINTS,
     PlotOptions,
     PlotResult,
     PopulationStage,
     ProgressStyleOptions,
     _artist_options,
     _close_new_figures_on_error,
+    _figure_context,
     _finalize_plot,
+    _finish_owned_figure,
     _finite_limits,
+    _iteration_axis,
+    _legend_above,
+    _log_if_wide,
     _objective_grid,
-    _plot_contour,
+    _plot_objective_contour,
     _population_iterations,
     _population_start,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
 )
-from .stages import FrameUpdate, _resolve_population_stage, _stage_panels
+from .stages import (
+    FrameUpdate,
+    _filled,
+    _marker_area,
+    _member,
+    _resolve_population_stage,
+    _stage_panels,
+)
+
+MAX_MATRIX_VARIABLES = 5
+"""Largest number of design variables in the generic population scatterplot matrix."""
 
 
 @_close_new_figures_on_error
@@ -74,47 +93,96 @@ def plot_population(
     Notes
     -----
     For one variable, the function places initial and final populations on separate horizontal
-    rows. Otherwise it projects the first two design coordinates.
-    The second panel uses recorded iteration numbers and best objective values.
+    rows. Otherwise it projects the first two design coordinates. Initial members are open grey
+    circles, final members blue filled circles, and an open dark diamond around the returned
+    best design, so the final members under it stay visible.
+    The second panel draws the best objective value as steps over the recorded iteration
+    numbers, because it changes only when a generation finds a better design. A positive history
+    that spans more than two decades uses a logarithmic axis.
     """
 
     dimension = result.problem.bounds.dimension
     styles = style_options or ProgressStyleOptions()
-    figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
-    axes = tuple(np.asarray(axes_array).reshape(-1))
-    if dimension == 1:
-        axes[0].scatter(
-            result.initial_population[:, 0],
-            np.zeros(result.initial_population.shape[0]),
-            **_artist_options({"label": "initial"}, styles.current_population),
-        )
-        axes[0].scatter(
-            result.final_population[:, 0],
-            np.ones(result.final_population.shape[0]),
-            **_artist_options({"label": "final"}, styles.final_population),
-        )
-    else:
-        axes[0].scatter(
-            result.initial_population[:, 0],
-            result.initial_population[:, 1],
-            **_artist_options({"label": "initial"}, styles.current_population),
-        )
-        axes[0].scatter(
-            result.final_population[:, 0],
-            result.final_population[:, 1],
-            **_artist_options({"label": "final"}, styles.final_population),
-        )
-    axes[0].legend()
-    axes[0].grid(True)
-    axes[1].plot(
-        [0, *[item.iteration for item in result.history]],
-        result.objective_history,
-        **_artist_options({"marker": "o"}, styles.objective_line),
+    size = _marker_area(result)
+    names = _variable_names(dimension, None)
+    initial_options = _artist_options(
+        {**_member(0.8 * size), "label": "initial population", "clip_on": False},
+        styles.current_population,
     )
-    axes[1].set_xlabel("Iteration")
-    axes[1].set_ylabel("Best objective")
-    axes[1].grid(True)
-    figure.tight_layout()
+    final_options = _artist_options(
+        {
+            **_filled("o", 0.8 * size, item_color(0)),
+            "label": "final population",
+            "zorder": 3.0,
+            # Members on a bound stay whole markers.
+            "clip_on": False,
+        },
+        styles.final_population,
+    )
+    iterations = np.asarray([0, *[item.iteration for item in result.history]])
+    dense = iterations.size > DENSE_POINTS
+    with _figure_context(True):
+        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.3))
+        axes = tuple(np.asarray(axes_array).reshape(-1))
+        if dimension == 1:
+            axes[0].scatter(
+                result.initial_population[:, 0],
+                np.zeros(result.initial_population.shape[0]),
+                **initial_options,
+            )
+            axes[0].scatter(
+                result.final_population[:, 0],
+                np.ones(result.final_population.shape[0]),
+                **final_options,
+            )
+            axes[0].set_yticks([0.0, 1.0], ["initial", "final"])
+            axes[0].set_ylim(-0.5, 1.5)
+            axes[0].set_xlabel(names[0])
+        else:
+            axes[0].scatter(
+                result.initial_population[:, 0], result.initial_population[:, 1], **initial_options
+            )
+            axes[0].scatter(
+                result.final_population[:, 0], result.final_population[:, 1], **final_options
+            )
+            axes[0].set_xlabel(names[0])
+            axes[0].set_ylabel(names[1])
+            _set_design_axis_limits(axes[0], result, 0, 1)
+        best = np.asarray(result.point, dtype=np.float64).reshape(-1)
+        axes[0].plot(
+            best[:1],
+            best[1:2] if dimension > 1 else [1.0],
+            linestyle="None",
+            marker="D",
+            markersize=10.0,
+            markerfacecolor="none",
+            markeredgecolor=NEUTRAL_COLOR,
+            markeredgewidth=1.6,
+            zorder=4.0,
+            clip_on=False,
+            in_layout=False,
+            label="best design",
+        )
+        _legend_above(axes[0])
+        axes[1].plot(
+            iterations,
+            result.objective_history,
+            **_artist_options(
+                {
+                    "color": item_color(0),
+                    "drawstyle": "steps-post",
+                    "linewidth": 1.1 if dense else 1.5,
+                    "marker": "None" if dense else "o",
+                    "markersize": 4.0,
+                    "label": "best objective",
+                },
+                styles.objective_line,
+            ),
+        )
+        _log_if_wide(axes[1], result.objective_history)
+        axes[1].set_ylabel("best objective")
+        _iteration_axis(axes[1])
+    _finish_owned_figure(figure)
     return PlotResult(figure=figure, axes=axes)
 
 
@@ -150,17 +218,23 @@ def animate_population(
     frames = _population_iterations(result)
     if not frames:
         raise ValueError("population animation requires recorded iterations.")
-    figure, axis = plt.subplots()
-    scatter = axis.scatter([], [])
-    observed = np.vstack((result.initial_population, *[item.population for item in frames]))
-    for coordinate, setter in ((0, axis.set_xlim), (1, axis.set_ylim)):
-        low, high = _finite_limits(
-            float(np.min(observed[:, coordinate])), float(np.max(observed[:, coordinate]))
-        )
-        lower = result.problem.bounds.lower[coordinate]
-        upper = result.problem.bounds.upper[coordinate]
-        setter(lower if np.isfinite(lower) else low, upper if np.isfinite(upper) else high)
-    axis.grid(True)
+    names = _variable_names(result.problem.bounds.dimension, None)
+    context = _figure_context(True)
+    with context:
+        figure, axis = plt.subplots()
+        scatter = axis.scatter([], [], **_filled("o", 0.8 * _marker_area(result), item_color(0)))
+        observed = np.vstack((result.initial_population, *[item.population for item in frames]))
+        for coordinate, setter in ((0, axis.set_xlim), (1, axis.set_ylim)):
+            low, high = _finite_limits(
+                float(np.min(observed[:, coordinate])), float(np.max(observed[:, coordinate]))
+            )
+            lower = result.problem.bounds.lower[coordinate]
+            upper = result.problem.bounds.upper[coordinate]
+            setter(lower if np.isfinite(lower) else low, upper if np.isfinite(upper) else high)
+        axis.set_xlabel(names[0])
+        axis.set_ylabel(names[1])
+        axis.set_title("iteration", loc="left")
+    _finish_owned_figure(figure)
 
     def update(frame: int) -> tuple[PathCollection]:
         """Draw the recorded data for one animation frame.
@@ -184,17 +258,21 @@ def animate_population(
         """
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
-        axis.set_title(f"Iteration {frames[frame].iteration}")
+        axis.set_title(
+            f"iteration {frames[frame].iteration}, population size {population.shape[0]}",
+            loc="left",
+        )
         return (scatter,)
 
-    controller = plot_create_gif_video_slider(
-        figure,
-        len(frames),
-        update,
-        animation_options=AnimationOptions(
-            frames_per_second=1000.0 / interval, slider=SliderOptions(enabled=False)
-        ),
-    )
+    with _figure_context(True):
+        controller = plot_create_gif_video_slider(
+            figure,
+            len(frames),
+            update,
+            animation_options=AnimationOptions(
+                frames_per_second=1000.0 / interval, slider=SliderOptions(enabled=False)
+            ),
+        )
     return controller.animation
 
 
@@ -225,7 +303,9 @@ def plot_population_progress(
     stage : PopulationStage
         Panels to draw for each generation:
 
-        - ``"none"`` shows the current and next population in every ordered coordinate pair.
+        - ``"none"`` shows the current and next population: one panel for two variables,
+          otherwise every ordered coordinate pair in a scatterplot matrix of the first five
+          variables.
         - ``"differential_evolution"`` shows mutation selection, donor vectors,
           recombination, and survivor selection for each unordered pair.
           It requires ``DifferentialEvolutionIteration`` records.
@@ -275,7 +355,17 @@ def plot_population_progress(
     generation. Sparse histories require enough evidence to identify the starting population.
     The plot draws saved decisions; it does not rerun the algorithm.
 
-    The generic view uses every ordered coordinate pair, so swapped axes receive separate panels.
+    The generic view of more than two variables uses every ordered coordinate pair, so swapped
+    axes receive separate panels.
+    A static figure zooms each variable whose shown designs span at most 15 percent of its
+    axis range, and its title says so; an animation keeps the bounds, so frames stay
+    comparable.
+    Two variables give one panel, the first variable across. More variables give a
+    scatterplot matrix: the panel in row ``i`` and column ``j`` plots variable ``j`` across and
+    variable ``i`` up, and the diagonal cells name the variables. Only the outer panels show
+    axis labels. Above five variables, the matrix shows the first five and
+    the figure title says so. Open grey circles are the current population and blue filled
+    circles the next population; large populations take smaller markers.
 
     Differential evolution: saved donor indices and vectors show mutation. Binomial crossover
     takes each trial coordinate from the donor or from the target. The recombination panel
@@ -313,6 +403,204 @@ def plot_population_progress(
     resolved_stage = _resolve_population_stage(stage, frames)
     names = _variable_names(result.problem.bounds.dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
+    with _figure_context(True):
+        figure, axes, update, default_filename = _progress_figure(
+            result,
+            frames,
+            resolved_stage,
+            names,
+            styles,
+            show_contour=show_contour,
+            contour_resolution=contour_resolution,
+            include_legend=include_legend,
+            use_design_space_as_axis_limits=use_design_space_as_axis_limits,
+            show_grid=show_grid,
+            number_of_rows=number_of_rows,
+            number_of_columns=number_of_columns,
+        )
+        if animate:
+            return plot_create_gif_video_slider(
+                figure, len(frames), update, animation_options=animation_options
+            )
+        update(len(frames) - 1)
+        _zoom_to_designs(figure, axes)
+    return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
+
+
+def _zoom_to_designs(figure: Figure, axes: Sequence[Axes]) -> None:
+    """Zoom each variable whose shown designs fill a small part of its axis range.
+
+    The function collects the shown marker positions of every panel by variable, through the
+    axis labels. A variable whose central designs, between the 1 and 99 percent quantiles, span
+    at most 15 percent of its axis range, and more than a hundred-thousandth of it, gets new
+    limits around them (1.2 times that span), in every panel that shows it. Panels with equal
+    scaling (particle swarm) are zoomed only when every variable qualifies, with one common
+    window size, so they keep equal scaling and true velocity directions. The
+    figure title then names the zoomed variables and the number of shown markers outside the
+    new limits.
+
+    Parameters
+    ----------
+    figure : Figure
+        Static population figure, already drawn for its last frame.
+    axes : Sequence[Axes]
+        Its panels, labeled with one variable name per axis.
+
+    Returns
+    -------
+    None
+        The function changes the axis limits and the figure title in place.
+
+    Notes
+    -----
+    A converged population sits in a tiny part of the design space, so on the full bounds
+    every panel shows one dot. Zooming each variable, not each panel, keeps one scale per
+    variable, so panels that share a variable stay comparable. The quantiles keep a few far
+    outliers from blocking the zoom; such markers are clipped at the new limits and counted in
+    the title. A stage with more spread, such as many mutated candidates, keeps the full view,
+    so the evidence of that operator stays visible. The title says so, because the zoomed
+    limits are no longer the bounds.
+    """
+    values: dict[str, list[np.ndarray]] = {}
+    ranges: dict[str, tuple[float, float]] = {}
+    for axis in axes:
+        if not axis.axison:
+            continue
+        ranges.setdefault(axis.get_xlabel(), axis.get_xlim())
+        ranges.setdefault(axis.get_ylabel(), axis.get_ylim())
+        for collection in axis.collections:
+            if isinstance(collection, PathCollection):
+                offsets = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
+                values.setdefault(axis.get_xlabel(), []).append(offsets[:, 0])
+                values.setdefault(axis.get_ylabel(), []).append(offsets[:, 1])
+    zoomed: dict[str, tuple[float, float]] = {}
+    for name, chunks in values.items():
+        data = np.concatenate(chunks)
+        data = data[np.isfinite(data)]
+        low, high = ranges[name]
+        span = high - low
+        if data.size == 0 or not span > 0.0:
+            continue
+        central_low, central_high = (float(value) for value in np.quantile(data, [0.01, 0.99]))
+        if central_high - central_low > 0.15 * span:
+            continue
+        # A population collapsed to a point (spread below a hundred-thousandth of the range)
+        # keeps the full view: a window that narrow would show one marker and hide the
+        # operators that still reach far.
+        if central_high - central_low < 1e-5 * span:
+            continue
+        half = 0.6 * (central_high - central_low)
+        center = 0.5 * (central_low + central_high)
+        zoomed[name] = (center - half, center + half)
+    if not zoomed:
+        return
+    equal = [axis for axis in axes if axis.axison and axis.get_aspect() == 1.0]
+    if equal:
+        # Equal scaling shows true directions (particle velocities). It survives a zoom only
+        # when every shown variable is zoomed, with one window size for all of them.
+        if set(zoomed) != set(values):
+            return
+        common = max(0.5 * (high - low) for low, high in zoomed.values())
+        zoomed = {
+            name: (0.5 * (low + high) - common, 0.5 * (low + high) + common)
+            for name, (low, high) in zoomed.items()
+        }
+    outside = 0
+    for axis in axes:
+        if not axis.axison:
+            continue
+        both = axis.get_xlabel() in zoomed and axis.get_ylabel() in zoomed
+        if (axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed) and not (
+            both and axis in equal
+        ):
+            # One zoomed and one full variable have unrelated scales: equal scaling ends.
+            axis.set_aspect("auto")
+        if axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed:
+            x_window = zoomed.get(axis.get_xlabel(), (-np.inf, np.inf))
+            y_window = zoomed.get(axis.get_ylabel(), (-np.inf, np.inf))
+            for collection in axis.collections:
+                if isinstance(collection, PathCollection):
+                    # Markers outside the window are clipped at the axes, not drawn beside them.
+                    collection.set_clip_on(True)
+                    offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
+                    offsets = offsets.reshape(-1, 2)
+                    outside += int(
+                        np.count_nonzero(
+                            (offsets[:, 0] < x_window[0])
+                            | (offsets[:, 0] > x_window[1])
+                            | (offsets[:, 1] < y_window[0])
+                            | (offsets[:, 1] > y_window[1])
+                        )
+                    )
+        for name, coordinate_axis, set_limits in (
+            (axis.get_xlabel(), axis.xaxis, axis.set_xlim),
+            (axis.get_ylabel(), axis.yaxis, axis.set_ylim),
+        ):
+            if name in zoomed:
+                set_limits(*zoomed[name])
+                # Few ticks with full numbers: long numbers of a narrow window need room, and
+                # an offset text (a power of ten) would collide with the legend above.
+                coordinate_axis.set_major_locator(MaxNLocator(3))
+                formatter = coordinate_axis.get_major_formatter()
+                if isinstance(formatter, ScalarFormatter):
+                    formatter.set_useOffset(False)
+                    formatter.set_scientific(False)
+    unequal = any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+    notes = [
+        f"axes zoomed to the designs in {', '.join(sorted(zoomed))} (not the bounds)",
+        f"{outside} markers outside the views in total" if outside else "",
+        "some panels not to scale" if unequal else "",
+    ]
+    figure.suptitle(f"{figure.get_suptitle()}\n" + ", ".join(note for note in notes if note))
+
+
+def _progress_figure(
+    result: PopulationOptimizationResult,
+    frames: Sequence[PopulationIteration],
+    resolved_stage: PopulationStage,
+    names: tuple[str, ...],
+    styles: ProgressStyleOptions,
+    *,
+    show_contour: bool,
+    contour_resolution: int,
+    include_legend: bool,
+    use_design_space_as_axis_limits: bool,
+    show_grid: bool | str,
+    number_of_rows: int | None,
+    number_of_columns: int | None,
+) -> tuple[Figure, tuple[Axes, ...], FrameUpdate, str]:
+    """Create the generic or algorithm-stage population figure and its frame callback.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result with at least two design variables and retained generation records.
+    frames : Sequence[PopulationIteration]
+        Retained generation records, in history order.
+    resolved_stage : PopulationStage
+        ``"none"`` or an algorithm stage, as resolved by ``_resolve_population_stage``.
+    names : tuple[str, ...]
+        One axis label per design variable.
+    styles : ProgressStyleOptions
+        Marker, line, arrow, and contour styles.
+    show_contour : bool
+        True draws objective contours behind two-variable panels.
+    contour_resolution : int
+        Number of contour grid positions per coordinate, at least two.
+    include_legend : bool
+        True adds legends.
+    use_design_space_as_axis_limits : bool
+        True uses the bounds as axis limits; False uses the observed populations.
+    show_grid : bool | str
+        Grid switch, or ``"minor"`` for major and minor grid lines.
+    number_of_rows, number_of_columns : int | None
+        Particle-swarm panel grid.
+
+    Returns
+    -------
+    tuple[Figure, tuple[Axes, ...], FrameUpdate, str]
+        Figure, panel axes, frame callback, and the default file name.
+    """
     if resolved_stage == "none":
         figure, axes, update = _current_next_panels(
             result,
@@ -342,12 +630,8 @@ def plot_population_progress(
             number_of_columns=number_of_columns,
         )
         default_filename = f"{resolved_stage}_progress.png"
-    if animate:
-        return plot_create_gif_video_slider(
-            figure, len(frames), update, animation_options=animation_options
-        )
-    update(len(frames) - 1)
-    return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
+    _finish_owned_figure(figure)
+    return figure, axes, update, default_filename
 
 
 def _current_next_panels(
@@ -364,11 +648,12 @@ def _current_next_panels(
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
     """Create current and next population panels for every ordered coordinate pair.
 
-    An ``n``-variable problem gets an ``n``-by-``(n - 1)`` grid. Row ``i`` uses coordinate ``i`` as
-    its y axis. The returned callback shows one generation's starting and resulting populations.
-    A two-variable problem evaluates its contour grid once: the second panel swaps the axes, so it
-    shows the transposed grid of the first panel.
-
+    Two variables give one panel, the first variable across. Otherwise the panels form a
+    scatterplot matrix of the first :data:`MAX_MATRIX_VARIABLES` variables:
+    the cell in row ``i`` and column ``j`` plots coordinate ``j`` across and coordinate ``i`` up,
+    and each diagonal cell names its variable. Every panel keeps its axis labels, but only the
+    outer panels show them. The returned callback shows one generation's starting and resulting
+    populations.
     Parameters
     ----------
     result : PopulationOptimizationResult
@@ -393,30 +678,52 @@ def _current_next_panels(
     Returns
     -------
     tuple[Figure, tuple[Axes, ...], FrameUpdate]
-        Figure, panel axes in row order, and the frame callback.
+        Figure, panel axes in row order without the diagonal cells, and the frame callback.
     """
-    dimension = result.problem.bounds.dimension
+    full_dimension = result.problem.bounds.dimension
+    dimension = min(full_dimension, MAX_MATRIX_VARIABLES)
+    shown = (
+        "" if dimension == full_dimension else f", first {dimension} of {full_dimension} variables"
+    )
     pairs = tuple(
         (row, column) for row in range(dimension) for column in range(dimension) if row != column
     )
-    figure, axes_array = plt.subplots(
-        dimension,
-        dimension - 1,
-        figsize=(4.5 * max(1, dimension - 1), 4.0 * dimension),
-        squeeze=False,
-    )
-    axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+    if dimension == 2:
+        # Two variables need one panel: the swapped view would repeat it.
+        pairs = ((1, 0),)
+        figure, axis = plt.subplots(figsize=(5.6, 5.0))
+        axes = (axis,)
+    else:
+        cell = 2.5
+        figure, axes_array = plt.subplots(
+            dimension,
+            dimension,
+            figsize=(cell * dimension + 0.6, cell * dimension + 1.0),
+            squeeze=False,
+        )
+        grid = np.asarray(axes_array, dtype=object)
+        for index in range(dimension):
+            diagonal = grid[index, index]
+            diagonal.set_axis_off()
+            diagonal.text(
+                0.5,
+                0.5,
+                names[index],
+                ha="center",
+                va="center",
+                transform=diagonal.transAxes,
+                fontsize=plt.rcParams["axes.labelsize"],
+            )
+        axes = tuple(grid[row, column] for row, column in pairs)
+    size = _marker_area(result)
     current_artists: list[PathCollection] = []
     next_artists: list[PathCollection] = []
     contour_grids: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     if show_contour and dimension == 2:
-        # The two panels (row, column) = (0, 1) and (1, 0) show the same grid with swapped axes.
-        # Swapping the axes transposes every grid array, so one evaluation serves both panels.
         x_grid, y_grid, objective_grid, _ = _objective_grid(
-            result, 1, 0, resolution=contour_resolution, use_design_space_limits=True
+            result, 0, 1, resolution=contour_resolution, use_design_space_limits=True
         )
-        contour_grids[(0, 1)] = (x_grid, y_grid, objective_grid)
-        contour_grids[(1, 0)] = (y_grid.T, x_grid.T, objective_grid.T)
+        contour_grids[(1, 0)] = (x_grid, y_grid, objective_grid)
     observed: np.ndarray | None = None
     if not use_design_space_as_axis_limits:
         # Data limits come from every observed population; the stack is the same for each panel.
@@ -424,35 +731,38 @@ def _current_next_panels(
     for axis, (row, column) in zip(axes, pairs, strict=True):
         if (row, column) in contour_grids:
             x_grid, y_grid, objective_grid = contour_grids[(row, column)]
-            _plot_contour(
-                axis,
-                x_grid,
-                y_grid,
-                objective_grid,
-                **_artist_options({}, styles.contour),
+            _plot_objective_contour(
+                axis, x_grid, y_grid, objective_grid, levels=6, options=styles.contour
             )
         current_artists.append(
             axis.scatter(
                 [],
                 [],
-                label="Current population",
-                **_artist_options(
-                    {"marker": ".", "color": "tab:blue", "s": 100.0}, styles.current_population
-                ),
+                label="current population",
+                **_stage_options(_member(size), styles.current_population),
             )
         )
         next_artists.append(
             axis.scatter(
                 [],
                 [],
-                label="Next population",
-                **_artist_options(
-                    {"marker": "*", "color": "tab:green", "s": 100.0}, styles.next_population
+                label="next population",
+                **_stage_options(
+                    {**_filled("o", 0.8 * size, item_color(0)), "zorder": 3.0},
+                    styles.next_population,
                 ),
             )
         )
         axis.set_xlabel(names[column])
         axis.set_ylabel(names[row])
+        if dimension > 2:
+            # Inner panels share the labels and tick labels of the outer row and column: each
+            # column plots one variable across and each row one variable up, with equal limits.
+            bottom = row == dimension - 1 or (row == dimension - 2 and column == dimension - 1)
+            left = column == 0 or (column == 1 and row == 0)
+            axis.xaxis.label.set_visible(bottom)
+            axis.yaxis.label.set_visible(left)
+            axis.tick_params(labelbottom=bottom, labelleft=left)
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, column, row)
         else:
@@ -460,8 +770,8 @@ def _current_next_panels(
             axis.update_datalim(observed[:, [column, row]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
-        if include_legend:
-            axis.legend()
+    if include_legend:
+        _legend_above(axes[0], [current_artists[0], next_artists[0]], max_columns=1)
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -485,16 +795,42 @@ def _current_next_panels(
         current = _population_start(result, frames, frame)
         following = frames[frame].population
         updated: list[Artist] = []
-        for axis, current_artist, next_artist, (row, column) in zip(
-            axes, current_artists, next_artists, pairs, strict=True
+        for current_artist, next_artist, (row, column) in zip(
+            current_artists, next_artists, pairs, strict=True
         ):
             current_artist.set_offsets(current[:, [column, row]])
             next_artist.set_offsets(following[:, [column, row]])
-            axis.set_title(f"Iteration {frames[frame].iteration}")
             updated.extend((current_artist, next_artist))
         figure.suptitle(
-            f"Iteration {frames[frame].iteration}, Population Size {following.shape[0]}"
+            f"Population, iteration {frames[frame].iteration}, "
+            f"population size {following.shape[0]}{shown}"
         )
         return tuple(updated)
 
     return figure, axes, update
+
+
+def _stage_options(
+    defaults: dict[str, Any], override: Mapping[str, object] | None
+) -> dict[str, Any]:
+    """Merge population marker defaults with caller options.
+
+    Parameters
+    ----------
+    defaults : dict[str, Any]
+        Default scatter options; Matplotlib defines their mixed value types.
+    override : Mapping[str, object] | None
+        Caller scatter options; a caller ``color`` replaces the default face and edge colors.
+
+    Returns
+    -------
+    dict[str, Any]
+        Merged scatter options.
+    """
+    # Members on a bound stay whole markers; see _set_marker_offsets for empty sets.
+    merged: dict[str, Any] = {"clip_on": False, "in_layout": False, **defaults}
+    if override and ("color" in override or "c" in override):
+        for key in ("facecolors", "edgecolors"):
+            merged.pop(key, None)
+    merged.update(dict(override or {}))
+    return merged

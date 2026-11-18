@@ -975,13 +975,13 @@ def test_plot_export_replaces_a_file_and_keeps_it_after_a_failed_export() -> Non
     with TemporaryDirectory() as folder:
         target = Path(folder, "objective_progress.png")
         target.write_bytes(b"previous image")
-        with pytest.raises(ValueError, match="empty image"):
+        with pytest.raises(ValueError, match="not supported"):
             plot_objective_value_progress_nd(
                 result,
                 plot_options=PlotOptions(
                     save_path=target,
                     close_after_saving=True,
-                    save_options={"dpi": 1e-9},
+                    save_options={"format": "not-an-image-format"},
                 ),
             )
         assert target.read_bytes() == b"previous image"
@@ -1651,10 +1651,10 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         for artist in axis.collections
         if isinstance(artist, QuadContourSet)
     }
-    assert {"Inequality Constraint 1", "Equality Constraint 1"} <= boundary_labels
+    assert {"inequality boundary 1", "equality boundary 1"} <= boundary_labels
     legend = static.axes[0].get_legend()
     assert legend is not None
-    assert {"Inequality Constraint 1", "Equality Constraint 1"} <= {
+    assert {"inequality boundary", "equality boundary"} <= {
         text.get_text() for text in legend.get_texts()
     }
     for identifier, color, width in (
@@ -1881,7 +1881,12 @@ def test_animated_constraint_history_keeps_mixed_record_alignment() -> None:
     )
     assert isinstance(controller, AnimationController)
     controller.set_frame(1)
-    violation = controller.figure.axes[1].lines[1]
+    violation = next(
+        line
+        for axis in controller.figure.axes
+        for line in axis.lines
+        if line.get_label() == "largest violation"
+    )
     assert np.asarray(violation.get_xdata()).size == 0
     controller.set_frame(2)
     np.testing.assert_allclose(violation.get_xdata(), [5], atol=1e-12)
