@@ -4,9 +4,10 @@
   A reader should understand what a method does and why it works.
   Keep the defining algorithm steps and decisions visible.
 - Performance and useful flexibility are the second priority.
-  Expose meaningful choices. Use clear, strong defaults.
+  Expose meaningful choices. Use clear defaults that work the best on most cases.
 - Correct mathematics and truthful result signals are required.
   Do not trade these requirements for another priority.
+  When there is a reasonable tradeoff between accuracy and speed, consider creating an option to allow the faster-but-less-accurate version to be used (with default off).
 - Prefer solutions that are simple to understand and maintain.
   Do not treat fewer lines, more helpers, or more abstraction as automatic improvements.
   Some repeated control flow is acceptable when it makes distinct algorithms easier to understand.
@@ -19,9 +20,9 @@
 Always write in plain technical English, leaning toward Simplified Technical English (STE) principles:
 - Use short, direct sentences, preferably 20 words or fewer.
 - Use active voice and direct commands for instructions. Give one instruction per sentence.
-- Use declarative statements for explanations.
-  Describe behavior and theory with declarative statements, not commands.
   Use commands only for actions that the reader or caller must take.
+- Use declarative statements for explanations.
+  Describe behavior and theory with declarative statements.
 - Prefer concrete technical subjects.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
@@ -76,8 +77,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
   Write a file only if a later step or a report needs it. Otherwise, read the console output.
   Put generated files in a new folder in the ignored `.artifacts` directory, named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`.
   `.artifacts` is disposable scratch space. Anything in it can be deleted at any time.
-  Delete your folder when the task ends, unless the user needs it.
-  Copy results that matter to the report folder in `.agent-docs`.
+  Delete your folder when the task ends. Copy results that matter to the report folder in `.agent-docs`.
 - Keep behavior tests, static checks, and package qualification separate.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 
@@ -88,13 +88,14 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 # Communicating with the user
 
 - Make every report and question self-contained, with enough context for the user to understand it by itself. 
+  Include background, what (may be) changed, what was (or can be) gained, and anything else relevant.
   Identify the relevant file(s) and location(s), including relevant lines when available. Use file links and line numbers or section names.
   Tie every reported number to its source file, when available.
 - Check each claim when writing a report or asking a question.
 - Include representative pictures for visual decisions.
   For comparisons, include pictures of the before and after.
   For issues, include pictures with the current problem highlighted.
-- For necessary questions, ask one at a time, always go one per message. Describe the problem and suggested options (and recommendation) comprehensively. Use summary lists for reading only.
+- For necessary questions, ask one at a time, always one per message. Describe the problem and suggested options (and recommendation) comprehensively. Use summary lists for reading only.
 
 # General Best Practices
 
@@ -104,11 +105,9 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
   When you change an interface, update all maintained callers, tests, and documentation together.
 - In examples, tutorials, and similar scripts, keep a clear, documented path for interactive learning.
 - A performance improvement can change solution quality. State that tradeoff explicitly.
-  Do not silently replace a more thorough default with a cheaper search policy.
-- Indent each level with four spaces in every function, including local and test functions. Do not use tabs.
+  Do not silently replace a more thorough default with a cheaper policy.
 - Treat result signals as behavior. A change that can alter a status or flag should ensure it remains the same, unless explicitly told otherwise.
 - When a numeric test decides a category (rank, membership, convergence), report `+inf` as unavailable. Where relevant, state the supported magnitudes of functions.
-- When there is a reasonable tradeoff between accuracy and speed, consider creating an option to allow the faster-but-less-accurate version to be used (with default off). 
 - If `help` must excuse a name, an unused input, or a constant field, report it as a code defect. Do not only document it.
 
 # Terminology
@@ -116,7 +115,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 - It is "solution spaces" and "physical feasibility" (no hyphen). "Solution-compensation spaces" has the one hyphen.
 - A good design meets all performance requirements. "Good" means only this. "Bad" means at least one performance requirement is violated.
 - A physically feasible design meets all physical feasibility requirements. A physically infeasible design violates at least one.
-- A valid design is good and physically feasible.
+- A valid design is both good and physically feasible.
 - In solution-compensation spaces, the A-space holds the early-decision variables and the B-space holds the late-decision (compensation) variables. Always name them either A-space and B-space.
 
 
