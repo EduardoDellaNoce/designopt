@@ -53,6 +53,15 @@
   and captions that wrap, so a figure saved at its own size keeps its text size in print (a full-width figure
   scaled to one column shrinks 12-point text to about 6 points). Markers are 0.7 and lines 0.85 of their full-width
   size there. An unknown name raises `ValueError`.
+- `plot_batch_box_metrics`, `plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics` gain
+  `column` (default `"full"`, which draws exactly the figures of before). `column="single"` draws every batch view,
+  and the per-run views, for one column of a paper: 3.4 inches wide with 9-point text, no text below 7 points, and
+  markers and lines at 0.7 and 0.85 of their full-width size (caller line options keep theirs). Legends take more
+  rows (the method groups of the comparison views stand one above the other), captions wrap at about 65 characters,
+  and each figure grows by its legend and caption, so the axes keep their height. The final-value views wrap their
+  axis labels, give the measure panel two ticks, and widen the value panels; the Cost key has two tables side by side
+  instead of three; `PurityNormalizedMeasure` has two small panels per row instead of three; and the comparison
+  final-value rows name the component method "comp.". An unknown name raises `ValueError` before any figure is drawn.
 - `plot_box_metrics` and `plot_component_metrics` read the target purity of `GrowthRate` from the options of an
   optimization result (when its growth rate adapts): `target_accepted_fraction=None` now draws the run's own target
   (before: no target), and a caller value that differs from it, or is given for a run without growth adaptation,

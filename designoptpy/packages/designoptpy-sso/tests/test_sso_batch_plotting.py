@@ -18,6 +18,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.figure import Figure
+from matplotlib.text import Text
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray
@@ -695,3 +696,54 @@ def test_many_runs_of_both_methods_get_separate_method_panels() -> None:
     }
     assert (1.0, 1.5) in box_values and (1.2, 1.7) not in box_values
     assert (1.2, 1.7) in component_values and (1.0, 1.5) not in component_values
+
+
+def test_one_column_comparison_views_print_at_column_width() -> None:
+    """One-column comparison views are 3.4 inches wide with 9-point text; other widths fail.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    One column of a two-column paper is about 3.4 inches wide. A one-column view is drawn
+    at that width, so its 9-point tick labels print at 9 points. An unknown print width is
+    rejected.
+
+    A batch of 50 runs gives row names that the full width draws at 6.6 points; at one
+    column no text may fall below 7 points.
+
+    Regression: Prevent a one-column view from keeping the full width, which shrinks its
+    text below the paper text when it is printed in one column, from drawing the row names
+    of a large batch below 7 points, and prevent an unknown width from being ignored.
+    """
+    _, box, component = _metric_fixture()
+    figures = plot_sso_comparison_box_component_metrics((box,), (component,), column="single")
+    for figure in figures:
+        assert figure.get_figwidth() == pytest.approx(3.4)
+        tick_label = figure.axes[0].yaxis.get_major_ticks()[0].label1
+        assert tick_label.get_fontsize() == pytest.approx(9.0)
+    many = tuple(BatchCase(f"run_{index}", "", {"gain": index}) for index in range(50))
+    large = plot_batch_box_metrics(
+        many,
+        (BoxRunMetrics(**_sampled_metrics()),) * len(many),
+        include_run_views=False,
+        column="single",
+    )
+    sizes = [
+        text.get_fontsize()
+        for figure in large
+        for text in figure.findobj(Text)
+        if text.get_visible() and text.get_text().strip()
+    ]
+    assert min(sizes) >= 7.0 - 1e-9
+    with pytest.raises(ValueError, match="column"):
+        plot_sso_comparison_box_component_metrics(
+            (box,),
+            (component,),
+            column="half",  # type: ignore[arg-type]
+        )
