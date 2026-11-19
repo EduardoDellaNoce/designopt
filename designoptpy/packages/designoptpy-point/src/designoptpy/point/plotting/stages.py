@@ -12,9 +12,11 @@ The shared layout projects retained algorithm evidence onto pairs of design coor
 
 from __future__ import annotations
 
+import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import combinations, pairwise
 from typing import Any, Literal, cast
+from weakref import WeakKeyDictionary
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,6 +25,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure, SubFigure
+from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
 from matplotlib.quiver import Quiver
@@ -32,9 +35,13 @@ from matplotlib.typing import LineStyleType
 
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     GOOD_COLOR,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    ColumnLayout,
+    FigureColumn,
+    column_layout,
     darker_color,
     item_color,
 )
@@ -52,6 +59,7 @@ from .base import (
     _legend_above,
     _mark_counted,
     _objective_grid,
+    _place_legend_in_column,
     _plot_objective_contour,
     _population_start,
     _set_design_axis_limits,
@@ -88,6 +96,225 @@ MAX_STAGE_PAIR_ROWS = 3
 
 MAX_SWARM_PANELS = 9
 """Largest number of coordinate-pair panels in a particle-swarm figure."""
+
+SINGLE_COLUMN_PANELS = 4
+"""Largest number of panels of a one-column stage figure without ``selected_pairs``.
+
+A one-column figure is 3.4 inches wide, so it holds two panels side by side. Four panels in a
+two-by-two grid show the four stages of one coordinate pair (differential evolution, genetic
+algorithm) or four coordinate pairs (particle swarm). Smaller panels would leave no room for
+the ring names. ``selected_pairs`` chooses other or more pairs; each pair then adds rows.
+"""
+
+
+def _is_full_width(layout: ColumnLayout) -> bool:
+    """Return whether a layout is the full-width layout.
+
+    Parameters
+    ----------
+    layout : ColumnLayout
+        Entry of :data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`.
+
+    Returns
+    -------
+    bool
+        True for the full-width layout, whose figures this module draws unchanged.
+    """
+    return layout == COLUMN_LAYOUTS["full"]
+
+
+def _wrap_to_width(text: str, width: float, font_size: float) -> str:
+    """Break each line of a text at spaces so that it fits a width.
+
+    Parameters
+    ----------
+    text : str
+        Text with zero or more line breaks.
+    width : float
+        Available width in points, positive.
+    font_size : float
+        Font size of the text in points, positive.
+
+    Returns
+    -------
+    str
+        The text with each line broken into lines of at most ``width / (0.5 * font_size)``
+        characters (at least 10). Words are never split, so a longer word keeps its own line.
+
+    Notes
+    -----
+    Half the font size estimates the mean character width of Computer Modern text. The
+    estimate needs no renderer, so the text gets its line breaks before the layout runs and
+    the constrained layout reserves the height of the broken text.
+    """
+    characters = max(10, int(width / (0.5 * font_size)))
+    return "\n".join(
+        textwrap.fill(line, characters, break_long_words=False, break_on_hyphens=False)
+        for line in text.split("\n")
+    )
+
+
+def _style_size(key: Literal["figure.titlesize", "legend.fontsize"]) -> float:
+    """Return a text size of the current Matplotlib style in points.
+
+    Parameters
+    ----------
+    key : {"figure.titlesize", "legend.fontsize"}
+        Matplotlib setting; its value can be a number or a relative size such as ``"large"``.
+
+    Returns
+    -------
+    float
+        The size in points, relative sizes resolved against the current ``font.size``.
+    """
+    return float(FontProperties(size=plt.rcParams[key]).get_size_in_points())
+
+
+TITLE_LINES = 5
+"""Number of title lines that a one-column stage figure has room for until its title is fit."""
+
+_UNTITLED_HEIGHTS: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
+"""Height in inches of each one-column stage figure without its title."""
+
+
+def _title_height(lines: int, size: float) -> float:
+    """Return the height that a figure title takes, in inches.
+
+    Parameters
+    ----------
+    lines : int
+        Nonnegative number of title lines.
+    size : float
+        Title font size in points.
+
+    Returns
+    -------
+    float
+        1.25 line heights of ``size`` points per line, plus 0.15 inches of padding.
+    """
+    return lines * 1.25 * size / 72.0 + 0.15
+
+
+def _set_stage_title(
+    figure: Figure,
+    text: str,
+    layout: ColumnLayout,
+    size: float | None = None,
+    *,
+    fit_height: bool = False,
+) -> None:
+    """Write the figure title of a stage figure, broken into lines that fit its width.
+
+    Parameters
+    ----------
+    figure : Figure
+        Stage figure.
+    text : str
+        Title text with zero or more line breaks.
+    layout : ColumnLayout
+        Print width of the figure. The full width writes ``text`` unchanged.
+    size : float | None
+        Title font size in points; None reads ``figure.titlesize`` of the current style.
+        An animation writes its titles after the style context has ended, so its frame
+        callback passes the size that it read when the figure was built.
+    fit_height : bool
+        True sets the height of a one-column figure to its height without the title plus the
+        height of this title, so a long title does not shrink the panels. Only a static
+        figure fits its height, once its title is final: the frames of an animation keep one
+        figure size.
+
+    Returns
+    -------
+    None
+        The title is set in place. At one column, each line breaks at spaces to fit the figure
+        width, and the font size is set explicitly, so every frame keeps it.
+    """
+    if _is_full_width(layout):
+        figure.suptitle(text)
+        return
+    title_size = _style_size("figure.titlesize") if size is None else size
+    width = 72.0 * figure.get_figwidth() - 12.0
+    wrapped = _wrap_to_width(text, width, title_size)
+    figure.suptitle(wrapped, fontsize=title_size)
+    if fit_height and figure in _UNTITLED_HEIGHTS:
+        lines = wrapped.count("\n") + 1
+        figure.set_figheight(_UNTITLED_HEIGHTS[figure] + _title_height(lines, title_size))
+
+
+def _entry_labels(
+    labels: Sequence[str],
+    layout: ColumnLayout,
+    columns: int = 2,
+    counted: Sequence[str] = (),
+) -> list[str]:
+    """Break long legend entries of a one-column figure into lines.
+
+    Parameters
+    ----------
+    labels : Sequence[str]
+        Legend entry texts.
+    layout : ColumnLayout
+        Print width of the figure; the full width keeps every entry on one line.
+    columns : int
+        Number of legends or legend columns side by side across the figure width.
+    counted : Sequence[str]
+        Entries that later get a count appended, such as ``"target kept: 57"``
+        (:func:`_count_survivors`); their last line keeps room for five more characters.
+
+    Returns
+    -------
+    list[str]
+        Entry texts. At one column, each text breaks at spaces to fit its share of the
+        figure width, less 36 points for the legend symbol and the borders.
+
+    Notes
+    -----
+    Call it inside the style context of the figure: it reads the legend font size there.
+    """
+    if _is_full_width(layout):
+        return list(labels)
+    size = _style_size("legend.fontsize")
+    width = 72.0 * layout.width / columns - 36.0
+    # Five characters of half the font size each: ": 300".
+    count_width = 5 * 0.5 * size
+    return [
+        _wrap_to_width(label, width - (count_width if label in counted else 0.0), size)
+        for label in labels
+    ]
+
+
+def _note_placement(
+    layout: ColumnLayout,
+) -> tuple[tuple[float, ...], tuple[float, ...], bool]:
+    """Return the candidate distances of the ring names and stack notes, and the note lines.
+
+    Parameters
+    ----------
+    layout : ColumnLayout
+        Print width of the figure.
+
+    Returns
+    -------
+    tuple[tuple[float, ...], tuple[float, ...], bool]
+        Distances in points from a ring to its name, distances from a stack to its count
+        note, nearest first, and whether a stack note also tries three lines and the panel
+        corners (the ``narrow`` option of :func:`_place_note`). The full width tries
+        (10, 18, 28) and (12, 20, 28), not narrow. One column tries the same distances at 0.75
+        of the size, the scale of its text, farther distances (30 points for a name; 30, 40,
+        and 55 points for a stack note), and narrow placement.
+
+    Notes
+    -----
+    :func:`_place_note` tries each distance and keeps the position of the lowest cost. A small
+    panel holds its rings, names, and stacks close together, so the free room is often
+    farther away than the nearest distances reach. The farther distances let a note use it.
+    A count note such as ``"1 kept, 2 discarded here"`` is about as wide as a one-column panel
+    on two lines; on three lines, or in a free corner of the panel, it fits.
+    """
+    if _is_full_width(layout):
+        return (10.0, 18.0, 28.0), (12.0, 20.0, 28.0), False
+    return (7.5, 13.5, 21.0, 30.0), (9.0, 15.0, 21.0, 30.0, 40.0, 55.0), True
+
 
 _CONNECTOR = PHASE_COLOR
 """Color of the thin lines that join related designs in a stage panel."""
@@ -316,7 +543,7 @@ def _ring_role(name: str) -> str:
     return word if word in _ROLE_STYLES else "target"
 
 
-def _role_symbol(axis: Axes, role: str, size: float) -> PathCollection:
+def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) -> PathCollection:
     """Return a legend symbol that copies the ring of one role.
 
     Parameters
@@ -327,6 +554,8 @@ def _role_symbol(axis: Axes, role: str, size: float) -> PathCollection:
         Key of :data:`_ROLE_STYLES`.
     size : float
         Ring area in square points; a square role takes half of it.
+    line_scale : float
+        Factor on the edge width of 1.3 points, as for the rings in the panels.
 
     Returns
     -------
@@ -342,7 +571,7 @@ def _role_symbol(axis: Axes, role: str, size: float) -> PathCollection:
         marker=marker,
         facecolors="none",
         edgecolors=HIGHLIGHT_COLOR,
-        linewidths=1.3,
+        linewidths=1.3 * line_scale,
         linestyles=[linestyle],
     )
     symbol.remove()
@@ -350,7 +579,7 @@ def _role_symbol(axis: Axes, role: str, size: float) -> PathCollection:
 
 
 def _highlight_artists(
-    axis: Axes, size: float
+    axis: Axes, size: float, line_scale: float = 1.0
 ) -> tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]:
     """Create the empty line and ring artists that trace one highlighted decision in a panel.
 
@@ -360,6 +589,9 @@ def _highlight_artists(
         Stage panel.
     size : float
         Marker area of the population in square points; the rings are larger.
+    line_scale : float
+        Factor on the widths of the lines (1.4 points), ring edges (1.3 points), and white
+        ring halos (3.5 points).
 
     Returns
     -------
@@ -369,18 +601,18 @@ def _highlight_artists(
         population. The circles and squares take the role styles of :data:`_ROLE_STYLES`.
     """
     lines = LineCollection(
-        [], colors=HIGHLIGHT_COLOR, linewidths=1.4, zorder=4.2, gid=HIGHLIGHT_GID
+        [], colors=HIGHLIGHT_COLOR, linewidths=1.4 * line_scale, zorder=4.2, gid=HIGHLIGHT_GID
     )
     axis.add_collection(lines)
     # A white halo under each ring keeps it readable over dense markers.
-    halo = [withStroke(linewidth=3.5, foreground="white")]
+    halo = [withStroke(linewidth=3.5 * line_scale, foreground="white")]
     rings = axis.scatter(
         [],
         [],
         s=3.2 * size,
         facecolors="none",
         edgecolors=HIGHLIGHT_COLOR,
-        linewidths=1.3,
+        linewidths=1.3 * line_scale,
         zorder=4.3,
         clip_on=False,
         in_layout=False,
@@ -397,7 +629,7 @@ def _highlight_artists(
         marker="s",
         facecolors="none",
         edgecolors=HIGHLIGHT_COLOR,
-        linewidths=1.3,
+        linewidths=1.3 * line_scale,
         zorder=4.3,
         clip_on=False,
         in_layout=False,
@@ -417,6 +649,7 @@ def _show_highlight(
     first: int,
     second: int,
     names: Sequence[str] = (),
+    distances: tuple[float, ...] = (10.0, 18.0, 28.0),
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
@@ -435,6 +668,9 @@ def _show_highlight(
         is written beside its ring with a thin leader, at the position of
         :func:`_place_note` that best avoids the panel edge, other rings and names, markers,
         and highlight links; every name is drawn, so every ring of the figure is named.
+    distances : tuple[float, ...]
+        Candidate distances in points between a ring and its name, nearest first (see
+        :func:`_note_placement`).
 
     Returns
     -------
@@ -513,7 +749,7 @@ def _show_highlight(
         _place_inward(note, xy)
         if renderer is not None:
             # Later names avoid this leader too.
-            avoid = np.vstack((avoid, _place_note(note, renderer, box, placed, avoid)))
+            avoid = np.vstack((avoid, _place_note(note, renderer, box, placed, avoid, distances)))
     _set_stage_offsets(rings, shown[~is_square], first, second)
     # A ring on a square (a trial on its target) is drawn larger, so a band of the ring shows
     # around the square corners and both marks stay visible.
@@ -623,6 +859,7 @@ def _place_note(
     placed: list[Bbox],
     avoid: np.ndarray,
     distances: tuple[float, ...] = (10.0, 18.0, 28.0),
+    narrow: bool = False,
 ) -> np.ndarray:
     """Place a note beside its point at the position with the lowest cost.
 
@@ -642,6 +879,11 @@ def _place_note(
     distances : tuple[float, ...]
         Offsets in points from the point to the text corner. The default keeps the leader
         shorter than about three label heights.
+    narrow : bool
+        True, for the small panels of a one-column figure, also tries the note on three lines,
+        which is narrower, and with its text in each of the four corners of ``box`` and
+        centered at its top and bottom edges, where a crowded panel often has its only free
+        room.
 
     Returns
     -------
@@ -652,15 +894,18 @@ def _place_note(
         diagonals, two centered positions (straight above and below), and four positions
         beside the vertical through the point (text starting 3 points to its side). A list
         note (``"a, b"``) is also tried on one line per item, and another note of three or
-        more words on two lines; both are narrower.
+        more words on two lines; both are narrower. A narrow note adds a three-line text and
+        six positions at the edge of ``box``: its corners and the centers of its top and
+        bottom edges.
 
     Notes
     -----
     The cost of a position adds, in square pixels:
 
     - a very large cost for each pixel outside ``box``;
-    - a hundred times the area shared with ``placed``, each box widened by half a character, so
-      two names never touch and read as one phrase;
+    - a hundred times (a thousand times for a narrow note) the area shared with ``placed``,
+      each box widened by half a character, so two names never touch and read as one phrase;
+      in a small panel, a leader across a name is the lesser defect;
     - a marker footprint, times its weight, for each point of ``avoid`` under the text, so the
       note does not hide data or lie on a link;
     - a marker footprint for each part of the leader (sampled every 3 pixels, except its first
@@ -698,14 +943,41 @@ def _place_note(
         spaces = [index for index, character in enumerate(one_line) if character == " "]
         middle = min(spaces, key=lambda index: abs(index - len(one_line) / 2))
         texts.append(one_line[:middle] + "\n" + one_line[middle + 1 :])
+    if narrow and len(texts) == 2 and "$" not in one_line:
+        # A narrow panel also tries three lines: the longest line of the two-line text breaks
+        # at the space nearest its middle.
+        lines = texts[1].split("\n")
+        longest = max(range(len(lines)), key=lambda index: len(lines[index]))
+        line = lines[longest]
+        spaces = [index for index, character in enumerate(line) if character == " "]
+        if spaces:
+            middle = min(spaces, key=lambda index: abs(index - len(line) / 2))
+            lines[longest] = line[:middle] + "\n" + line[middle + 1 :]
+            texts.append("\n".join(lines))
     dpi = note.figure.dpi if note.figure else 72.0
     pixels = float(note.get_fontsize()) * dpi / 72.0
     gap = 0.5 * 0.6 * pixels
     footprint = 5.0 * pixels**2
+    overlap_weight = 1000.0 if narrow else 100.0
     # The point of the note in display coordinates (notes use data coordinates for xy).
     axes = note.axes
     assert axes is not None
     point = axes.transData.transform(np.asarray(note.xy, dtype=np.float64))
+    if narrow:
+        # The text sits 2 pixels inside each corner of the panel box, or centered at its top
+        # or bottom edge; the offsets are in points from the point of the note.
+        scale = 72.0 / dpi
+        edge_x = {"left": box.x0 + 2.0, "center": 0.5 * (box.x0 + box.x1), "right": box.x1 - 2.0}
+        options += [
+            (
+                horizontal,
+                vertical,
+                (edge_x[horizontal] - point[0]) * scale,
+                ((box.y0 + 2.0 if vertical == "bottom" else box.y1 - 2.0) - point[1]) * scale,
+            )
+            for horizontal in ("left", "center", "right")
+            for vertical in ("bottom", "top")
+        ]
 
     def apply(text: str, horizontal: str, vertical: str, x_offset: float, y_offset: float) -> None:
         """Set one candidate text and position of the note.
@@ -773,7 +1045,12 @@ def _place_note(
             for other in placed
         )
         leader = float(np.hypot(x_offset, y_offset)) * dpi / 72.0
-        cost = 1.0e6 * outside + 100.0 * shared + footprint * (covered + crossed) + 0.5 * leader**2
+        cost = (
+            1.0e6 * outside
+            + overlap_weight * shared
+            + footprint * (covered + crossed)
+            + 0.5 * leader**2
+        )
         if best is None or cost < best[0]:
             best = (cost, text, horizontal, vertical, x_offset, y_offset)
     assert best is not None
@@ -894,6 +1171,8 @@ def _show_stack(
     first: int,
     second: int,
     ranges: np.ndarray,
+    distances: tuple[float, ...] = (12.0, 20.0, 28.0),
+    narrow: bool = False,
 ) -> None:
     """Count the designs that stack on the most crowded point of a panel.
 
@@ -907,6 +1186,12 @@ def _show_stack(
         Coordinates of the panel.
     ranges : np.ndarray
         Shape (n_variables,), the bound range (upper minus lower bound) of each design variable.
+    distances : tuple[float, ...]
+        Candidate distances in points between the stack and its note, nearest first (see
+        :func:`_note_placement`).
+    narrow : bool
+        True, for the small panels of a one-column figure, lets the note try three lines and
+        the panel corners (see :func:`_place_note`).
 
     Returns
     -------
@@ -1037,7 +1322,8 @@ def _show_stack(
             axis.get_window_extent(renderer),
             obstacles,
             _marks_to_avoid(cast(Axes, axis)),
-            (12.0, 20.0, 28.0),
+            distances,
+            narrow,
         )
 
 
@@ -1101,7 +1387,7 @@ def _stage_row_legends(
                 text.set_alpha(0.0)
 
 
-def _member(size: float, *, color: object = "#8C8C8C") -> dict[str, Any]:
+def _member(size: float, *, color: object = "#8C8C8C", line_scale: float = 1.0) -> dict[str, Any]:
     """Return the marker of a population member: an open circle.
 
     Parameters
@@ -1110,16 +1396,26 @@ def _member(size: float, *, color: object = "#8C8C8C") -> dict[str, Any]:
         Marker area in square points.
     color : object
         Edge color.
+    line_scale : float
+        Factor on the edge width of 1 point.
 
     Returns
     -------
     dict[str, object]
         Scatter options.
     """
-    return {"marker": "o", "s": size, "facecolors": "none", "edgecolors": color, "linewidths": 1.0}
+    return {
+        "marker": "o",
+        "s": size,
+        "facecolors": "none",
+        "edgecolors": color,
+        "linewidths": 1.0 * line_scale,
+    }
 
 
-def _filled(marker: str, size: float, color: str, *, edge: object = "white") -> dict[str, Any]:
+def _filled(
+    marker: str, size: float, color: str, *, edge: object = "white", line_scale: float = 1.0
+) -> dict[str, Any]:
     """Return a filled marker of one series.
 
     Parameters
@@ -1132,16 +1428,24 @@ def _filled(marker: str, size: float, color: str, *, edge: object = "white") -> 
         Face color.
     edge : object
         Edge color; light item colors take a darker edge.
+    line_scale : float
+        Factor on the edge width of 0.6 points.
 
     Returns
     -------
     dict[str, object]
         Scatter options.
     """
-    return {"marker": marker, "s": size, "color": color, "edgecolors": edge, "linewidths": 0.6}
+    return {
+        "marker": marker,
+        "s": size,
+        "color": color,
+        "edgecolors": edge,
+        "linewidths": 0.6 * line_scale,
+    }
 
 
-def _fate(marker: str, size: float, *, kept: bool) -> dict[str, Any]:
+def _fate(marker: str, size: float, *, kept: bool, line_scale: float = 1.0) -> dict[str, Any]:
     """Return the marker of a survivor decision: green filled if kept, red open if discarded.
 
     Parameters
@@ -1152,6 +1456,8 @@ def _fate(marker: str, size: float, *, kept: bool) -> dict[str, Any]:
         Marker area in square points.
     kept : bool
         True for a design that enters the next population.
+    line_scale : float
+        Factor on the edge widths (0.6 points kept, 1.3 points discarded).
 
     Returns
     -------
@@ -1165,7 +1471,7 @@ def _fate(marker: str, size: float, *, kept: bool) -> dict[str, Any]:
             "s": size,
             "color": GOOD_COLOR,
             "edgecolors": "white",
-            "linewidths": 0.6,
+            "linewidths": 0.6 * line_scale,
             "zorder": 3.4,
         }
     return {
@@ -1173,7 +1479,7 @@ def _fate(marker: str, size: float, *, kept: bool) -> dict[str, Any]:
         "s": size,
         "facecolors": "none",
         "edgecolors": BAD_COLOR,
-        "linewidths": 1.3,
+        "linewidths": 1.3 * line_scale,
     }
 
 
@@ -1248,6 +1554,7 @@ def _stage_panels(
     number_of_rows: int | None,
     number_of_columns: int | None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
+    column: FigureColumn = "full",
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
     """Create the algorithm-stage figure of one population optimizer and its frame callback.
 
@@ -1257,6 +1564,14 @@ def _stage_panels(
     A staged figure shows at most :data:`MAX_STAGE_PAIR_ROWS` pairs and a particle-swarm figure
     at most :data:`MAX_SWARM_PANELS`; the figure title then names how many pairs it shows.
     The returned callback fills every panel from one retained generation.
+
+    The one-column layout (``column="single"``) is 3.4 inches wide and has at most two panels
+    side by side. Each pair of a staged figure takes a two-by-two grid of its four stages,
+    and particle-swarm panels take at most two columns. Without ``selected_pairs``, the figure
+    shows :data:`SINGLE_COLUMN_PANELS` panels at most: the first pair of a staged figure, or
+    the first four pairs of a particle-swarm figure. Text is 9 points, lines are 0.85 and
+    markers 0.7 of their full-width size, and the title, footnote, and long legend entries
+    break into lines that fit the width.
 
     Parameters
     ----------
@@ -1286,6 +1601,10 @@ def _stage_panels(
     selected_pairs : Sequence[tuple[int, int]] | None
         Zero-based coordinate pairs to show, in order, or None for the first pairs. One pair
         gives the differential-evolution and genetic-algorithm stages a two-by-two grid.
+    column : {"full", "single"}
+        Print width: ``"full"`` (the default) or ``"single"``, one column of a two-column
+        paper. Call the function inside ``figure_style(column=column)``, so the text sizes
+        match.
 
     Returns
     -------
@@ -1295,12 +1614,18 @@ def _stage_panels(
     Raises
     ------
     ValueError
-        A grid size is given for a stage other than particle swarm, the grid is too small, or
-        a selected pair is not two distinct valid coordinates.
+        A grid size is given for a stage other than particle swarm, the grid is too small,
+        a one-column particle-swarm grid has more than two columns, a selected pair is not two
+        distinct valid coordinates, or ``column`` is neither ``"full"`` nor ``"single"``.
     """
+    layout = column_layout(column)
+    full_width = _is_full_width(layout)
     dimension = result.problem.bounds.dimension
     all_pairs = tuple(combinations(range(dimension), 2))
     cap = MAX_SWARM_PANELS if stage == "particle_swarm" else MAX_STAGE_PAIR_ROWS
+    if not full_width:
+        # A staged pair fills four panels; a particle-swarm pair one.
+        cap = SINGLE_COLUMN_PANELS if stage == "particle_swarm" else SINGLE_COLUMN_PANELS // 4
     if selected_pairs is None:
         pairs = all_pairs[:cap]
         shown = (
@@ -1321,7 +1646,17 @@ def _stage_panels(
             else f", {len(pairs)} selected of {len(all_pairs)} coordinate pairs"
         )
     if stage == "particle_swarm":
+        if not full_width and number_of_rows is None and number_of_columns is None:
+            # One column holds two panels side by side.
+            number_of_columns = min(2, len(pairs))
         number_rows, number_columns = _stage_layout(len(pairs), number_of_rows, number_of_columns)
+        if not full_width and number_columns > 2:
+            # Three or more square panels side by side do not fit 3.4 inches: the constrained
+            # layout shrinks them to almost nothing.
+            raise ValueError(
+                "At one column, the particle-swarm grid has at most two columns; "
+                f"got {number_columns}."
+            )
         axis_pairs: tuple[tuple[int, int] | None, ...] = tuple(
             pairs[index] if index < len(pairs) else None
             for index in range(number_rows * number_columns)
@@ -1332,10 +1667,14 @@ def _stage_panels(
                 "number_of_rows and number_of_columns apply to the particle-swarm stage only."
             )
         # One row of four square stage panels per pair, so the panels read left to right in
-        # stage order. A single selected pair takes a two-by-two grid of larger panels.
-        number_rows, number_columns = (
-            (2, 2) if selected_pairs is not None and len(pairs) == 1 else (len(pairs), 4)
-        )
+        # stage order. A single selected pair takes a two-by-two grid of larger panels; at one
+        # column every pair does, one grid below the other.
+        if not full_width:
+            number_rows, number_columns = 2 * len(pairs), 2
+        elif selected_pairs is not None and len(pairs) == 1:
+            number_rows, number_columns = 2, 2
+        else:
+            number_rows, number_columns = len(pairs), 4
         axis_pairs = tuple(pairs[index // 4] for index in range(4 * len(pairs)))
     figure, axes = _create_stage_axes(
         result,
@@ -1351,6 +1690,7 @@ def _stage_panels(
         styles=styles,
         include_legend=include_legend,
         shared_legend=stage == "particle_swarm",
+        layout=layout,
     )
     caption = f"{_STAGE_NAMES[stage]}{shown}"
     if stage == "differential_evolution":
@@ -1363,6 +1703,7 @@ def _stage_panels(
             styles,
             include_legend,
             caption,
+            layout,
         )
     elif stage == "genetic_algorithm":
         update = _genetic_algorithm_stage_update(
@@ -1374,6 +1715,7 @@ def _stage_panels(
             styles,
             include_legend,
             caption,
+            layout,
         )
     else:
         # Velocity arrows keep their directions only with equal scaling of both coordinates.
@@ -1389,6 +1731,7 @@ def _stage_panels(
             styles,
             include_legend,
             caption,
+            layout,
         )
     return figure, axes, update
 
@@ -1463,6 +1806,7 @@ def _create_stage_axes(
     styles: ProgressStyleOptions,
     include_legend: bool,
     shared_legend: bool = False,
+    layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> tuple[Figure, tuple[Axes, ...]]:
     """Create, label, and optionally contour every panel of a stage figure.
 
@@ -1499,6 +1843,10 @@ def _create_stage_axes(
         True places the panels in one subfigure below the figure title, so a legend for all
         panels (``_figure_legend_above`` on that subfigure) sits between the title and the
         panels. A figure legend of the root figure would overlap the figure title.
+    layout : ColumnLayout
+        Print width. The full width sizes the figure for its panel grid; the one-column
+        layout is 3.4 inches wide, for a grid of at most two columns, and its height leaves
+        room for a title of :data:`TITLE_LINES` lines until :func:`_set_stage_title` fits it.
 
     Returns
     -------
@@ -1508,8 +1856,9 @@ def _create_stage_axes(
     # A legend for all panels (particle swarm) takes its own band above the panels. The
     # two-by-two stage grid of one pair has a legend above each row, so its rows are taller.
     two_by_two = number_rows == 2 and number_columns == 2 and not shared_legend
-    figure = plt.figure(
-        figsize=(
+    untitled: float | None = None
+    if _is_full_width(layout):
+        size = (
             9.0 if two_by_two else max(6.4, 3.6 * number_columns),
             (5.2 if two_by_two else 3.3) * number_rows
             + (2.0 if shared_legend else 1.2)
@@ -1519,12 +1868,36 @@ def _create_stage_axes(
             # The footnote that defines the stack counts.
             + 0.25,
         )
-    )
+    else:
+        if shared_legend:
+            # Particle swarm at one column: square panels (equal scaling) in one or two
+            # columns, below a band for the shared legend.
+            panel = (layout.width - 0.3) / number_columns + 0.35
+            panels = panel * number_rows + (1.05 if include_legend else 0.0)
+        else:
+            # Staged figure at one column: each pair takes two rows of two panels. The
+            # legends above the four panels of the first pair take a band in each of its
+            # two rows. A row of 1.8 inches leaves the stack counts and names of a crowded
+            # panel room to stand apart.
+            panels = 1.8 * number_rows + (1.45 * 2 if include_legend else 0.0)
+        # The two lines of the footnote take 0.3 inches; the title, until its text is known,
+        # takes TITLE_LINES lines.
+        untitled = panels + 0.3
+        size = (
+            layout.width,
+            untitled + _title_height(TITLE_LINES, _style_size("figure.titlesize")),
+        )
+    figure = plt.figure(figsize=size)
+    if untitled is not None:
+        _UNTITLED_HEIGHTS[figure] = untitled
     # Every stage figure can count stacked designs; the footnote states once what such a
     # count includes, so each count note stays short.
+    footnote_size = 0.8 * plt.rcParams["font.size"]
     figure.supxlabel(
-        STACK_FOOTNOTE,
-        fontsize=0.8 * plt.rcParams["font.size"],
+        STACK_FOOTNOTE
+        if _is_full_width(layout)
+        else _wrap_to_width(STACK_FOOTNOTE, 72.0 * layout.width - 12.0, footnote_size),
+        fontsize=footnote_size,
         color=NEUTRAL_COLOR,
         gid=STACK_FOOTNOTE_GID,
     )
@@ -1583,6 +1956,17 @@ def _create_stage_axes(
             axis.update_datalim(observed[:, [first, second]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
+        if not _is_full_width(layout) and not shared_legend:
+            # A stage legend at one column is about as wide as its grid column: it starts at
+            # the left edge of the column, over the y-axis labels of its panel, and only its
+            # height enters the layout, so it does not push the panels apart.
+            _place_legend_in_column(axis, (index % number_columns) / number_columns)
+            if index % number_columns:
+                # The four stages of a pair share both axes. The right panel reads its y values
+                # on the left panel of the row, so its y-axis labels give their width to the
+                # panels. The label stays set but hidden: the zoom finds variables by label.
+                axis.tick_params(labelleft=False)
+                axis.yaxis.label.set_visible(False)
     return figure, axes
 
 
@@ -1698,9 +2082,11 @@ def _count_survivors(axis: Axes, labels: Sequence[str], replaced: np.ndarray) ->
     # Entries are found by their name, because the legend sync can reorder them.
     for text in legend.get_texts():
         label = text.get_text().split(":")[0]
-        if label in counts:
+        # A one-column legend may break an entry into lines.
+        name = " ".join(label.split())
+        if name in counts:
             # A colon, not parentheses: parentheses make the row taller than the other rows.
-            text.set_text(f"{label}: {counts[label]}")
+            text.set_text(f"{label}: {counts[name]}")
 
 
 def _marker_area(result: PopulationOptimizationResult) -> float:
@@ -1839,6 +2225,7 @@ def _differential_evolution_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
     caption: str,
+    layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
     """Create the mutation, donor, recombination, and selection panel artists.
 
@@ -1872,14 +2259,24 @@ def _differential_evolution_stage_update(
         True adds a legend, titled with the stage name, above each panel of the first row.
     caption : str
         Figure title before the iteration number.
+    layout : ColumnLayout
+        Print width. The one-column layout scales marker areas by the square of its marker
+        scale, line widths by its line scale, and the distances of the names by its text
+        scale, and breaks the title and long legend entries into lines.
 
     Returns
     -------
     FrameUpdate
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
-    size = _marker_area(result)
-    current_options = _stage_marker_options(styles, _member(size), styles.current_population)
+    # Areas scale with the square of the marker scale (a marker size is a length).
+    size = _marker_area(result) * layout.mark_scale**2
+    lines_scale = layout.line_scale
+    title_size = _style_size("figure.titlesize")
+    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    current_options = _stage_marker_options(
+        styles, _member(size, line_scale=lines_scale), styles.current_population
+    )
     selected_donor_options = _stage_marker_options(
         styles,
         {
@@ -1887,17 +2284,23 @@ def _differential_evolution_stage_update(
             "s": 1.3 * size,
             "color": item_color(3),
             "edgecolors": "white",
-            "linewidths": 0.5,
+            "linewidths": 0.5 * lines_scale,
         },
         styles.selected_donor if styles.selected_donor is not None else styles.donor_vector,
     )
     donor_options = _stage_marker_options(
         styles,
-        _filled("*", 2.0 * size, item_color(2), edge=darker_color(item_color(2), 0.6)),
+        _filled(
+            "*",
+            2.0 * size,
+            item_color(2),
+            edge=darker_color(item_color(2), 0.6),
+            line_scale=lines_scale,
+        ),
         styles.donor_vector,
     )
     trial_options = _stage_marker_options(
-        styles, _filled("^", 1.2 * size, item_color(0)), styles.trial_vector
+        styles, _filled("^", 1.2 * size, item_color(0), line_scale=lines_scale), styles.trial_vector
     )
     target_options = _stage_derived_options(current_options, {}, styles.target_vector)
     recombination_donor_options = _stage_derived_options(
@@ -1906,17 +2309,32 @@ def _differential_evolution_stage_update(
         styles.recombination_donor,
     )
     population_not_maintained_options = _stage_marker_options(
-        styles, _fate("o", size, kept=False), styles.population_not_maintained
+        styles,
+        _fate("o", size, kept=False, line_scale=lines_scale),
+        styles.population_not_maintained,
     )
     trial_not_maintained_options = _stage_marker_options(
-        styles, _fate("^", 1.2 * size, kept=False), styles.trial_vector_not_maintained
+        styles,
+        _fate("^", 1.2 * size, kept=False, line_scale=lines_scale),
+        styles.trial_vector_not_maintained,
     )
-    kept_target_options = _stage_derived_options(current_options, _fate("o", size, kept=True), None)
+    kept_target_options = _stage_derived_options(
+        current_options, _fate("o", size, kept=True, line_scale=lines_scale), None
+    )
     kept_trial_options = _stage_derived_options(
-        trial_options, _fate("^", 1.2 * size, kept=True), styles.trial_vector
+        trial_options,
+        _fate("^", 1.2 * size, kept=True, line_scale=lines_scale),
+        styles.trial_vector,
     )
-    line_defaults = {"color": _CONNECTOR, "linewidth": 0.6, "linestyle": "-", "zorder": 2.0}
+    line_defaults = {
+        "color": _CONNECTOR,
+        "linewidth": 0.6 * lines_scale,
+        "linestyle": "-",
+        "zorder": 2.0,
+    }
     titles = _STAGE_TITLES["differential_evolution"]
+    # Survivor entries whose legend text states a count, in the order of _count_survivors.
+    counted = ("target replaced", "trial rejected", "target kept", "trial accepted")
     panels: list[dict[str, Any]] = []
     for index in range(len(pairs)):
         selection_axis, donor_axis, recombination_axis, survivor_axis = axes[
@@ -1966,7 +2384,7 @@ def _differential_evolution_stage_update(
         for stage_index, stage_axis in enumerate(
             (selection_axis, donor_axis, recombination_axis, survivor_axis)
         ):
-            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size)
+            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size, lines_scale)
         panel["selection_stack"] = _stack_text(selection_axis)
         panel["survivor_stack"] = _stack_text(survivor_axis)
         # Survivor entries state counts, so they stay readable also for a count of zero.
@@ -2009,11 +2427,16 @@ def _differential_evolution_stage_update(
             ):
                 for role, text in roles:
                     handles.append(
-                        _highlight_symbol()
+                        _highlight_symbol(linewidth=1.4 * lines_scale)
                         if role == "links"
-                        else _role_symbol(selection_axis, role, 3.2 * size)
+                        else _role_symbol(selection_axis, role, 3.2 * size, lines_scale)
                     )
                     labels.append(text)
+            # At one column, two legends stand side by side; long entries break into lines.
+            entries = [
+                (handles, _entry_labels(labels, layout, counted=counted))
+                for handles, labels in entries
+            ]
             _stage_row_legends(
                 (selection_axis, donor_axis, recombination_axis, survivor_axis), titles, entries
             )
@@ -2131,8 +2554,17 @@ def _differential_evolution_stage_update(
                     first,
                     second,
                     names[stage_index],
+                    name_distances,
                 )
-            _show_stack(panel["selection_stack"], [("members", current)], first, second, ranges)
+            _show_stack(
+                panel["selection_stack"],
+                [("members", current)],
+                first,
+                second,
+                ranges,
+                stack_distances,
+                narrow_notes,
+            )
             _show_stack(
                 panel["survivor_stack"],
                 [
@@ -2142,20 +2574,21 @@ def _differential_evolution_stage_update(
                 first,
                 second,
                 ranges,
+                stack_distances,
+                narrow_notes,
             )
             updated.extend(_flatten_artists(panel.values()))
         # Counts in the survivor legend tell the decision also where markers stack.
-        _count_survivors(
-            axes[3],
-            ("target replaced", "trial rejected", "target kept", "trial accepted"),
-            accepted,
-        )
-        figure.suptitle(
+        _count_survivors(axes[3], counted, accepted)
+        _set_stage_title(
+            figure,
             f"{caption}, iteration {record.iteration}, population size {record.population.shape[0]}"
             + _connector_note(sample.size, donor_indices.shape[0], "targets")
             + f"\nhighlighted: target {target + 1}; its donor is built from members "
             + ", ".join(str(int(index) + 1) for index in donor_indices[target])
-            + f"; its trial is {'accepted' if accepted[target] else 'rejected'}"
+            + f"; its trial is {'accepted' if accepted[target] else 'rejected'}",
+            layout,
+            title_size,
         )
         return tuple(updated)
 
@@ -2171,6 +2604,7 @@ def _genetic_algorithm_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
     caption: str,
+    layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
     """Create the selection, crossover, mutation, and survivor panel artists.
 
@@ -2199,14 +2633,24 @@ def _genetic_algorithm_stage_update(
         True adds a legend, titled with the stage name, above each panel of the first row.
     caption : str
         Figure title before the iteration number.
+    layout : ColumnLayout
+        Print width. The one-column layout scales marker areas by the square of its marker
+        scale, line widths by its line scale, and the distances of the names by its text
+        scale, and breaks the title and long legend entries into lines.
 
     Returns
     -------
     FrameUpdate
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
-    size = _marker_area(result)
-    current_options = _stage_marker_options(styles, _member(size), styles.current_population)
+    # Areas scale with the square of the marker scale (a marker size is a length).
+    size = _marker_area(result) * layout.mark_scale**2
+    lines_scale = layout.line_scale
+    title_size = _style_size("figure.titlesize")
+    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    current_options = _stage_marker_options(
+        styles, _member(size, line_scale=lines_scale), styles.current_population
+    )
     parents_options = _stage_marker_options(
         styles,
         {
@@ -2214,17 +2658,25 @@ def _genetic_algorithm_stage_update(
             "s": 1.3 * size,
             "color": item_color(3),
             "edgecolors": "white",
-            "linewidths": 0.5,
+            "linewidths": 0.5 * lines_scale,
         },
         styles.selection_parents,
     )
     offspring_options = _stage_marker_options(
         styles,
-        _filled("*", 2.0 * size, item_color(2), edge=darker_color(item_color(2), 0.6)),
+        _filled(
+            "*",
+            2.0 * size,
+            item_color(2),
+            edge=darker_color(item_color(2), 0.6),
+            line_scale=lines_scale,
+        ),
         styles.crossover_offspring,
     )
     mutated_options = _stage_marker_options(
-        styles, _filled("^", 1.2 * size, item_color(0)), styles.mutation_population_mutated
+        styles,
+        _filled("^", 1.2 * size, item_color(0), line_scale=lines_scale),
+        styles.mutation_population_mutated,
     )
     not_contributing_options = _stage_derived_options(
         current_options,
@@ -2232,20 +2684,38 @@ def _genetic_algorithm_stage_update(
         styles.mutation_population_not_contributing,
     )
     population_not_maintained_options = _stage_marker_options(
-        styles, _fate("o", size, kept=False), styles.selection_population_not_maintained
+        styles,
+        _fate("o", size, kept=False, line_scale=lines_scale),
+        styles.selection_population_not_maintained,
     )
     mutated_not_maintained_options = _stage_marker_options(
-        styles, _fate("^", 1.2 * size, kept=False), styles.selection_mutated_not_maintained
+        styles,
+        _fate("^", 1.2 * size, kept=False, line_scale=lines_scale),
+        styles.selection_mutated_not_maintained,
     )
     kept_population_options = _stage_derived_options(
-        current_options, _fate("o", size, kept=True), None
+        current_options, _fate("o", size, kept=True, line_scale=lines_scale), None
     )
     kept_mutation_options = _stage_derived_options(
-        mutated_options, _fate("^", 1.2 * size, kept=True), styles.mutation_population_mutated
+        mutated_options,
+        _fate("^", 1.2 * size, kept=True, line_scale=lines_scale),
+        styles.mutation_population_mutated,
     )
-    line_defaults = {"color": _CONNECTOR, "linewidth": 0.6, "linestyle": "-", "zorder": 2.0}
-    dashed_defaults = {"color": _CONNECTOR, "linewidth": 0.6, "linestyle": "--", "zorder": 2.0}
+    line_defaults = {
+        "color": _CONNECTOR,
+        "linewidth": 0.6 * lines_scale,
+        "linestyle": "-",
+        "zorder": 2.0,
+    }
+    dashed_defaults = {
+        "color": _CONNECTOR,
+        "linewidth": 0.6 * lines_scale,
+        "linestyle": "--",
+        "zorder": 2.0,
+    }
     titles = _STAGE_TITLES["genetic_algorithm"]
+    # Survivor entries whose legend text states a count, in the order of _count_survivors.
+    counted = ("member discarded", "candidate discarded", "member kept", "candidate kept")
     panels: list[dict[str, Any]] = []
     for index in range(len(pairs)):
         selection_axis, crossover_axis, mutation_axis, survivor_axis = axes[
@@ -2293,7 +2763,7 @@ def _genetic_algorithm_stage_update(
         for stage_index, stage_axis in enumerate(
             (selection_axis, crossover_axis, mutation_axis, survivor_axis)
         ):
-            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size)
+            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size, lines_scale)
         panel["selection_stack"] = _stack_text(selection_axis)
         panel["survivor_stack"] = _stack_text(survivor_axis)
         # Survivor entries state counts, so they stay readable also for a count of zero.
@@ -2333,11 +2803,16 @@ def _genetic_algorithm_stage_update(
             ):
                 for role, text in roles:
                     handles.append(
-                        _highlight_symbol()
+                        _highlight_symbol(linewidth=1.4 * lines_scale)
                         if role == "links"
-                        else _role_symbol(selection_axis, role, 3.2 * size)
+                        else _role_symbol(selection_axis, role, 3.2 * size, lines_scale)
                     )
                     labels.append(text)
+            # At one column, two legends stand side by side; long entries break into lines.
+            entries = [
+                (handles, _entry_labels(labels, layout, counted=counted))
+                for handles, labels in entries
+            ]
             _stage_row_legends(
                 (selection_axis, crossover_axis, mutation_axis, survivor_axis), titles, entries
             )
@@ -2496,8 +2971,17 @@ def _genetic_algorithm_stage_update(
                     first,
                     second,
                     names[stage_index],
+                    name_distances,
                 )
-            _show_stack(panel["selection_stack"], [("members", current)], first, second, ranges)
+            _show_stack(
+                panel["selection_stack"],
+                [("members", current)],
+                first,
+                second,
+                ranges,
+                stack_distances,
+                narrow_notes,
+            )
             _show_stack(
                 panel["survivor_stack"],
                 [
@@ -2507,15 +2991,14 @@ def _genetic_algorithm_stage_update(
                 first,
                 second,
                 ranges,
+                stack_distances,
+                narrow_notes,
             )
             updated.extend(_flatten_artists(panel.values()))
         # Counts in the survivor legend tell the decision also where markers stack.
-        _count_survivors(
-            axes[3],
-            ("member discarded", "candidate discarded", "member kept", "candidate kept"),
-            use_new,
-        )
-        figure.suptitle(
+        _count_survivors(axes[3], counted, use_new)
+        _set_stage_title(
+            figure,
             f"{caption}, iteration {record.iteration}, population size {record.population.shape[0]}"
             + _connector_note(sample.size, parent_indices.shape[0], "couples")
             + (
@@ -2529,7 +3012,9 @@ def _genetic_algorithm_stage_update(
                 )
                 if couple_rows.size
                 else ""
-            )
+            ),
+            layout,
+            title_size,
         )
         return tuple(updated)
 
@@ -2545,6 +3030,7 @@ def _particle_swarm_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
     caption: str,
+    layout: ColumnLayout = COLUMN_LAYOUTS["full"],
 ) -> FrameUpdate:
     """Create swarm position, personal-best, global-best, and velocity artists.
 
@@ -2573,16 +3059,28 @@ def _particle_swarm_stage_update(
         True adds one legend for all panels at the top of the figure.
     caption : str
         Figure title before the iteration number.
+    layout : ColumnLayout
+        Print width. The one-column layout scales marker areas by the square of its marker
+        scale, line widths by its line scale, and the distances of the names by its text
+        scale, and breaks the title and long legend entries into lines.
 
     Returns
     -------
     FrameUpdate
         Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
-    size = _marker_area(result)
-    current_options = _stage_marker_options(styles, _member(size), styles.current_population)
+    # Areas scale with the square of the marker scale (a marker size is a length).
+    size = _marker_area(result) * layout.mark_scale**2
+    lines_scale = layout.line_scale
+    title_size = _style_size("figure.titlesize")
+    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    current_options = _stage_marker_options(
+        styles, _member(size, line_scale=lines_scale), styles.current_population
+    )
     next_options = _stage_marker_options(
-        styles, _filled("o", 0.8 * size, item_color(0)), styles.next_population
+        styles,
+        _filled("o", 0.8 * size, item_color(0), line_scale=lines_scale),
+        styles.next_population,
     )
     individual_best_options = _stage_marker_options(
         styles,
@@ -2591,13 +3089,19 @@ def _particle_swarm_stage_update(
             "s": 1.1 * size,
             "color": item_color(3),
             "edgecolors": "white",
-            "linewidths": 0.5,
+            "linewidths": 0.5 * lines_scale,
         },
         styles.individual_best_position,
     )
     global_best_options = _stage_marker_options(
         styles,
-        _filled("*", 4.0 * size, item_color(2), edge=darker_color(item_color(2), 0.55))
+        _filled(
+            "*",
+            4.0 * size,
+            item_color(2),
+            edge=darker_color(item_color(2), 0.55),
+            line_scale=lines_scale,
+        )
         | {"zorder": 4.0},
         styles.global_best_position,
     )
@@ -2638,7 +3142,7 @@ def _particle_swarm_stage_update(
             "current_population": _stage_scatter(axis, "Current Population", current_options),
             "next_population": _stage_scatter(axis, "Next Population", next_options),
             "velocities": quiver,
-            "highlight": _highlight_artists(axis, size),
+            "highlight": _highlight_artists(axis, size, lines_scale),
             # The step of the highlighted particle, from now to next: a black arrow, the
             # defining move of the swarm update.
             "highlight_step": axis.quiver(
@@ -2662,7 +3166,7 @@ def _particle_swarm_stage_update(
         # The pulls are thin and dashed, so the thick step arrow stands out from them.
         pull_lines = panel["highlight"][0]
         pull_lines.set_linestyle(_DASHED)
-        pull_lines.set_linewidth(0.9)
+        pull_lines.set_linewidth(0.9 * lines_scale)
         if include_legend and index == 0:
             # The legend lists the swarm before its attraction targets.
             # A line stands in for the velocity arrows. Every panel shows the same five
@@ -2672,7 +3176,7 @@ def _particle_swarm_stage_update(
                 [],
                 linestyle="None",
                 marker=r"$\rightarrow$",
-                markersize=14.0,
+                markersize=14.0 * layout.text_scale,
                 color=velocity_options.get("color", NEUTRAL_COLOR),
             )
             _figure_legend_above(
@@ -2683,29 +3187,32 @@ def _particle_swarm_stage_update(
                     panel["individual_best"],
                     panel["global_best"],
                     velocity_legend,
-                    _role_symbol(axis, "now", 3.2 * size),
-                    _role_symbol(axis, "next", 3.2 * size),
+                    _role_symbol(axis, "now", 3.2 * size, lines_scale),
+                    _role_symbol(axis, "next", 3.2 * size, lines_scale),
                     Line2D(
                         [],
                         [],
                         linestyle="None",
                         marker=r"$\rightarrow$",
-                        markersize=16.0,
+                        markersize=16.0 * layout.text_scale,
                         color=HIGHLIGHT_COLOR,
                     ),
-                    _highlight_symbol(_DASHED, 0.9),
+                    _highlight_symbol(_DASHED, 0.9 * lines_scale),
                 ],
-                [
-                    "current swarm",
-                    "next swarm",
-                    "personal best position",
-                    "global best position",
-                    "velocity (displacement)",
-                    "highlighted particle now",
-                    "highlighted particle next",
-                    "its step, now to next",
-                    "its pulls to the bests",
-                ],
+                _entry_labels(
+                    [
+                        "current swarm",
+                        "next swarm",
+                        "personal best position",
+                        "global best position",
+                        "velocity (displacement)",
+                        "highlighted particle now",
+                        "highlighted particle next",
+                        "its step, now to next",
+                        "its pulls to the bests",
+                    ],
+                    layout,
+                ),
                 max_columns=4,
             )
         panels.append(panel)
@@ -2769,13 +3276,32 @@ def _particle_swarm_stage_update(
             quiver.set_offsets(current[arrow_rows][:, [first, second]])
             quiver.set_UVC(velocities[arrow_rows, first], velocities[arrow_rows, second])
             # Names and counts come last: they avoid the markers of this generation.
-            _show_highlight(panel["highlight"], pulls, rings, first, second, ["now", "next"])
-            _show_stack(panel["stack"], [("next particles", following)], first, second, ranges)
+            _show_highlight(
+                panel["highlight"],
+                pulls,
+                rings,
+                first,
+                second,
+                ["now", "next"],
+                name_distances,
+            )
+            _show_stack(
+                panel["stack"],
+                [("next particles", following)],
+                first,
+                second,
+                ranges,
+                stack_distances,
+                narrow_notes,
+            )
             updated.extend(_flatten_artists(panel.values()))
-        figure.suptitle(
+        _set_stage_title(
+            figure,
             f"{caption}, iteration {record.iteration}, population size {following.shape[0]}"
             + _connector_note(arrow_rows.size, count, "particles", "velocity arrows")
-            + f"\nhighlighted: particle {particle + 1} (largest velocity)"
+            + f"\nhighlighted: particle {particle + 1} (largest velocity)",
+            layout,
+            title_size,
         )
         return tuple(updated)
 

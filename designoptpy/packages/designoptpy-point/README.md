@@ -1783,6 +1783,9 @@ Figure style:
   A count includes the designs within 0.5 % of the bound range of both plotted coordinates of the most crowded design; the figure footnote states this.
 - `selected_pairs=[(0, 2)]` makes a stage figure show chosen coordinate pairs; one pair gives a two-by-two grid of the four stages.
   Use one pair for a report or a slide: the four-column figures of many pairs are for screen inspection.
+- `column="single"` draws a stage figure 3.4 inches wide, the width of one column of a two-column paper, with 9-point text, so the text keeps its size in print.
+  Each pair takes a two-by-two grid of its four stages, and particle-swarm panels take two columns. Without `selected_pairs`, the figure shows four panels: the first pair of a staged figure, or the first four particle-swarm pairs.
+  Long titles, legend entries, and the footnote break into lines. The default `column="full"` keeps the full-width figure. The generic view (`stage="none"`) rejects `"single"`.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
 The other views create their own figure.
 Constraint boundaries:

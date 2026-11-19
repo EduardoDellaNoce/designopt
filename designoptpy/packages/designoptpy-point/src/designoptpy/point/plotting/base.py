@@ -38,6 +38,7 @@ from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -48,6 +49,7 @@ from designoptpy.core.plotting.style import (
     GOOD_COLOR,
     ITEM_COLORS,
     NEUTRAL_COLOR,
+    FigureColumn,
     darker_color,
     figure_style,
     is_light_color,
@@ -927,20 +929,31 @@ ORDER_EDGE_COLOR = "#1B3350"
 """Edge of a marker colored by order, so its light early shades stay visible on white."""
 
 
-def _figure_context(owns_figure: bool) -> AbstractContextManager[object]:
+def _figure_context(
+    owns_figure: bool, column: FigureColumn = "full"
+) -> AbstractContextManager[object]:
     """Return the style context of a plot that creates its own figure.
 
     Parameters
     ----------
     owns_figure : bool
         True when the plot creates the figure; False when it draws into axes of the caller.
+    column : {"full", "single"}
+        Print width of an owned figure: ``"full"`` (6.4 inches, 12-point text) or
+        ``"single"`` (one column of a two-column paper, 3.4 inches, 9-point text).
 
     Returns
     -------
     AbstractContextManager[object]
-        ``matplotlib.pyplot.rc_context(figure_style())`` for an owned figure, which sets the
-        Computer Modern font, the item color cycle, and constrained layout. A context that
-        changes nothing for caller axes, which keep the font and sizes of the caller.
+        ``matplotlib.pyplot.rc_context(figure_style(column=column))`` for an owned figure,
+        which sets the Computer Modern font, the text sizes of the print width, the item color
+        cycle, and constrained layout. A context that changes nothing for caller axes, which
+        keep the font and sizes of the caller.
+
+    Raises
+    ------
+    ValueError
+        If ``column`` is neither ``"full"`` nor ``"single"``.
 
     Notes
     -----
@@ -948,7 +961,7 @@ def _figure_context(owns_figure: bool) -> AbstractContextManager[object]:
     therefore creates its figure, axes, and texts inside this context.
     """
     if owns_figure:
-        return plt.rc_context(cast(Any, figure_style()))
+        return plt.rc_context(cast(Any, figure_style(column=column)))
     return nullcontext()
 
 
@@ -1361,6 +1374,63 @@ def _legend_above(
 _LEGEND_SOURCES: WeakKeyDictionary[Legend, tuple[list[Artist], int, bool]] = WeakKeyDictionary()
 """Plotted artists, column count, and title style of each legend built by this module."""
 
+_LEGEND_COLUMN_STARTS: WeakKeyDictionary[Axes, float] = WeakKeyDictionary()
+"""Figure x position (0 left, 1 right) where the column legend above an axes starts."""
+
+
+def _place_legend_in_column(axis: Axes, start: float) -> None:
+    """Start the legends above an axes at the left edge of its grid column.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose present and later legends of :func:`_build_legend` are placed.
+    start : float
+        Figure x position of the left edge of the grid column of the axes, in ``[0, 1)``.
+
+    Returns
+    -------
+    None
+        The start is kept for the axes, so a rebuilt legend keeps it. Each legend built for
+        the axes is then a column legend: it starts at ``start``, it is outside the layout,
+        and a blank axes title reserves its height (see Notes).
+
+    Notes
+    -----
+    A legend above a narrow panel can be wider than the panel. The constrained layout counts
+    the overflow as a margin of the panel; a narrower panel has a larger overflow, so the
+    panels shrink with every layout pass until they collapse. The layout ignores the width
+    of an axes title, so a blank title with a padding of the legend height reserves the
+    height above the panel without a width. The legend itself stays outside the layout and
+    uses the width of its grid column, also over the y-axis labels of its panel. Keep the
+    legend narrower than its grid column, for example with line breaks in long entries.
+    """
+    _LEGEND_COLUMN_STARTS[axis] = start
+
+
+def _reserve_legend_height(axis: Axes, legend: Legend) -> None:
+    """Take a column legend out of the layout and reserve its height above its axes.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of the legend.
+    legend : Legend
+        Legend placed above the axes by :func:`_build_legend`.
+
+    Returns
+    -------
+    None
+        The legend leaves the layout. The axes title becomes a blank one-point text whose
+        padding is the legend height plus 4 points, so the constrained layout keeps that
+        height free above the axes, and nothing else. The axes must have no other title.
+    """
+    legend.set_in_layout(False)
+    root = axis.get_figure(root=True)
+    dpi = 72.0 if root is None else root.dpi
+    height = legend.get_window_extent().height * 72.0 / dpi
+    axis.set_title(" ", pad=height + 4.0, fontsize=1.0)
+
 
 def _build_legend(
     axis: Axes,
@@ -1395,15 +1465,29 @@ def _build_legend(
     -------
     Legend
         The new legend. Matplotlib lays out the columns of a legend once, when it is built,
-        so a legend with another column count is a new legend.
+        so a legend with another column count is a new legend. It starts at the left edge of
+        the axes, or at the left edge of the grid column of the axes for a column legend
+        (:func:`_place_legend_in_column`).
     """
     entry_font, title_font = fonts if fonts is not None else (None, None)
+    # A column legend (_place_legend_in_column) starts at a figure x position, just above the
+    # axes.
+    start = _LEGEND_COLUMN_STARTS.get(axis)
+    root = axis.get_figure(root=True)
+    anchor: dict[str, Any] = (
+        {"bbox_to_anchor": (0.0, 1.01)}
+        if start is None or root is None
+        else {
+            "bbox_to_anchor": (start, 1.01),
+            "bbox_transform": blended_transform_factory(root.transFigure, axis.transAxes),
+        }
+    )
     legend = axis.legend(
         handles,
         labels,
         prop=entry_font,
         loc="lower left",
-        bbox_to_anchor=(0.0, 1.01),
+        **anchor,
         ncols=columns,
         frameon=False,
         borderaxespad=0.2,
@@ -1422,6 +1506,8 @@ def _build_legend(
         )
     _show_legend_symbols(legend)
     _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
+    if start is not None:
+        _reserve_legend_height(axis, legend)
     return legend
 
 

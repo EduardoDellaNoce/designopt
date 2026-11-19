@@ -563,6 +563,39 @@ def test_invalid_stage_requests_are_rejected() -> None:
         )
 
 
+def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
+    """A one-column stage figure is 3.4 inches wide with 9-point text.
+
+    Regression: ``column="single"`` must draw the stage figure at the width of one column of
+    a two-column paper, with text that keeps 9 points in print. An unknown column, and a
+    particle-swarm grid wider than two columns at one column (its panels collapsed to almost
+    nothing), must fail clearly.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Tick labels take the base text size of the figure style.
+    """
+
+    result = population_stage_result("differential_evolution")
+    plotted = plot_population_progress(result, stage="differential_evolution", column="single")
+    assert not isinstance(plotted, AnimationController)
+    assert plotted.figure.get_figwidth() == pytest.approx(3.4)
+    tick_label = plotted.axes[0].get_xticklabels()[0]
+    assert tick_label.get_fontsize() == pytest.approx(9.0)
+    with pytest.raises(ValueError, match="column"):
+        plot_population_progress(result, stage="differential_evolution", column="half")  # type: ignore[arg-type]
+    swarm = population_stage_result("particle_swarm", 6)
+    with pytest.raises(ValueError, match="at most two columns"):
+        plot_population_progress(swarm, stage="particle_swarm", column="single", number_of_rows=1)
+
+
 def test_static_stage_plot_saves_through_plot_options() -> None:
     """The stage drawing routine reuses the shared save and close policy.
 

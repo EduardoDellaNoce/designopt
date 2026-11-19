@@ -11,6 +11,7 @@ each generation.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -22,7 +23,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, FigureColumn, column_layout, item_color
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .animation import (
@@ -64,6 +65,7 @@ from .stages import (
     _marker_area,
     _member,
     _resolve_population_stage,
+    _set_stage_title,
     _stage_panels,
 )
 
@@ -288,6 +290,48 @@ def animate_population(
     return controller.animation
 
 
+def _one_column_slider(
+    figure: Figure, frame_count: int, animation_options: AnimationOptions | None
+) -> AnimationOptions:
+    """Fit a one-column stage animation to its frame slider.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        One-column stage figure before the animation adds its slider; its height grows here.
+    frame_count : int
+        Number of animation frames; one frame gets no slider.
+    animation_options : AnimationOptions or None
+        Caller animation options; None uses the defaults.
+
+    Returns
+    -------
+    AnimationOptions
+        The options to pass on. With the default slider rectangle, the slider starts at 0.16
+        instead of 0.1 of the figure width (its right end stays at 0.9), so the label
+        ``"frame"`` stays inside the 3.4-inch figure. A caller rectangle is kept.
+
+    Notes
+    -----
+    The slider takes a band of ``bottom + height + 0.04`` of the figure height below the
+    panels. The figure grows by that band, ``height / (1 - band)``, so the panels keep the
+    height of the static figure instead of giving it to the slider, and the frames keep the
+    room that their names and counts were placed for.
+    """
+    options = AnimationOptions() if animation_options is None else animation_options
+    slider = options.slider
+    if not slider.enabled or frame_count <= 1:
+        return options
+    default = SliderOptions()
+    if (slider.left, slider.width) == (default.left, default.width):
+        slider = replace(slider, left=0.16, width=0.74)
+        options = replace(options, slider=slider)
+    band = slider.bottom + slider.height + 0.04
+    if band < 1.0:
+        figure.set_figheight(figure.get_figheight() / (1.0 - band))
+    return options
+
+
 @_close_new_figures_on_error
 def plot_population_progress(
     result: PopulationOptimizationResult,
@@ -304,6 +348,7 @@ def plot_population_progress(
     number_of_rows: int | None = None,
     number_of_columns: int | None = None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
+    column: FigureColumn = "full",
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
@@ -349,13 +394,25 @@ def plot_population_progress(
         omitted. Other stages reject it.
     number_of_columns : int | None
         Positive subplot-column count for the particle-swarm stage; derived from the pair count
-        when omitted. Other stages reject it.
+        when omitted. Other stages reject it. With ``column="single"``, a grid of more than two
+        columns (also one that ``number_of_rows`` implies) raises ``ValueError``.
     selected_pairs : Sequence[tuple[int, int]] | None
         Zero-based coordinate pairs ``(across, up)`` that an algorithm-stage figure shows, in
         this order, instead of the first pairs. One pair gives the differential-evolution and
         genetic-algorithm stages a two-by-two grid of large panels (stage order: left to right,
         then top to bottom), a layout for reports and teaching. The generic view
         (``stage="none"``) rejects it.
+    column : {"full", "single"}
+        Print width of an algorithm-stage figure. ``"full"`` (the default) sizes the figure
+        for its panel grid, with 12-point text. ``"single"`` draws it 3.4 inches wide, the
+        width of one column of a two-column paper, with 9-point text, so the text keeps its
+        size in print. At one column, the panels form a grid of at most two columns: each
+        pair of a staged figure takes a two-by-two grid of its four stages, below the stage
+        legends, and particle-swarm panels take two columns. Without ``selected_pairs``, the
+        figure shows four panels at most: the first pair of a staged figure, or the first four
+        pairs of a particle-swarm figure; the title names how many pairs it shows. The
+        generic view (``stage="none"``) and the fallback without generation records reject
+        ``"single"``.
     style_options : ProgressStyleOptions | None
         Overrides for contours, current/next-population scatters, and every
         algorithm-stage artist.
@@ -409,21 +466,34 @@ def plot_population_progress(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+
+    Raises
+    ------
+    ValueError
+        ``column`` is neither ``"full"`` nor ``"single"``, or ``"single"`` is requested for
+        the generic view or the fallback without generation records. Other invalid options
+        raise as documented with each option.
     """
 
+    layout = column_layout(column)
+    single_column_rejected = "column='single' applies to the algorithm-stage figures only."
     if result.problem.bounds.dimension < 2 and animate:
         raise ValueError("animated population progress requires at least two variables.")
     frames = _population_iterations(result)
     if result.problem.bounds.dimension < 2 or not frames:
+        if column != "full":
+            raise ValueError(single_column_rejected)
         return _finalize_plot(
             plot_population(result, style_options=style_options),
             plot_options,
             "population_progress.png",
         )
     resolved_stage = _resolve_population_stage(stage, frames)
+    if resolved_stage == "none" and column != "full":
+        raise ValueError(single_column_rejected)
     names = _variable_names(result.problem.bounds.dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
-    with _figure_context(True):
+    with _figure_context(True, column):
         figure, axes, update, default_filename = _progress_figure(
             result,
             frames,
@@ -438,8 +508,11 @@ def plot_population_progress(
             number_of_rows=number_of_rows,
             number_of_columns=number_of_columns,
             selected_pairs=selected_pairs,
+            column=column,
         )
         if animate:
+            if column != "full":
+                animation_options = _one_column_slider(figure, len(frames), animation_options)
             return plot_create_gif_video_slider(
                 figure, len(frames), update, animation_options=animation_options
             )
@@ -454,6 +527,10 @@ def plot_population_progress(
         update(len(frames) - 1)
         _sync_legend_entries(figure, keep_slots=False)
         _zoom_to_designs(figure, axes)
+        # The title is final here. A one-column figure breaks it into lines and grows by its
+        # height before the layout pass, so the panels keep their size and take their final
+        # place.
+        _set_stage_title(figure, figure.get_suptitle(), layout, fit_height=True)
         # Names and counts are placed again in the zoomed panel geometry. The frame update
         # writes its own title, so the title with the zoom caption is restored.
         title = figure.get_suptitle()
@@ -686,6 +763,7 @@ def _progress_figure(
     number_of_rows: int | None,
     number_of_columns: int | None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
+    column: FigureColumn = "full",
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate, str]:
     """Create the generic or algorithm-stage population figure and its frame callback.
 
@@ -715,6 +793,9 @@ def _progress_figure(
         Particle-swarm panel grid.
     selected_pairs : Sequence[tuple[int, int]] | None
         Coordinate pairs of an algorithm-stage figure, or None for the first pairs.
+    column : {"full", "single"}
+        Print width of an algorithm-stage figure; the generic view supports ``"full"`` only.
+        Call the function inside ``_figure_context(True, column)``.
 
     Returns
     -------
@@ -724,6 +805,8 @@ def _progress_figure(
     if resolved_stage == "none":
         if selected_pairs is not None:
             raise ValueError("selected_pairs applies to the algorithm-stage figures only.")
+        if column != "full":
+            raise ValueError("column='single' applies to the algorithm-stage figures only.")
         figure, axes, update = _current_next_panels(
             result,
             frames,
@@ -751,6 +834,7 @@ def _progress_figure(
             number_of_rows=number_of_rows,
             number_of_columns=number_of_columns,
             selected_pairs=selected_pairs,
+            column=column,
         )
         default_filename = f"{resolved_stage}_progress.png"
     _finish_owned_figure(figure)
