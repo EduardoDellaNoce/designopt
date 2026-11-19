@@ -703,6 +703,10 @@ def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> N
     assert result.counts.objective == len(seen)
 
 
+# SciPy's trust-constr polish approximates the constraint Hessian by quasi-Newton updates and
+# warns "delta_grad == 0.0" when a step leaves the constraint gradient unchanged (here, steps
+# along y). The warning is benign and does not concern the batching that this test checks.
+@pytest.mark.filterwarnings("ignore:delta_grad == 0.0:UserWarning")
 def test_scipy_de_vectorized_mode_sends_each_generation_as_one_batch() -> None:
     """Vectorized differential evolution evaluates nonempty generation batches of design rows.
 
@@ -721,7 +725,9 @@ def test_scipy_de_vectorized_mode_sends_each_generation_as_one_batch() -> None:
     which must not reach the callback. In vectorized mode SciPy evaluates the objective of all
     feasible trials of a generation together, so the batches are fewer than the rows. The
     polishing step sends single designs and must still work; it moves the design onto the
-    constrained minimum. The counters must equal the observed callback rows and calls.
+    constrained minimum. The counters must equal the observed callback rows and calls. The
+    polish (SciPy ``trust-constr``) warns "delta_grad == 0.0" when a quasi-Newton update of the
+    constraint Hessian sees no gradient change; the test ignores only that SciPy warning.
 
     Regression: The adapter rejected vectorized mode, sent an empty batch to the objective,
     failed on the single designs of the polishing step, or miscounted batch rows.
