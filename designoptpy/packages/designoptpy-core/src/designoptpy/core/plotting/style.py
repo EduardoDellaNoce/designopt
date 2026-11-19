@@ -25,16 +25,99 @@ zero, and purple above. A quantity of one sign takes the sequential
 Text that lies on data stays readable with one of two treatments: a thin white outline (a
 halo, :func:`matplotlib.patheffects.withStroke`) for a label on thin lines, and a white box
 for a label on thick bars or fills.
+
+A figure has one of two print widths (:data:`COLUMN_LAYOUTS`). The full width (6.4 inches,
+12-point text) suits a screen, a report page, or a figure that a paper scales down. The
+single-column width (3.4 inches, 9-point text) is drawn at the size of one column of a
+two-column paper, so its text keeps its size in print. Functions that create figures take a
+``column`` option with these two values and read the sizes from :func:`column_layout`.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final, Literal
 
 from matplotlib.colors import LinearSegmentedColormap, to_rgba
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from matplotlib.typing import LineStyleType, RcKeyType
+
+type FigureColumn = Literal["full", "single"]
+"""Print width of a figure: ``"full"`` (6.4 inches) or ``"single"`` (one paper column)."""
+
+
+@dataclass(frozen=True)
+class ColumnLayout:
+    """Print width of a figure and the scale of its text, lines, and markers.
+
+    Attributes
+    ----------
+    width : float
+        Figure width in inches.
+    height : float
+        Default figure height in inches (three quarters of the width).
+    text_scale : float
+        Factor on the text sizes of the full-width figure.
+    line_scale : float
+        Factor on the line widths of the full-width figure.
+    mark_scale : float
+        Factor on the marker sizes of the full-width figure.
+    """
+
+    width: float
+    height: float
+    text_scale: float
+    line_scale: float
+    mark_scale: float
+
+
+COLUMN_LAYOUTS: Final[Mapping[FigureColumn, ColumnLayout]] = MappingProxyType(
+    {
+        "full": ColumnLayout(width=6.4, height=4.8, text_scale=1.0, line_scale=1.0, mark_scale=1.0),
+        "single": ColumnLayout(
+            width=3.4, height=2.55, text_scale=0.75, line_scale=0.85, mark_scale=0.7
+        ),
+    }
+)
+"""Sizes of the two print widths, by :data:`FigureColumn` value.
+
+One column of a two-column paper is about 3.4 inches wide. A 6.4-inch figure scaled to that
+width shrinks 12-point text to about 6.4 points, below the size of the paper text. The
+single-column layout is drawn at 3.4 inches instead: its text is 9 points (0.75 of the full
+size), so it prints at 9 points without scaling. Lines keep 0.85 of their width and markers
+0.7 of their size, so markers along a line do not touch on the narrower axes.
+"""
+
+
+def column_layout(column: str) -> ColumnLayout:
+    """Return the sizes of a print width.
+
+    Parameters
+    ----------
+    column : {"full", "single"}
+        Print width: ``"full"`` (6.4 inches, 12-point text) or ``"single"`` (one column of a
+        two-column paper, 3.4 inches, 9-point text).
+
+    Returns
+    -------
+    ColumnLayout
+        The entry of :data:`COLUMN_LAYOUTS`.
+
+    Raises
+    ------
+    ValueError
+        If ``column`` is neither ``"full"`` nor ``"single"``.
+    """
+    if column == "full":
+        return COLUMN_LAYOUTS["full"]
+    if column == "single":
+        return COLUMN_LAYOUTS["single"]
+    raise ValueError("column must be 'full' or 'single'")
+
 
 TOL_BRIGHT: Final[dict[str, str]] = {
     "blue": "#4477AA",
@@ -192,14 +275,20 @@ def is_light_color(color: str) -> bool:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.6
 
 
-def figure_style(*, font_size: float = 12.0) -> dict[RcKeyType, object]:
+def figure_style(
+    *, font_size: float = 12.0, column: FigureColumn = "full"
+) -> dict[RcKeyType, object]:
     """Return the Matplotlib settings of a DesignOptPy figure.
 
     Parameters
     ----------
     font_size : float, default=12.0
-        Base text size in points. Axis labels are 1.125 times larger and legends 0.92
-        times as large.
+        Base text size of the full-width figure in points. Axis labels are 1.125 times larger
+        and legends 0.92 times as large. The single-column layout scales all three by 0.75.
+    column : {"full", "single"}, default="full"
+        Print width (see :data:`COLUMN_LAYOUTS`): ``"full"`` gives a 6.4 by 4.8 inch figure;
+        ``"single"`` a 3.4 by 2.55 inch figure for one column of a two-column paper, with
+        9-point text, lines at 0.85 of their width, and markers at 0.7 of their size.
 
     Returns
     -------
@@ -219,20 +308,28 @@ def figure_style(*, font_size: float = 12.0) -> dict[RcKeyType, object]:
     each time it draws, also outside this context.
 
     The line colors cycle through :data:`ITEM_COLORS`, so a series without an explicit color
-    is never green or red. The text sizes keep labels readable when a 6.4 by 4.8 inch
-    figure is scaled down to one column of a paper. The constrained layout reserves room
-    for legends and colorbars.
+    is never green or red. The full-width text sizes keep labels readable when a 6.4 by 4.8
+    inch figure is scaled down to a report page; for one column of a paper, the
+    single-column layout draws the figure at its print size instead. The constrained layout
+    reserves room for legends and colorbars.
+
+    Raises
+    ------
+    ValueError
+        If ``column`` is neither ``"full"`` nor ``"single"``.
     """
+    layout = column_layout(column)
+    text_size = font_size * layout.text_scale
     settings: dict[RcKeyType, object] = {
         "font.family": "cmr10",
         "mathtext.fontset": "cm",
         "axes.formatter.use_mathtext": True,
         "axes.unicode_minus": False,
         "axes.prop_cycle": f"cycler(color={list(ITEM_COLORS)!r})",
-        "font.size": font_size,
-        "axes.labelsize": 1.125 * font_size,
-        "axes.titlesize": 1.125 * font_size,
-        "legend.fontsize": 0.92 * font_size,
+        "font.size": text_size,
+        "axes.labelsize": 1.125 * text_size,
+        "axes.titlesize": 1.125 * text_size,
+        "legend.fontsize": 0.92 * text_size,
         "legend.frameon": False,
         "axes.linewidth": 0.8,
         "axes.spines.top": False,
@@ -241,9 +338,9 @@ def figure_style(*, font_size: float = 12.0) -> dict[RcKeyType, object]:
         "grid.alpha": 0.3,
         "grid.linewidth": 0.6,
         "axes.axisbelow": True,
-        "lines.linewidth": 1.8,
-        "lines.markersize": 4.5,
-        "figure.figsize": (6.4, 4.8),
+        "lines.linewidth": 1.8 * layout.line_scale,
+        "lines.markersize": 4.5 * layout.mark_scale,
+        "figure.figsize": (layout.width, layout.height),
         "figure.constrained_layout.use": True,
         "figure.constrained_layout.w_pad": 0.12,
         "figure.constrained_layout.h_pad": 0.1,

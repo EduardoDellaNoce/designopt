@@ -59,10 +59,12 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     GOOD_COLOR,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    column_layout,
     darker_color,
     figure_style,
 )
@@ -3983,21 +3985,21 @@ def _metric_views(
     iterations gives no views.
     """
     options = {} if line_options is None else dict(line_options)
-    if column not in ("full", "single"):
-        raise ValueError("column must be 'full' or 'single'")
-    # One column of a paper is about 3.4 inches wide. The figures shrink by that ratio and
-    # the text by less, to about 9 points, so a figure printed at its own size stays
-    # readable; the legends and captions reflow to the narrower width.
-    size_scale = 3.4 / 6.4 if column == "single" else 1.0
-    text_scale = 0.75 if column == "single" else 1.0
+    # The shared print widths (designoptpy.core.plotting.style.COLUMN_LAYOUTS): one column of
+    # a paper is about 3.4 inches wide. The figures shrink by that ratio and the text by less,
+    # to 9 points, so a figure printed at its own size stays readable; the legends and
+    # captions reflow to the narrower width.
+    layout = column_layout(column)
+    size_scale = layout.width / COLUMN_LAYOUTS["full"].width
+    text_scale = layout.text_scale
     axes_height = _AXES_HEIGHT * (0.6 if column == "single" else 1.0)
     # Stacked panels and rows of bars keep more of their height: their text lines and panel
     # labels need about the same room as at full width.
     panel_scale = 0.8 if column == "single" else 1.0
     # Marks and lines keep their full-width size poorly on half the width: markers would touch
     # along a line, so they shrink to 0.7 and lines to 0.85 of their size.
-    mark_scale = 0.7 if column == "single" else 1.0
-    line_scale = 0.85 if column == "single" else 1.0
+    mark_scale = layout.mark_scale
+    line_scale = layout.line_scale
     before = np.asarray(metrics.measure_before_trim, dtype=float)
     if before.size == 0:
         # A run without iterations has no history to draw.
@@ -4747,10 +4749,7 @@ def _metric_views(
 
     # Each figure and axes takes its font, sizes, layout, and color cycle from the settings
     # active when it is created, so the settings stay with the figure after this context.
-    style_settings = figure_style(font_size=12.0 * text_scale)
-    style_settings["lines.linewidth"] = 1.8 * line_scale
-    style_settings["lines.markersize"] = 4.5 * mark_scale
-    with plt.rc_context(style_settings):
+    with plt.rc_context(cast(Any, figure_style(column=column))):
         try:
             # Measure: the band between the dashed and the solid line is the part of each
             # grown box that trimming removed.

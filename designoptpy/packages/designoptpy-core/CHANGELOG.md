@@ -32,6 +32,11 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   `SIGNED_COLORMAP` for signed values (blue below zero, the grey `SIGNED_ZERO_COLOR` `#949494` at zero, purple above;
   built in CIELAB, so equal magnitudes of opposite sign have equal lightness) and the sequential `MAGNITUDE_COLORMAP`
   (pale to dark blue) for values of one sign. The truss plots use these scales.
+- `figure_style` gains `column` (`"full"`, default, or `"single"`). `"single"` draws a figure for one column of a
+  two-column paper at its print size: 3.4 by 2.55 inches, 9-point text, lines at 0.85 of their width, and markers at
+  0.7 of their size. Before, the only size was 6.4 by 4.8 inches with 12-point text, which shrinks to about 6.4 points
+  when a paper scales the figure to one column. `COLUMN_LAYOUTS`, `ColumnLayout`, and `column_layout` give these sizes
+  to functions that create figures; the SSO metric views use them for their `column` option.
 - Visible change: `SSO_COLORS` (and `sso_color`) use the color roles of `designoptpy.core.plotting.style`, from Paul Tol's
   colorblind-safe "bright" palette. `feasible` is `#228833` (`GOOD_COLOR`, before `#168A75`), `infeasible` is `#EE6677`
   (`BAD_COLOR`, before `#D6544D`), `candidate` is `#4477AA` (Tol blue, before `#2E6FBB`), `reference` is `#444444`
