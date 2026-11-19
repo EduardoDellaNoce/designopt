@@ -19,10 +19,12 @@ from designoptpy.truss.analysis import (
 )
 from designoptpy.truss.models import (
     TrussApplicationDefinition,
+    TubeSectionProperties,
     evaluate_movable_node_truss,
     evaluate_truss_bar_properties,
     evaluate_truss_bar_properties_fixed_material,
     truss_performance_names,
+    tube_section_properties,
     two_bar_definition,
 )
 
@@ -32,6 +34,7 @@ __all__: list[str] = [
     "TrussGeometry",
     "TrussModel",
     "TrussResult",
+    "TubeSectionProperties",
     "analyze_truss",
     "evaluate_movable_node_truss",
     "evaluate_truss_bar_properties",
@@ -40,5 +43,6 @@ __all__: list[str] = [
     "truss_performance_names",
     "truss_strain",
     "truss_stress",
+    "tube_section_properties",
     "two_bar_definition",
 ]

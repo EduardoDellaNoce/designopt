@@ -106,6 +106,34 @@ Stable systems with verified equilibrium can remain usable despite ill-condition
 - Results include `conditioning_estimate`, `equilibrium_backward_error`, and the `condition_method` that computed the condition numbers.
   The default method is exact; an estimate is available (see [Condition number computation](#condition-number-computation)).
 
+## Tube section properties
+
+A hollow circular section, or tube, has an outer radius `r` and a wall thickness `t`.
+`tube_section_properties(radius, thickness)` returns a `TubeSectionProperties` record with three arrays of the input shape:
+
+- `area = pi * t * (2*r - t)`, the outer circle minus the concentric inner circle of radius `r - t`;
+- `moment_of_inertia = area * (r**2 + (r - t)**2) / 4`, the second moment of area about a diameter;
+- `geometry_deficit = t - r`, which is at or below zero for a valid section.
+
+The inputs are real arrays of equal shape in one length unit; the function does not broadcast.
+A wall equal to the radius is a solid circular bar and is valid.
+A wall thicker than the radius has a negative inner radius, so the formulas would describe a fictitious annulus.
+Its positive deficit reports the condition, and its area and second moment of area are NaN (unavailable).
+A radius or thickness that is NaN, infinite, zero, or negative is an invalid primitive dimension, not an error.
+Its deficit is `+inf`, and its properties are NaN.
+
+```python
+from designoptpy.truss import tube_section_properties
+
+sections = tube_section_properties([0.03, 0.03, 0.03], [0.003, 0.03, 0.04])
+print(sections.area)  # [0.00053721 0.00282743        nan]
+print(sections.geometry_deficit)  # [-0.027  0.     0.01 ]
+```
+
+The factored area avoids the cancellation of two nearly equal squared radii for a thin wall.
+The tube evaluators below use the same function, so their section values agree with it.
+The area and the second moment of area of a valid section must be positive and finite (see [Supported numeric domain](#supported-numeric-domain)).
+
 ## Application models as mappings
 
 Application models return a `designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a mapping.

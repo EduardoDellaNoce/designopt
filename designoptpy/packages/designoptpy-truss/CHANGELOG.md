@@ -30,6 +30,13 @@ This distribution provides truss analysis, plotting, and parametric design model
   `two_bar_definition` and `truss_performance_names` define a two-bar case and the names of its output columns.
 - Row-level rejection signals: a design that the model cannot evaluate gets `+inf` performance and a `+inf` structural-rejection deficit.
   The other rows of the batch remain usable.
+- New function `tube_section_properties(radius, thickness)` and record `TubeSectionProperties`: the area
+  `pi*t*(2*r - t)`, the second moment of area `area*(r**2 + (r - t)**2)/4`, and the wall deficit `t - r` of hollow
+  circular sections, for real arrays of any equal shape. Before, these formulas existed only inside the tube evaluators.
+  A radius or thickness that is not positive and finite gets the deficit `+inf`; a wall thicker than the radius keeps
+  its positive deficit. Both cases have NaN (unavailable) properties. A valid section whose area or second moment of
+  area leaves the positive finite range raises `ValueError`. The tube evaluators now call this function, and their
+  results are bit-identical.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.

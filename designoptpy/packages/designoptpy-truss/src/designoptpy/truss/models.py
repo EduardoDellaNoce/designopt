@@ -8,6 +8,8 @@ as a :class:`~designoptpy.core.mapping.MappingResult`, so an evaluator can serve
 mapping. The models take the geometry as data, so no solver script needs duplication. Each
 design uses the direct-stiffness solver with its material or geometry values. The tube
 evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
+:func:`tube_section_properties` exposes the hollow circular section formulas that the tube
+evaluators use: area, second moment of area, and wall deficit.
 
 A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
 structural-rejection physical feasibility column. The other designs in the batch keep their
@@ -128,6 +130,115 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
         ):
             object.__setattr__(self, name, value)
         ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class TubeSectionProperties(ImmutableArrayRecord):
+    """Store the area, second moment of area, and wall deficit of hollow circular sections.
+
+    :func:`tube_section_properties` returns this record. Every array has the shape of the
+    radius and thickness inputs, and entry ``k`` of each array describes the section of entry
+    ``k`` of the inputs.
+
+    Attributes
+    ----------
+    area : ndarray
+        Section area ``pi * t * (2 * r - t)`` in length squared. NaN (unavailable) where
+        ``geometry_deficit`` is positive.
+    moment_of_inertia : ndarray
+        Second moment of area about a diameter, ``area * (r**2 + (r - t)**2) / 4``, in length
+        to the fourth power. NaN (unavailable) where ``geometry_deficit`` is positive.
+    geometry_deficit : ndarray
+        Wall deficit ``t - r``. A value at or below zero is a valid section. ``+inf`` marks an
+        invalid primitive dimension: a radius or thickness that is not positive and finite.
+    """
+
+    area: FloatArray
+    moment_of_inertia: FloatArray
+    geometry_deficit: FloatArray
+
+
+def tube_section_properties(radius: ArrayLike, thickness: ArrayLike) -> TubeSectionProperties:
+    """Return the area, second moment of area, and wall deficit of hollow circular sections.
+
+    A hollow circular section, or tube, has an outer radius ``r`` and a wall thickness ``t``.
+    The function evaluates each pair of corresponding entries separately. The tube evaluators
+    of this module use the same formulas.
+
+    Parameters
+    ----------
+    radius, thickness : array_like
+        Outer radius and wall thickness: real arrays of equal shape in one length unit. Any
+        shape is accepted, including scalars and empty arrays. NaN, infinity, zero, and
+        negative values are accepted. They mark an invalid primitive dimension, not an error.
+
+    Returns
+    -------
+    TubeSectionProperties
+        Three arrays with the input shape:
+
+        - ``geometry_deficit`` is ``t - r``, or ``+inf`` where ``r`` or ``t`` is not positive
+          and finite. An entry is a valid section when this deficit is at or below zero.
+        - ``area`` and ``moment_of_inertia`` hold the section values of the valid entries and
+          NaN (unavailable) for every other entry.
+
+        A wall equal to the radius (``t == r``) is a solid circular bar and is a valid section.
+
+    Raises
+    ------
+    ValueError
+        If an input is complex, or if the two shapes differ (the function does not broadcast).
+        Also if the area or the second moment of area of a valid section is not positive and
+        finite. The message names the quantity.
+
+    Notes
+    -----
+    The area is the outer circle minus the concentric inner circle of radius ``r - t``:
+    ``pi * (r**2 - (r - t)**2) = pi * t * (2 * r - t)``. The factored form avoids the
+    cancellation of two nearly equal squared radii for a thin wall. The second moment of area
+    is the integral of the squared distance from a bending axis through the section center
+    (a diameter). For the tube it is ``pi * (r**4 - (r - t)**4) / 4``, written as
+    ``area * (r**2 + (r - t)**2) / 4``. Bending and buckling checks use it.
+
+    A wall thicker than the radius gives a negative inner radius, so the formulas would
+    describe a fictitious annulus. The positive deficit reports this condition, and the
+    properties are unavailable. NaN, infinity, or a nonpositive value is not a dimension of a
+    physical tube, so its deficit is ``+inf`` instead of a number.
+
+    Supported numeric domain: ordinary engineering magnitudes in double precision. The
+    formulas use their plain form. A valid section whose area or second moment of area
+    overflows or underflows raises ValueError. The function never returns an infinite or zero
+    property, because an infinite second moment of area would give a compressed bar zero
+    buckling demand. For example, ``r = 1e155`` and ``t = 1e-155`` give the finite area
+    ``2 * pi`` but an infinite second moment of area, so the call raises.
+
+    Examples
+    --------
+    >>> sections = tube_section_properties(0.03, 0.003)
+    >>> float(sections.area), float(sections.moment_of_inertia)
+    (0.0005372123437638545, 2.1877972699782974e-07)
+    >>> float(sections.geometry_deficit)
+    -0.027
+    """
+    radius_values = as_float_array(radius, name="radius")
+    thickness_values = as_float_array(thickness, name="thickness")
+    if radius_values.shape != thickness_values.shape:
+        raise ValueError("radius and thickness must have the same shape")
+    primitive = _is_positive_finite(radius_values) & _is_positive_finite(thickness_values)
+    with np.errstate(invalid="ignore"):
+        deficit = np.where(primitive, thickness_values - radius_values, np.inf)
+    valid = deficit <= 0.0
+    # The range checks below are the signal for out-of-range section values.
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        area = np.pi * thickness_values * (2.0 * radius_values - thickness_values)
+        inertia = area * (radius_values**2 + (radius_values - thickness_values) ** 2) / 4.0
+    _require_positive_finite(area[valid], "tube section area")
+    _require_positive_finite(inertia[valid], "second moment of area")
+    return TubeSectionProperties(
+        area=np.where(valid, area, np.nan),
+        moment_of_inertia=np.where(valid, inertia, np.nan),
+        geometry_deficit=deficit,
+    )
 
 
 def evaluate_truss_bar_properties(
@@ -653,9 +764,9 @@ def _evaluate_tubes(
        once. The rigidity does not depend on the materials.
     2. It stores the geometry deficits of every design. The deficit is ``thickness - radius``,
        or ``+inf`` for an element whose radius, thickness, modulus, density, or yield
-       strength is not positive (an invalid primitive value).
-    3. It evaluates the section formulas in one array operation, because they do not need the
-       equilibrium solve.
+       strength is not positive and finite (an invalid primitive value).
+    3. It evaluates the section formulas of :func:`tube_section_properties` in one array
+       operation, because they do not need the equilibrium solve.
 
        - It raises when the area or second moment of area of an element with a valid section
          leaves the positive finite range. A valid section has a positive radius and
@@ -700,34 +811,26 @@ def _evaluate_tubes(
     shared = _model(definition, unit, unit)
     geometry = prepare_truss_geometry(shared)
     lengths = geometry.lengths
-    # Step 2: geometry deficits. A positive value has no physical tube. A nonpositive radius,
-    # thickness, or material value is an invalid primitive and gets +inf. The last column is
-    # the structural rejection; it stays +inf until a design's solve is accepted.
-    invalid_primitive = (
-        (radius <= 0.0)
-        | (thickness <= 0.0)
-        | (modulus <= 0.0)
-        | (density <= 0.0)
-        | (yield_strength <= 0.0)
+    # Steps 2 and 3: geometry deficits and section formulas. tube_section_properties gives the
+    # deficit thickness - radius, +inf for a nonpositive radius or thickness, and raises when
+    # the area or second moment of a valid section leaves the positive finite range. A material
+    # value that is not positive and finite is an invalid primitive too and gets +inf. The last
+    # column is the structural rejection; it stays +inf until a design's solve is accepted.
+    sections = tube_section_properties(radius, thickness)
+    invalid_material = (
+        ~_is_positive_finite(modulus)
+        | ~_is_positive_finite(density)
+        | ~_is_positive_finite(yield_strength)
     )
     feasibility = np.empty(
         (number_samples, number_elements + material_columns + 1), dtype=np.float64
     )
-    feasibility[:, :number_elements] = np.where(invalid_primitive, np.inf, thickness - radius)
+    feasibility[:, :number_elements] = np.where(invalid_material, np.inf, sections.geometry_deficit)
     feasibility[:, -1] = np.inf
-    # Step 3: section formulas. Check the area and second moment of every element with a
-    # valid section (positive radius and thickness, wall no thicker than the radius). Then
-    # keep the designs with valid values and a physical tube in every element. The range
-    # checks are the signal for out-of-range section values.
+    # Keep the designs with valid values and a physical tube in every element.
     performance = np.full((number_samples, len(names)), np.inf)
-    valid_section = (radius > 0.0) & (thickness > 0.0) & (thickness <= radius)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        element_area = np.pi * thickness * (2.0 * radius - thickness)
-        element_inertia = element_area * (radius**2 + (radius - thickness) ** 2) / 4.0
-    _require_positive_finite(element_area[valid_section], "tube section area")
-    _require_positive_finite(element_inertia[valid_section], "second moment of area")
-    valid = np.flatnonzero(np.all(~invalid_primitive & (thickness <= radius), axis=1))
-    area, inertia = element_area[valid], element_inertia[valid]
+    valid = np.flatnonzero(np.all(feasibility[:, :number_elements] <= 0.0, axis=1))
+    area, inertia = sections.area[valid], sections.moment_of_inertia[valid]
     with np.errstate(over="ignore", under="ignore"):
         euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
     _require_positive_finite(euler_load, "Euler load")
@@ -882,6 +985,23 @@ def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) 
     direction = force / scale
     direction = direction / np.linalg.norm(direction)
     return float(displacements.reshape(-1) @ direction)
+
+
+def _is_positive_finite(values: FloatArray) -> NDArray[np.bool_]:
+    """Return which entries are positive and finite.
+
+    Parameters
+    ----------
+    values : ndarray
+        Real values of any shape, such as radii or material properties.
+
+    Returns
+    -------
+    ndarray of bool
+        Array of the input shape: True where the value is finite and above zero. NaN,
+        infinity, zero, and negative values give False.
+    """
+    return np.isfinite(values) & (values > 0.0)
 
 
 def _require_positive_finite(values: FloatArray, name: str) -> None:
