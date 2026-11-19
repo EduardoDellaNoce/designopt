@@ -18,12 +18,19 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import PathCollection
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
+from matplotlib.patches import FancyArrowPatch
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Text3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
 
-from designoptpy.truss.plotting import plot_truss_deformation, plot_truss_element_response
+from designoptpy.truss.plotting import (
+    COLORBAR_MINIMUM_LENGTH,
+    plot_truss_deformation,
+    plot_truss_element_response,
+    plot_truss_response_ranking,
+    plot_truss_supports_and_loads,
+)
 
 
 @pytest.fixture
@@ -137,7 +144,8 @@ def test_deformation_scales_width_geometry_options_and_bar_numbers(figure: Figur
     assert_allclose(deformed.get_segments()[1], [[1.2, 0.4], [1.4, 1.6]])
     assert_allclose(undeformed.get_colors()[0], [1.0, 0.0, 0.0, 1.0])
     assert_allclose(deformed.get_colors()[0], [0.0, 128.0 / 255.0, 0.0, 1.0])
-    for midpoint in ([0.5, 0.0], [1.0, 0.5]):
+    # Over a deformed truss, the bar numbers sit at the deformed midpoints.
+    for midpoint in ([0.6, 0.2], [1.3, 1.0]):
         annotations = [
             text
             for text in axes.texts
@@ -429,7 +437,9 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
     one-sign scale from starting at its smallest value, which makes a loaded element look
     unloaded, and prevent all-negative responses from giving the pale color to the largest
     magnitude. Prevent the sign from depending on color alone: grayscale printing loses it, so
-    negative elements are dashed and value labels carry the sign.
+    negative elements are dashed, also when every response is negative, and value labels carry
+    the sign; small compression keeps the cue, and rounding noise of a zero-force member
+    gets none.
     """
     axes = figure.subplots()
     nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
@@ -454,6 +464,23 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
     assert negative_dashes is not None
     assert positive_dashes is None
     assert [text.get_text() for text in axes.texts] == ["$-1.00$", "$+3.00$"]
+    assert all(text.get_rotation() == 0.0 for text in axes.texts)
+    # Compression is dashed also without tension, and a signed quantity of one sign can keep
+    # the diverging scale, whose zero is the neutral center.
+    assert all(dashes is not None for _, dashes in compression.get_linestyles())
+    signed_compression = plot_truss_element_response(
+        axes, nodes, [[0, 1], [1, 2]], [-1.0, -3.0], show_colorbar=False, signed_scale=True
+    )
+    assert_allclose(signed_compression.get_clim(), [-3.0, 3.0])
+    # Small compression keeps its cue; rounding noise of a zero-force member gets none.
+    threshold = plot_truss_element_response(
+        axes,
+        [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+        [[0, 1], [1, 2], [2, 3]],
+        [10.0, -0.2, -1e-12],
+        show_colorbar=False,
+    )
+    assert [dashes is None for _, dashes in threshold.get_linestyles()] == [True, False, True]
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
@@ -661,3 +688,245 @@ def test_unrepresentable_display_geometry_preserves_caller_axes(
     assert tuple(axes.collections) == original_collections
     assert_allclose(axes.get_xlim(), [-2.0, 2.0], rtol=1e-12, atol=1e-12)
     assert_allclose(axes.get_ylim(), [-3.0, 3.0], rtol=1e-12, atol=1e-12)
+
+
+def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure: Figure) -> None:
+    """Verify support kinds, arrow geometry, and the unchanged axes after an invalid input.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent a roller (some coordinates prescribed) from being drawn like a pinned
+    support, a NaN (free) coordinate from counting as a support, and a load arrow from
+    pointing away from its node or losing its proportional length. Prevent a load arrow from
+    lying along a bar of its node, where the bar hides it. An invalid input must leave the
+    caller's axes unchanged.
+    """
+    axes = figure.subplots()
+    nodes = np.array([[0.0, 0.0], [4.0, 0.0], [2.0, 1.0]])
+    supports = np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]])
+    forces = np.array([[0.0, 0.0], [0.0, 0.0], [3.0, -6.0]])
+
+    with pytest.raises(ValueError, match="node_forces"):
+        plot_truss_supports_and_loads(axes, nodes, supports, forces[:2])
+    assert not axes.collections and not axes.patches
+
+    markers, arrows = plot_truss_supports_and_loads(axes, nodes, supports, forces, load_length=1.0)
+
+    assert [collection.get_label() for collection in markers] == [
+        "pinned support",
+        "roller support",
+    ]
+    assert_allclose(markers[0].get_offsets(), [[0.0, 0.0]])
+    assert_allclose(markers[1].get_offsets(), [[4.0, 0.0]])
+    assert len(arrows) == 1
+    # The arrow pushes on the node: its tail lies one ``load_length`` back along the force.
+    tail = cast(FancyArrowPatch, arrows[0]).get_path().vertices[0]
+    assert_allclose(tail, np.array([2.0, 1.0]) - np.array([3.0, -6.0]) / np.hypot(3.0, 6.0))
+
+    # With connectivity, an arrow that would run along a bar of its node pulls on the node
+    # instead, so the bar cannot hide it.
+    column = figure.add_subplot(2, 2, 4)
+    _, (bottom, top) = plot_truss_supports_and_loads(
+        column, [[0.0, 0.0], [0.0, 1.0]], None, [[0.0, -5.0], [0.0, -5.0]], connectivity=[[0, 1]]
+    )
+    # Path extents skip the closing vertex, which holds no coordinate.
+    assert cast(FancyArrowPatch, bottom).get_path().get_extents().y1 <= 0.0
+    assert cast(FancyArrowPatch, top).get_path().get_extents().y0 >= 1.0
+
+
+def test_default_colorbar_keeps_a_readable_length_beside_flat_drawings(figure: Figure) -> None:
+    """Verify default 2-D colorbars: horizontal above a flat truss, at least the minimum length.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent the colorbar of a flat equal-aspect truss from shrinking to the height
+    of its flat axes box, which crowds the tick labels and makes the scale shorter than its
+    label. A flat truss gets a horizontal colorbar above the axes; any other truss gets a
+    vertical colorbar of at least ``COLORBAR_MINIMUM_LENGTH`` inches.
+    """
+    figure.set_size_inches(6.4, 2.4)
+    flat_axes, other_axes = figure.subplots(1, 2)
+    flat = plot_truss_element_response(
+        flat_axes, [[0.0, 0.0], [10.0, 0.0], [10.0, 0.5]], [[0, 1], [1, 2]], [-1.0, 2.0]
+    )
+    other = plot_truss_element_response(
+        other_axes, [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]], [[0, 1], [1, 2]], [-1.0, 2.0]
+    )
+    for axes in (flat_axes, other_axes):
+        axes.set_aspect("equal")
+    figure.canvas.draw()
+
+    assert flat.colorbar is not None and other.colorbar is not None
+    flat_box, flat_bar = flat_axes.get_window_extent(), flat.colorbar.ax.get_window_extent()
+    assert flat.colorbar.orientation == "horizontal"
+    assert flat_bar.y0 >= flat_box.y1
+    other_box, other_bar = other_axes.get_window_extent(), other.colorbar.ax.get_window_extent()
+    assert other.colorbar.orientation == "vertical"
+    assert other_box.height / figure.dpi < COLORBAR_MINIMUM_LENGTH
+    assert other_bar.height / figure.dpi == pytest.approx(COLORBAR_MINIMUM_LENGTH)
+
+
+def test_response_ranking_sorts_bars_and_repeats_the_response_colors(figure: Figure) -> None:
+    """Verify the ranking order, its colors, and the element numbers of the extremes.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent the ranking from losing the link to the response plot: bar ``k``
+    must show the ``k``-th smallest response in the color that its element has in the
+    response plot, and the extreme bars must name their one-based element numbers.
+    """
+    response = np.array([2.0, -3.0, 0.5, 1.0])
+    ranking_axes, truss_axes = figure.subplots(1, 2)
+    bars = plot_truss_response_ranking(ranking_axes, response, label_extremes=1)
+    nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]]
+    collection = plot_truss_element_response(
+        truss_axes, nodes, [[0, 1], [1, 2], [2, 3], [3, 4]], response, show_colorbar=False
+    )
+
+    assert_allclose([bar.get_height() for bar in bars], np.sort(response))
+    assert_allclose([bar.get_facecolor() for bar in bars], collection.to_rgba(np.sort(response)))
+    assert [text.get_text() for text in ranking_axes.texts] == ["2", "1"]
+    with pytest.raises(ValueError, match="limit"):
+        plot_truss_response_ranking(ranking_axes, response, limit=-1.0)
+
+
+def test_dense_ranking_lists_extreme_numbers_in_one_label_per_end(figure: Figure) -> None:
+    """Verify that a dense ranking names its extreme elements in one label per end.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent overlapping element numbers in a ranking with more than
+    ``DENSE_ELEMENT_COUNT`` bars, where each bar is narrower than one digit. Each end must
+    get one label that lists its numbers in rank order, and a bar that ties with the last
+    labeled bar of an end must be named too, so rounding noise does not choose between
+    equal responses.
+    """
+    response = np.linspace(-1.0, 1.0, 100)
+    response[96] = response[97] * (1.0 - 1e-14)  # ties with the third largest response
+    axes = figure.subplots()
+    plot_truss_response_ranking(axes, response, label_extremes=3)
+
+    assert [text.get_text() for text in axes.texts] == ["1, 2, 3", "97, 98, 99, 100"]
+
+    # Many ties: the label lists the first numbers and counts the rest.
+    figure.clear()
+    axes = figure.subplots()
+    plot_truss_response_ranking(axes, np.zeros(100))
+    assert [text.get_text() for text in axes.texts] == ["1, 2, 3, 4, 5, 6, and 94 more"]
+
+
+def test_ranking_names_each_extreme_once(figure: Figure) -> None:
+    """Verify that the two ends of a short ranking do not name an element twice.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent duplicate element numbers when the compression end and the tension
+    end of a ranking overlap, for example two bars with the default three extremes per end.
+    """
+    axes = figure.subplots()
+    plot_truss_response_ranking(axes, [-1.0, 1.0])
+
+    assert sorted(text.get_text() for text in axes.texts) == ["1", "2"]
+
+
+def test_supports_and_loads_scale_extreme_loads_and_reject_infinite_supports(
+    figure: Figure,
+) -> None:
+    """Verify arrows for tiny and huge load values and the rejection of infinite supports.
+
+    Parameters
+    ----------
+    figure : Figure
+        Test-owned Matplotlib figure used to draw and inspect artists without a graphical user
+        interface (GUI) window.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent a finite load from losing its arrow when its norm underflows to zero
+    (1e-200, also next to a load of 1) or overflows to infinity (1e200), and prevent an
+    infinite prescribed displacement
+    from being drawn as a free coordinate (NaN is the free value).
+    """
+    axes = figure.subplots()
+    nodes = [[0.0, 0.0], [1.0, 0.0]]
+    # Alone, a tiny or a huge load draws a full-length arrow; next to a load of 1, a load of
+    # 1e-200 keeps its arrow (with a proportionally vanishing length).
+    for forces in ([[0.0, 0.0], [0.0, 1e-200]], [[0.0, 0.0], [0.0, 1e200]]):
+        _, loads = plot_truss_supports_and_loads(axes, nodes, node_forces=forces, load_length=1.0)
+        vertices = np.asarray(cast(FancyArrowPatch, loads[0]).get_path().vertices)
+        assert np.ptp(vertices, axis=0).max() > 0.0
+    _, loads = plot_truss_supports_and_loads(
+        axes, nodes, node_forces=[[0.0, 1e-200], [0.0, 1.0]], load_length=1.0
+    )
+    assert len(loads) == 2
+    with np.errstate(divide="raise", invalid="raise"):  # also along a bar (connectivity)
+        _, loads = plot_truss_supports_and_loads(
+            axes,
+            nodes,
+            node_forces=[[-1e-200, 0.0], [1.0, 0.0]],
+            connectivity=[[0, 1]],
+            load_length=1.0,
+        )
+    assert len(loads) == 2
+    with pytest.raises(ValueError, match="finite or NaN"):
+        plot_truss_supports_and_loads(axes, nodes, [[0.0, np.inf], [np.nan, np.nan]])

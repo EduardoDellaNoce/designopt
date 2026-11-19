@@ -341,5 +341,10 @@ Extreme load scales such as `1e-200` or `1e200` then give the correct projection
 Plot functions draw on axes supplied by the caller.
 They validate inputs and build their line collections and marker settings before they add anything to the axes.
 An invalid input or option therefore raises `ValueError` and leaves the caller's axes unchanged.
-An error that Matplotlib raises while drawing can leave partly drawn objects.
-In both two and three dimensions, endpoint marker colors follow their element colors.
+When an option fails after drawing has started, the functions remove what they added and restore the axes limits.
+`plot_truss_deformation` draws the geometry and a magnified deformed copy over a grey reference.
+`plot_truss_element_response` colors each bar by a scalar response, such as the axial force, on a scale centered at zero.
+`plot_truss_supports_and_loads` marks the supports and draws the nodal loads as arrows.
+`plot_truss_response_ranking` sorts the element responses into a bar chart with the same colors, which shows their
+distribution also for dense trusses.
+The three functions take the node coordinates, connectivity, supports, and loads in the convention of `TrussModel`.

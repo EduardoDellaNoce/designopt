@@ -30,24 +30,39 @@ This distribution provides truss analysis, plotting, and parametric design model
   `two_bar_definition` and `truss_performance_names` define a two-bar case and the names of its output columns.
 - Row-level rejection signals: a design that the model cannot evaluate gets `+inf` performance and a `+inf` structural-rejection deficit.
   The other rows of the batch remain usable.
-- Plotting on caller axes: `plot_truss_deformation` and `plot_truss_element_response` in `designoptpy.truss.plotting`.
+- Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
+  `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.
   With displacements, `plot_truss_deformation` draws the deformed truss as solid Tol blue lines and the undeformed truss as a
   light grey reference at half the area-scaled width, dashed for at most 60 elements and solid for denser trusses.
   Before, both were Tol blue at full width, solid and dotted. Without displacements, the truss stays solid Tol blue.
-  Bar numbers are small grey text with a white outline. On two-dimensional axes with a deformed truss, they are drawn
-  above the reference and below the deformed lines, so their outlines never cut the result.
+  Bar numbers are small grey text on a tight, opaque white box. With displacements, they sit at
+  the midpoints of the deformed bars, above all lines; before, they sat at the undeformed midpoints, where deformed
+  lines crossed them.
 - Visible change: `plot_truss_element_response` colors responses of both signs with the diverging `SIGNED_RESPONSE_CMAP`
-  (blue, grey at zero, purple) on limits symmetric about zero. Negative elements with at least 10 % of the largest
-  magnitude are dashed (new option `negative_linestyle`, default `"--"`; None turns it off), a second cue for the sign
-  that survives grayscale printing. Responses of one sign use the sequential `SINGLE_SIGN_RESPONSE_CMAP`
+  (blue, purple, and the mid grey `ZERO_RESPONSE_COLOR` `#949494` at zero; 257 color entries, so zero maps exactly to
+  that grey) on limits symmetric about zero. The zero grey
+  has a 3:1 contrast ratio with white (the WCAG 2.1 minimum for graphical objects), so near-zero bars stay visible in
+  dense drawings. The map is built in CIELAB: lightness L* falls linearly from 61 at zero to 26 at both ends, so equal
+  magnitudes of opposite sign have equal lightness, and the hue is full (chroma 36) from one tenth of the range on.
+  Tradeoff: a small response shows its sign by a clear hue, and only a response near zero is grey; the colorbar has a
+  short hue change at zero. Negative elements are dashed, also when every response is
+  negative (new option `negative_linestyle`, default `"--"`; None turns it off), a second cue for the sign that survives
+  grayscale printing. A response within `1e-6` times the largest magnitude (`ZERO_RESPONSE_TOLERANCE`) counts as zero
+  and stays solid, so rounding noise of a zero-force member gets no sign. New option `signed_scale` (default None: diverging
+  only for both signs; True: always diverging and symmetric, for a signed quantity such as an axial force whose values
+  happen to have one sign; False: always sequential). Responses of one sign use the sequential `SINGLE_SIGN_RESPONSE_CMAP`
   (pale to dark blue) on a scale from zero to the extreme response (new option `include_zero`, default True; False uses the
   observed extremes). Before, the default was viridis between the observed extremes, so zero had no fixed color and a pale
   element could still carry a large load. A `cmap`, `norm`, or `linestyles` option still replaces the default.
 - Visible change: `plot_truss_element_response` draws its default endpoint markers as neutral dark grey joints; before, each
   marker had the response color of its element, so a shared node had the color of the element drawn last.
-  Pass `markerfacecolor=None` for the former coloring. On two-dimensional axes, the default colorbar is a thin bar with the
-  height of the axes box; before, it spanned the layout cell and was several times taller than a flat truss.
+  Pass `markerfacecolor=None` for the former coloring. On two-dimensional axes, the default colorbar of a flat truss
+  (height below 0.35 times the width, `FLAT_TRUSS_RATIO`) is horizontal above the axes (Matplotlib placement `location="top"`,
+  60 % of the axes width). Other trusses get a thin vertical bar (0.14 inches wide, 0.12 inches from the box) with the
+  height of the axes box, but at least 1.6 inches (`COLORBAR_MINIMUM_LENGTH`), centered on the box. Before, the colorbar
+  spanned the layout cell and was several times taller than a flat truss; a colorbar of only the box height crowded its
+  tick labels next to a flat truss.
 - New options of `plot_truss_element_response`: `colorbar_options` (keyword arguments for `Figure.colorbar`, such as `label`
   or `location`), and `show_values` with `value_options`, which write each signed response value at its element midpoint,
   on a rounded white box. All values of one plot share one rounding position, which gives the largest magnitude three
@@ -58,6 +73,42 @@ This distribution provides truss analysis, plotting, and parametric design model
   when a text or colorbar option fails after the elements are drawn, so the caller's axes stay unchanged.
   `plot_truss_element_response` raises `TypeError` for an unknown `colorbar_options` keyword before it draws anything.
   Limitation: a colorbar keyword value that Matplotlib rejects after it placed the colorbar can leave that layout change.
+- New function `plot_truss_response_ranking`: the element responses sorted from smallest to largest as a bar chart in
+  the colors of the response plot, with a zero line, an optional dashed `limit` line, and the element numbers of the
+  extreme bars (`label_extremes`): inside the bars, along them, when at most 60 bars are at least 1.5 times as wide as
+  the text height; otherwise above the bar ends, with alternating heights and 10 % headroom so they stay inside the
+  axes. With more than 60 bars, each end gets one label that lists its numbers in rank order, left to right like the
+  bars (for example `108, 109, 110`), because separate numbers over bars narrower than one digit would overlap. Ties
+  are named together: a bar within `1e-6` times the largest magnitude of the last labeled response of an end is named
+  too, so rounding noise does not choose between equal responses of symmetric bars. A dense label lists at most six
+  numbers and counts the rest (`LABEL_LIST_LIMIT`; for example `1, 2, 3, 4, 5, 6, and 94 more`). When the two ends
+  overlap (few bars), each element is named once. A number goes inside its bar only when the bar is at least half as
+  long as the longest bar; a shorter bar (for example a zero response) gets its number outside in dark grey.
+  `bar_options` accepts Matplotlib aliases (for example `lw`) and a width per bar. It shows how many bars are in
+  tension, in compression, or above a limit, also for dense trusses whose drawing cannot show that distribution.
+- New option `value_orientation` of `plot_truss_element_response` (`"horizontal"`, default, or `"along"`): `"along"` turns
+  each value label to the direction of its bar (kept upright), so labels of neighboring inclined bars do not collide in a
+  narrow figure. The label boxes are opaque and have a padding of 0.25 times the font size, so dash ends stay clear of
+  minus signs and no tinted bar shows through the text.
+- Visible change: with displacements, `plot_truss_deformation` draws the joints of the undeformed reference at 0.7 times
+  the marker size (`REFERENCE_MARKER_FACTOR`), so they do not dominate thin reference lines.
+- New function `plot_truss_supports_and_loads`: it marks supported nodes (filled triangle for a pinned node with every
+  coordinate prescribed, open triangle for a roller) and draws the nodal loads as dark grey arrows that end at their nodes,
+  with lengths proportional to the load magnitudes (the largest is 8 % of the largest coordinate span by default, 16 % on
+  three-dimensional axes, where perspective shortens arrows). It
+  takes `prescribed_displacements` and `node_forces` in the convention of `TrussModel`; an infinite prescribed
+  displacement raises `ValueError` (NaN marks a free coordinate). Each load arrow has a length proportional to its
+  magnitude. Loads are scaled by their largest component and their norms use `hypot`, so a lone load of 1e-200 or
+  1e200 draws a full arrow and a load of 1e-200 next to a load of 1 still gets its (vanishing) arrow. Limitation: a
+  load whose ratio to the largest load is below the smallest positive double (for example 1e-200 next to 1e200)
+  scales to zero and draws no arrow. Supports without loads need no arrow length; an explicit invalid `load_length` raises `ValueError` also without loads. `support_options` accepts Matplotlib aliases (for example `facecolor`),
+  and an explicit `color` sets both the fill and the edge. With `connectivity`, an arrow that
+  would lie along a bar of its node starts at the node instead, so the bar does not hide it.
+  Supports and arrows lie above the light undeformed reference and below the result lines, so they never hide a result
+  bar and the reference lines do not cross the arrowheads.
+- Visible change: on two-dimensional axes, the truss plots extend the data limits by 3 % of the largest coordinate span on
+  every side (`FRAME_MARGIN_FRACTION`), the same length in x and y. Before, only Matplotlib's relative margins applied,
+  so thick bars at the outer nodes of a flat truss touched the axes frame.
 - Visible change: both truss plots draw endpoint markers of 4 points by default only for at most 60 elements
   (`DENSE_ELEMENT_COUNT`); denser trusses have no default markers. Before, every truss had markers of the axes default size.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
