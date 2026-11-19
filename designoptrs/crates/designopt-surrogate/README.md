@@ -505,7 +505,7 @@ Python plotting adapters and arbitrary scikit-learn delegation are outside this 
 
 ## Local qualification
 
-Use the toolchain and shared build directory in `../../PORTING.md`.
+Use the toolchain environment in `../../PORTING.md`.
 Run `cargo test -p designopt-surrogate` from the Rust workspace.
 Keep behavior output, static checks, and package qualification in separate artifact logs.
 Format only this crate's files while parallel work is active.
