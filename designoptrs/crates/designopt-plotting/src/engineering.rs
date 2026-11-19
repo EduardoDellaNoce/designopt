@@ -4,15 +4,16 @@ use crate::frame::{
     ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
+use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
 /// Project population objective rows onto two distinct objective columns.
 /// Optional zero-based ranks color the points. No dominance calculation or ranking is inferred.
 /// Rank 0 (the first front) is the darkest color and is drawn last, so it stays on top. Up to
-/// eight ranks get one marker shape each and a legend with counts; more ranks share circles and a
-/// color key on the right. Without ranks, all points are blue circles.
+/// eight ranks get one marker shape each and a legend with counts. With more ranks, rank 0 keeps
+/// diamonds and a legend entry, the other ranks share circles, and a color key on the right gives
+/// the rank (stepped, one block per rank, up to 24 ranks). Without ranks, all points are blue circles.
 /// Nonfinite projected pairs are omitted and counted. Other objective columns do not affect visibility.
 pub fn population_svg(
     objectives: ArrayView2<'_, f64>,
@@ -64,13 +65,22 @@ pub fn population_svg(
                     } else {
                         format!("rank {rank} ({count})")
                     },
-                    handle: Handle::Marker {
+                    handle: Handle::OutlinedMarker {
                         color: ColorMap::Ranks.color(rank as f64 / maximum_rank),
-                        shape: Shape::of_series(rank),
+                        shape: rank_shape(rank),
                     },
                 });
             }
         } else {
+            // The first front keeps a second cue, a diamond, and its own legend entry.
+            let count = points.iter().filter(|p| values[p.0] == 0).count();
+            decor.legend.push(LegendEntry {
+                text: format!("rank 0, first front ({count})"),
+                handle: Handle::OutlinedMarker {
+                    color: ColorMap::Ranks.color(0.0),
+                    shape: Shape::Diamond,
+                },
+            });
             decor.colorbar = Some(Colorbar {
                 axis: Axis {
                     low: 0.0,
@@ -79,11 +89,17 @@ pub fn population_svg(
                 label: "supplied rank (0 = first front)".into(),
                 map: ColorMap::Ranks,
                 integer: true,
+                data: None,
             });
         }
         // Draw higher ranks first, so the first front stays visible on top.
         points.sort_by_key(|p| std::cmp::Reverse(ranks.map_or(0, |r| r[p.0])));
     }
+    // The legend markers copy the size and opacity of the plotted markers.
+    let decor = Decor {
+        legend_marker: Some(scatter_marker(points.len())),
+        ..decor
+    };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     let (radius, opacity) = scatter_marker(points.len());
     for &(index, x, y) in &points {
@@ -93,18 +109,46 @@ pub fn population_svg(
             None => BLUE,
         };
         let shape = match ranks {
-            Some(r) if shaped => Shape::of_series(r[index]),
+            Some(r) if shaped => rank_shape(r[index]),
+            Some(r) if r[index] == 0 => Shape::Diamond,
             _ => Shape::Circle,
         };
-        marker_svg(&mut canvas.svg, shape, px, py, radius, color, opacity);
+        // Every rank has a darker outline of its own color, so outlines keep the lightness order.
+        let edge = ranks.map(|_| crate::style::darker_color(color, 0.6));
+        let edge = edge.or_else(|| {
+            crate::style::is_light_color(color).then(|| crate::style::darker_color(color, 0.6))
+        });
+        crate::frame::marker_with_edge(
+            &mut canvas.svg,
+            shape,
+            px,
+            py,
+            radius,
+            color,
+            opacity,
+            edge,
+        );
     }
     Ok(canvas.finish(points.len(), objectives.nrows() - points.len()))
+}
+
+/// Return the marker shape of a supplied rank: a diamond for rank 0 (the first front) in every
+/// population figure, then circle, square, and triangle in turn.
+fn rank_shape(rank: usize) -> Shape {
+    if rank == 0 {
+        Shape::Diamond
+    } else {
+        [Shape::Circle, Shape::Square, Shape::Triangle][(rank - 1) % 3]
+    }
 }
 
 /// Compare matching observed and surrogate-predicted responses, with an identity reference line.
 /// Optional standard deviations draw one-standard-deviation vertical intervals.
 /// Negative finite deviations are invalid. Nonfinite required values are omitted and counted.
 /// Automatic axes share one range and one screen scale, so the identity line runs at 45 degrees.
+/// A note gives the root-mean-square error, the mean residual (prediction minus observation,
+/// the bias), and, with deviations, the share of observations within one standard deviation of
+/// the prediction (about 68 % for a calibrated Gaussian prediction).
 /// Deviations describe model output; this plot does not assert calibrated prediction probabilities.
 pub fn surrogate_svg(
     observed: &[f64],
@@ -172,10 +216,20 @@ pub fn surrogate_svg(
     });
     // One screen scale on both axes draws the identity line at 45 degrees.
     let decor = Decor {
+        note: escape(&surrogate_note(
+            &points,
+            standard_deviation.is_some(),
+            crate::frame::label_unit(&options.y_label),
+        )),
         legend,
-        equal_aspect: true,
+        equal_aspect: options.equal_aspect.unwrap_or(true),
         items: "samples",
         ..Decor::default()
+    };
+    // The legend markers copy the size and opacity of the plotted markers.
+    let decor = Decor {
+        legend_marker: Some(scatter_marker(points.len())),
+        ..decor
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     let (x, y) = (canvas.x, canvas.y);
@@ -225,13 +279,215 @@ pub fn surrogate_svg(
     Ok(canvas.finish(points.len(), observed.len() - points.len()))
 }
 
+/// Return the method note of a surrogate comparison: the root-mean-square error and the mean
+/// residual (bias) of the predictions, with `unit` when the vertical-axis label names one, and,
+/// with standard deviations, the share of
+/// samples whose observation lies within one standard deviation of the prediction. About 68 % is
+/// expected only for calibrated Gaussian predictions, and the note says so. Plain text.
+fn surrogate_note(points: &[(f64, f64, f64)], deviations: bool, unit: Option<String>) -> String {
+    if points.is_empty() {
+        return String::new();
+    }
+    let n = points.len() as f64;
+    // Residuals are formed exactly. Only when a difference overflows are both operands halved
+    // first; halving is exact in binary, so no small residual is lost. Each residual is then
+    // scaled by the largest one before squaring, so tiny or huge residuals neither underflow
+    // nor overflow, and the factor 2 is applied last.
+    let overflow = points.iter().any(|p| !(p.1 - p.0).is_finite());
+    let factor = if overflow { 2.0 } else { 1.0 };
+    let residuals: Vec<f64> = points.iter().map(|p| p.1 / factor - p.0 / factor).collect();
+    let largest = residuals.iter().map(|r| r.abs()).fold(0.0, f64::max);
+    let rmse = if largest > 0.0 {
+        let norm = (residuals.iter().map(|r| (r / largest).powi(2)).sum::<f64>() / n).sqrt();
+        largest * norm * factor
+    } else {
+        0.0
+    };
+    // The mean residual is the bias: the root-mean-square error alone does not show its sign.
+    let bias = residuals.iter().map(|r| r / n).sum::<f64>() * factor;
+    let unit = unit.map(|u| format!(" {u}")).unwrap_or_default();
+    // Both values share one number of decimals (three significant digits of the larger one), so
+    // they compare digit by digit: "3.90 N" and "1.95 N". Values outside 0.001 to 99999 use the
+    // three-significant-digit form with a power of ten instead.
+    let largest = rmse.max(bias.abs());
+    let exponent = if largest > 0.0 {
+        largest.log10().floor() as i32
+    } else {
+        0
+    };
+    let (rmse_text, bias_text) = if (-3..5).contains(&exponent) {
+        let decimals = (2 - exponent).max(0) as usize;
+        (
+            crate::frame::signed(rmse, decimals),
+            crate::frame::signed(bias, decimals),
+        )
+    } else {
+        (
+            crate::field::number_text(rmse),
+            crate::field::number_text(bias),
+        )
+    };
+    let mut note = format!(
+        "root-mean-square error {rmse_text}{unit}; mean residual (prediction minus observation) {bias_text}{unit}"
+    );
+    if deviations {
+        let within = points.iter().filter(|p| (p.1 - p.0).abs() <= p.2).count();
+        write!(
+            note,
+            "; {} % of {} observations within ±1 standard deviation (68 % if calibrated and Gaussian)",
+            (100.0 * within as f64 / n).round(),
+            points.len()
+        )
+        .unwrap();
+    }
+    note
+}
+
+/// Draw the residual (prediction minus observation) of a surrogate against the observed response.
+///
+/// Inputs: matching `observed` and `predicted` responses and optional nonnegative standard
+/// deviations, as in [`surrogate_svg`]. Output: one marker per finite sample at (observation,
+/// residual), with ±1 standard deviation bars, and a dotted zero line. A note gives the
+/// root-mean-square error, the mean residual, and, with deviations, the share of observations
+/// within one standard deviation. Bias shows as residuals away from zero; a trend shows as a slope; growing scatter
+/// shows heteroscedasticity. Nonfinite samples are omitted and counted.
+/// The vertical axis is symmetric about zero, so the signs compare at one scale.
+pub fn surrogate_residual_svg(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    if observed.len() != predicted.len()
+        || observed.len() > options.max_points
+        || standard_deviation.is_some_and(|s| s.len() != observed.len())
+    {
+        return Err(invalid("surrogate arrays require matching bounded lengths"));
+    }
+    if standard_deviation.is_some_and(|s| s.iter().any(|v| v.is_finite() && *v < 0.0)) {
+        return Err(invalid("surrogate standard deviations must be nonnegative"));
+    }
+    let points: Vec<(f64, f64, f64)> = observed
+        .iter()
+        .zip(predicted)
+        .enumerate()
+        .filter_map(|(i, (&x, &y))| {
+            let sigma = standard_deviation.map_or(0.0, |s| s[i]);
+            let residual = y - x;
+            (x.is_finite()
+                && y.is_finite()
+                && sigma.is_finite()
+                && residual.is_finite()
+                && (residual - sigma).is_finite()
+                && (residual + sigma).is_finite())
+            .then_some((x, y, sigma))
+        })
+        .collect();
+    let x = Axis::from_values(points.iter().map(|p| p.0), options.x_limits);
+    let reach = points
+        .iter()
+        .map(|p| (p.1 - p.0).abs() + p.2)
+        .fold(0.0, f64::max);
+    let y = match options.y_limits {
+        Some((low, high)) => Axis { low, high },
+        None if reach > 0.0 => Axis {
+            low: -reach,
+            high: reach,
+        },
+        None => Axis {
+            low: -1.0,
+            high: 1.0,
+        },
+    };
+    let mut legend = vec![if standard_deviation.is_some() {
+        LegendEntry {
+            text: "residual ± 1 standard deviation".into(),
+            handle: Handle::ErrorBar { color: BLUE },
+        }
+    } else {
+        LegendEntry {
+            text: "residual".into(),
+            handle: Handle::Marker {
+                color: BLUE,
+                shape: Shape::Circle,
+            },
+        }
+    }];
+    legend.push(LegendEntry {
+        text: "zero residual".into(),
+        handle: Handle::Line {
+            color: NEUTRAL_COLOR,
+            width: 1.4,
+            dash: Some("1.5 3.5"),
+            marker: None,
+        },
+    });
+    let decor = Decor {
+        legend,
+        note: escape(&surrogate_note(
+            &points,
+            standard_deviation.is_some(),
+            crate::frame::label_unit(&options.y_label),
+        )),
+        items: "samples",
+        ..Decor::default()
+    };
+    // The legend markers copy the size and opacity of the plotted markers.
+    let decor = Decor {
+        legend_marker: Some(scatter_marker(points.len())),
+        ..decor
+    };
+    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    let (x0, zero) = canvas.point(canvas.x.low, 0.0);
+    let (x1, _) = canvas.point(canvas.x.high, 0.0);
+    write!(
+        canvas.svg,
+        "<path d=\"M{x0:.3},{zero:.3}L{x1:.3},{zero:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+        hex(NEUTRAL_COLOR)
+    )
+    .unwrap();
+    let (radius, opacity) = scatter_marker(points.len());
+    let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
+    let mut bars = String::new();
+    for &(x, y, sigma) in &points {
+        if sigma > 0.0 {
+            let (px, low) = canvas.point(x, y - x - sigma);
+            let (_, high) = canvas.point(x, y - x + sigma);
+            write!(bars, "M{px:.3},{low:.3}V{high:.3}").unwrap();
+        }
+    }
+    if !bars.is_empty() {
+        write!(
+            canvas.svg,
+            "<path d=\"{bars}\" stroke=\"{}\" stroke-width=\"1.1\" stroke-opacity=\"{bar_opacity}\"/>",
+            hex(BLUE)
+        )
+        .unwrap();
+    }
+    for &(x, y, _) in &points {
+        let (px, py) = canvas.point(x, y - x);
+        marker_svg(
+            &mut canvas.svg,
+            Shape::Circle,
+            px,
+            py,
+            radius,
+            BLUE,
+            opacity,
+        );
+    }
+    Ok(canvas.finish(points.len(), observed.len() - points.len()))
+}
+
 /// Project a truss onto two coordinate columns and draw indexed members.
 /// Nodes must be finite. Each member contains two valid zero-based node indices.
 /// Optional member scalars control color; nonfinite scalars omit their members and increase `skipped`.
 /// Scalars with both signs use a diverging map centered at zero (blue negative, ochre positive);
 /// one-signed scalars use a light-to-dark blue ramp. A color key "member value" gives the scale.
 /// Optional displacement rows match the nodes. A finite scale multiplies displacement before projection.
-/// With a displacement, the undeformed members stay visible as dashed light grey lines.
+/// With a displacement, the undeformed members stay visible as dashed grey lines. Up to 40 nodes
+/// get node markers; denser trusses show members only.
 /// Both screen axes use one scale, so the drawn geometry keeps its shape; a wide structure gives
 /// a shorter figure than `options.height`.
 /// This display uses supplied geometry. It does not perform structural analysis.
@@ -310,11 +566,16 @@ pub fn truss_svg(
             },
             LegendEntry {
                 text: format!("deformed, displacement × {}", number(deformation_scale)),
-                handle: Handle::Line {
-                    color: NEUTRAL_COLOR,
-                    width: 3.0,
-                    dash: None,
-                    marker: None,
+                // The key copies the member colors: a ramp for colored members, else blue.
+                handle: if member_values.is_some() {
+                    Handle::Ramp { map, width: 3.0 }
+                } else {
+                    Handle::Line {
+                        color: BLUE,
+                        width: 3.0,
+                        dash: None,
+                        marker: None,
+                    }
                 },
             },
         ];
@@ -322,9 +583,10 @@ pub fn truss_svg(
     if values.iter().any(|v| v.is_finite()) {
         decor.colorbar = Some(Colorbar {
             axis: z,
-            label: "member value".into(),
+            label: crate::frame::color_label(options, "member value"),
             map,
             integer: false,
+            data: crate::frame::data_range(values.iter().copied()),
         });
     }
     let mut canvas = Canvas::new(options, x, y, &decor)?;
@@ -338,7 +600,7 @@ pub fn truss_svg(
         write!(
             canvas.svg,
             "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\" fill=\"none\"/>",
-            hex(PHASE_COLOR)
+            hex(crate::frame::line_color(PHASE_COLOR))
         )
         .unwrap();
     }
@@ -363,7 +625,8 @@ pub fn truss_svg(
         .unwrap();
         plotted += 1;
     }
-    for &(x, y) in &projected {
+    // Node markers help a few nodes; more than 40 would turn the chords into strings of beads.
+    for &(x, y) in projected.iter().filter(|_| projected.len() <= 40) {
         let (px, py) = canvas.point(x, y);
         write!(
             canvas.svg,
@@ -373,4 +636,246 @@ pub fn truss_svg(
         .unwrap();
     }
     Ok(canvas.finish(plotted, members.len() - plotted))
+}
+
+/// Return the error function erf(x) for finite `x`. Abramowitz and Stegun, formula 7.1.26; the
+/// absolute error is below 1.5e-7, far below what a coverage plot can show.
+fn error_function(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let polynomial =
+        ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t
+            + 0.254_829_592)
+            * t;
+    let value = 1.0 - polynomial * (-x * x).exp();
+    if x < 0.0 { -value } else { value }
+}
+
+/// Return the standard normal quantile: the value `z` with probability `p` below it, for `p` in
+/// (0, 1). Peter Acklam's rational approximation; the relative error is below 1.2e-9, far below
+/// what a coverage plot can show.
+fn standard_normal_quantile(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969683028665376e1,
+        2.209460984245205e2,
+        -2.759285104469687e2,
+        1.38357751867269e2,
+        -3.066479806614716e1,
+        2.506628277459239,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e1,
+        1.615858368580409e2,
+        -1.556989798598866e2,
+        6.680131188771972e1,
+        -1.328068155288572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-3,
+        -3.223964580411365e-1,
+        -2.400758277161838,
+        -2.549732539343734,
+        4.374664141464968,
+        2.938163982698783,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-3,
+        3.224671290700398e-1,
+        2.445134137142996,
+        3.754408661907416,
+    ];
+    let tail = |q: f64| {
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    };
+    if p < 0.02425 {
+        tail((-2.0 * p.ln()).sqrt())
+    } else if p > 1.0 - 0.02425 {
+        -tail((-2.0 * (1.0 - p).ln()).sqrt())
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    }
+}
+
+/// Draw the coverage calibration curve of a surrogate with Gaussian predictive uncertainty.
+///
+/// Inputs: matching `observed` responses, `predicted` means, and nonnegative
+/// `standard_deviation` values, with at most `options.max_points` samples. Nonfinite samples are
+/// omitted and counted. `options.title` names the figure; the axis labels are fixed.
+///
+/// Output: for a nominal coverage `p`, the central interval of a Gaussian prediction is the mean
+/// ± z·σ, with z the standard normal quantile of (1 + p)/2. The blue step curve shows, for every
+/// `p` from 0 % to 100 %, the share of observations inside their own interval. It is exact: an
+/// observation with standardized residual s = |observed − predicted|/σ enters every interval
+/// from p = erf(s/√2) on, so the curve rises by 1/n at each of these values. Circles mark the
+/// curve at 50 %, 68.3 % (±1 standard deviation, the share that [`surrogate_svg`] states), and
+/// 95 %; the legend entry of the diamonds states their observed shares. The dashed grey identity line is a calibrated model; the grey band around it is the
+/// approximate pointwise sampling band of a calibrated model with this many observations (±2
+/// binomial standard errors, √(p(1 − p)/n), at each level separately). A curve below the band
+/// shows undercoverage, above it overcoverage. The curve does not name the cause: intervals that
+/// are too narrow or too wide, a bias of the mean, and non-Gaussian errors all move it; the
+/// mean residual in the note of [`surrogate_residual_svg`] separates out the bias. Both axes span 0 % to
+/// 100 % at one screen scale, so the identity line runs at 45 degrees.
+///
+/// Theory: if each observation is drawn from its Gaussian prediction, the event "inside the
+/// central p interval" has probability p for every sample, so the observed share is a binomial
+/// proportion with mean p. The curve generalizes the single "within ±1 standard deviation" share
+/// of [`surrogate_svg`] (the point p = 68.3 %) to all interval widths. The view assumes Gaussian
+/// predictions; a non-Gaussian predictive distribution needs its own quantiles.
+pub fn surrogate_calibration_svg(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: &[f64],
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    if observed.len() != predicted.len()
+        || observed.len() != standard_deviation.len()
+        || observed.len() > options.max_points
+    {
+        return Err(invalid(
+            "calibration requires matching bounded observed, predicted, and deviation lengths",
+        ));
+    }
+    if standard_deviation.iter().any(|v| v.is_finite() && *v < 0.0) {
+        return Err(invalid("surrogate standard deviations must be nonnegative"));
+    }
+    // Standardized absolute residuals |observed − predicted| / σ. A zero deviation keeps only an
+    // exact prediction inside every interval.
+    let scores: Vec<f64> = (0..observed.len())
+        .filter_map(|i| {
+            let (x, y, s) = (observed[i], predicted[i], standard_deviation[i]);
+            let residual = (y - x).abs();
+            (x.is_finite() && y.is_finite() && s.is_finite() && residual.is_finite()).then(|| {
+                if s > 0.0 {
+                    residual / s
+                } else if residual == 0.0 {
+                    0.0
+                } else {
+                    f64::INFINITY
+                }
+            })
+        })
+        .collect();
+    let n = scores.len();
+    // The empirical coverage curve: each observation enters at its own nominal coverage
+    // erf(s/√2), so the curve is a step function that rises by 1/n there.
+    let mut entries: Vec<f64> = scores
+        .iter()
+        .filter(|s| s.is_finite())
+        .map(|&s| 100.0 * error_function(s / std::f64::consts::SQRT_2))
+        .collect();
+    entries.sort_by(f64::total_cmp);
+    let mut curve: Vec<[f64; 2]> = Vec::with_capacity(2 * entries.len() + 2);
+    if n > 0 {
+        curve.push([0.0, 0.0]);
+        for (k, &p) in entries.iter().enumerate() {
+            curve.push([p, 100.0 * k as f64 / n as f64]);
+            curve.push([p, 100.0 * (k + 1) as f64 / n as f64]);
+        }
+        curve.push([100.0, 100.0 * entries.len() as f64 / n as f64]);
+    }
+    // Named levels: the share of observations with s ≤ z(p), read from the same scores.
+    let marked: Vec<[f64; 2]> = if n == 0 {
+        Vec::new()
+    } else {
+        // Each named level carries its own z; ±1 standard deviation uses z = 1 exactly, so the
+        // share equals the "within ±1 standard deviation" share of the surrogate notes.
+        [
+            (0.5, standard_normal_quantile(0.75)),
+            (error_function(std::f64::consts::FRAC_1_SQRT_2), 1.0),
+            (0.95, standard_normal_quantile(0.975)),
+        ]
+        .iter()
+        .map(|&(p, z)| {
+            let inside = scores.iter().filter(|&&score| score <= z).count();
+            [100.0 * p, 100.0 * inside as f64 / n as f64]
+        })
+        .collect()
+    };
+    let band: Vec<[f64; 3]> = if n == 0 {
+        Vec::new()
+    } else {
+        (0..=100)
+            .map(|k| {
+                let p = k as f64 / 100.0;
+                let spread = 2.0 * (p * (1.0 - p) / n as f64).sqrt();
+                [
+                    100.0 * p,
+                    100.0 * (p - spread).max(0.0),
+                    100.0 * (p + spread).min(1.0),
+                ]
+            })
+            .collect()
+    };
+    let panel = PlotOptions {
+        x_label: "nominal coverage of the central interval (%)".into(),
+        y_label: "observed coverage (%)".into(),
+        x_limits: Some((0.0, 100.0)),
+        y_limits: Some((0.0, 100.0)),
+        // The caller's limit admitted the samples above; the drawn records (step curve, band,
+        // identity line, and marks) get their own limit.
+        max_points: options
+            .max_points
+            .max(curve.len() + band.len() + marked.len() + 2),
+        ..options.clone()
+    };
+    let series = [
+        crate::Series2d {
+            label: "calibrated (observed = nominal)".into(),
+            points: vec![[0.0, 0.0], [100.0, 100.0]],
+            color: NEUTRAL_COLOR,
+            style: crate::SeriesStyle::Line(crate::CoordinateOrder::StrictlyIncreasing),
+            dashed: true,
+        },
+        crate::Series2d {
+            label: "observed coverage".into(),
+            points: curve,
+            color: BLUE,
+            style: crate::SeriesStyle::Line(crate::CoordinateOrder::Nondecreasing),
+            dashed: false,
+        },
+        crate::Series2d {
+            // The legend states the observed shares, so no label sits on the curve.
+            label: match marked.as_slice() {
+                [a, b, c] => format!(
+                    "nominal → observed: 50 → {} %, 68.3 (±1σ) → {} %, 95 → {} %",
+                    a[1].round(),
+                    b[1].round(),
+                    c[1].round()
+                ),
+                _ => "observed share at nominal 50 %, 68.3 % (±1σ), 95 %".into(),
+            },
+            points: marked.clone(),
+            color: BLUE,
+            style: crate::SeriesStyle::Scatter,
+            dashed: false,
+        },
+    ];
+    let bands = [crate::Band2d {
+        label: "sampling band if calibrated (±2 standard errors)".into(),
+        values: band,
+        color: NEUTRAL_COLOR,
+        order: crate::CoordinateOrder::StrictlyIncreasing,
+    }];
+    let extras = crate::diagnostic::DiagnosticExtras {
+        equal_aspect: true,
+        items: "coverage levels",
+        gap_marks: false,
+        note: escape(&format!(
+            "Gaussian central intervals of {n} predictions; band approximate and pointwise; below the band: undercoverage, above: overcoverage; causes include bias, interval width, and non-Gaussian errors"
+        )),
+        ..crate::diagnostic::DiagnosticExtras::default()
+    };
+    let mut plot = crate::diagnostic::diagnostic_layout(&series, &bands, &[], &panel, &extras)?;
+    // The footer counts observations, the data of this view, instead of drawn coverage levels.
+    plot.svg = plot.svg.replace(
+        &crate::frame::count_note("coverage levels", plot.plotted, plot.skipped),
+        &crate::frame::count_note("observations", n, observed.len() - n),
+    );
+    plot.plotted = n;
+    plot.skipped = observed.len() - n;
+    Ok(plot)
 }

@@ -27,6 +27,12 @@ class PlotOptions(TypedDict, total=False):
     x_limits: tuple[float, float] | None
     y_limits: tuple[float, float] | None
     max_points: int
+    color_label: str
+    equal_aspect: bool | None
+
+class ColorCategory(TypedDict):
+    color: Color
+    label: str
 
 class FieldLimits(TypedDict, total=False):
     max_nodes: int
@@ -76,7 +82,7 @@ class Line3d(TypedDict, total=False):
     points: Required[Sequence[Sequence[float]]]
     color: Color
     width: float
-    dashed: bool
+    pattern: Literal['solid', 'dashed', 'dotted']
 
 class Triangle3d(TypedDict, total=False):
     points: Required[Sequence[Sequence[float]]]
@@ -90,7 +96,7 @@ class Label3d(TypedDict):
 class SceneLegendEntry(TypedDict, total=False):
     label: Required[str]
     color: Color
-    symbol: Literal['surface', 'point', 'line', 'dashed-line']
+    symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line']
 
 class SceneDefinition(TypedDict):
     points: list[Point3d]
@@ -106,6 +112,7 @@ class TrussPlotOptions(TypedDict, total=False):
     member_numbers: bool
     node_markers: bool
     response_label: str
+    area_label: str
     response_limits: tuple[float, float] | None
     camera: Camera3d | None
 
@@ -164,13 +171,13 @@ class Scene3d:
 def scatter_svg(points: ArrayLike, *, labels: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
-def scatter_svg_colored(points: ArrayLike, colors: Sequence[Sequence[int]], *, options: PlotOptions | None=None) -> SvgPlot:
+def scatter_svg_colored(points: ArrayLike, colors: Sequence[Sequence[int]], *, categories: Sequence[ColorCategory] | None=None, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def history_svg(values: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
-def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly-increasing', 'nondecreasing']='strictly-increasing', options: PlotOptions | None=None) -> SvgPlot:
+def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly-increasing', 'nondecreasing']='strictly-increasing', line: Literal['straight', 'step']='straight', options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def intervals_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
@@ -179,7 +186,7 @@ def intervals_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | 
 def boxes_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
-def heatmap_svg(x_edges: ArrayLike, y_edges: ArrayLike, values: ArrayLike, *, scalar_label: str | None=None, options: PlotOptions | None=None) -> SvgPlot:
+def heatmap_svg(x_edges: ArrayLike, y_edges: ArrayLike, values: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def diagnostic_svg(series: Sequence[Series2d], *, bands: Sequence[Band2d] | None=None, references: Sequence[ReferenceLine] | None=None, options: PlotOptions | None=None) -> SvgPlot:
@@ -197,7 +204,7 @@ def isosurfaces_3d(x: ArrayLike, y: ArrayLike, z: ArrayLike, values: ArrayLike, 
 def svg_grid(plots: Sequence[SvgPlot], columns: int) -> SvgPlot:
     ...
 
-def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, lower_triangle_only: bool=False, options: PlotOptions | None=None) -> SvgPlot:
+def scatter_matrix_svg(samples: ArrayLike, labels: Sequence[str], *, lower_triangle_only: bool=False, good: ArrayLike | None=None, box_lower: ArrayLike | None=None, box_upper: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def ellipse_svg(center: Sequence[float], radii: Sequence[float], *, rotation_degrees: float=0.0, segments: int=64, options: PlotOptions | None=None) -> SvgPlot:
@@ -207,6 +214,15 @@ def population_svg(objectives: ArrayLike, x_objective: int, y_objective: int, *,
     ...
 
 def surrogate_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def surrogate_residual_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def surrogate_calibration_svg(observed: ArrayLike, predicted: ArrayLike, standard_deviation: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def box_history_svg(lower: ArrayLike, upper: ArrayLike, names: Sequence[str], *, coordinates: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def isosurface_scene(data: IsosurfaceData, *, opacity: float=0.6) -> Scene3d:
@@ -284,7 +300,7 @@ class CandidateSliceData:
     def faces(self) -> list[list[int]]:
         ...
 
-    def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None) -> SvgPlot:
+    def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None, variable_names: Sequence[str] | None=None) -> SvgPlot:
         ...
 
 def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000, coarse_grid_stride: int | None=None) -> CandidateSliceData:

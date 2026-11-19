@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::style::{BAD_COLOR, BLUE, GOOD_COLOR, PHASE_COLOR};
 use designopt_plotting::{
-    BoxOverlay, DesignOptError, PlotOptions, Result, boxes_svg, heatmap_svg, history_svg,
-    intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes, surrogate_svg,
-    truss_svg,
+    BoxOverlay, ColorCategory, DesignOptError, PlotOptions, Result, boxes_svg, heatmap_svg,
+    history_svg, intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes,
+    surrogate_svg, truss_svg,
 };
 use ndarray::array;
 
@@ -94,10 +94,26 @@ fn main() -> Result<()> {
             BAD_COLOR,
             BAD_COLOR,
         ],
+        &[
+            ColorCategory {
+                color: GOOD_COLOR,
+                label: "good design".into(),
+            },
+            ColorCategory {
+                color: PHASE_COLOR,
+                label: "not evaluated".into(),
+            },
+            ColorCategory {
+                color: BAD_COLOR,
+                label: "bad design".into(),
+            },
+        ],
         &[BoxOverlay {
             lower: [0.0, 0.3],
             upper: [0.4, 0.8],
             color: BLUE,
+            label: "solution rectangle".into(),
+            dashed: false,
         }],
         &options(
             "Categories and a solution rectangle",
@@ -131,7 +147,10 @@ fn main() -> Result<()> {
         &[0.0, 0.25, 0.5, 0.75, 1.0],
         &[0.0, 0.5, 1.0],
         array![[0.0, 0.2, 0.4, 0.8], [0.3, f64::NAN, 0.7, 1.0]].view(),
-        &options("Sampled scalar cells", "design x", "design y"),
+        &PlotOptions {
+            color_label: "response value".into(),
+            ..options("Sampled scalar cells", "design x", "design y")
+        },
     )?
     .write(output.join("heatmap.svg"))?;
     population_svg(
@@ -164,7 +183,10 @@ fn main() -> Result<()> {
         Some(&[-1.0, 0.5, 1.0]),
         None,
         1.0,
-        &options("Generic truss geometry and member scalars", "x", "y"),
+        &PlotOptions {
+            color_label: "member scalar".into(),
+            ..options("Generic truss geometry and member scalars", "x", "y")
+        },
     )?
     .write(output.join("truss.svg"))?;
     // The index page shows every SVG file of the run folder through relative links.

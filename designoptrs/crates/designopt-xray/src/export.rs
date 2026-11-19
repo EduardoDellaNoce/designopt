@@ -528,6 +528,8 @@ fn projection_svg_of(
         lower: [va.box_lower, vb.box_lower],
         upper: [va.box_upper, vb.box_upper],
         color: [100, 190, 255],
+        label: String::new(),
+        dashed: false,
     }];
     let options = PlotOptions {
         title: format!(
@@ -547,10 +549,12 @@ fn projection_svg_of(
         x_limits: Some((va.lower, va.upper)),
         y_limits: Some((vb.lower, vb.upper)),
         max_points: points.nrows().saturating_add(boxes.len()).max(1),
+        ..PlotOptions::default()
     };
     Ok(scatter_svg_colored_with_boxes(
         points.view(),
         &colors,
+        &[],
         &boxes,
         &options,
     )?)

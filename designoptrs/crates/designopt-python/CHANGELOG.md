@@ -6,6 +6,17 @@
 
 ## Unreleased
 
+- `scatter_matrix_svg` accepts `good`, `box_lower`, and `box_upper`.
+
+- Scene lines: `pattern` replaces `dashed`; legend symbol "dotted-line"; truss option
+  `area_label`; `CandidateSliceData.svg(variable_names=...)`.
+
+- Add `box_history_svg`, `surrogate_residual_svg`, and `surrogate_calibration_svg`.
+
+- Plot options accept `color_label` and `equal_aspect`. `heatmap_svg` drops `scalar_label` and
+  reads `color_label`. `scatter_svg_colored` accepts `categories` records (`color`, `label`).
+  `history_xy_svg` accepts `line` (`"straight"` or `"step"`).
+
 - `diagnostic_svg` series accept the optional key `dashed` (default `False`). A series without
   `color` takes the item color of its position (blue, cyan, yellow, purple). Bands default to blue,
   reference lines to dark grey, and scene primitives to blue, for the light figure theme.

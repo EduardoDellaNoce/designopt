@@ -58,6 +58,8 @@ pub fn ellipse_svg(
         options,
         &DiagnosticExtras {
             equal_aspect: true,
+            // One closed curve, however many chords: a full-weight line.
+            line_width: Some(1.8),
             items: "vertices",
             gap_marks: false,
             ..DiagnosticExtras::default()

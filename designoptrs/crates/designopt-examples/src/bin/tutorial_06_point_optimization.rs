@@ -9,7 +9,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
+use designopt_plotting::{HistoryLine, HistoryOrder, PlotOptions, history_xy_svg};
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
 use designopt_point::{PatternSearchOptions, PointBounds, pattern_search};
 use ndarray::{ArrayView1, array};
@@ -111,6 +111,7 @@ fn main() -> Result<()> {
                 &iterations,
                 &values,
                 HistoryOrder::StrictlyIncreasing,
+                HistoryLine::Straight,
                 &PlotOptions {
                     title: "Accepted objective history".into(),
                     x_label: "Iteration".into(),

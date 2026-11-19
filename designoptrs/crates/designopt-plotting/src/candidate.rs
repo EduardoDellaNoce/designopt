@@ -10,8 +10,8 @@ use crate::frame::number;
 use crate::frame::{Handle, LegendEntry};
 use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
 use crate::{
-    Axis, Canvas, Decor, FieldLimits, PlotOptions, Result, Scene3d, SceneLegendEntry, SceneSymbol,
-    SvgPlot, Triangle3d, invalid, isosurfaces_3d,
+    Axis, Canvas, Decor, FieldLimits, Line3d, LinePattern, PlotOptions, Result, Scene3d,
+    SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, invalid, isosurfaces_3d,
 };
 use designopt_core::DesignBox;
 use ndarray::{Array2, Array3, ArrayView2};
@@ -889,16 +889,31 @@ fn closed_surface(
 
 /// Render detached 1D or 2D candidate geometry with native scalable vector graphics (SVG).
 /// The candidate region holds the accepted designs, so it is green, named in the legend.
-/// The queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame,
-/// so rejected parts of the slice stay visible. A note names the fixed coordinates of the slice
-/// by their zero-based index, as `dimensions` does. A 2D region has a dark-green boundary.
+/// The queried envelope (`data.envelope`) sets the default axes and is drawn as a dashed frame (as
+/// in `candidate_slice_scene`), so rejected parts of the slice stay visible. A note names the fixed coordinates of the slice
+/// with `variable_names` (one name per design coordinate, such as "x3 (mm)", giving
+/// "x3 = 1.2 mm"), or one-based as "x3 = 1.2" for the zero-based `dimensions` index 2 when
+/// `variable_names` is empty. A 2D region has a
+/// dark-green boundary.
 /// When both axis labels end with the same unit in parentheses, both axes use one screen scale.
 /// In 1D, intervals are thick green bars on one line, with end marks; the vertical axis carries
 /// no meaning and is not drawn. In 2D, filled triangles use their original physical coordinates
 /// with one opaque light-green fill, so shared triangle edges leave no seams. No model query occurs.
 /// Appearance comes from PlotOptions. Its generic max_points field does not add a candidate-output admission rule.
-pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> Result<SvgPlot> {
+pub fn candidate_slice_svg(
+    data: &CandidateSliceData,
+    variable_names: &[String],
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
     options.validate()?;
+    if !variable_names.is_empty() && variable_names.len() != data.fixed_variables.len() {
+        return Err(invalid(
+            "candidate variable names must be empty or name every design coordinate",
+        ));
+    }
+    for name in variable_names {
+        crate::diagnostic::label_check(name)?;
+    }
     let k = data.dimensions.len();
     if !(1..=2).contains(&k) {
         return Err(invalid(
@@ -947,7 +962,7 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
     };
     let fill = hex(region_fill());
     let mut legend = vec![LegendEntry {
-        text: "candidate region (accepted by the classifier)".into(),
+        text: "classifier-accepted region (interpolated boundary)".into(),
         handle: if k == 1 {
             Handle::Line {
                 color: GOOD_COLOR,
@@ -969,7 +984,7 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
             handle: Handle::Line {
                 color: NEUTRAL_COLOR,
                 width: 1.2,
-                dash: Some("1.5 3.5"),
+                dash: Some("6 4"),
                 marker: None,
             },
         });
@@ -980,7 +995,24 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
         .iter()
         .enumerate()
         .filter(|(axis, _)| !data.dimensions.contains(axis))
-        .map(|(axis, &value)| format!("coordinate {axis} = {}", number(value)))
+        .map(|(axis, &value)| match variable_names.get(axis) {
+            // "x3 (mm)" gives "x3 = 1.3 mm": the name, the value, and the unit.
+            Some(name) => {
+                let unit = crate::frame::label_unit(name);
+                let bare = match &unit {
+                    Some(_) => name[..name.rfind('(').unwrap_or(name.len())].trim_end(),
+                    None => name.as_str(),
+                };
+                format!(
+                    "{} = {}{}",
+                    crate::label_markup(bare),
+                    number(value),
+                    unit.map(|u| format!(" {}", crate::label_markup(&u)))
+                        .unwrap_or_default()
+                )
+            }
+            None => format!("x{} = {}", axis + 1, number(value)),
+        })
         .collect();
     let grid = format!("{} grid points classified", data.query_count);
     let note = if fixed.is_empty() {
@@ -997,7 +1029,7 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
         // A one-dimensional slice needs only a strip.
         max_data_height: (k == 1).then_some(70.0),
         // Coordinates in one physical unit keep the shape of the region.
-        equal_aspect: k == 2 && crate::frame::shared_unit(options),
+        equal_aspect: k == 2 && crate::frame::spatial_equal_aspect(options),
         items: if k == 1 { "intervals" } else { "triangles" },
         ..Decor::default()
     };
@@ -1007,7 +1039,7 @@ pub fn candidate_slice_svg(data: &CandidateSliceData, options: &PlotOptions) -> 
         let (right, top) = canvas.point(bounds[0][1], if k == 2 { bounds[1][1] } else { 0.6 });
         write!(
             canvas.svg,
-            "<path d=\"M{left:.3},{bottom:.3}H{right:.3}V{top:.3}H{left:.3}Z\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+            "<path d=\"M{left:.3},{bottom:.3}H{right:.3}V{top:.3}H{left:.3}Z\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\"/>",
             hex(NEUTRAL_COLOR)
         )
         .unwrap();
@@ -1056,6 +1088,9 @@ fn region_fill() -> [u8; 3] {
 
 /// Copy a detached 3D slice into a native scene without a model query or a hidden triangle-count cap.
 /// The triangles take the good color (green), because the candidate region holds accepted designs.
+/// A valid queried envelope (`data.envelope`, three finite ordered intervals) adds its twelve box
+/// edges as dashed grey reference lines, named "queried envelope" in the legend, so the scene
+/// shows the region inside the queried domain and its axes span that domain.
 /// Require valid face indices, finite vertices, and opacity in `[0,1]`. Rendering retains its separate explicit PlotOptions.
 pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<Scene3d> {
     if data.dimensions.len() != 3
@@ -1076,7 +1111,7 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             "candidate surface requires finite indexed 3D geometry and opacity in [0,1]",
         ));
     }
-    Ok(Scene3d {
+    let mut scene = Scene3d {
         triangles: data
             .faces
             .iter()
@@ -1087,10 +1122,36 @@ pub fn candidate_slice_scene(data: &CandidateSliceData, opacity: f64) -> Result<
             })
             .collect(),
         legend: vec![SceneLegendEntry {
-            label: "candidate region (accepted by the classifier)".into(),
+            label: "classifier-accepted region (interpolated boundary)".into(),
             color: GOOD_COLOR,
             symbol: SceneSymbol::Surface,
         }],
         ..Default::default()
-    })
+    };
+    let envelope = &data.envelope;
+    if envelope.len() == 3
+        && envelope
+            .iter()
+            .all(|[low, high]| low.is_finite() && high.is_finite() && low <= high)
+    {
+        let corner = |c: usize| -> [f64; 3] { std::array::from_fn(|i| envelope[i][c >> i & 1]) };
+        for a in 0..8usize {
+            for i in 0..3 {
+                if a >> i & 1 == 0 {
+                    scene.lines.push(Line3d {
+                        points: [corner(a), corner(a | 1 << i)],
+                        color: NEUTRAL_COLOR,
+                        width: 1.0,
+                        pattern: LinePattern::Dashed,
+                    });
+                }
+            }
+        }
+        scene.legend.push(SceneLegendEntry {
+            label: "queried envelope".into(),
+            color: NEUTRAL_COLOR,
+            symbol: SceneSymbol::DashedLine,
+        });
+    }
+    Ok(scene)
 }

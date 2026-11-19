@@ -1,5 +1,20 @@
 # Changelog
 
+## Native SVG figures, second pass
+
+- `designopt-plotting`: default figure size 640 by 480 pixels; new `box_history_svg` and
+  `surrogate_residual_svg`; one-based interval rows and box keys; chips under labels on lines.
+- `designopt-plotting`: new `surrogate_calibration_svg` (coverage calibration curve of Gaussian
+  predictions with the sampling band of a calibrated model).
+
+- `designopt-plotting`: `PlotOptions::color_label` and `PlotOptions::equal_aspect`; named scatter
+  categories (`ColorCategory`) and box labels; step lines for best-so-far histories
+  (`HistoryLine`); diverging colors for signed heatmaps; numerical box axes in 3D scenes;
+  histograms on the diagonal of scatter matrices. `heatmap_with_colorbar_svg` is removed (use
+  `color_label`). See `crates/designopt-plotting/CHANGELOG.md`.
+- `designopt-examples`, `designopt-xray`, `designopt-python`, and the Python package follow the new
+  signatures.
+
 ## Native SVG figure appearance
 
 - `designopt-plotting`: light theme (white background, dark serif text) instead of the dark theme,

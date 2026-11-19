@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Named categories in the product-family figures
+
+- The scatter figures of `application_uav_product_family` name their colors in a legend with
+  counts (products, box and component assignments, GA runs that reach the best cost), so the
+  titles no longer list colors. `tutorial_06_point_optimization` passes `HistoryLine::Straight`.
+
 ### Figure colors for the light SVG theme
 
 - The figures of `application_continuous_area_stiffness` and `application_uav_product_family` use

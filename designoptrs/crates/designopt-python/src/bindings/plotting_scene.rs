@@ -40,7 +40,9 @@ struct PyScene3d {
 impl PyScene3d {
     /// Copy point, line, triangle, label, and legend dictionaries; rendering applies native work and appearance validation.
     /// A legend entry has `label`, optional `color` (default blue), and optional `symbol`:
-    /// "surface" (default), "point", "line", or "dashed-line".
+    /// "surface" (default), "point", "line", "dashed-line", or "dotted-line".
+    /// A line has `points`, optional `color`, optional `width`, and optional `pattern`:
+    /// "solid" (default), "dashed", or "dotted".
     #[new]
     #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None))]
     fn new(
@@ -68,7 +70,7 @@ impl PyScene3d {
             });
         }
         for item in lines.unwrap_or_default() {
-            check_keys(&item, &["points", "color", "width", "dashed"])?;
+            check_keys(&item, &["points", "color", "width", "pattern"])?;
             result.lines.push(Line3d {
                 points: checked_extract(&required(&item, "points")?)?,
                 color: item
@@ -81,11 +83,22 @@ impl PyScene3d {
                     .map(|v| checked_extract(&v))
                     .transpose()?
                     .unwrap_or(1.5),
-                dashed: item
-                    .get_item("dashed")?
-                    .map(|v| checked_extract(&v))
+                pattern: match item
+                    .get_item("pattern")?
+                    .map(|v| v.extract::<String>())
                     .transpose()?
-                    .unwrap_or(false),
+                    .as_deref()
+                    .unwrap_or("solid")
+                {
+                    "solid" => LinePattern::Solid,
+                    "dashed" => LinePattern::Dashed,
+                    "dotted" => LinePattern::Dotted,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "line pattern must be solid, dashed, or dotted",
+                        ));
+                    }
+                },
             });
         }
         for item in triangles.unwrap_or_default() {
@@ -124,9 +137,10 @@ impl PyScene3d {
                 "point" => SceneSymbol::Point,
                 "line" => SceneSymbol::Line,
                 "dashed-line" => SceneSymbol::DashedLine,
+                "dotted-line" => SceneSymbol::DottedLine,
                 _ => {
                     return Err(PyValueError::new_err(
-                        "legend symbol must be surface, point, line, or dashed-line",
+                        "legend symbol must be surface, point, line, dashed-line, or dotted-line",
                     ));
                 }
             };
@@ -162,7 +176,14 @@ impl PyScene3d {
             item.set_item("points", v.points)?;
             item.set_item("color", v.color)?;
             item.set_item("width", v.width)?;
-            item.set_item("dashed", v.dashed)?;
+            item.set_item(
+                "pattern",
+                match v.pattern {
+                    LinePattern::Solid => "solid",
+                    LinePattern::Dashed => "dashed",
+                    LinePattern::Dotted => "dotted",
+                },
+            )?;
             lines.append(item)?;
         }
         for v in &self.inner.triangles {
@@ -190,6 +211,7 @@ impl PyScene3d {
                     SceneSymbol::Point => "point",
                     SceneSymbol::Line => "line",
                     SceneSymbol::DashedLine => "dashed-line",
+                    SceneSymbol::DottedLine => "dotted-line",
                 },
             )?;
             legend.append(item)?;
@@ -262,6 +284,7 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
                 "member_numbers" => result.member_numbers = checked_extract(&value)?,
                 "node_markers" => result.node_markers = checked_extract(&value)?,
                 "response_label" => result.response_label = value.extract()?,
+                "area_label" => result.area_label = value.extract()?,
                 "response_limits" => result.response_limits = checked_extract(&value)?,
                 "camera" => {
                     result.camera = if value.is_none() {

@@ -1,9 +1,9 @@
 //! SVG behavior checks without windows or a browser.
 
 use designopt_plotting::{
-    BoxOverlay, HistoryOrder, PlotOptions, SvgPlot, boxes_svg, heatmap_svg, history_svg,
-    history_xy_svg, intervals_svg, population_svg, scatter_svg, scatter_svg_colored_with_boxes,
-    surrogate_svg, truss_svg,
+    BoxOverlay, HistoryLine, HistoryOrder, PlotOptions, SvgPlot, boxes_svg, heatmap_svg,
+    history_svg, history_xy_svg, intervals_svg, population_svg, scatter_svg,
+    scatter_svg_colored_with_boxes, surrogate_svg, truss_svg,
 };
 use ndarray::array;
 
@@ -31,12 +31,15 @@ fn colored_projection_retains_categories_overlays_and_missing_counts() {
         lower: [0., 0.],
         upper: [1., 2.],
         color: [10, 20, 30],
+        label: String::new(),
+        dashed: false,
     }];
     let options = PlotOptions {
         title: "x < y & \"quoted\"".into(),
         ..PlotOptions::default()
     };
-    let plot = scatter_svg_colored_with_boxes(points.view(), &colors, &bounds, &options).unwrap();
+    let plot =
+        scatter_svg_colored_with_boxes(points.view(), &colors, &[], &bounds, &options).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (2, 1));
     assert!(plot.svg.contains("#808080"));
     assert!(plot.svg.contains("#ff6400"));
@@ -109,6 +112,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &coordinates,
         &[100., 200., 300.],
         HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
         &options,
     )
     .unwrap();
@@ -121,6 +125,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &coordinates,
         &[100., f64::NAN, 300.],
         HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
         &options,
     )
     .unwrap();
@@ -135,6 +140,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &coordinates,
         &[f64::NAN, 200., 300.],
         HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
         &options,
     )
     .unwrap();
@@ -146,6 +152,7 @@ fn explicit_history_retains_spacing_range_and_missing_gaps() {
         &[1., f64::NAN, 20.],
         &[100., 200., 300.],
         HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
         &options,
     )
     .unwrap();
@@ -169,6 +176,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[1., 1., 20.],
             &[100., 200., 300.],
             HistoryOrder::StrictlyIncreasing,
+            HistoryLine::Straight,
             &options
         )
         .is_err()
@@ -177,6 +185,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
         &[1., 1., 20.],
         &[100., 200., 300.],
         HistoryOrder::Nondecreasing,
+        HistoryLine::Straight,
         &options,
     )
     .unwrap();
@@ -188,6 +197,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[1., 0., 20.],
             &[100., f64::NAN, 300.],
             HistoryOrder::Nondecreasing,
+            HistoryLine::Straight,
             &options
         )
         .is_err()
@@ -197,6 +207,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[1., f64::NAN, 0.],
             &[100., 200., 300.],
             HistoryOrder::Nondecreasing,
+            HistoryLine::Straight,
             &options
         )
         .is_err()
@@ -206,6 +217,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[1., 10.],
             &[100.],
             HistoryOrder::StrictlyIncreasing,
+            HistoryLine::Straight,
             &options
         )
         .is_err()
@@ -215,6 +227,7 @@ fn explicit_history_enforces_order_and_input_bounds() {
             &[1., 10., 20.],
             &[100., 200., 300.],
             HistoryOrder::StrictlyIncreasing,
+            HistoryLine::Straight,
             &PlotOptions {
                 max_points: 2,
                 ..options.clone()
@@ -222,7 +235,14 @@ fn explicit_history_enforces_order_and_input_bounds() {
         )
         .is_err()
     );
-    let empty = history_xy_svg(&[], &[], HistoryOrder::StrictlyIncreasing, &options).unwrap();
+    let empty = history_xy_svg(
+        &[],
+        &[],
+        HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
+        &options,
+    )
+    .unwrap();
     assert_eq!((empty.plotted, empty.skipped), (0, 0));
     check_svg(&empty);
 }
@@ -293,4 +313,281 @@ fn nearly_unresolvable_axes_still_finish() {
         &designopt_plotting::ellipse_svg([0.0; 2], [5e-323; 2], 0.0, 8, &PlotOptions::default())
             .unwrap(),
     );
+}
+
+/// Named colors give a legend with finite-sample counts, and a row color without a name is
+/// rejected, so a legend never omits a drawn category.
+/// Regression: colored scatters drew categories without any legend.
+#[test]
+fn colored_scatter_names_every_category_with_its_count() {
+    use designopt_plotting::ColorCategory;
+    use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+    let points = array![[0., 1.], [2., 3.], [1., f64::NAN], [3., 0.]];
+    let colors = [GOOD_COLOR, BAD_COLOR, GOOD_COLOR, GOOD_COLOR];
+    let categories = [
+        ColorCategory {
+            color: GOOD_COLOR,
+            label: "good design".into(),
+        },
+        ColorCategory {
+            color: BAD_COLOR,
+            label: "bad design".into(),
+        },
+    ];
+    let options = PlotOptions::default();
+    let plot =
+        scatter_svg_colored_with_boxes(points.view(), &colors, &categories, &[], &options).unwrap();
+    check_svg(&plot);
+    assert!(plot.svg.contains(">good design (2)<"));
+    assert!(plot.svg.contains(">bad design (1)<"));
+    assert!(
+        scatter_svg_colored_with_boxes(points.view(), &colors, &categories[..1], &[], &options)
+            .is_err()
+    );
+}
+
+/// A step history holds each value until the next coordinate, so it never draws values between
+/// records that the history did not have.
+/// Regression: best-so-far histories were joined by sloped segments.
+#[test]
+fn step_history_holds_values_until_the_next_record() {
+    let options = PlotOptions::default();
+    let plot = history_xy_svg(
+        &[0., 10., 20.],
+        &[3., 2., 1.],
+        HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Step,
+        &options,
+    )
+    .unwrap();
+    check_svg(&plot);
+    let line = plot
+        .svg
+        .split("<path d=\"")
+        .find(|path| path.starts_with('M') && path.contains('H'))
+        .expect("a step line");
+    let line = &line[..line.find('"').unwrap()];
+    // Two steps: each is a horizontal segment and a vertical jump.
+    assert_eq!(line.matches('H').count(), 2);
+    assert_eq!(line.matches('V').count(), 2);
+    assert!(!line.contains('L'));
+}
+
+/// A diverging color key whose range is far from symmetric keeps zero at the grey center, and a
+/// signed heatmap colors a zero cell grey.
+/// Regression: with limits (-1e16, 1), the zero stop of the key gradient was deduplicated away.
+#[test]
+fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
+    use designopt_plotting::style::diverging_color;
+    use designopt_plotting::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
+    let [r, g, b] = diverging_color(0.5);
+    let grey = format!("#{r:02x}{g:02x}{b:02x}");
+    let nodes = array![[0., 0.], [1., 0.], [0.5, 1.]];
+    let plot = truss_diagnostic_svg(
+        &TrussData {
+            nodes: nodes.view(),
+            members: &[[0, 1], [1, 2], [2, 0]],
+            areas: None,
+            responses: Some(&[-5.0, 0.0, 0.5]),
+            displacement: None,
+        },
+        &TrussPlotOptions {
+            response_limits: Some((-1e16, 1.0)),
+            ..TrussPlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    check_svg(&plot);
+    assert!(plot.svg.contains(&format!("stop-color=\"{grey}\"")));
+    let heatmap = heatmap_svg(
+        &[0., 1., 2., 3.],
+        &[0., 1.],
+        array![[-0.2, 0.0, 3.0]].view(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        heatmap
+            .svg
+            .contains(&format!("fill=\"{grey}\"><title>0</title>"))
+    );
+}
+
+/// A box history counts every finite bound pair once, leaves a gap for a missing bound, and
+/// rejects reversed bounds.
+/// Regression: none; protects the new box-convergence view (`box_history_svg`).
+#[test]
+fn box_history_counts_bound_pairs_and_rejects_reversed_bounds() {
+    use designopt_plotting::box_history_svg;
+    let lower = array![[0., 1.], [0.5, f64::NAN], [1., 2.]];
+    let upper = array![[4., 5.], [3.5, 4.], [3., 3.]];
+    let names = ["x1 (mm)".to_string(), "x2 (mm)".to_string()];
+    let options = PlotOptions::default();
+    let plot = box_history_svg(lower.view(), upper.view(), &names, None, &options).unwrap();
+    check_svg(&plot);
+    assert_eq!((plot.plotted, plot.skipped), (5, 1));
+    let reversed = array![[5., 1.], [0.5, 1.], [1., 2.]];
+    assert!(box_history_svg(reversed.view(), upper.view(), &names, None, &options).is_err());
+}
+
+/// A residual plot states the root-mean-square error, the mean residual, and the share of
+/// observations within one standard deviation, and counts nonfinite samples as omitted.
+/// Regression: none; protects the new surrogate residual view (`surrogate_residual_svg`).
+#[test]
+fn surrogate_residuals_report_error_and_coverage() {
+    use designopt_plotting::surrogate_residual_svg;
+    let plot = surrogate_residual_svg(
+        &[1., 2., 3., f64::NAN],
+        &[1.5, 2., 2.5, 1.],
+        Some(&[1., 1., 0.1, 1.]),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    check_svg(&plot);
+    assert_eq!((plot.plotted, plot.skipped), (3, 1));
+    // Residuals 0.5, 0, -0.5: RMSE sqrt(1/6) = 0.408 and mean residual 0.000 (shared decimals);
+    // two of three within one deviation.
+    assert!(plot.svg.contains("root-mean-square error 0.408"));
+    assert!(
+        plot.svg
+            .contains("mean residual (prediction minus observation) 0.000")
+    );
+    assert!(plot.svg.contains("67 % of 3 observations within"));
+}
+
+/// A classified scatter matrix counts good and bad samples in its legend, draws the projected box,
+/// counts the samples inside the box in all variables,
+/// and rejects a reversed box.
+/// Regression: none; protects the classified matrix view (`scatter_matrix_svg` with labels).
+#[test]
+fn classified_scatter_matrix_names_classes_and_box() {
+    use designopt_plotting::scatter_matrix_svg;
+    let samples = array![[0.2, 0.3], [0.9, 0.8], [0.5, f64::NAN]];
+    let names = ["x1 (mm)".to_string(), "x2 (mm)".to_string()];
+    let good = [true, false, true];
+    let low = [0.0, 0.0];
+    let high = [0.6, 0.6];
+    let options = PlotOptions::default();
+    let plot = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        Some(&good),
+        Some((&low, &high)),
+        false,
+        &options,
+    )
+    .unwrap();
+    check_svg(&plot);
+    // The sample with a missing coordinate is not counted in either class.
+    assert!(plot.svg.contains(">good design (1)<"));
+    assert!(plot.svg.contains(">bad design (1)<"));
+    assert!(plot.svg.contains("box (projection on each pair)"));
+    // Only the first sample lies inside the box in both variables.
+    assert!(plot.svg.contains(">inside the box in all variables (1)<"));
+    let reversed = [0.7, 0.0];
+    assert!(
+        scatter_matrix_svg(
+            samples.view(),
+            &names,
+            Some(&good),
+            Some((&reversed, &high)),
+            false,
+            &options
+        )
+        .is_err()
+    );
+}
+
+/// A calibration curve counts finite observations, names its method in the note, labels the
+/// 100 % ends of its axes, and rejects mismatched lengths and negative standard deviations.
+/// Regression: tick-label thinning left the 0-100 % axes labeled 0, 40, 80 without 100.
+#[test]
+fn calibration_curve_counts_observations_and_rejects_bad_deviations() {
+    use designopt_plotting::surrogate_calibration_svg;
+    let options = PlotOptions::default();
+    let plot = surrogate_calibration_svg(
+        &[1., 2., 3., f64::NAN],
+        &[1.5, 2., 2.5, 1.],
+        &[1., 1., 0.1, 1.],
+        &options,
+    )
+    .unwrap();
+    check_svg(&plot);
+    assert_eq!((plot.plotted, plot.skipped), (3, 1));
+    assert!(
+        plot.svg
+            .contains("Gaussian central intervals of 3 predictions")
+    );
+    assert!(
+        plot.svg
+            .contains("observations shown: 3; omitted as nonfinite: 1")
+    );
+    // Both axes (horizontal "middle", vertical "end" anchored) label their 100 % end.
+    assert!(plot.svg.contains("text-anchor=\"middle\">100</text>"));
+    assert!(plot.svg.contains("text-anchor=\"end\">100</text>"));
+    assert!(surrogate_calibration_svg(&[1.], &[1., 2.], &[1.], &options).is_err());
+    assert!(surrogate_calibration_svg(&[1.], &[1.], &[-1.], &options).is_err());
+}
+
+/// A short diverging key keeps its zero label, the change of sign.
+/// Regression: the clearance kept from the key ends was applied between interior ticks, so a
+/// 108-pixel truss key showed 50 and -50 but no 0.
+#[test]
+fn short_diverging_key_keeps_zero_label() {
+    use designopt_plotting::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
+    // A long, shallow truss gives a short equal-scale data area and so a short key.
+    let nodes = array![[0., 0.], [40., 0.], [20., 2.]];
+    let plot = truss_diagnostic_svg(
+        &TrussData {
+            nodes: nodes.view(),
+            members: &[[0, 1], [1, 2], [2, 0]],
+            areas: None,
+            responses: Some(&[-120.0, 94.9, 10.0]),
+            displacement: None,
+        },
+        &TrussPlotOptions::default(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    check_svg(&plot);
+    // Key tick labels carry only x and y attributes; axis tick labels also carry text-anchor.
+    let key_zero = plot
+        .svg
+        .match_indices("\">0</text>")
+        .any(|(index, _)| plot.svg[..index].ends_with(|c: char| c.is_ascii_digit()));
+    assert!(key_zero, "the key has no 0 label");
+}
+
+/// The calibration view counts an observation exactly one standard deviation away as inside
+/// the ±1 standard deviation interval, as the surrogate note does.
+/// Regression: the marked level took z from a quantile round trip (0.99999996), so |r| = σ
+/// counted as outside and the view disagreed with `surrogate_svg`.
+#[test]
+fn calibration_one_sigma_share_matches_the_surrogate_note() {
+    use designopt_plotting::surrogate_calibration_svg;
+    let options = PlotOptions::default();
+    let plot = surrogate_calibration_svg(&[0.0], &[1.0], &[1.0], &options).unwrap();
+    assert!(plot.svg.contains("68.3 (±1σ) → 100 %"));
+    let parity = surrogate_svg(&[0.0], &[1.0], Some(&[1.0]), &options).unwrap();
+    assert!(
+        parity
+            .svg
+            .contains("100 % of 1 observations within ±1 standard deviation")
+    );
+}
+
+/// The surrogate note states a representable root-mean-square error and mean residual for
+/// extreme inputs: a residual near the largest float and a tiny residual next to a huge value.
+/// Regression: squaring or subtracting first overflowed (an "unavailable" error) or erased the
+/// tiny residual (an error of zero).
+#[test]
+fn surrogate_note_survives_extreme_residuals() {
+    let options = PlotOptions::default();
+    let huge = surrogate_svg(&[-1e308, 0., 0., 0.], &[1e308, 0., 0., 0.], None, &options).unwrap();
+    let tiny = surrogate_svg(&[1e308, 0.], &[1e308, 1e-100], None, &options).unwrap();
+    // sqrt((2e308)^2 / 4) = 1e308; sqrt((1e-100)^2 / 2) = 7.07e-101 and mean 5e-101.
+    assert!(huge.svg.contains("root-mean-square error 1×10^308"));
+    assert!(tiny.svg.contains("root-mean-square error 7.07×10^−101"));
+    assert!(tiny.svg.contains("5×10^−101"));
 }

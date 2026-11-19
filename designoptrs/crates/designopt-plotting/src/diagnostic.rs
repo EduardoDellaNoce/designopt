@@ -85,8 +85,9 @@ pub enum ReferenceLine {
 /// Series with more than 40 records drop their markers and use thinner lines.
 /// Reference lines are dotted, drawn behind the data, and labeled directly at the line.
 /// Several dense curves get about eight staggered markers each, so they differ without color.
-/// In a curve with an increasing x order, a record with a finite x and a missing y is marked by a
-/// triangle on the horizontal axis. `AsProvided` curves and scatters can use such records as breaks.
+/// In a curve with an increasing x order, a record with a finite x and a missing y is marked by an
+/// open triangle on the horizontal axis, a glyph that no series uses. `AsProvided` curves and
+/// scatters can use such records as breaks.
 /// The combined input record count must fit `max_points`; at most 64 labeled layers are accepted.
 /// Automatic x bounds retain finite coordinates even when their y values are missing.
 /// Missing records break curves and bands. Counts include series and band records once each.
@@ -116,14 +117,26 @@ pub(crate) struct DiagnosticExtras {
     /// Line width that replaces the density rule, for example for contour segments, which are
     /// many short records but few visible lines.
     pub(crate) line_width: Option<f64>,
-    /// Text labels at data coordinates, drawn above the data with a white halo, in a color.
+    /// Text labels at data coordinates, drawn above the data on a white chip, in a color.
     pub(crate) labels: Vec<([f64; 2], String, [u8; 3])>,
     /// Plural noun of the counted records in the count note.
     pub(crate) items: &'static str,
     /// Mark records with a finite x and a nonfinite y below the axis ("value unavailable").
     pub(crate) gap_marks: bool,
+    /// Name the gap marks in the legend (false when the figure explains them elsewhere).
+    pub(crate) gap_legend: bool,
     /// Rectangles `[lower, upper]` without a finite value, drawn with a grey hatch.
     pub(crate) missing_cells: Vec<[[f64; 2]; 2]>,
+    /// Fixed left margin in pixels, so that stacked panels align their vertical axes.
+    pub(crate) left_margin: Option<f64>,
+    /// Upper bound of the data-area height in pixels; the figure becomes shorter.
+    pub(crate) max_data_height: Option<f64>,
+    /// Integer ticks on the horizontal axis, for record or box numbers.
+    pub(crate) integer_x: bool,
+    /// Draw the horizontal tick labels (false for upper panels of a stack).
+    pub(crate) x_tick_labels: bool,
+    /// Escaped method note below the title.
+    pub(crate) note: String,
 }
 
 impl Default for DiagnosticExtras {
@@ -132,9 +145,15 @@ impl Default for DiagnosticExtras {
             equal_aspect: false,
             line_width: None,
             labels: Vec::new(),
-            items: "records",
+            items: "data points",
             gap_marks: true,
+            gap_legend: true,
             missing_cells: Vec::new(),
+            left_margin: None,
+            max_data_height: None,
+            integer_x: false,
+            x_tick_labels: true,
+            note: String::new(),
         }
     }
 }
@@ -239,9 +258,11 @@ pub(crate) fn diagnostic_layout(
     );
     // Dense series drop their per-record markers and use thinner lines.
     let dense = |s: &Series2d| s.points.len() > 40;
+    // Only several dense curves need sparse markers; a short reference line, such as an
+    // identity line, does not make a single dense curve need them.
     let several = series
         .iter()
-        .filter(|s| !matches!(s.style, SeriesStyle::Scatter))
+        .filter(|s| !matches!(s.style, SeriesStyle::Scatter) && dense(s))
         .count()
         > 1
         && extras.line_width.is_none();
@@ -259,7 +280,7 @@ pub(crate) fn diagnostic_layout(
     // Light colors (cyan, yellow) keep at least 1.5 px, so they stay visible on white.
     let fixed_width = extras.line_width;
     let line_width = |s: &Series2d| -> f64 {
-        let width = fixed_width.unwrap_or(if dense(s) { 1.1 } else { 1.8 });
+        let width = fixed_width.unwrap_or(if dense(s) { 1.3 } else { 1.8 });
         if is_light_color(s.color) {
             width.max(1.5)
         } else {
@@ -299,6 +320,7 @@ pub(crate) fn diagnostic_layout(
     // Reference lines carry direct labels at the line, not legend entries.
     // Each unavailable value keeps the color of its series; the legend names the series.
     let mut gaps: Vec<(f64, [u8; 3])> = Vec::new();
+    let mut gap_texts: Vec<String> = Vec::new();
     if extras.gap_marks {
         for s in series {
             // Only ordered curves mark gaps. An `AsProvided` curve or a scatter may use a
@@ -323,23 +345,30 @@ pub(crate) fn diagnostic_layout(
             if missing.is_empty() {
                 continue;
             }
-            let color = if series.len() > 1 {
-                s.color
-            } else {
-                NEUTRAL_COLOR
-            };
+            // Series of one color, such as the two bounds of an interval, get the grey mark of a
+            // single series; distinct colors tell several series apart.
+            let one_color = series.iter().all(|t| t.color == series[0].color);
+            let color = if one_color { NEUTRAL_COLOR } else { s.color };
             let text = if series.len() > 1 && !s.label.is_empty() {
                 format!("{}: value unavailable ({})", s.label, missing.len())
             } else {
                 format!("value unavailable ({})", missing.len())
             };
-            legend.push(legend_entry(
-                &text,
-                Handle::Marker {
-                    color,
-                    shape: Shape::Triangle,
-                },
-            ));
+            // Two unnamed series of one color, such as the bounds of one interval, share one
+            // legend entry and one mark per record.
+            if gap_texts.contains(&text) {
+                continue;
+            }
+            if extras.gap_legend {
+                legend.push(legend_entry(
+                    &text,
+                    Handle::Marker {
+                        color,
+                        shape: Shape::Gap,
+                    },
+                ));
+            }
+            gap_texts.push(text);
             gaps.extend(missing.into_iter().map(|x| (x, color)));
         }
     }
@@ -361,6 +390,11 @@ pub(crate) fn diagnostic_layout(
         legend,
         equal_aspect: extras.equal_aspect,
         items: extras.items,
+        left_margin: extras.left_margin,
+        max_data_height: extras.max_data_height,
+        integer_x: extras.integer_x,
+        x_tick_labels: extras.x_tick_labels,
+        note: extras.note.clone(),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
@@ -430,6 +464,10 @@ pub(crate) fn diagnostic_layout(
             if p.iter().all(|v| v.is_finite()) {
                 run.push(*p);
                 plotted += 1;
+                // The band area counts as occupied, so reference labels avoid it.
+                for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    occupied.push(canvas.point(p[0], p[1] + (p[2] - p[1]) * fraction));
+                }
             } else {
                 draw_band(&mut canvas, &run, &fill);
                 run.clear();
@@ -438,7 +476,8 @@ pub(crate) fn diagnostic_layout(
         draw_band(&mut canvas, &run, &fill);
     }
     for (index, s) in series.iter().enumerate() {
-        let stroke = rgb(s.color);
+        // Light colors (cyan, yellow) draw their lines in a darker shade, for contrast on white.
+        let stroke = rgb(crate::frame::line_color(s.color));
         let marker = marker_of(index, s);
         let (radius, opacity) = if matches!(s.style, SeriesStyle::Scatter) {
             scatter_marker(s.points.len())
@@ -523,6 +562,7 @@ pub(crate) fn diagnostic_layout(
         let width = crate::frame::text_width(text, 12.0);
         let left = match anchor {
             "end" => x0 - width,
+            "middle" => x0 - width / 2.0,
             _ => x0,
         };
         occupied
@@ -568,6 +608,8 @@ pub(crate) fn diagnostic_layout(
                         (left_edge + 6.0, py - 6.0, "start"),
                         (right_edge - 6.0, py + 15.0, "end"),
                         (left_edge + 6.0, py + 15.0, "start"),
+                        ((left_edge + right_edge) / 2.0, py - 6.0, "middle"),
+                        ((left_edge + right_edge) / 2.0, py + 15.0, "middle"),
                     ],
                     label,
                     color,
@@ -581,19 +623,12 @@ pub(crate) fn diagnostic_layout(
         let best = candidates
             .iter()
             .min_by_key(|(px, py, anchor)| crowding(*px, *py, anchor, &text))
-            .expect("four candidate places");
+            .expect("candidate places exist");
         halo_text(&mut canvas.svg, best.0, best.1, best.2, &text, *color);
     }
     for (point, text, color) in &extras.labels {
         let (px, py) = canvas.point(point[0], point[1]);
-        halo_text(
-            &mut canvas.svg,
-            px,
-            py + 4.0,
-            "middle",
-            &escape(text),
-            *color,
-        );
+        label_chip(&mut canvas.svg, px, py, &escape(text), *color, 12.0);
     }
     // Unavailable values are marked on the horizontal axis, outside the data area, so the
     // marker cannot be read as a value.
@@ -603,15 +638,7 @@ pub(crate) fn diagnostic_layout(
         for (gap, color) in gaps {
             let (px, _) = canvas.point(gap, y.low);
             if px >= canvas.left - 0.5 && px <= canvas.left + canvas.width + 0.5 {
-                marker_svg(
-                    &mut canvas.svg,
-                    Shape::Triangle,
-                    px,
-                    axis_y,
-                    4.5,
-                    color,
-                    1.0,
-                );
+                marker_svg(&mut canvas.svg, Shape::Gap, px, axis_y, 4.5, color, 1.0);
             }
         }
         canvas.svg.push_str("<g>");
@@ -632,6 +659,28 @@ pub(crate) fn halo_text(
     write!(
         svg,
         "<text x=\"{x:.2}\" y=\"{y:.2}\" text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\">{text}</text>",
+        rgb(if is_light_color(color) {
+            crate::style::darker_color(color, 0.6)
+        } else {
+            color
+        })
+    )
+    .unwrap();
+}
+
+/// Draw text centered on a screen point over an opaque white chip (a small rounded box), in a
+/// darker shade of `color` for light colors. The chip hides the line under the text, so a line
+/// does not show between the characters, as it would with a halo around the glyphs only.
+/// `text` is escaped markup; `size` is the font size in pixels.
+pub(crate) fn label_chip(svg: &mut String, x: f64, y: f64, text: &str, color: [u8; 3], size: f64) {
+    let width = crate::frame::text_width(text, size) + 6.0;
+    let height = size + 3.0;
+    write!(
+        svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" rx=\"3\" fill=\"#ffffff\" fill-opacity=\"0.92\"/><text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{size}\" fill=\"{}\">{text}</text>",
+        x - width / 2.0,
+        y - height / 2.0,
+        y + size * 0.35,
         rgb(if is_light_color(color) {
             crate::style::darker_color(color, 0.6)
         } else {
@@ -710,7 +759,7 @@ fn draw_band(canvas: &mut Canvas, run: &[[f64; 3]], fill: &str) {
     }
     write!(
         canvas.svg,
-        "<path d=\"{path}Z\" fill=\"{fill}\" fill-opacity=\"0.2\" stroke=\"{fill}\" stroke-opacity=\"0.35\" stroke-width=\"0.6\"/>"
+        "<path d=\"{path}Z\" fill=\"{fill}\" fill-opacity=\"0.2\"/>"
     )
     .unwrap();
 }

@@ -61,7 +61,7 @@ use designopt_examples::uav_product_family::{
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, YELLOW};
-use designopt_plotting::{BoxOverlay, PlotOptions, scatter_svg_colored_with_boxes};
+use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
 use ndarray::{Array1, Array2, Axis, Slice};
@@ -436,14 +436,24 @@ fn write_figures(
                     boxes[product].upper()[columns[1]],
                 ],
                 color: PRODUCT_COLORS[product],
+                label: String::new(),
+                dashed: false,
             });
         }
+        // One legend entry per product: its color marks its samples and its box.
+        let categories: Vec<ColorCategory> = (0..regions.len())
+            .map(|product| ColorCategory {
+                color: PRODUCT_COLORS[product],
+                label: format!("product {}", product + 1),
+            })
+            .collect();
         let matrix = Array2::from_shape_fn((points.len(), 2), |(row, column)| points[row][column]);
         output.write_svg(
             &format!("{prefix}-solution-spaces.svg"),
             &scatter_svg_colored_with_boxes(
                 matrix.view(),
                 &colors,
+                &categories,
                 &overlays,
                 &PlotOptions {
                     title: format!(
@@ -475,9 +485,19 @@ fn write_figures(
             &scatter_svg_colored_with_boxes(
                 matrix.view(),
                 &colors,
+                &[
+                    ColorCategory {
+                        color: BLUE,
+                        label: "box assignment".into(),
+                    },
+                    ColorCategory {
+                        color: PURPLE,
+                        label: "component assignment".into(),
+                    },
+                ],
                 &[],
                 &PlotOptions {
-                    title: format!("{component:?}: family cost (box blue, component purple)"),
+                    title: format!("{component:?}: family cost per number of component designs"),
                     x_label: "Number of component designs".into(),
                     y_label: "Family cost".into(),
                     ..Default::default()
@@ -521,9 +541,19 @@ fn write_figures(
                 &scatter_svg_colored_with_boxes(
                     matrix.view(),
                     &colors,
+                    &[
+                        ColorCategory {
+                            color: GOOD_COLOR,
+                            label: "run reaches the best cost".into(),
+                        },
+                        ColorCategory {
+                            color: BLUE,
+                            label: "other run".into(),
+                        },
+                    ],
                     &[],
                     &PlotOptions {
-                        title: format!("{component:?}: GA run costs (best cost green)"),
+                        title: format!("{component:?}: GA run costs"),
                         x_label: "Run".into(),
                         y_label: "Family cost".into(),
                         ..Default::default()

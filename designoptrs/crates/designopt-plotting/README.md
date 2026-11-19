@@ -55,11 +55,11 @@ Layout rules:
   staggered markers each; dense scatter uses smaller translucent markers. A finite record between
   two missing records always gets a small marker, because it has no line segment.
 - In a history or a curve with an increasing x order, a value with a finite coordinate and a missing
-  response is marked by a triangle on the horizontal axis, outside the data area, and counted in the
+  response is marked by an open triangle on the horizontal axis, outside the data area, and counted in the
   legend. Curves with `CoordinateOrder::AsProvided` and scatters can use such records as line breaks.
 - Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `surrogate_svg`, 3D
   scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
-  "(mm)") share one tick step. Wide content makes such a figure shorter than `height`; tall content
+  "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
 
 ## Run folders, figure index, and default viewer
@@ -117,32 +117,40 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 
 | Function | Inputs and meaning |
 | --- | --- |
-| `scatter_svg` | Two-column sample rows and optional Boolean labels. True is good: green circles. False is bad: red crosses. The legend counts both. |
-| `scatter_svg_colored` | Two-column samples with one RGB color per row. Caller defines categories. |
-| `scatter_svg_colored_with_boxes` | Colored samples with finite `BoxOverlay` rectangles using the same axes. Counts describe samples only. |
+| `scatter_svg` | Two-column sample rows and optional Boolean labels. True is good: green circles. False is bad: red crosses. The legend reads "good design (n)" and "bad design (m)". |
+| `scatter_svg_colored` | Two-column samples with one RGB color per row. Optional `ColorCategory` names give a legend with counts and one marker shape per category. |
+| `scatter_svg_colored_with_boxes` | Colored samples with finite `BoxOverlay` rectangles using the same axes. A labeled rectangle gets a legend entry. Counts describe samples only. |
 | `history_svg` | Values at equally spaced record indices `0,1,2,...`. Nonfinite values break the connecting line. |
-| `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule. |
-| `intervals_svg` | Matching lower and upper slices. Each interval occupies its input index on the vertical axis. |
-| `boxes_svg` | Matching two-column lower and upper matrices, with one projected box per row. |
-| `heatmap_svg` | Strictly increasing x/y cell edges and a matrix with y cells per row and x cells per column. The color key reads "cell value"; missing cells are hatched. |
-| `heatmap_with_colorbar_svg` | The same sampled cells with a labeled scalar color key and units. |
-| `population_svg` | Objective rows, two objective column indices, and optional caller-supplied ranks. Rank 0 is darkest and on top; up to eight ranks get one marker shape each. |
-| `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line at 45 degrees (one shared range and scale). |
-| `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key "member value"; the undeformed shape is dashed. |
+| `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule and straight or step lines (`HistoryLine`). |
+| `intervals_svg` | Matching lower and upper slices. Interval `i` occupies the one-based row `i + 1` (variable number) on the vertical axis. |
+| `boxes_svg` | Matching two-column lower and upper matrices, with one projected box per row. More than four boxes form a sequence: outlines colored by one-based row number, the last box filled. |
+| `box_history_svg` | The same lower and upper matrices with any number of columns (at most 24): one stacked panel per variable shows its bounds against the iteration or another coordinate. |
+| `heatmap_svg` | Strictly increasing x/y cell edges and a matrix with y cells per row and x cells per column. `PlotOptions::color_label` names the color key (default "cell value"); signed values use the diverging map; missing cells are hatched. |
+| `population_svg` | Objective rows, two objective column indices, and optional caller-supplied ranks. Rank 0 is darkest and on top; up to eight ranks get one marker shape each; with more ranks, rank 0 keeps diamonds and a stepped key gives the rank. |
+| `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line at 45 degrees (one shared range and scale) and a note with the root-mean-square error, the mean residual, and the share within ±1 standard deviation. |
+| `surrogate_residual_svg` | The same inputs as a residual plot: prediction minus observation against the observation, with ±1 standard deviation bars and a zero line. |
+| `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
+| `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
-| `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels. |
-| `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera. |
-| `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths, member response colors, scalar key, and optional member numbers. |
-| `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid. |
+| `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
+| `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
+| `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
+| `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
 
-Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b] }` for solution rectangles.
+Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
+An empty `label` gives no legend entry.
 Overlays retain caller-defined geometric meaning. They do not classify samples.
 Automatic axes include these rectangles.
 
-`PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, and `max_points`.
-Use `PlotOptions::default()` for a 900 by 600 pixel plot on white and 100000-item input limit.
+`PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, `max_points`,
+`color_label`, and `equal_aspect`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
+`equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
+the one-scale default of `surrogate_svg`; `None` keeps the rule of each function.
+Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
+The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
+For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
 Image width must be at least 240 pixels. Height must be at least 200 pixels.
 There is no fixed upper image-size cap; dimensions must remain representable.
 Optional axis bounds must be finite and strictly increasing.
@@ -160,7 +168,7 @@ assert_eq!((plot.plotted, plot.skipped), (2, 1));
 
 ## Explicit history coordinates
 
-Use `history_xy_svg(coordinates, values, order, options)` when retained records have nonuniform spacing.
+Use `history_xy_svg(coordinates, values, order, line, options)` when retained records have nonuniform spacing.
 Both slices must have equal lengths within `PlotOptions.max_points`.
 The function retains supplied coordinate values and units. It does not sort or renumber records.
 For coordinates `[1,10,20]`, the first horizontal interval spans nine units and the second spans ten units.
@@ -174,6 +182,11 @@ Ordering checks include coordinates whose objective value is missing.
 A nonfinite coordinate is unavailable and is excluded from the ordering comparison.
 The next finite coordinate is still compared with the preceding finite coordinate across that gap.
 
+`HistoryLine::Straight` joins consecutive records with straight segments. `HistoryLine::Step` draws a
+horizontal segment to the next coordinate and then a vertical jump. Use it for a value that holds until the
+next record changes it, such as the best value so far: a straight segment would show values between records
+that the history never had. A step history names its rule in a note below the title.
+
 A nonfinite coordinate or value omits one record and increases `skipped` once.
 It also breaks the line. Missing records do not become zero, and no line crosses the missing record.
 Automatic horizontal bounds include every finite supplied coordinate, including records with missing values.
@@ -183,12 +196,18 @@ Explicit axis limits still clip the plot through the existing `PlotOptions` cont
 An empty history remains valid with zero plotted and skipped records.
 
 ```rust
-use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
+use designopt_plotting::{HistoryLine, HistoryOrder, PlotOptions, history_xy_svg};
 
 let iterations = [1.0, 10.0, 20.0];
 let objective = [3.0, f64::NAN, 1.0];
 let options = PlotOptions { x_label: "Iteration".into(), y_label: "Objective".into(), ..Default::default() };
-let plot = history_xy_svg(&iterations, &objective, HistoryOrder::StrictlyIncreasing, &options)?;
+let plot = history_xy_svg(
+    &iterations,
+    &objective,
+    HistoryOrder::StrictlyIncreasing,
+    HistoryLine::Straight,
+    &options,
+)?;
 assert_eq!((plot.plotted, plot.skipped), (2, 1));
 # Ok::<(), designopt_core::DesignOptError>(())
 ```

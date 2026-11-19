@@ -1,5 +1,29 @@
 # Python interface changes
 
+## Native figures, second pass
+
+- `scatter_matrix_svg` accepts `good` (Boolean per sample) and `box_lower`/`box_upper`.
+
+- Scene lines take `pattern` ("solid", "dashed", "dotted") instead of `dashed`; legend symbols
+  accept "dotted-line". Truss plot options accept `area_label`. `CandidateSliceData.svg` accepts
+  `variable_names`.
+
+- `truss_diagnostic_svg` without `camera` draws a two-column (plane) truss on Cartesian axes named
+  by the `x_label` and `y_label` plot options.
+
+- `PlotOptions` defaults to 640 by 480 pixels (was 900 by 600).
+- Add `box_history_svg(lower, upper, names, *, coordinates=None, options=None)` and
+  `surrogate_residual_svg(observed, predicted, *, standard_deviation=None, options=None)`.
+- Add `surrogate_calibration_svg(observed, predicted, standard_deviation, *, options=None)`: the
+  share of observations inside their Gaussian central interval against the nominal coverage.
+
+- `PlotOptions` accepts `color_label` (name and unit of the color key of `heatmap_svg` and
+  `truss_svg`) and `equal_aspect` (`True`, `False`, or `None`).
+- `heatmap_svg` no longer accepts `scalar_label`; use `options={"color_label": ...}`.
+- `scatter_svg_colored` accepts `categories`, a list of `ColorCategory` records
+  (`{"color": [r, g, b], "label": str}`), and then draws a legend with counts.
+- `history_xy_svg` accepts `line="straight"` (default) or `line="step"` for best-so-far histories.
+
 ## Native figure appearance
 
 - Native SVG figures are light (white background, serif text) and use the DesignOptPy color roles.

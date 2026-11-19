@@ -23,6 +23,8 @@ pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Plot
                 "x_limits" => result.x_limits = checked_extract(&value)?,
                 "y_limits" => result.y_limits = checked_extract(&value)?,
                 "max_points" => result.max_points = checked_extract(&value)?,
+                "color_label" => result.color_label = value.extract()?,
+                "equal_aspect" => result.equal_aspect = value.extract()?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown plot option: {name}"
@@ -144,16 +146,27 @@ fn py_scatter(
     })
 }
 /// Draw two-column point rows with one strict RGB integer triple per input row.
-#[pyfunction(name="scatter_svg_colored",signature=(points,colors,*,options=None))]
+/// Optional `categories` records `{"color": [r, g, b], "label": str}` name the row colors in a legend.
+#[pyfunction(name="scatter_svg_colored",signature=(points,colors,*,categories=None,options=None))]
 fn py_colored(
     points: RealArray2,
     colors: &Bound<'_, PyAny>,
+    categories: Option<Vec<Bound<'_, PyDict>>>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
+    let mut named = Vec::new();
+    for record in categories.unwrap_or_default() {
+        check_keys(&record, &["color", "label"])?;
+        named.push(ColorCategory {
+            color: checked_extract(&required(&record, "color")?)?,
+            label: required(&record, "label")?.extract()?,
+        });
+    }
     Ok(PySvgPlot {
         inner: scatter_svg_colored(
             points.as_array(),
             &checked_extract::<Vec<[u8; 3]>>(colors)?,
+            &named,
             &plot_options(options)?,
         )
         .map_err(native_error)?,
@@ -167,11 +180,12 @@ fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResu
     })
 }
 /// Draw aligned values against supplied increasing or nondecreasing physical coordinates without renumbering.
-#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",options=None))]
+#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="straight",options=None))]
 fn py_history_xy(
     coordinates: RealArray1,
     values: RealArray1,
     order: &str,
+    line: &str,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let order = match order {
@@ -183,11 +197,21 @@ fn py_history_xy(
             ));
         }
     };
+    let line = match line {
+        "straight" => HistoryLine::Straight,
+        "step" => HistoryLine::Step,
+        _ => {
+            return Err(PyValueError::new_err(
+                "history line must be straight or step",
+            ));
+        }
+    };
     Ok(PySvgPlot {
         inner: history_xy_svg(
             &coordinates.0.to_vec(),
             &values.0.to_vec(),
             order,
+            line,
             &plot_options(options)?,
         )
         .map_err(native_error)?,
@@ -221,24 +245,22 @@ fn py_boxes(
             .map_err(native_error)?,
     })
 }
-/// Draw sampled cells shaped y-by-x, optionally adding an explicit scalar color-key label and units.
-#[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,scalar_label=None,options=None))]
+/// Draw sampled cells shaped y-by-x with a numerical color key; `options["color_label"]` names the scalar and its units.
+#[pyfunction(name="heatmap_svg",signature=(x_edges,y_edges,values,*,options=None))]
 fn py_heatmap(
     x_edges: RealArray1,
     y_edges: RealArray1,
     values: RealArray2,
-    scalar_label: Option<&str>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
-    let options = plot_options(options)?;
-    let x = x_edges.0.to_vec();
-    let y = y_edges.0.to_vec();
-    let result = match scalar_label {
-        Some(label) => heatmap_with_colorbar_svg(&x, &y, values.as_array(), label, &options),
-        None => heatmap_svg(&x, &y, values.as_array(), &options),
-    };
     Ok(PySvgPlot {
-        inner: result.map_err(native_error)?,
+        inner: heatmap_svg(
+            &x_edges.0.to_vec(),
+            &y_edges.0.to_vec(),
+            values.as_array(),
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
     })
 }
 
@@ -504,17 +526,39 @@ fn py_grid(
     })
 }
 /// Draw numerical scatter panels for each selected variable pair under a shared primitive limit.
-#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,options=None))]
+/// Optional `good` labels the samples; optional `box_lower` and `box_upper` draw a projected box.
+#[pyfunction(name="scatter_matrix_svg",signature=(samples,labels,*,lower_triangle_only=false,good=None,box_lower=None,box_upper=None,options=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Samples, names, classes, box bounds, layout, and options are distinct Python inputs."
+)]
 fn py_scatter_matrix(
     samples: RealArray2,
     labels: Vec<String>,
     #[pyo3(from_py_with=checked_extract)] lower_triangle_only: bool,
+    good: Option<BooleanArray1>,
+    box_lower: Option<RealArray1>,
+    box_upper: Option<RealArray1>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
+    let good = good.map(|values| values.0.to_vec());
+    let bounds = match (box_lower, box_upper) {
+        (Some(low), Some(high)) => Some((low.0.to_vec(), high.0.to_vec())),
+        (None, None) => None,
+        _ => {
+            return Err(PyValueError::new_err(
+                "box_lower and box_upper must be given together",
+            ));
+        }
+    };
     Ok(PySvgPlot {
         inner: scatter_matrix_svg(
             samples.as_array(),
             &labels,
+            good.as_deref(),
+            bounds
+                .as_ref()
+                .map(|(low, high)| (low.as_slice(), high.as_slice())),
             lower_triangle_only,
             &plot_options(options)?,
         )
@@ -581,6 +625,64 @@ fn py_surrogate(
         .map_err(native_error)?,
     })
 }
+/// Draw the residual (prediction minus observation) against the observation, with optional deviations.
+#[pyfunction(name="surrogate_residual_svg",signature=(observed,predicted,*,standard_deviation=None,options=None))]
+fn py_surrogate_residual(
+    observed: RealArray1,
+    predicted: RealArray1,
+    standard_deviation: Option<RealArray1>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let deviations = standard_deviation.map(|values| values.0.to_vec());
+    Ok(PySvgPlot {
+        inner: surrogate_residual_svg(
+            &observed.0.to_vec(),
+            &predicted.0.to_vec(),
+            deviations.as_deref(),
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
+/// Draw the coverage calibration curve of Gaussian predictions: observed against nominal coverage.
+#[pyfunction(name="surrogate_calibration_svg",signature=(observed,predicted,standard_deviation,*,options=None))]
+fn py_surrogate_calibration(
+    observed: RealArray1,
+    predicted: RealArray1,
+    standard_deviation: RealArray1,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    Ok(PySvgPlot {
+        inner: surrogate_calibration_svg(
+            &observed.0.to_vec(),
+            &predicted.0.to_vec(),
+            &standard_deviation.0.to_vec(),
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
+/// Draw the lower and upper bound of each variable of a box sequence in stacked panels.
+#[pyfunction(name="box_history_svg",signature=(lower,upper,names,*,coordinates=None,options=None))]
+fn py_box_history(
+    lower: RealArray2,
+    upper: RealArray2,
+    names: Vec<String>,
+    coordinates: Option<RealArray1>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let coordinates = coordinates.map(|values| values.0.to_vec());
+    Ok(PySvgPlot {
+        inner: box_history_svg(
+            lower.as_array(),
+            upper.as_array(),
+            &names,
+            coordinates.as_deref(),
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
 
 /// Register native numerical rendering and inspectable sampled-boundary results.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -605,6 +707,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_ellipse, module)?)?;
     module.add_function(wrap_pyfunction!(py_population, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate, module)?)?;
+    module.add_function(wrap_pyfunction!(py_surrogate_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(py_surrogate_calibration, module)?)?;
+    module.add_function(wrap_pyfunction!(py_box_history, module)?)?;
     Ok(())
 }
 
@@ -652,11 +757,13 @@ impl PyCandidateSliceData {
         self.inner.faces.clone()
     }
     /// Render retained geometry without another membership query. Camera applies only to a 3D slice.
-    #[pyo3(signature = (*, options=None, camera=None))]
+    /// Optional `variable_names` (one per design coordinate, such as "x3 (mm)") name fixed values in 1D/2D notes.
+    #[pyo3(signature = (*, options=None, camera=None, variable_names=None))]
     fn svg(
         &self,
         options: Option<&Bound<'_, PyDict>>,
         camera: Option<&Bound<'_, PyDict>>,
+        variable_names: Option<Vec<String>>,
     ) -> PyResult<PySvgPlot> {
         let mut options = plot_options(options)?;
         let inner = if self.inner.dimensions.len() == 3 {
@@ -669,7 +776,8 @@ impl PyCandidateSliceData {
             )
             .map_err(native_error)?
         } else {
-            candidate_slice_svg(&self.inner, &options).map_err(native_error)?
+            candidate_slice_svg(&self.inner, &variable_names.unwrap_or_default(), &options)
+                .map_err(native_error)?
         };
         Ok(PySvgPlot { inner })
     }

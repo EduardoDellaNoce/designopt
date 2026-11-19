@@ -2,6 +2,163 @@
 
 ## Unreleased
 
+### Figure appearance, second pass
+
+- Interface change: `PlotOptions` gains `color_label` (names the color key of `heatmap_svg` and
+  `truss_svg`; empty keeps "cell value" and "member value") and `equal_aspect: Option<bool>`
+  (`None` keeps the rule of each function; `Some` overrides the shared-unit rule of the spatial
+  views and the one-scale default of `surrogate_svg`).
+- Interface change: `heatmap_with_colorbar_svg` is removed. Use `heatmap_svg` with
+  `PlotOptions::color_label`.
+- Result signal (colors): `heatmap_svg` uses the diverging map (blue negative, grey zero, ochre
+  positive) for values of both signs, as `truss_svg` does. One-signed values keep the blue ramp.
+  Abutting cells overlap by 0.6 pixels instead of a stroke, so no seam grid shows.
+- Interface change: `scatter_svg_colored` and `scatter_svg_colored_with_boxes` take
+  `categories: &[ColorCategory]`. Named categories give a legend with finite-sample counts and one
+  marker shape per category. A row color without a name is an input error when names are given.
+- Interface change: `BoxOverlay` gains `label`; a labeled rectangle gets a legend entry.
+- Interface change: `history_xy_svg` takes `line: HistoryLine` (`Straight` or `Step`). A step
+  line holds each value until the next record, for best-so-far histories, and names its rule in
+  a note.
+- 3D scenes draw the data bounding box with tick values and axis names on three edges, instead of
+  the unlabeled orientation triad. A surface legend key copies the mean opacity of its triangles.
+  The note on left-out overlapping labels sits at the lower right of the figure.
+- `scatter_matrix_svg` shows a histogram of each variable, with its name, on the diagonal of the
+  full matrix.
+- `candidate_slice_svg` names fixed coordinates one-based ("variable 3 = 1.2").
+- Result signal (default size): `PlotOptions::default()` is 640 by 480 pixels (was 900 by 600).
+  The 14-pixel text then has the text-to-width ratio of the Matplotlib defaults, so it stays
+  readable when a figure is scaled to one column. Dense lines are 1.3 pixels (was 1.1).
+- Result signal (indices): `intervals_svg` rows and the `boxes_svg` order key are one-based.
+- Add `box_history_svg`: the lower and upper bound of each variable of a box sequence against the
+  iteration or another coordinate, one stacked panel per variable.
+- Add `surrogate_residual_svg`: residual against observation with ±1 standard deviation bars.
+  `surrogate_svg` and `surrogate_residual_svg` state the root-mean-square error, the mean
+  residual (bias), and the share of observations within one standard deviation.
+- `contour_svg`: signed levels use the diverging map and dashed negative levels; one inline label
+  per connected curve, on a white chip. Truss member numbers in 3D scenes also sit on chips.
+- 3D scenes: translucent surfaces drawn as whole groups (no seams), smooth shading, count notes
+  that name points, segments, surface triangles, and labels, point legend counts, plan-view note,
+  shorter color keys. `candidate_slice_scene` adds the queried envelope as dashed box edges.
+- `scatter_svg` legend reads "good design (n)" and "bad design (m)". Scatter matrices give
+  same-unit variables one range and square panels. `boxes_svg` sequences show outlines only, with
+  the last box filled. `population_svg` keeps rank 0 as diamonds with many ranks; integer keys
+  are stepped up to 24 classes. Symmetric diverging keys mark the data minimum and maximum.
+- Missing values are marked by an open triangle; light line colors are drawn in a darker shade;
+  powers such as "m^3" in titles and labels are superscripts.
+- Result signal (layout): `truss_diagnostic_svg` draws a plane truss (two-column nodes, no
+  camera) on Cartesian axes named by `PlotOptions::x_label` and `y_label`, as `truss_svg` does,
+  instead of a 3D plan view. Unequal areas get two width keys; members without a response are
+  drawn as thin dotted (2D) or dashed (3D) grey lines and counted in the legend.
+- Color keys always label both ends; data extremes inside the key are added as "min"/"max" marks.
+- Contour segments are joined into polylines, so dashed negative levels show their dashes.
+- Index axes (box numbers, record numbers) have integer ticks; 3D box axes label at least three
+  values; long method notes wrap at their "; " separators.
+- `truss_svg` draws node markers for up to 40 nodes only. Candidate notes name fixed
+  coordinates "x3 = 1.3"; the queried envelope is dashed in 1D, 2D, and 3D.
+- Interface change: `Line3d::dashed` is replaced by `Line3d::pattern` (`LinePattern::Solid`,
+  `Dashed`, or `Dotted`); `SceneSymbol` gains `DottedLine`. A truss member without a response is
+  dotted in 2D and 3D.
+- Interface change: `candidate_slice_svg(data, variable_names, options)` names fixed coordinates
+  with units ("x3 = 1.3 mm"); an empty slice keeps "x3 = 1.3".
+- Add `BoxOverlay::dashed` and `TrussPlotOptions::area_label`. `contour_svg` names its quantity
+  from `PlotOptions::color_label` in a note.
+- Result signal (colors): the diverging map's center is light grey (#C8C8C8), its lightest tone.
+- 3D box axes leave out tick labels at corners shared by two labeled edges. Isosurfaces with
+  several levels carry direct level labels; their ramp stops short of navy.
+- Rank 0 is a diamond in every population figure. Truss diagnostic notes read
+  "members shown: N; response unavailable: K". Scatter-matrix notes count scatter panels and
+  histograms; histogram titles read "histogram of x1 (mm)".
+- 3D tick labels: labels inside the edges first, then corner labels where they fit. Segments sort
+  by their midpoint depth. Key ends: data extremes are labeled "min"/"max" also at the key ends.
+- `population_svg` outlines every rank marker (and the rank key) in a darker shade of its color.
+  Scatter-matrix histograms have a count axis on their right edge, outside the bars; the first
+  row names its variable. Candidate legends say the boundary is interpolated between grid points.
+- Interface change: `scatter_matrix_svg(samples, names, good, box_bounds, lower_triangle_only,
+  options)` classifies samples (green circles, red crosses) and draws a projected box in every pair
+  panel, with a legend above the matrix.
+- 3D ticks: coarser steps instead of dropped labels, one step for all axes when each keeps three
+  ticks, one label per shared corner; hidden reference edges at 40 % opacity; nodes above their
+  members. Nested isosurfaces are named "inner"/"outer".
+- `svg_grid` keeps panel sizes and aligns panels to the top of their cells. `box_history_svg`
+  marks each box for up to ten boxes, labels ticks on the bottom panel only, and fits its height.
+  Long key titles wrap; key labels keep 20 pixels apart.
+- Classified scatter matrices with a box ring the samples inside the box in all variables, count
+  them in the legend, and note that a box projection also holds samples outside the box. Matrix
+  rows are compact: only the bottom row keeps the band of the horizontal axis label.
+- `box_history_svg` marks an unavailable bound pair by an open triangle below the axis and draws
+  lower bounds as circles, upper bounds as squares. 3D axes draw
+  tick marks only for labeled ticks and keep zero first.
+- Color keys print a value once: a data extreme that prints like the key end labels that end
+  ("max 0.884"). Other data extremes inside the key get a dark mark across the bar and their
+  label ("min −1.75") on the left of the bar, so tick labels on the right stay evenly spaced
+  and leave out only those that would touch an end label.
+- `truss_diagnostic_svg` in 3D draws members without a response heavier (2.2 pixels).
+- Result signal (3D drawing order): only dashed segments are references (drawn first, and at 40 %
+  opacity behind the data-box center). Dotted segments are data without a value and sort like
+  solid segments.
+- Scatter matrices label horizontal ticks on the bottom row only, so upper rows are shorter and
+  every pair panel of same-unit variables keeps one scale. Inside-the-box rings are near-black,
+  thin, and drawn above all markers.
+- `box_history_svg` names the interval, the bound markers, and unavailable bound pairs (with their
+  count) in a legend above the panels, instead of a subtitle.
+- Text-width estimates take the wider of Computer Modern and Times New Roman per character, so
+  text fits with either font; with Times, figures leave about 10 % spare room around text.
+- Add `surrogate_calibration_svg`: the share of observations inside their Gaussian central
+  interval against the nominal coverage (5 % to 99 %), with the identity line and the sampling
+  band of a calibrated model (±2 binomial standard errors).
+- Surrogate notes give the error and the mean residual with one number of decimals and say
+  "(68 % if calibrated and Gaussian)". A wrapped note drops its "; " separator at the break.
+- The fourth series marker is a downward triangle, so it differs from the open upward triangle
+  of unavailable values. Full scatter matrices label the vertical values of their first row on
+  its first scatter panel.
+- `surrogate_calibration_svg` draws the exact empirical coverage curve (a step of 1/n at each
+  observation's nominal coverage erf(s/√2)) with diamonds at 50 %, 68.3 %, and 95 %; the band is
+  named an approximate pointwise sampling band.
+- Equal-scale figures with explicit `x_limits` and `y_limits` shrink and center their data area,
+  so both axes keep one scale.
+- Only several dense curves get sparse markers; a short reference line no longer counts.
+- `box_history_svg` marks a bound pair of zero width by a diamond, counted in the legend.
+- Legend markers of scatter, population, surrogate, and scatter-matrix figures copy the size
+  and opacity of the plotted markers, so dense figures show their keys as they draw the marks.
+- `surrogate_calibration_svg` states the observed shares at 50 %, 68.3 %, and 95 % in the
+  legend entry of its diamonds; its note names undercoverage and overcoverage without a single
+  cause (bias, interval width, and non-Gaussian errors all move the curve).
+- Legend markers copy the plotted markers exactly; markers smaller than 3.5 pixels show as a
+  row of three in the key, so the key stays legible. 3D scene point keys copy the median
+  point radius.
+- When an equal-scale axis has more than six crowded tick labels (closer than 2.5 label
+  widths), both axes label only the multiples of the next 1-2-5 step ("0, 1, 2" instead of
+  "0.0, 0.5, 1.0, …"), together and only when each keeps both end ticks and at least three
+  labels; ticks and grid lines stay. Scatter-matrix panels take one tick count on both axes,
+  so a variable has the same ticks as a row and as a column. `box_history_svg` lists the bound
+  marks before the interval in its legend.
+- 3D scenes that keep physical lengths take the finest shared step (1, 2, 2.5, 5 sequence) that
+  gives every axis at least three non-touching labels; without one, each axis keeps its own
+  step. Candidate legends read "classifier-accepted region (interpolated boundary)" in 1D, 2D,
+  and 3D; the 1D and 2D notes count the classified grid points and name the fixed coordinates.
+- Shaded bands (`Band2d`) draw without their faint 0.6-pixel edge, so they match their legend
+  swatch.
+- Fixes: the calibration mark at 68.3 % uses z = 1 exactly; the calibration view and
+  `box_history_svg` give their generated records an internal limit, so valid inputs within
+  `max_points` render; the root-mean-square error is computed with scaling (no underflow or
+  overflow); contour endpoints are matched relative to a common origin; a constant scatter-matrix
+  column shows one bar; matrix class counts include samples drawn in any panel; explicit
+  `x_limits` of `box_history_svg` are not padded; equal-scale figures with both limits explicit
+  keep one scale without size floors on the data area (the figure stays at least 200 pixels
+  tall; a data area under one pixel is an input error); the root-mean-square error and mean
+  residual are formed in units of the largest value, so no subtraction overflows; tick-label
+  thinning matches ticks relative to the step. Key
+  tick labels keep about 1.7 text heights from the end labels and one text line from each
+  other; zero is placed first on a diverging key. Histogram count axes, 3D scene labels, and truss
+  member numbers use 12-pixel text (was 11). The calibration legend pairs nominal and observed
+  coverage ("nominal → observed: 50 → 39 %, …").
+- Equal-scale axes prefer a shared tick step that gives each axis at least three labeled ticks
+  (down to 28 pixels apart). Tall color keys get denser ticks when the labels
+  fit (about one per 40 pixels). `box_history_svg` lists the upper bound before the lower bound.
+- Legends that need several rows balance their rows. Series of one color mark unavailable values
+  in grey. Scatter-matrix panels label vertical ticks in the first column only.
+
 ### Figure appearance (light theme and shared color roles)
 
 - Result signal (appearance): every SVG figure now has a white background, dark text, and a

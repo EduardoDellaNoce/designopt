@@ -29,7 +29,7 @@ pub use candidate::{
     candidate_slice_scene, candidate_slice_svg,
 };
 pub use chart::{
-    BoxOverlay, HistoryOrder, boxes_svg, heatmap_svg, heatmap_with_colorbar_svg, history_svg,
+    BoxOverlay, ColorCategory, HistoryLine, HistoryOrder, boxes_svg, heatmap_svg, history_svg,
     history_xy_svg, intervals_svg, scatter_svg, scatter_svg_colored,
     scatter_svg_colored_with_boxes,
 };
@@ -37,17 +37,19 @@ pub use designopt_core::{DesignOptError, Result};
 pub use diagnostic::{
     Band2d, CoordinateOrder, ReferenceLine, Series2d, SeriesStyle, diagnostic_svg,
 };
-pub use engineering::{population_svg, surrogate_svg, truss_svg};
+pub use engineering::{
+    population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg, truss_svg,
+};
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
     contours_2d, isosurfaces_3d, level_crossings_1d,
 };
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{ellipse_svg, ellipsoid_scene};
-pub use panels::{scatter_matrix_svg, svg_grid};
+pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use scene::{
-    Camera3d, Label3d, Line3d, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d,
-    isosurface_scene, scene3d_svg,
+    Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
+    Triangle3d, isosurface_scene, scene3d_svg,
 };
 use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
@@ -55,11 +57,12 @@ pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 /// Linear Cartesian plot appearance and resource limits.
 #[derive(Clone, Debug)]
 pub struct PlotOptions {
-    /// Escaped text above the plot.
+    /// Text above the plot. Text is escaped; a power such as "^3" or "^-2" is drawn as a
+    /// superscript, also in the axis labels and in `color_label`, so "volume (m^3)" reads as m³.
     pub title: String,
-    /// Escaped horizontal-axis label.
+    /// Horizontal-axis label, escaped, with superscript powers as for `title`.
     pub x_label: String,
-    /// Escaped vertical-axis label.
+    /// Vertical-axis label, escaped, with superscript powers as for `title`.
     pub y_label: String,
     /// SVG width in pixels, at least 240 to leave room for the plot margins.
     pub width: u32,
@@ -71,20 +74,42 @@ pub struct PlotOptions {
     pub y_limits: Option<(f64, f64)>,
     /// Maximum number of input points, intervals, cells, or members. No silent subsampling occurs.
     pub max_points: usize,
+    /// Label of the numerical color key, with units, such as "axial force (kN)".
+    /// [`heatmap_svg`] and [`truss_svg`] color by caller values and draw this key. Empty text
+    /// selects their generic labels "cell value" and "member value". [`contour_svg`] names its
+    /// contoured quantity with it in a note ("contour levels of pressure (kPa)"). Other functions
+    /// name their own keys and do not draw this label.
+    pub color_label: String,
+    /// One screen scale on both axes, so that one data unit has the same length horizontally and
+    /// vertically. `None` keeps the rule of each plot function: geometry views (truss, ellipse,
+    /// surrogate parity, 3D scenes) always use one scale, and spatial views (scatter, boxes,
+    /// heatmaps, contours, candidate slices) use one scale when both axis labels end with the same
+    /// unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)` sets it for the
+    /// spatial views and for the surrogate parity plot. Truss, ellipse, and 3D views keep one scale.
+    /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
+    /// centered instead; limits that would leave a data area under one pixel are an input error.
+    pub equal_aspect: Option<bool>,
 }
 
+/// The default size gives text of 14 pixels on a 640-pixel width, the same ratio as the
+/// Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about
+/// 5.4 pt and a 1.8-pixel line about 0.7 pt; set a smaller `width` and `height` for larger text
+/// at that size.
 impl Default for PlotOptions {
-    /// Return a 900 by 600 pixel plot on white, automatic axes, and a 100000-item limit.
+    /// Return a 640 by 480 pixel plot on white, automatic axes, a 100000-item limit, the generic
+    /// color-key label, and the equal-scale rule of each plot function.
     fn default() -> Self {
         Self {
             title: String::new(),
             x_label: "x".into(),
             y_label: "y".into(),
-            width: 900,
-            height: 600,
+            width: 640,
+            height: 480,
             x_limits: None,
             y_limits: None,
             max_points: 100_000,
+            color_label: String::new(),
+            equal_aspect: None,
         }
     }
 }
@@ -102,7 +127,7 @@ impl PlotOptions {
                 ));
             }
         }
-        if [&self.title, &self.x_label, &self.y_label]
+        if [&self.title, &self.x_label, &self.y_label, &self.color_label]
             .iter()
             .any(|text| text.len() > 4096 || text.chars().any(invalid_xml_character))
         {
@@ -170,6 +195,37 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+/// Escape label text and write a power such as "^3" or "^-2" as a superscript, so units such as
+/// "m^3" or "m s^-2" read as typeset units (m³, m s⁻²). A "^" without digits stays as it is.
+fn label_markup(text: &str) -> String {
+    let escaped = escape(text);
+    let chars: Vec<char> = escaped.chars().collect();
+    let mut out = String::with_capacity(escaped.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '^' {
+            let sign = matches!(chars.get(i + 1), Some('-' | '\u{2212}'));
+            let start = i + 1 + usize::from(sign);
+            let digits = chars[start.min(chars.len())..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            if digits > 0 {
+                let power: String = chars[start..start + digits].iter().collect();
+                out.push_str(&format!(
+                    "<tspan baseline-shift=\"super\" font-size=\"75%\">{}{power}</tspan>",
+                    if sign { "\u{2212}" } else { "" }
+                ));
+                i = start + digits;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Track finite axis bounds without overflowing differences between opposite-sign extremes.

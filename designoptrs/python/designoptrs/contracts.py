@@ -4868,6 +4868,13 @@ class PlotOptions(TypedDict, total=False):
     x_limits: tuple[float, float] | None
     y_limits: tuple[float, float] | None
     max_points: int
+    color_label: str
+    equal_aspect: bool | None
+
+class ColorCategory(TypedDict):
+    """Describe checked native fields for ColorCategory."""
+    color: Color
+    label: str
 
 class FieldLimits(TypedDict, total=False):
     """Describe checked native fields for FieldLimits."""
@@ -4926,7 +4933,7 @@ class Line3d(TypedDict, total=False):
     points: Required[Sequence[Sequence[float]]]
     color: Color
     width: float
-    dashed: bool
+    pattern: Literal['solid', 'dashed', 'dotted']
 
 class Triangle3d(TypedDict, total=False):
     """Describe checked native fields for Triangle3d."""
@@ -4943,7 +4950,7 @@ class SceneLegendEntry(TypedDict, total=False):
     """Describe checked native fields for SceneLegendEntry."""
     label: Required[str]
     color: Color
-    symbol: Literal['surface', 'point', 'line', 'dashed-line']
+    symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line']
 
 class SceneDefinition(TypedDict):
     """Describe checked native fields for SceneDefinition."""
@@ -4961,6 +4968,7 @@ class TrussPlotOptions(TypedDict, total=False):
     member_numbers: bool
     node_markers: bool
     response_label: str
+    area_label: str
     response_limits: tuple[float, float] | None
     camera: Camera3d | None
 XRayJsonValue: TypeAlias = None | bool | int | float | str | list['XRayJsonValue'] | dict[str, 'XRayJsonValue']

@@ -109,12 +109,14 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
 #[test]
 fn sampled_boundaries_retain_plane_positions_and_missing_cells() {
     let limits = FieldLimits::default();
-    let colored = heatmap_with_colorbar_svg(
+    let colored = heatmap_svg(
         &[0.0, 1.0, 2.0],
         &[0.0, 1.0],
         array![[2.0, f64::NAN]].view(),
-        "response (N)",
-        &PlotOptions::default(),
+        &PlotOptions {
+            color_label: "response (N)".into(),
+            ..PlotOptions::default()
+        },
     )
     .unwrap();
     assert_eq!((colored.plotted, colored.skipped), (1, 1));
@@ -234,7 +236,15 @@ fn truss_response_diagram_retains_overlay_widths_and_member_counts() {
 fn scatter_matrix_panels_have_independent_clip_paths() {
     let data = array![[0.0, 1.0, 2.0], [1.0, f64::NAN, 3.0]];
     let names = vec!["x".into(), "y".into(), "response".into()];
-    let plot = scatter_matrix_svg(data.view(), &names, true, &PlotOptions::default()).unwrap();
+    let plot = scatter_matrix_svg(
+        data.view(),
+        &names,
+        None,
+        None,
+        true,
+        &PlotOptions::default(),
+    )
+    .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 2));
     assert!(plot.svg.contains("panel-0-data"));
     assert!(plot.svg.contains("panel-2-data"));
@@ -264,6 +274,8 @@ fn scatter_matrix_panels_have_independent_clip_paths() {
         scatter_matrix_svg(
             data.view(),
             &names,
+            None,
+            None,
             true,
             &PlotOptions {
                 max_points: 5,

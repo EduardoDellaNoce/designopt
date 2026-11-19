@@ -48,6 +48,8 @@ pub(crate) const TEXT: &str = "#222222";
 pub(crate) const MUTED_TEXT: &str = "#555555";
 /// Axis lines and tick marks.
 pub(crate) const AXIS: &str = "#444444";
+/// Box edges of 3D scenes, darker than the grid so they stay visible behind surfaces.
+pub(crate) const GRID_DARK: &str = "#c8c8c8";
 /// Light grid lines behind the data.
 pub(crate) const GRID: &str = "#e4e4e4";
 
@@ -112,7 +114,8 @@ pub fn sequential_color(fraction: f64) -> [u8; 3] {
 /// saturate, and NaN gives the center. Output: dark blue at 0, mid grey at 0.5, and dark ochre
 /// at 1. The two arms run along the blue-yellow axis, which stays distinct for the common forms
 /// of color-vision deficiency, and avoid the reserved good (green) and bad (red) colors.
-/// The center is mid grey, not white, so values near zero stay visible as lines on white.
+/// The center is light grey (#C8C8C8), the lightest tone of the map, so lightness grows with
+/// the magnitude also in grayscale; it is not white, so values near zero stay visible on white.
 pub fn diverging_color(fraction: f64) -> [u8; 3] {
     ramp(
         fraction,
@@ -120,7 +123,7 @@ pub fn diverging_color(fraction: f64) -> [u8; 3] {
         &[
             (0.0, [0x1B, 0x3A, 0x6B]),
             (0.25, [0x55, 0x88, 0xBB]),
-            (0.5, [0xA0, 0xA0, 0xA0]),
+            (0.5, [0xC8, 0xC8, 0xC8]),
             (0.75, [0xC4, 0xA2, 0x3C]),
             (1.0, [0x6E, 0x50, 0x0C]),
         ],

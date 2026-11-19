@@ -195,10 +195,16 @@ pub fn contours_2d(
 }
 
 /// Render supplied contours with one labeled color per requested level.
-/// Levels are ordered quantities, so their colors follow a light-to-dark blue ramp from the lowest
-/// to the highest level, and the legend lists them in ascending order with three significant digits.
-/// Each level also carries one inline label at a middle segment. When both axis labels end with
-/// the same unit in parentheses, such as "(mm)", both axes use one screen scale.
+/// Levels are ordered quantities. Levels of one sign follow a light-to-dark blue ramp from the
+/// lowest to the highest level. Levels of both signs follow the diverging map of the signed
+/// heatmaps (blue negative, grey zero, ochre positive), and negative levels are dashed, so the
+/// sign survives grayscale printing. The legend lists the levels in ascending order with three
+/// significant digits. Each connected curve of a level (segments that share endpoints) of at
+/// least three segments carries an inline label at its middle segment, at most eight per level;
+/// a label closer than 6 % of the axis spans to an earlier label is left out.
+/// `PlotOptions::color_label`, when not empty, names the contoured quantity in a note.
+/// One screen scale on both axes follows `PlotOptions::equal_aspect`, or, when that is `None`,
+/// both axis labels ending with the same unit in parentheses, such as "(mm)".
 /// Omitted source cells (`data.omitted_cells`) get a grey hatch, named in the legend.
 /// Returns segment counts. Missing source-cell counts remain available in `ContourData`.
 pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot> {
@@ -227,53 +233,92 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         }
     }
     levels.sort_by(f64::total_cmp);
+    let signed = levels.first().is_some_and(|&low| low < 0.0)
+        && levels.last().is_some_and(|&high| high > 0.0);
     let mut series: Vec<Series2d> = levels
         .iter()
         .enumerate()
         .map(|(index, &level)| Series2d {
             label: format!("level {}", number_text(level)),
             points: Vec::new(),
-            color: level_color(index, levels.len()),
+            color: contour_color(index, &levels),
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
-            dashed: false,
+            dashed: signed && level < 0.0,
         })
         .collect();
-    for segment in &data.segments {
-        let index = levels
+    // The axis spans set the tolerance for shared endpoints and the spacing of labels.
+    let span = |axis: usize| {
+        let (low, high) = data
+            .segments
             .iter()
-            .position(|&level| level == segment.level)
-            .expect("every segment level is listed");
-        series[index]
-            .points
-            .extend([segment.points[0], segment.points[1], [f64::NAN, f64::NAN]]);
+            .flat_map(|seg| seg.points)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), point| {
+                (a.min(point[axis]), b.max(point[axis]))
+            });
+        (high - low).abs().max(f64::MIN_POSITIVE)
+    };
+    let (x_span, y_span) = (span(0), span(1));
+    // Each level is drawn as polylines: segments that share endpoints are joined, so a dash
+    // pattern runs along a whole curve instead of restarting on every short segment. Each
+    // polyline of at least four points gets an inline label at its middle point, in the level
+    // color, at most eight per level; a label too close to an earlier label is left out.
+    let mut labels: Vec<([f64; 2], String, [u8; 3])> = Vec::new();
+    let mut separators = 0usize;
+    for (index, &level) in levels.iter().enumerate() {
+        let segments: Vec<&ContourSegment> = data
+            .segments
+            .iter()
+            .filter(|seg| seg.level == level)
+            .collect();
+        let mut placed = 0;
+        for chain in polylines(&segments, [x_span, y_span]) {
+            if chain.len() >= 4 && placed < 8 {
+                let point = chain[chain.len() / 2];
+                let crowded = labels.iter().any(|(other, _, _)| {
+                    ((other[0] - point[0]) / x_span).abs() < 0.06
+                        && ((other[1] - point[1]) / y_span).abs() < 0.06
+                });
+                if !crowded {
+                    labels.push((point, number_text(level), contour_color(index, &levels)));
+                    placed += 1;
+                }
+            }
+            series[index].points.extend(chain);
+            series[index].points.push([f64::NAN, f64::NAN]);
+            separators += 1;
+        }
     }
-    // Separator records are rendering control records, not missing numerical samples.
+    // Separator records are rendering control records, not missing numerical samples. A polyline
+    // repeats no endpoint, so it has at most one point more than its segments.
     let mut expanded = options.clone();
     expanded.max_points = options
         .max_points
-        .checked_add(data.segments.len())
+        .checked_add(2 * separators)
         .ok_or_else(|| invalid("contour size overflow"))?;
-    // Each level gets one inline label at the middle segment of its list, in the level color.
-    let labels = levels
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &level)| {
-            let segments: Vec<_> = data.segments.iter().filter(|s| s.level == level).collect();
-            let middle = segments.get(segments.len() / 2)?;
-            let point = [
-                middle.points[0][0] * 0.5 + middle.points[1][0] * 0.5,
-                middle.points[0][1] * 0.5 + middle.points[1][1] * 0.5,
-            ];
-            Some((point, number_text(level), level_color(index, levels.len())))
-        })
-        .collect();
+    // `color_label` names the contoured quantity in a note, since the levels have no key.
+    if !options.color_label.is_empty() {
+        expanded.color_label = String::new();
+    }
     let extras = DiagnosticExtras {
-        equal_aspect: crate::frame::shared_unit(options),
+        note: if options.color_label.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "contour levels of {}",
+                crate::label_markup(&options.color_label)
+            )
+        },
+        equal_aspect: crate::frame::spatial_equal_aspect(options),
         line_width: Some(1.5),
         labels,
         items: "records",
         gap_marks: false,
+        gap_legend: false,
         missing_cells: data.omitted_cells.clone(),
+        left_margin: None,
+        max_data_height: None,
+        integer_x: false,
+        x_tick_labels: true,
     };
     let mut plot = diagnostic_layout(&series, &[], &[], &expanded, &extras)?;
     plot.svg = plot.svg.replace(
@@ -483,6 +528,74 @@ fn push_bounded<T>(items: &mut Vec<T>, value: T, limits: &FieldLimits) -> Result
 /// Create stable exact endpoint keys, treating signed zero as the same coordinate.
 fn point_key<const N: usize>(point: [f64; N]) -> [u64; N] {
     point.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
+}
+
+/// Join the segments of one level into polylines: segments that share an endpoint follow each
+/// other. Endpoints count as shared when they agree to 10^-6 of the axis spans `spans`, because
+/// neighbor cells compute a shared edge crossing in different operation orders. An open curve
+/// starts at an endpoint used by one segment; a closed curve returns to its first point. Where
+/// more than two segments meet, the walk continues on one of them and the others start new
+/// polylines. Every segment is used once.
+fn polylines(segments: &[&ContourSegment], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    // Keys are positions relative to a common origin in millionths of the span, so large
+    // coordinate offsets do not saturate the integer conversion.
+    let origin = segments.first().map_or([0.0, 0.0], |s| s.points[0]);
+    let key = |p: [f64; 2]| -> [i64; 2] {
+        [0, 1].map(|i| ((p[i] - origin[i]) / spans[i] * 1e6).round() as i64)
+    };
+    let mut at: std::collections::BTreeMap<[i64; 2], Vec<usize>> = Default::default();
+    for (index, segment) in segments.iter().enumerate() {
+        for point in segment.points {
+            at.entry(key(point)).or_default().push(index);
+        }
+    }
+    let mut used = vec![false; segments.len()];
+    let mut chains = Vec::new();
+    // Open curves first (their ends have one segment), then the closed curves that remain.
+    let mut starts: Vec<usize> = (0..segments.len())
+        .filter(|&i| segments[i].points.iter().any(|&p| at[&key(p)].len() == 1))
+        .collect();
+    starts.extend(0..segments.len());
+    for first in starts {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let [a, b] = segments[first].points;
+        // Begin at the end of the first segment that no other segment continues, if any.
+        let (begin, mut tip) = if at[&key(a)].len() == 1 {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let mut chain = vec![begin, tip];
+        while let Some(&next) = at[&key(tip)].iter().find(|&&i| !used[i]) {
+            used[next] = true;
+            let [c, d] = segments[next].points;
+            tip = if key(c) == key(tip) { d } else { c };
+            chain.push(tip);
+        }
+        chains.push(chain);
+    }
+    chains
+}
+
+/// Return the color of contour level `index` of the ascending `levels`: the diverging map when
+/// the levels have both signs (zero grey, the extremes kept away from near-black), otherwise the
+/// sequential ramp of [`level_color`].
+fn contour_color(index: usize, levels: &[f64]) -> [u8; 3] {
+    let (low, high) = (levels[0], levels[levels.len() - 1]);
+    if low < 0.0 && high > 0.0 {
+        let level = levels[index];
+        let fraction = if level >= 0.0 {
+            0.5 + 0.42 * level / high
+        } else {
+            0.5 - 0.42 * level / low
+        };
+        crate::style::diverging_color(fraction)
+    } else {
+        level_color(index, levels.len())
+    }
 }
 
 /// Return the color of level `index` of `count` ascending levels on the sequential blue ramp.
