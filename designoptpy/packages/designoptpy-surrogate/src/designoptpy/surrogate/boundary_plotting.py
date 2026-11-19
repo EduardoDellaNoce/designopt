@@ -21,31 +21,44 @@ from typing import Any, cast
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.colors import LightSource
+from matplotlib.colors import LightSource, to_rgba, to_rgba_array
+from matplotlib.contour import ContourSet
+from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerBase
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import Transform
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, item_color
 from designoptpy.surrogate.model_protocols import (
     RetainedPredictionModel,
     _real_numeric_array,
     _selected_mean,
 )
 
-# Default looks of the predicted boundary. A level set is a prediction, not a good or bad
-# design, so it takes the neutral dark grey (a line or markers) or the first item color (a
-# surface). Caller options replace each default.
+# Default looks of the predicted boundary. A level set is a computed result, not a good
+# or bad design, so it takes the blue of computed results in every dimension: the edge of
+# the crossing markers, the contour line, and the surface. Caller options replace each
+# default.
 _CROSSING_STYLE: dict[str, object] = {
     "linestyle": "none",
     "marker": "o",
     "markersize": 7.0,
-    "color": NEUTRAL_COLOR,
+    "color": item_color(0),
     "markerfacecolor": "white",
     "markeredgewidth": 1.6,
     "zorder": 3,
 }
-_CONTOUR_STYLE: dict[str, object] = {"colors": NEUTRAL_COLOR, "linewidths": 1.8}
+_CONTOUR_STYLE: dict[str, object] = {"colors": item_color(0), "linewidths": 1.8}
+# Fill and edge of a region where a map predicts nothing (outside the queried box): the
+# light grey at 55 % opacity. The progress maps and the classifier side maps share it.
+_UNPREDICTED_COLOR = (*to_rgba(PHASE_COLOR)[:3], 0.55)
+_UNPREDICTED_EDGE = "#8c8c8c"
 _SURFACE_STYLE: dict[str, object] = {
     "facecolors": item_color(0),
     "edgecolor": "none",
@@ -53,6 +66,260 @@ _SURFACE_STYLE: dict[str, object] = {
     "shade": True,
     "lightsource": LightSource(azdeg=315.0, altdeg=45.0),
 }
+
+
+def _contour_legend_line(axes: Axes, contour: ContourSet, label: str) -> Line2D:
+    """Add an empty line that carries the legend entry of a contour set.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes of the contour.
+    contour : matplotlib.contour.ContourSet
+        Drawn contour set with one level.
+    label : str
+        Legend text.
+
+    Returns
+    -------
+    matplotlib.lines.Line2D
+        The added line. It has no data, so it draws nothing and does not change the axes
+        limits, and it copies the drawn color, width, and dash pattern of the contour.
+
+    Notes
+    -----
+    A Matplotlib legend cannot show a contour set. A line without data, added to the
+    axes, is a proxy artist: ``axes.legend()`` or ``figure.legend()`` finds it and draws
+    its key like the contour line.
+    """
+    colors = np.asarray(contour.get_edgecolor(), dtype=np.float64).reshape(-1, 4)
+    widths = np.asarray(contour.get_linewidth(), dtype=np.float64).reshape(-1)
+    styles = contour.get_linestyle()
+    line = Line2D(
+        [],
+        [],
+        color=tuple(colors[0]) if colors.shape[0] else NEUTRAL_COLOR,
+        linewidth=float(widths[0]) if widths.size else 1.8,
+        linestyle=cast(Any, styles[0] if len(styles) else "solid"),
+        label=label,
+    )
+    axes.add_line(line)
+    return line
+
+
+class _ShadedSurface(Poly3DCollection):  # type: ignore[misc]  # untyped base class
+    """Surface collection whose legend key keeps one color, whatever the shading.
+
+    Parameters
+    ----------
+    faces : ndarray of shape (n_triangles, 3, 3)
+        Triangles of the surface.
+    **options : object
+        Keyword properties of :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection`.
+
+    Notes
+    -----
+    A legend draws a surface key in the first drawn face color, which the shading makes
+    depend on the surface shape and the camera. This collection stores the unshaded face
+    color at the surface opacity in :attr:`face_color` and a fixed key color near the
+    lit mid-tone (75 % brightness, at least 62 % opacity) in :attr:`key_color`; the
+    legend handler :class:`_FixedColorKey`, registered for this class only, draws the
+    key in it, so the key matches the drawn surface in every figure.
+    """
+
+    key_color: tuple[float, float, float, float]
+    face_color: tuple[float, float, float, float]
+    triangles: np.ndarray
+
+    def __init__(self, faces: np.ndarray, **options: object) -> None:
+        """Create the surface and record its key color.
+
+        Parameters
+        ----------
+        faces : ndarray of shape (n_triangles, 3, 3)
+            Triangles of the surface.
+        **options : object
+            Keyword properties of the collection.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__(faces, **cast(dict[str, Any], options))
+        # The triangles stay available for the depth test of markers drawn later.
+        self.triangles = np.asarray(faces, dtype=float).reshape(-1, 3, 3)
+        value = next(
+            (options[key] for key in ("facecolors", "facecolor", "fc", "color") if key in options),
+            None,
+        )
+        colors = to_rgba_array(cast(Any, value)) if value is not None else np.zeros((0, 4))
+        if colors.shape[0] == 0:
+            colors = to_rgba_array(self.get_facecolor())
+        rgba = colors[0] if colors.shape[0] else np.array(to_rgba(NEUTRAL_COLOR))
+        opacity = self.get_alpha()
+        self.face_color = (
+            float(rgba[0]),
+            float(rgba[1]),
+            float(rgba[2]),
+            float(rgba[3] if opacity is None else opacity),
+        )
+        # The key shows the lit mid-tone: the face color at 75 % brightness and at least
+        # 62 % opacity, as the key of the shaded surface of the progress view.
+        self.key_color = (
+            0.75 * self.face_color[0],
+            0.75 * self.face_color[1],
+            0.75 * self.face_color[2],
+            max(self.face_color[3], 0.62),
+        )
+
+
+class _FixedColorKey(HandlerBase):
+    """Legend handler that draws a :class:`_ShadedSurface` key in its fixed color."""
+
+    def create_artists(
+        self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> list[Artist]:
+        """Return one rectangle in the key color of the surface.
+
+        Parameters
+        ----------
+        legend : matplotlib.legend.Legend
+            Legend that draws the key.
+        orig_handle : Artist
+            The surface (a :class:`_ShadedSurface`).
+        xdescent, ydescent, width, height : float
+            Key box in display units, as Matplotlib passes it.
+        fontsize : float
+            Legend font size in points (unused by this key).
+        trans : matplotlib.transforms.Transform
+            Transform of the key box.
+
+        Returns
+        -------
+        list of Artist
+            One filled rectangle without edge.
+        """
+        key = Rectangle(
+            (-xdescent, -ydescent),
+            width,
+            height,
+            facecolor=cast(_ShadedSurface, orig_handle).key_color,
+            edgecolor="none",
+            transform=trans,
+        )
+        return [key]
+
+
+# The handler serves only the surfaces of this module, so other legends are unchanged.
+Legend.update_default_handler_map({_ShadedSurface: _FixedColorKey()})
+
+
+def _prediction_range_outline(
+    axes: Axes, lower: np.ndarray, upper: np.ndarray, label: str
+) -> Rectangle:
+    """Outline the box where a two-dimensional view predicts, with a legend entry.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two-dimensional axes of the view.
+    lower, upper : ndarray of shape (2,)
+        Opposite corners of the predicted box.
+    label : str
+        Legend text of the outline.
+
+    Returns
+    -------
+    matplotlib.patches.Rectangle
+        The thin grey outline, drawn below the data. It does not change the axes limits.
+
+    Notes
+    -----
+    A boundary ends where the predicted box ends. Without the outline, an end inside
+    larger axes limits looks like an open or cut boundary; with it, the reader sees the
+    edge of the prediction range.
+    """
+    outline = Rectangle(
+        (float(lower[0]), float(lower[1])),
+        float(upper[0] - lower[0]),
+        float(upper[1] - lower[1]),
+        facecolor="none",
+        edgecolor=_UNPREDICTED_EDGE,
+        linewidth=0.8,
+        zorder=-1,
+        label=label,
+    )
+    axes.add_artist(outline)
+    return outline
+
+
+def _hidden_behind(axis: Axes3D, triangles: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """Return which points lie behind a triangulated surface, as the camera sees them.
+
+    Parameters
+    ----------
+    axis : mpl_toolkits.mplot3d.axes3d.Axes3D
+        Three-dimensional axes with their final limits, box aspect, and camera.
+    triangles : ndarray of shape (n_triangles, 3, 3)
+        Surface triangles in data coordinates.
+    points : ndarray of shape (n_points, 3)
+        Marker positions in data coordinates.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_points,)
+        True where a surface triangle covers the projected point and lies nearer to the
+        camera than the point.
+
+    Notes
+    -----
+    The axes projection (:meth:`Axes3D.get_proj`) maps each point to two screen
+    coordinates and one depth, where a smaller depth is nearer to the camera. A point is
+    hidden when its screen position falls inside a projected triangle (barycentric
+    coordinates in ``[0, 1]``) and the depth of the triangle there, interpolated with the
+    same barycentric weights, is smaller. A plane triangle keeps a depth that is affine
+    in the screen coordinates also after the perspective division, so the interpolation
+    is exact. The points are tested in blocks of 64 to bound the memory.
+    """
+    hidden = np.zeros(points.shape[0], dtype=bool)
+    if triangles.shape[0] == 0 or points.shape[0] == 0:
+        return hidden
+    projection = axis.get_proj()
+    corners = np.column_stack(
+        proj3d.proj_transform(*triangles.reshape(-1, 3).T, projection)
+    ).reshape(-1, 3, 3)
+    screen = np.column_stack(proj3d.proj_transform(*points.T, projection))
+    origin = corners[:, 0, :2]
+    first = corners[:, 1, :2] - origin
+    second = corners[:, 2, :2] - origin
+    determinant = first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]
+    usable = np.abs(determinant) > 1e-14
+    determinant = np.where(usable, determinant, 1.0)
+    tolerance = 1e-6 * (float(np.ptp(corners[..., 2])) or 1.0)
+    for start in range(0, points.shape[0], 64):
+        block = screen[start : start + 64]
+        offset = block[:, None, :2] - origin[None]
+        weight_1 = (offset[..., 0] * second[:, 1] - offset[..., 1] * second[:, 0]) / determinant
+        weight_2 = (first[:, 0] * offset[..., 1] - first[:, 1] * offset[..., 0]) / determinant
+        inside = usable & (weight_1 >= 0.0) & (weight_2 >= 0.0) & (weight_1 + weight_2 <= 1.0)
+        depth = (
+            corners[:, 0, 2]
+            + weight_1 * (corners[:, 1, 2] - corners[:, 0, 2])
+            + weight_2 * (corners[:, 2, 2] - corners[:, 0, 2])
+        )
+        hidden[start : start + 64] = np.any(
+            inside & (depth < block[:, None, 2] - tolerance), axis=1
+        )
+    return hidden
 
 
 def _number(value: float) -> str:
@@ -134,8 +401,7 @@ def _oriented_triangles(
     triangles: Sequence[np.ndarray],
     grids: Sequence[np.ndarray],
     values: np.ndarray,
-    elevation: float,
-    azimuth: float,
+    camera: np.ndarray,
 ) -> np.ndarray:
     """Return isosurface triangles oriented consistently, with the near side facing the camera.
 
@@ -148,8 +414,10 @@ def _oriented_triangles(
         Coordinate arrays of the grid in ``"ij"`` indexing, as given to the extraction.
     values : ndarray
         Field values on the grid, with the shape of each coordinate array.
-    elevation, azimuth : float
-        Camera angles of the three-dimensional axes, in degrees.
+    camera : ndarray of shape (3,)
+        Direction from the box center to the camera in box units (each coordinate
+        divided by the grid extent), as from :func:`_camera_toward` or
+        :func:`_camera_direction`.
 
     Returns
     -------
@@ -198,7 +466,6 @@ def _oriented_triangles(
     array[flip] = array[flip][:, ::-1]
     extent = np.array([np.ptp(grid) for grid in axes_values])
     scaled = array / np.where(extent > 0.0, extent, 1.0)
-    camera = _camera_direction(elevation, azimuth)
     depth = scaled.mean(axis=1) @ camera
     near = depth >= np.median(depth)
     facing = np.cross(scaled[:, 1] - scaled[:, 0], scaled[:, 2] - scaled[:, 0]) @ camera
@@ -209,6 +476,9 @@ def _oriented_triangles(
 
 def _camera_direction(elevation: float, azimuth: float) -> np.ndarray:
     """Return the unit vector from the center of three-dimensional axes to the camera.
+
+    The formula holds for the default vertical axis (the third coordinate) and a cube
+    box; :func:`_camera_toward` reads the direction of any caller axes.
 
     Parameters
     ----------
@@ -228,6 +498,39 @@ def _camera_direction(elevation: float, azimuth: float) -> np.ndarray:
             np.sin(elevation_radians),
         ]
     )
+
+
+def _camera_toward(axes: Axes3D, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
+    """Return the direction from the box center to the camera of caller axes, in box units.
+
+    Parameters
+    ----------
+    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
+        Three-dimensional axes with their final limits.
+    lower, upper : ndarray of shape (3,)
+        Corners of the plotted box in data coordinates.
+
+    Returns
+    -------
+    ndarray of shape (3,)
+        Unit vector; component ``i`` is per unit of coordinate ``i`` divided by its box
+        side.
+
+    Notes
+    -----
+    The axes projection (:meth:`Axes3D.get_proj`) maps a point to screen coordinates and
+    a depth, where a smaller depth is nearer to the camera. The function moves a point
+    from the box center by 1 % of each box side and reads the change of depth. The
+    negative depth gradient points toward the camera. The projection holds the camera
+    angles, the vertical axis (``view_init(vertical_axis=...)``), and the box aspect, so
+    the direction is right for every camera setting of the caller.
+    """
+    side = np.where(upper > lower, upper - lower, 1.0)
+    probes = 0.5 * (lower + upper) + np.vstack((np.zeros(3), np.diag(0.01 * side)))
+    _, _, depth = proj3d.proj_transform(*probes.T, axes.get_proj())
+    toward = -(np.asarray(depth[1:]) - depth[0])
+    length = float(np.linalg.norm(toward))
+    return toward / length if length > 0.0 else np.array([0.0, 0.0, 1.0])
 
 
 def plot_surrogate_boundary(
@@ -281,13 +584,17 @@ def plot_surrogate_boundary(
         Keyword properties forwarded to :meth:`Axes.plot` in one dimension,
         :meth:`Axes.contour` in two dimensions, or
         :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three. They replace the
-        defaults: white circles with a dark grey edge for the crossings, a dark grey line
-        of 1.8 points for the contour, and a blue surface, 35 % opaque, shaded by a
-        light from the upper left. A caller color also turns off the default shading.
-        The crossings default to the legend label ``"predicted crossings of <level>"``
-        and the surface to ``"predicted level <level>"``; ``label`` replaces them. A
-        contour set has no legend entry in Matplotlib, so a caller names it with a proxy
-        line.
+        defaults: white circles with a blue edge for the crossings, a blue line of 1.8
+        points for the contour, and a blue surface, 35 % opaque, shaded by a light from
+        the upper left. A caller color also turns off the default shading. The crossings
+        default to the legend label ``"predicted crossings of f_k = <level>"``, the contour
+        and the surface to ``"predicted f_k = <level>"``, with ``k = measure_index + 1``
+        as mathematical text; ``label`` replaces them. A contour
+        set has no legend entry in Matplotlib, so the function adds an empty line with
+        the label and the look of the contour to the axes (a proxy artist); it draws
+        nothing and does not change the limits. The legend key of a surface keeps one
+        color, the lit mid-tone (the face color at 75 % brightness, at least 62 %
+        opaque), so it does not change with the shading or the camera.
 
     Returns
     -------
@@ -312,9 +619,13 @@ def plot_surrogate_boundary(
     The method modifies ``axes`` in place. Training extrema define the default
     domain; explicit domain_bounds select a larger or smaller plotting box. With two free
     coordinates and a drawn contour, the axes limits become the plotting box widened by
-    3 % on each side, so that markers on the box faces stay whole. With three free
+    3 % on each side, so that markers on the box faces stay whole, and a thin grey
+    outline with a legend entry marks the plotting box (the prediction range), so a
+    contour that ends there does not look cut when the caller widens the limits. With three free
     coordinates, the axes limits become the plotting box, and each axis gets at most
-    four round ticks, so that the tick labels of neighbouring axes do not collide.
+    four round ticks, so that the tick labels of neighbouring axes do not collide. The
+    shaded side of the surface faces the camera of the axes, read from their projection,
+    so a custom vertical axis (``view_init(vertical_axis=...)``) is respected.
     The function never closes caller-created figures or axes. Exact sampled level points are
     emitted once; a constant-on-level 1-D field emits all sampled nodes. The
     three-dimensional isosurface reuses the package's marching-tetrahedra level-set
@@ -368,6 +679,9 @@ def plot_surrogate_boundary(
     if fixed.shape != (train.shape[1],) or np.any(np.isinf(fixed)):
         raise ValueError("fixed_variables must match the design dimension")
     free = np.flatnonzero(np.isnan(fixed))
+    # The legend names the response and its level, such as "$f_{1} = 0.500$".
+    # The measure is mathematical text and the "=" plain text, as in the progress legends.
+    level_name = f"$f_{{{measure_index + 1}}}$ = {_number(performance_limit)}"
     if not 1 <= free.size <= 3:
         raise ValueError("one, two, or three design variables must remain free")
     points = interpolation_points
@@ -400,7 +714,7 @@ def plot_surrogate_boundary(
             )
         )
         options = _with_defaults(
-            {**_CROSSING_STYLE, "label": f"predicted crossings of {_number(performance_limit)}"},
+            {**_CROSSING_STYLE, "label": f"predicted crossings of {level_name}"},
             artist_options,
         )
         return tuple(
@@ -419,23 +733,26 @@ def plot_surrogate_boundary(
             prediction,
             float(performance_limit),
         )
-        camera_axes = cast(Any, axes)
+        surface_axes = cast(Any, axes)
+        surface_axes.set_xlim(float(intervals[0][0]), float(intervals[0][-1]))
+        surface_axes.set_ylim(float(intervals[1][0]), float(intervals[1][-1]))
+        surface_axes.set_zlim(float(intervals[2][0]), float(intervals[2][-1]))
+        corners = np.array([[interval[0], interval[-1]] for interval in intervals])
         faces = _oriented_triangles(
-            triangles, grids, prediction, float(camera_axes.elev), float(camera_axes.azim)
+            triangles,
+            grids,
+            prediction,
+            _camera_toward(surface_axes, corners[:, 0], corners[:, 1]),
         )
         surface_options = _with_defaults(
-            {**_SURFACE_STYLE, "label": f"predicted level {_number(performance_limit)}"},
+            {**_SURFACE_STYLE, "label": f"predicted {level_name}"},
             artist_options,
         )
         if len(faces) == 0:
             # Shading needs at least one face; an empty surface has nothing to shade.
             surface_options.pop("shade", None)
-        collection = Poly3DCollection(faces, **surface_options)
-        surface_axes = cast(Any, axes)
+        collection = _ShadedSurface(faces, **surface_options)
         surface_axes.add_collection3d(collection)
-        surface_axes.set_xlim(float(intervals[0][0]), float(intervals[0][-1]))
-        surface_axes.set_ylim(float(intervals[1][0]), float(intervals[1][-1]))
-        surface_axes.set_zlim(float(intervals[2][0]), float(intervals[2][-1]))
         # At most four round ticks per axis keep the tick labels of neighbouring axes apart.
         for coordinate_axis in (surface_axes.xaxis, surface_axes.yaxis, surface_axes.zaxis):
             coordinate_axis.set_major_locator(
@@ -448,9 +765,18 @@ def plot_surrogate_boundary(
     complete[:, free[1]] = second.ravel()
     prediction = _selected_mean(model, complete, measure_index).reshape(first.shape)
     options = _with_defaults(_CONTOUR_STYLE, artist_options)
+    # A contour set cannot carry a legend entry, so the label goes to a proxy line.
+    label = str(options.pop("label", f"predicted {level_name}"))
     if not np.min(prediction) <= performance_limit <= np.max(prediction):
         return ()
     contours = axes.contour(first, second, prediction, levels=[performance_limit], **options)
+    _contour_legend_line(axes, contours, label)
+    _prediction_range_outline(
+        axes,
+        np.array([intervals[0][0], intervals[1][0]]),
+        np.array([intervals[0][-1], intervals[1][-1]]),
+        "prediction range" + (" (training extrema)" if domain_bounds is None else ""),
+    )
     # The contour sets tight limits; a margin of 3 % keeps markers on the box faces whole.
     for set_limits, interval in ((axes.set_xlim, intervals[0]), (axes.set_ylim, intervals[1])):
         # A constant coordinate gets a margin from its magnitude, so the limits differ.

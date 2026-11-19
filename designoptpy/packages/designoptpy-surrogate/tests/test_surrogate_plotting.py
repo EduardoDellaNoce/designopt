@@ -12,7 +12,7 @@ Each test closes the figures it creates and leaves caller figures open.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Never
 
 import matplotlib.pyplot as plt
@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import Collection
+from matplotlib.colors import to_rgb
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
@@ -48,6 +49,7 @@ from designoptpy.surrogate.boundary_plotting import plot_surrogate_boundary
 from designoptpy.surrogate.classifier_plotting import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
+    plot_classifier_slices,
     plot_classifier_training_data_2d,
     plot_classifier_training_data_3d,
 )
@@ -57,6 +59,7 @@ from designoptpy.surrogate.plotting import (
     plot_data_scatter_full,
     plot_surrogate_sections,
     plot_top_down_iteration_progress,
+    plot_top_down_learning_history,
 )
 from designoptpy.surrogate.top_down import AcquisitionModel, TopDownIteration
 
@@ -1771,3 +1774,649 @@ def test_top_down_progress_plot_requires_model_snapshots() -> None:
     assert result.snapshot_policy.mode is SnapshotMode.METRICS_ONLY
     with pytest.raises(ValueError, match="snapshot_policy"):
         plot_top_down_iteration_progress(result, interpolation_points=8)
+
+
+def test_cross_validation_residual_panels_show_prediction_minus_observation() -> None:
+    """Each residual panel plots the held-out error against the observation, in one column.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A straight line fitted to a parabola and to a cubic leaves nonzero held-out errors.
+    Both outputs are positive, so the logarithmic error metrics stay defined. With
+    ``max_columns=1``, the comparison panels of both measures lie in one column, each
+    followed by its residual panel.
+
+    Regression: Prevent the residual option from plotting another quantity than predicted
+    minus observed, or the column option from placing measures side by side.
+    """
+    x = np.linspace(-1.0, 1.0, 12)[:, None]
+    y = np.column_stack((x[:, 0] ** 2, x[:, 0] ** 3 + 2.0))
+    validation = cross_validate(
+        LinearSurrogate, x, y, data_validation_partition=3, rng=np.random.default_rng(0)
+    )
+    figure = plot_cross_validation_predictions(validation, show_residuals=True, max_columns=1)
+    try:
+        assert len(figure.axes) == 4
+        for index in range(2):
+            residual_axis = figure.axes[2 * index + 1]
+            (points,) = residual_axis.collections
+            truth = np.asarray(validation.true_measures)[:, index]
+            error = np.asarray(validation.predictions)[:, index] - truth
+            assert_allclose(points.get_offsets(), np.column_stack((truth, error)), atol=1e-12)
+            low, high = residual_axis.get_ylim()
+            assert low == pytest.approx(-high)
+        figure.canvas.draw()
+        lefts = {round(axis.get_position().x0, 6) for axis in figure.axes}
+        assert len(lefts) == 1
+    finally:
+        plt.close(figure)
+
+
+def test_section_selection_draws_only_the_selected_pairs() -> None:
+    """Variables 3 and 1 with measure 2 give two panels in column order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The panel order follows the columns, not the order of the selection. An index outside
+    the columns is an input error.
+
+    Regression: Prevent section selections from drawing unselected pairs, losing the column
+    order, or silently ignoring an invalid index.
+    """
+    x = np.random.default_rng(1).uniform(-1.0, 1.0, (20, 3))
+    model = LinearSurrogate().fit(x, np.column_stack((x[:, 0], x @ [1.0, 2.0, 3.0])))
+    figure = plot_surrogate_sections(model, variable_indices=[2, 0], measure_indices=[1])
+    try:
+        assert [axis.get_xlabel() for axis in figure.axes] == ["$x_{1}$", "$x_{3}$"]
+        assert figure.axes[0].get_ylabel() == "$f_{2}$"
+        for axis, slope in zip(figure.axes, (1.0, 3.0), strict=True):
+            line = axis.lines[0]
+            assert_allclose(np.ptp(line.get_ydata()) / np.ptp(line.get_xdata()), slope)
+    finally:
+        plt.close(figure)
+    with pytest.raises(ValueError, match="variable_indices"):
+        plot_surrogate_sections(model, variable_indices=[3])
+
+
+def test_three_dimensional_slices_show_the_limits_at_each_slice_height() -> None:
+    """Slices at x3 = 0.25 and 0.75 of the sum field locate x1 + x2 = limit - x3.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two slabs split the unit range of the third coordinate at 0.5. The training design
+    (0, 0, 0) belongs to the first slab and (1, 1, 1), on the upper box face, to the last.
+
+    Regression: Prevent slices from contouring the wrong plane or assigning designs to the
+    wrong slab.
+    """
+    (figure,) = plot_top_down_iteration_progress(
+        single_iteration_result(3),
+        interpolation_points=9,
+        slices=2,
+        training_options={"gid": "training"},
+    )
+    try:
+        maps = figure.axes[1:]
+        assert len(maps) == 2
+        for axis, height in zip(maps, (0.25, 0.75), strict=True):
+            contours = [
+                item
+                for item in axis.collections
+                if isinstance(item, QuadContourSet) and not item.filled
+            ]
+            levels = sorted(float(item.levels[0]) for item in contours)
+            assert levels == [level for level in (0.5, 1.5) if 0.0 <= level - height <= 2.0]
+            for contour in contours:
+                assert_sum_contour(contour, float(contour.levels[0]) - height)
+        offsets = [
+            next(item for item in axis.collections if item.get_gid() == "training").get_offsets()
+            for axis in maps
+        ]
+        assert_allclose(offsets[0], [[0.0, 0.0]])
+        assert_allclose(offsets[1], [[1.0, 1.0]])
+    finally:
+        plt.close(figure)
+
+
+@dataclass(slots=True)
+class ShiftedSumModel:
+    """Predict the coordinate sum plus a shift as output 1 and twice the sum as output 2."""
+
+    design_samples: FloatArray
+    shift: float = 0.25
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Return the shifted sum and the doubled sum of every queried design.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            Two output columns: ``s + shift`` and ``2 s``, with ``s`` the coordinate sum.
+        """
+        total = np.sum(np.asarray(design_samples, dtype=float), axis=1)
+        return Prediction(np.column_stack((total + self.shift, 2.0 * total)))
+
+
+def test_learning_history_measures_the_changed_share_against_the_final_model() -> None:
+    """A final model shifted by 0.25 changes 25 % of the unit square for output 1.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Output 1 of the snapshots is the coordinate sum s with limits [0.5, 1.5]. The final
+    model predicts s + 0.25, so the class changes where s lies in [0.25, 0.5) or in
+    (1.25, 1.5]: strips of area 0.09375 and 0.15625. Output 2 does not change. Each
+    round evaluated one design. The share is a Monte Carlo estimate; 20 000 points give a
+    standard error below 0.3 percentage points.
+
+    Regression: Prevent the history from comparing with the wrong reference, mixing outputs,
+    or miscounting the evaluated designs.
+    """
+    result = multi_output_result(2)
+    result = replace(result, model=ShiftedSumModel(result.design_samples))
+    figure = plot_top_down_learning_history(result, evaluation_points=20_000)
+    try:
+        share_axis, count_axis = figure.axes
+        first, second = share_axis.lines[:2]
+        assert_allclose(first.get_ydata(), 25.0, atol=1.5)
+        assert_allclose(second.get_ydata(), 0.0)
+        heights = [patch.get_height() for patch in count_axis.patches if patch.get_height() > 0]
+        assert heights == [1.0, 1.0, 1.0]
+    finally:
+        plt.close(figure)
+
+
+@dataclass(slots=True)
+class SecondCoordinateModel:
+    """Predict the second design coordinate as the single measure."""
+
+    design_samples: FloatArray
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Return the second coordinate of every queried design.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        Prediction
+            The second coordinate as one output column.
+        """
+        return Prediction(np.asarray(design_samples, dtype=float)[:, 1:2])
+
+
+def test_three_dimensional_markers_behind_the_shaded_surface_are_tinted() -> None:
+    """The training design behind the plane x2 = 0.5 is tinted; the one in front is not.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The camera (elevation 24, azimuth -55 degrees) lies on the side of small x2, so the
+    lower-limit surface x2 = 0.5 hides the design (0.5, 0.9, 0.5) and not the design
+    (0.5, 0.1, 0.5). A legend key shows the dimmed marks.
+
+    Regression: Prevent the three-dimensional view from losing the depth cue or tinting
+    markers in front of the surface.
+    """
+    train = np.array([[0.5, 0.1, 0.5], [0.5, 0.9, 0.5]])
+    model = SecondCoordinateModel(train)
+    record = TopDownIteration(
+        iteration=1,
+        mode=CandidateMode.LIMIT,
+        selected_designs=np.empty((0, 3)),
+        selected_measures=np.empty((0, 1)),
+        acquisition=np.empty(0),
+        candidate_selections=(),
+        model_before_update=model,
+    )
+    result = TopDownActiveLearningResult(
+        model=model,
+        design_samples=train,
+        measures=train[:, 1:2],
+        lower_limits=np.array([0.5]),
+        upper_limits=np.array([np.inf]),
+        initial_rng_state={},
+        iterations=(record,),
+        design_space=Box(np.zeros(3), np.ones(3)),
+    )
+    (figure,) = plot_top_down_iteration_progress(
+        result, isosurface_points=5, plot_domain="design_space", training_options={"gid": "t"}
+    )
+    try:
+        points, *redrawn = [item for item in figure.axes[0].collections if item.get_gid() == "t"]
+        figure.canvas.draw()
+        # The training artist keeps both designs; the hidden one is transparent there. A
+        # drawn three-dimensional scatter lists its colors in depth order, so the check
+        # counts the visible marks instead of indexing them.
+        edges = np.asarray(points.get_edgecolor())
+        assert edges.shape[0] == 2
+        assert np.count_nonzero(edges[:, 3] > 0.0) == 1
+        assert_allclose(edges[edges[:, 3] > 0.0, :3], [to_rgb("#5a5a5a")])
+        # One more artist draws the hidden design as a dimmed mark.
+        (receding,) = redrawn
+        assert_allclose(np.asarray(receding.get_offsets()).shape[0], 1)
+        assert not np.allclose(np.asarray(receding.get_edgecolor())[0, :3], to_rgb("#5a5a5a"))
+        labels = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert any("behind the solid surface" in label for label in labels)
+    finally:
+        plt.close(figure)
+
+
+def test_three_dimensional_depth_cue_handles_two_opaque_surfaces_and_per_mark_sizes() -> None:
+    """Two opaque limit surfaces and one size per selected design draw without error.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The surfaces x2 = 0.3 and x2 = 0.6 both hide the selected design (0.5, 0.9, 0.5) and
+    neither hides (0.5, 0.1, 0.5). The hidden design is drawn once, with its own size.
+
+    Regression: Prevent the depth redraw from removing a scatter twice when two surfaces
+    are opaque, or from passing every per-mark size to the scatter of the hidden marks.
+    """
+    train = np.array([[0.5, 0.1, 0.5], [0.5, 0.9, 0.5]])
+    model = SecondCoordinateModel(train)
+    selected = np.array([[0.5, 0.9, 0.5], [0.5, 0.1, 0.5]])
+    record = TopDownIteration(
+        iteration=1,
+        mode=CandidateMode.LIMIT,
+        selected_designs=selected,
+        selected_measures=selected[:, 1:2],
+        acquisition=np.zeros(2),
+        candidate_selections=(),
+        model_before_update=model,
+    )
+    result = TopDownActiveLearningResult(
+        model=model,
+        design_samples=train,
+        measures=train[:, 1:2],
+        lower_limits=np.array([0.3]),
+        upper_limits=np.array([0.6]),
+        initial_rng_state={},
+        iterations=(record,),
+        design_space=Box(np.zeros(3), np.ones(3)),
+    )
+    (figure,) = plot_top_down_iteration_progress(
+        result,
+        isosurface_points=5,
+        plot_domain="design_space",
+        upper_boundary_options={"alpha": 0.4},
+        evaluated_options={"s": np.array([40.0, 60.0]), "gid": "selected"},
+    )
+    try:
+        figure.canvas.draw()
+        sizes = sorted(
+            float(size)
+            for item in figure.axes[0].collections
+            if item.get_gid() == "selected"
+            for size in np.atleast_1d(item.get_sizes())
+        )
+        # The front design keeps 60, the hidden design keeps 40; each is drawn once.
+        assert sizes == [40.0, 60.0]
+    finally:
+        plt.close(figure)
+
+
+def test_classifier_predicted_sides_are_filled_and_named() -> None:
+    """The accepted fill lies where x + y >= 1, the hatched rejected fill below, both named.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The planar classifier scores x + y - 1, so a positive score (accepted) lies above the
+    diagonal of the unit square. The legend keys draw nothing and keep the axes limits.
+
+    Regression: Prevent the predicted sides from swapping, losing their names, or changing
+    the view.
+    """
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axis = figure.subplots()
+    samples = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    artists = plot_classifier_decision_boundary_2d(
+        axis, PlanarClassifier(), samples, resolution=11, show_predicted_sides=True
+    )
+    limits = (axis.get_xlim(), axis.get_ylim())
+    accepted, rejected, hatch_layer = artists[1], artists[2], artists[3]
+    vertices = np.concatenate([path.vertices for path in accepted.get_paths()])
+    assert np.all(vertices.sum(axis=1) >= 1.0 - 1e-9)
+    # The rejected side is filled below the diagonal and carries the hatch.
+    rejected_vertices = np.concatenate([path.vertices for path in rejected.get_paths()])
+    assert rejected_vertices.size
+    assert np.all(rejected_vertices.sum(axis=1) <= 1.0 + 1e-9)
+    hatched = np.concatenate([path.vertices for path in hatch_layer.get_paths()])
+    assert np.all(hatched.sum(axis=1) <= 1.0 + 1e-9)
+    assert list(hatch_layer.hatches) == ["//"]
+    labels = axis.get_legend_handles_labels()[1]
+    assert any(label.startswith("predicted accepted") for label in labels)
+    assert any(label.startswith("predicted rejected") for label in labels)
+    figure.legend()
+    figure.canvas.draw()
+    assert (axis.get_xlim(), axis.get_ylim()) == limits
+
+
+def test_three_dimensional_classifier_keeps_the_caller_vertical_axis() -> None:
+    """A caller camera with a vertical x2 axis keeps x2 vertical on the screen.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A step along x2 must move a point mostly upward on the screen after the call.
+
+    Regression: Prevent the classifier view from resetting a caller's vertical axis.
+    """
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axis = figure.add_subplot(projection="3d")
+    axis.view_init(elev=20.0, azim=-60.0, vertical_axis="y")
+    samples = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
+    plot_classifier_decision_boundary_3d(axis, PlanarClassifier(), samples, resolution=5)
+    x, y, _ = proj3d.proj_transform(
+        np.array([0.5, 0.5]), np.array([0.2, 0.8]), np.array([0.5, 0.5]), axis.get_proj()
+    )
+    assert y[1] - y[0] > abs(x[1] - x[0])
+
+
+def test_measure_variable_matrix_plots_each_measure_against_each_variable() -> None:
+    """Two measures and three variables give a two-by-three grid of the right pairs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Row ``i`` holds measure ``i`` and column ``j`` design variable ``j``; the panels are in
+    row-major order. An unknown layout name is an input error.
+
+    Regression: Prevent the compact layout from swapping axes or omitting pairs.
+    """
+    designs = np.arange(12.0).reshape(4, 3)
+    measures = np.column_stack((designs[:, 0] ** 2, -designs[:, 2]))
+    figure = plot_data_scatter_full(designs, measures, pairs="measure_variable")
+    try:
+        assert len(figure.axes) == 6
+        for index, axis in enumerate(figure.axes):
+            row, column = divmod(index, 3)
+            (points,) = axis.collections
+            expected = np.column_stack((designs[:, column], measures[:, row]))
+            assert_allclose(points.get_offsets(), expected)
+    finally:
+        plt.close(figure)
+    with pytest.raises(ValueError, match="pairs"):
+        plot_data_scatter_full(designs, measures, pairs="diagonal")
+
+
+def test_progress_map_without_violations_leaves_the_figure_corner_blank() -> None:
+    """A map without observed violations draws no stray marker in the figure corner.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixture model keeps no measures, so no training design shows a violation cross.
+    Matplotlib draws one marker at the figure corner for an unclipped scatter without
+    points, so the empty cross scatter must keep the default clipping.
+
+    Regression: Prevent a stray marker at the lower-left corner of progress maps and slices.
+    """
+    (figure,) = plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=5)
+    try:
+        figure.canvas.draw()
+        pixels = np.asarray(figure.canvas.buffer_rgba())[-12:, :12, :3]
+        assert np.all(pixels == 255)
+    finally:
+        plt.close(figure)
+
+
+class SphereClassifier:
+    """Score designs by 0.5 minus their squared distance from the origin (accepted inside)."""
+
+    def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+        """Return ``0.5 - |x|^2`` per design.
+
+        Parameters
+        ----------
+        design_samples : np.ndarray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            Positive inside the sphere of radius ``sqrt(0.5)``, negative outside.
+        """
+        return 0.5 - np.sum(np.asarray(design_samples) ** 2, axis=1)
+
+
+def test_three_dimensional_classifier_markers_behind_the_surface_are_dimmed() -> None:
+    """The design at the sphere center is drawn dimmed; a design in front stays plain.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The decision surface is a sphere of radius 0.71 around the origin. The camera
+    (elevation 24, azimuth -55 degrees) sees the origin through the near half of the
+    sphere, so the accepted design at the origin is hidden. The rejected design at
+    0.95 times the camera direction lies outside the sphere, on the camera side. The
+    returned artists keep every point; ``markevery`` selects the markers in front.
+
+    Regression: Prevent the 3-D classifier view from drawing hidden designs as if they
+    were in front of the decision surface, or from dropping points from the artists.
+    """
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    axis = figure.add_subplot(projection="3d")
+    elevation, azimuth = np.radians(24.0), np.radians(-55.0)
+    camera = np.array(
+        [
+            np.cos(elevation) * np.cos(azimuth),
+            np.cos(elevation) * np.sin(azimuth),
+            np.sin(elevation),
+        ]
+    )
+    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+    samples = np.vstack((np.zeros((1, 3)), 0.95 * camera, corners))
+    labels = np.r_[True, np.zeros(9, dtype=bool)]
+    plot_classifier_decision_boundary_3d(axis, SphereClassifier(), samples, resolution=15)
+    accepted, rejected, _ = plot_classifier_training_data_3d(
+        axis, SphereClassifier(), samples, labels, support_vectors=np.empty((0, 3))
+    )
+    assert_allclose(np.asarray(accepted.get_data_3d()).T, samples[:1])
+    assert list(accepted.get_markevery()) == []
+    assert 0 in list(rejected.get_markevery())
+    dimmed = [line for line in axis.lines if line.get_label() == "_nolegend_"]
+    assert any(0 in list(line.get_markevery()) for line in dimmed)
+
+
+def test_classifier_slices_locate_the_boundary_at_each_slice_height() -> None:
+    """Slices of the planar score at x3 = 0.25 and 0.75 cross at x1 + x2 = 1.25 and 0.75.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The planar classifier scores x1 + x2 + x3 - 1.5 on the unit cube. Two slabs put the
+    slices at x3 = 0.25 and 0.75. The four corners with x3 = 0 lie in the first slab; the
+    four with x3 = 1, on the upper end, lie in the last.
+
+    Regression: Prevent classifier slices from contouring the wrong plane or assigning
+    designs to the wrong slab.
+    """
+    corners = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
+    labels = corners.sum(axis=1) > 1.5
+    figure = plot_classifier_slices(
+        PlanarClassifier(), corners, labels, slices=2, resolution=11, support_vectors=[]
+    )
+    try:
+        assert len(figure.axes) == 2
+        for axis, coordinate_sum in zip(figure.axes, (1.25, 0.75), strict=True):
+            (contour,) = [
+                item
+                for item in axis.collections
+                if isinstance(item, QuadContourSet) and not item.filled
+            ]
+            assert_sum_contour(contour, coordinate_sum)
+        first_points = np.vstack(
+            [
+                np.column_stack([np.asarray(values, dtype=float) for values in line.get_data()])
+                for line in figure.axes[0].lines
+                if np.asarray(line.get_xdata()).size
+            ]
+        )
+        # The first slab holds the four corners with x3 = 0, each drawn once.
+        assert sorted(first_points.tolist()) == [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    finally:
+        plt.close(figure)
+
+
+def test_classifier_slices_put_at_most_max_columns_panels_in_a_row() -> None:
+    """Four slices with ``max_columns=2`` fill two rows of two panels.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The panels of one row share their vertical position, so two rows give two distinct
+    vertical positions with two panels each.
+
+    Regression: Prevent the narrow-page layout option from being ignored.
+    """
+    corners = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
+    labels = corners.sum(axis=1) > 1.5
+    figure = plot_classifier_slices(
+        PlanarClassifier(),
+        corners,
+        labels,
+        slices=4,
+        resolution=11,
+        support_vectors=[],
+        max_columns=2,
+    )
+    try:
+        rows = [axis.get_subplotspec().rowspan.start for axis in figure.axes]
+        assert sorted(rows) == [0, 0, 1, 1]
+    finally:
+        plt.close(figure)
+
+
+def test_classifier_slices_legend_lists_the_boundary_when_the_first_slice_has_none() -> None:
+    """The legend names the boundary and the regions although the first slice is uniform.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The sphere score is positive inside radius 0.71. With six slabs on [-1, 1], the
+    first slice lies at x3 = -0.83, outside the sphere, so it has no boundary. The
+    legend collects its entries from all panels, and the uniform first slice still
+    shows the grey region outside the training box.
+
+    Regression: Prevent a slice figure from losing the boundary and region keys, or
+    the grey "not predicted" region, when its first slice has no boundary crossing.
+    """
+    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+    samples = np.vstack((np.zeros((1, 3)), corners))
+    labels = np.r_[True, np.zeros(8, dtype=bool)]
+    figure = plot_classifier_slices(
+        SphereClassifier(), samples, labels, slices=6, resolution=21, support_vectors=[]
+    )
+    try:
+        labels_shown = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
+        assert any(text.startswith("decision boundary") for text in labels_shown)
+        assert any(text.startswith("predicted rejected") for text in labels_shown)
+        assert "not predicted (outside training)" in labels_shown
+        first = figure.axes[0]
+        assert not [item for item in first.collections if isinstance(item, QuadContourSet)]
+        assert any(
+            patch.get_transform().contains_branch(first.transAxes) for patch in first.patches
+        )
+    finally:
+        plt.close(figure)

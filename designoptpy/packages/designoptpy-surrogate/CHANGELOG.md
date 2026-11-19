@@ -15,7 +15,8 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   - `plot_data_scatter_full` shares the axes of each grid row and column and labels only the outer panels (top row and
     right column of the upper triangle); the empty triangle states the sample and column counts.
   - `plot_cross_validation_predictions` draws equal ranges on both axes and, with the new option `show_metrics`
-    (default `True`), writes the out-of-fold R^2 (or `1 - R^2` near a perfect fit), RMSE, and the sample and fold counts.
+    (default `True`), writes the out-of-fold R^2 (or `1 - R^2` near a perfect fit) and RMSE above each panel, so the
+    text never covers a point; the legend label states the sample and fold counts.
   - `plot_surrogate_sections` shares axes per row and column and, with the new option `show_uncertainty` (default
     `True`), shades the band of two predicted standard deviations. This option calls `predict` instead of the cheaper
     mean-only prediction; `show_uncertainty=False` restores the mean-only path.
@@ -29,14 +30,99 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
     also without color, and the legend states the violated side as an inequality.
     `interpolation_points` defaults to 80 instead of 50. Tradeoff: each snapshot predicts 6400 instead of 2500 grid
     designs, and the contours lose the straight segments that the coarser grid showed near sharp bends.
-  - `plot_surrogate_boundary` and the classifier plots keep the caller's font and labels. They draw dark grey boundaries,
-    white crossing circles, and shaded, half-transparent blue surfaces; a caller color replaces the default color and
-    the shading. Training data: accepted are green circles, rejected red crosses, support vectors dark grey rings, each
-    with a legend label. Two-dimensional views add a 3 % margin so that edge markers stay whole. One-dimensional
+  - `plot_surrogate_boundary` and the classifier plots keep the caller's font and labels. They draw the predicted
+    boundary in the blue of computed results: blue contour lines, white crossing circles with a blue edge, and shaded,
+    half-transparent blue surfaces; a caller color replaces the default color and the shading. A 2-D contour adds an
+    empty proxy line with its legend label to the axes ("predicted f_k = <level>"; "decision boundary (score <level>;
+    accepted above <level>)"), because a Matplotlib legend cannot show a contour set. Training data: accepted
+    are green circles ("accepted (label: true)"), rejected red crosses ("rejected (label: false)"), support vectors dark
+    grey rings. Two-dimensional views add a 3 % margin so that edge markers stay whole. One-dimensional
     crossings and three-dimensional surfaces carry a default legend label, and three-dimensional views use at most
     four round ticks per axis. Shaded surfaces are lit from the camera side whatever the sign of the field, and
     `plot_classifier_decision_boundary_3d` uses the camera of the other 3-D views (elevation 24, azimuth -55; before:
     30 and -37.5).
+- New plot views and options, for questions the earlier views could not answer:
+  - `plot_top_down_learning_history` (new): per iteration, the share of the design space where a model snapshot
+    predicts another limit status than the final model (a Monte Carlo estimate from `evaluation_points=4000` random
+    designs), and the designs evaluated per round by round kind. It shows when the learned boundary stops moving. The
+    share axis spans 0 to 100 % on a symmetric logarithmic scale, linear below the resolution of one comparison design
+    (dotted line), so small late changes stay visible.
+  - `plot_top_down_iteration_progress(slices=k)`: in three dimensions, `k` two-dimensional maps at fixed values of the
+    third design variable instead of the isosurface view. Each slice predicts its own grid, so `k` slices cost `k`
+    two-dimensional maps. The isosurface view now dims every mark behind the shaded lower-limit surface and shows a
+    dimmed key in the legend (before: a note said that the depth is not shown). Where a surface leaves the design box,
+    a thin line marks its cut on the box faces.
+  - `plot_cross_validation_predictions`: new options `show_residuals` (a residual panel under each measure) and
+    `max_columns` (default 3; 1 gives one column).
+  - `plot_surrogate_sections`: new options `variable_indices` and `measure_indices`.
+  - `plot_classifier_decision_boundary_2d`: new option `show_predicted_sides` (default `False`): green accepted side,
+    hatched red rejected side, and grey "not predicted" outside the training box, each with a legend key; the 3-D
+    classifier legend label states the accepted side, the 3-D classifier view keeps a caller's vertical axis, and the shading of
+    caller-axes surfaces follows the actual camera, also with a custom vertical axis.
+  - `plot_data_scatter_full` separates the design-variable block from the measure block and tints the panels of a
+    measure against a design variable. New option `pairs="measure_variable"`: a compact grid of each measure against
+    each design variable (one row per measure).
+  - `plot_surrogate_sections` with several panels states the largest band half-width per measure and the uncertainty
+    kind under the panels.
+  - `plot_data_scatter_full(skip_lower_triangle=False)` names each data column in its empty diagonal cell instead of
+    on the outer panels.
+  - Legend keys of shaded 3-D surfaces keep one color (the lit mid-tone, see below), so they do not change with the
+    surface shape or the camera.
+  - Figure-creating plots keep a small empty margin at the figure edges, and an empty scatter no longer leaves a stray
+    marker in the figure corner.
+  - The 3-D progress view keeps the same layout in every iteration, and names an unreached limit in the title. The
+    2-D caller-axes views outline the prediction range (training extrema by default) with a legend entry, so a
+    boundary that ends there does not look cut.
+  - Depth cue: every mark behind a shaded surface (ring, cross, diamond, classifier marker) follows one rule. Its
+    colors are blended 50 % toward a dark tone of the surface (40 % of its color), and a thin halo in a light tone
+    of the surface replaces any white halo. The dark core contrasts with the lit part of the surface and the light
+    halo with its shaded part, so a hidden mark stays visible on any surface tone and keeps its hue. A hidden open
+    ring (a classifier support vector) has no halo, so it never has more contrast than a ring in front. A hidden violating design shows
+    only its cross, as in front, where the cross covers the ring. The returned artists keep every point: in the
+    progress view, the hidden rows of the training scatter are transparent and a second scatter without legend entry
+    draws them; `plot_classifier_training_data_3d`, which dims the markers behind a decision surface that
+    `plot_classifier_decision_boundary_3d` drew before on the same axes, uses `markevery` and a second line, and adds
+    an empty line labeled "behind the decision surface" after its three groups, so an axes legend shows the cue. Both
+    depth keys show two dimmed glyphs side by side: a ring and a cross in the progress legend ("behind the solid
+    surface"), an accepted and a rejected marker in the classifier legend.
+  - `plot_top_down_iteration_progress(plot_domain="design_space")` outlines the training range dotted in 2-D maps;
+    `plot_top_down_learning_history` states the status of the last snapshot in its title: "<subject> settled: last
+    snapshot below the resolution" (no comparison design differs) or "<subject> not settled: last snapshot differs
+    in X %". With several measures, the subject is the combined status, and the title names each measure that still
+    differs, with its last share, on its own line ("f2 differs in 1 of 4000 (0.025 %)"; three measures per line).
+    A result trained with `retain_trace=False` (completed rounds but no round records) raises `ValueError` instead of
+    a figure that shows zero rounds. A classifier slice without a decision boundary lists its predicted side and the
+    "not predicted" region in the legend.
+  - `plot_classifier_slices` (new): a three-dimensional classifier as two-dimensional slices at fixed third
+    coordinate, each with the predicted sides, the boundary, and the designs of its slab. It shows whether each design
+    lies inside or outside the boundary, which the 3-D surface view cannot. Each slice scores `resolution**2` designs.
+  - `plot_classifier_slices` and `plot_top_down_iteration_progress(slices=k)` take `max_columns` (default 3), the
+    largest number of slice panels per row. The figure keeps its 6.4-inch width, so 2 gives larger panels in a
+    taller figure, to inspect individual designs.
+  - In the 3-D progress view, the shaded lower-limit region is capped where the prediction range cuts it, so it reads
+    as a closed solid instead of a shell with holes. A cap keeps the holes of the cut region, a box face that lies
+    wholly in the region gets a full cap, and a cap takes the opacity of its surface (an invisible surface has no
+    cap). Marks hidden by both opaque limit
+    surfaces are redrawn once, and per-mark style values (one size per design) follow the redrawn marks.
+  - Legend keys of shaded 3-D surfaces show the lit mid-tone (75 % brightness, at least 62 % opacity) in every view.
+    The learning-history bars use the item colors yellow (limit round) and purple (exploration round). The
+    upper-triangle scatter matrix repeats the x tick labels under the lowest panel of each column.
+  - Figure-creating plots write tick labels without trailing zeros ("0", "0.5", "1"). Slice figures take their height
+    from their content, so their square panels keep the full column width; cross-validation panels choose their tick
+    count from the panel size. Slice panel titles state the design count and the slab of the shown designs
+    ("x3 = -0.498 (25 designs)", "slab -0.663 to -0.332"), and a footer says which range the slabs split (the
+    design-space box or the training range) and that regions hold at the slice's third coordinate but designs at
+    their own, so a design can lie on the other predicted side. A classifier slice
+    without a decision boundary says so in a third title line. In the learning history, exploration-round bars are
+    open bars with a purple outline and dot hatch (predicted violations keep the diagonal hatch), two slanted strokes
+    on the share axis mark where the linear part below the counting resolution meets the logarithmic part, and the
+    title states both scale parts.
+    Limit labels of `plot_surrogate_boundary` write "=" as plain text ("$f_{1}$ = 0.5"), as the progress legends do.
+    The one-panel band note of `plot_surrogate_sections` names the measure ("maximum band half-width: 0.0298 (f1)"), as
+    the several-panel footer does. A band whose full width is below 2 % of its row's vertical range loses its edge
+    lines (they looked like a doubled prediction line), and a second note line names its measure ("band narrower
+    than 2 % of the axis range, hardly visible: f2"). In the 3-D progress view, the outline of a cap on the box faces
+    is as strong as a near cut, so the cap reads as a cut face of the solid.
 - Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
   box-boundary step could round one unit in the last place past a face, for example to `-6.000000000000001` for the bound `-6`,

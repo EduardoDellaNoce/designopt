@@ -859,6 +859,16 @@ Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, 
 It returns one new figure per measure and iteration that has a fitted model.
 The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset; None, the default, plots all.
 A selection skips the grid predictions and isosurface extractions of the other figures. The figures keep the order by measure, then by iteration.
+In three dimensions, `slices=k` replaces the isosurface view by `k` two-dimensional maps at fixed values of the third design variable, each with the designs of its slab; `max_columns` (default 3) sets the panels per row; the figure keeps its width, so 2 gives larger panels in a taller figure.
+The isosurface view dims a marker that lies behind the shaded lower-limit surface (a core blended toward the surface tone with a thin light halo), so the figure shows its depth; a legend key shows the dimmed look.
+`plot_top_down_learning_history` shows, per iteration, the share of the design space where a model snapshot predicts another limit status than the final model, and the number of designs evaluated per round.
+A curve that falls to zero shows that the learned boundary stopped moving; it does not show that the model is correct.
+`plot_cross_validation_predictions(show_residuals=True)` adds a panel of held-out errors under each measure, and `max_columns=1` stacks the measures in one column.
+`plot_surrogate_sections` takes `variable_indices` and `measure_indices` to draw only some panels.
+`plot_data_scatter_full(pairs="measure_variable")` plots only each measure against each design variable, in a compact grid.
+`plot_classifier_decision_boundary_2d(show_predicted_sides=True)` shades and names the predicted accepted and rejected sides.
+`plot_classifier_training_data_3d` dims the markers that lie behind a decision surface drawn before on the same axes and adds the legend label "behind the decision surface" (a dimmed accepted and a dimmed rejected marker); draw the surface and set the camera and limits first.
+`plot_classifier_slices` draws a three-dimensional classifier as slices at fixed third coordinate, with the predicted sides and the designs of each slab; it creates its own figure and takes the same `max_columns` option.
 Functions that create figures close them if rendering fails. The caller owns and closes returned figures.
 
 ## Regression metric behavior
