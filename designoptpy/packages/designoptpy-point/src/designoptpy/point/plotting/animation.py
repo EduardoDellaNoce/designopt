@@ -32,10 +32,16 @@ from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import PHASE_COLOR
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR
 from designoptpy.point.problem import _as_real_scalar
 
-from .base import _close_new_figures_on_error, _savefig_keywords
+from .base import _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
+
+FADED_NOTE = "faded legend entries: not drawn in this frame"
+"""Note above the slider while a frame has faded legend entries."""
+
+FADED_NOTE_GID = "animation-faded-note"
+"""Identifier of the faded-entry note in the slider axes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,7 +349,10 @@ class AnimationController:
 
         Notes
         -----
-        The method validates the requested index before calling the update callback.
+        The method validates the requested index before calling the update callback. After
+        the update, legend entries of artists without data in this frame (for example the final
+        design before the last frame) are faded, in place.
+        A note above the slider (:data:`FADED_NOTE`) explains faded entries while there are any.
         It synchronizes the slider without triggering its callback again and without the redraw
         request of the slider. The caller decides about the redraw: playback and exports render
         the frame next, and :meth:`set_frame` requests one redraw.
@@ -355,6 +364,13 @@ class AnimationController:
             raise IndexError("frame is outside the animation range.")
         self.current_frame = int(frame)
         artists = tuple(self.update(self.current_frame))
+        # Legend entries of features that this frame does not show are faded, in place; a note
+        # above the slider explains the faded entries while there are any.
+        faded = _sync_legend_entries(self.figure, keep_slots=True)
+        if self.slider is not None:
+            for text in self.slider.ax.texts:
+                if text.get_gid() == FADED_NOTE_GID:
+                    text.set_text(FADED_NOTE if faded else "")
         if self.slider is not None and round(self.slider.val) != self.current_frame:
             previous_events = self.slider.eventson
             previous_drawing = self.slider.drawon
@@ -546,6 +562,9 @@ def plot_create_gif_video_slider(
     The slider sits below the panels: with a constrained layout (the figures of this package),
     the layout rectangle leaves the slider room; otherwise the subplot bottom moves up. A
     caller layout rectangle keeps its sides and top; only its bottom rises above the slider.
+    A constrained layout is computed once, for the initial frame, and then frozen (the layout
+    engine becomes ``"none"``), so the panels keep one rectangle in every frame. A later window
+    resize therefore does not lay the panels out again.
     The slider track is light grey; its number is hidden because the title of each view
     names the iteration or trial of the shown frame.
     The update callback supplies the artists for each zero-based frame index.
@@ -634,6 +653,20 @@ def plot_create_gif_video_slider(
         # The slider position selects a frame; the figure title names its iteration or trial,
         # so a second, zero-based number beside the slider would contradict it.
         slider.valtext.set_visible(False)
+        # The label keeps a gap to the knob, which reaches past the track at the first frame.
+        slider.label.set_position((-0.03, 0.5))
+        # Empty until a frame has faded legend entries; see AnimationController._show_frame.
+        slider.ax.text(
+            1.0,
+            1.6,
+            "",
+            transform=slider.ax.transAxes,
+            horizontalalignment="right",
+            verticalalignment="bottom",
+            fontsize=0.8 * plt.rcParams["font.size"],
+            color=NEUTRAL_COLOR,
+            gid=FADED_NOTE_GID,
+        )
     # Playback and animation export: FuncAnimation requests the redraw after each frame itself.
     animation = FuncAnimation(
         figure,
@@ -660,6 +693,15 @@ def plot_create_gif_video_slider(
     # Request one draw of the initial frame, without the interactive pause. On a noninteractive
     # canvas this draw also starts the Matplotlib animation.
     controller._show_frame(initial_frame)
+    if isinstance(figure.get_layout_engine(), ConstrainedLayoutEngine):
+        # Frames that a reader flips through keep one plot rectangle: the layout of the initial
+        # frame is computed once and then frozen, so changing tick labels and titles do not
+        # move the panels from frame to frame.
+        figure.draw_without_rendering()
+        figure.set_layout_engine("none")
+        # Annotations placed in data coordinates (names beside rings) are placed again in the
+        # final panel geometry.
+        controller._show_frame(initial_frame)
     figure.canvas.draw_idle()
     if configuration.individual_frames_path is not None:
         folder = Path(configuration.individual_frames_path)

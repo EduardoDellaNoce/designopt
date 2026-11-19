@@ -42,14 +42,17 @@ from designoptpy.point.results import (
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
     DENSE_POINTS,
+    LANDMARK_COUNT,
     ORDER_COLORMAP,
     ORDER_EDGE_COLOR,
     HistoryRenderer,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
+    _add_legend_entry,
     _artist_options,
     _close_new_figures_on_error,
+    _current_ring,
     _design_limits,
     _draw_constraint_slice,
     _draw_design_path,
@@ -72,6 +75,9 @@ from .base import (
     _set_marker_offsets,
     _variable_names,
 )
+
+MAX_TRIANGLE_VARIABLES = 6
+"""Largest number of variables whose coordinate pairs form a triangular panel matrix."""
 
 
 def _panel_grid(panel_count: int, max_columns: int = 3) -> tuple[int, int]:
@@ -243,6 +249,11 @@ def plot_objective_value_progress_nd(
     order = np.arange(path.shape[0], dtype=np.float64)
     order_norm = _order_norm(path.shape[0])
     dense = path.shape[0] > DENSE_POINTS
+    # A dense path shows about ten landmark designs instead of one marker per design, so the
+    # path line stays thin and readable; the landmarks keep the iteration order visible.
+    stride = int(np.ceil((path.shape[0] - 1) / LANDMARK_COUNT)) if dense else 1
+    marked_rows = np.unique(np.append(np.arange(0, path.shape[0], stride), path.shape[0] - 1))
+    marker_label = f"recorded design, 1 of every {stride}" if stride > 1 else "recorded design"
     arrow_color = darker_color(item_color(0), 0.6)
     arrow_options = _artist_options(
         {"color": arrow_color, "linewidth": 0.0, "zorder": 4.0}, styles.direction_arrow
@@ -282,19 +293,40 @@ def plot_objective_value_progress_nd(
             **arrow_options,
         )
 
+    # All pairs of three to six variables form the lower triangle of a scatterplot matrix:
+    # the panel of (first, second) sits in row second - 1 and column first, so each column
+    # shares one variable across and each row one variable up. The objective history fills
+    # the empty upper-right corner.
+    triangle = (
+        selected_pairs is None
+        and pair_count == available_pairs
+        and 3 <= dimension <= MAX_TRIANGLE_VARIABLES
+    )
     with _figure_context(True):
-        rows, columns = _panel_grid(panel_count)
-        figure = plt.figure(figsize=(4.3 * columns, 4.1 * rows + (0.4 if title else 0.0)))
-        grid = figure.add_gridspec(rows, columns)
-        # The objective history takes the rest of the last row, so no cell stays empty.
-        last = pair_count % columns if rows > 1 else pair_count
-        axes = (
-            *(
-                figure.add_subplot(grid[index // columns, index % columns])
-                for index in range(pair_count)
-            ),
-            figure.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
-        )
+        if triangle:
+            cells = dimension - 1
+            corner = max(1, cells // 2)
+            figure = plt.figure(
+                figsize=(2.7 * cells + 0.8, 2.7 * cells + 0.9 + (0.4 if title else 0.0))
+            )
+            grid = figure.add_gridspec(cells, cells)
+            axes = (
+                *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
+                figure.add_subplot(grid[0:corner, corner:cells]),
+            )
+        else:
+            rows, columns = _panel_grid(panel_count)
+            figure = plt.figure(figsize=(4.3 * columns, 4.1 * rows + (0.4 if title else 0.0)))
+            grid = figure.add_gridspec(rows, columns)
+            # The objective history takes the rest of the last row, so no cell stays empty.
+            last = pair_count % columns if rows > 1 else pair_count
+            axes = (
+                *(
+                    figure.add_subplot(grid[index // columns, index % columns])
+                    for index in range(pair_count)
+                ),
+                figure.add_subplot(grid[rows - 1, last if rows > 1 else pair_count :]),
+            )
         path_scatters: list[PathCollection] = []
         path_lines: list[Line2D] = []
         end_markers: list[Line2D] = []
@@ -310,7 +342,14 @@ def plot_objective_value_progress_nd(
                     use_design_space_limits=contour_use_design_space_limits,
                 )
                 _plot_objective_contour(
-                    axis, x_grid, y_grid, values, levels=contour_levels, options=styles.contour
+                    axis,
+                    x_grid,
+                    y_grid,
+                    values,
+                    levels=contour_levels,
+                    options=styles.contour,
+                    # Population results show many markers; a lighter field keeps them apart.
+                    light=population_result is not None,
                 )
             if population_result is not None:
                 population_scatter = axis.scatter(
@@ -337,26 +376,30 @@ def plot_objective_value_progress_nd(
                 axis,
                 path[:, [first, second]],
                 path_options=_artist_options(
-                    {"marker": "None", "color": item_color(0), "alpha": 0.6 if dense else 1.0},
+                    {"marker": "None", "color": item_color(0), "alpha": 0.85 if dense else 1.0},
                     styles.path,
                 ),
-                label="design path",
+                # A population result records the best design of each generation, not the
+                # movement of one member.
+                label="best-so-far design sequence"
+                if population_result is not None
+                else "design path",
             )
             path_lines.append(cast(Line2D, line))
             end_markers.append(cast(Line2D, end))
             path_scatters.append(
                 axis.scatter(
-                    path[:, first],
-                    path[:, second],
+                    path[marked_rows, first],
+                    path[marked_rows, second],
                     **_artist_options(
                         {
-                            "c": order,
+                            "c": order[marked_rows],
                             "cmap": ORDER_COLORMAP,
                             "norm": order_norm,
-                            "label": "recorded design",
-                            "s": 5.0 if dense else 26.0,
-                            "edgecolors": "none" if dense else ORDER_EDGE_COLOR,
-                            "linewidths": 0.0 if dense else 0.5,
+                            "label": marker_label,
+                            "s": 26.0,
+                            "edgecolors": ORDER_EDGE_COLOR,
+                            "linewidths": 0.5,
                             "zorder": 3.2,
                             "clip_on": False,
                             "in_layout": False,
@@ -367,6 +410,12 @@ def plot_objective_value_progress_nd(
             )
             axis.set_xlabel(names[first])
             axis.set_ylabel(names[second])
+            if triangle:
+                # Inner panels share the labels of the bottom row and the left column.
+                bottom, left = second == dimension - 1, first == 0
+                axis.xaxis.label.set_visible(bottom)
+                axis.yaxis.label.set_visible(left)
+                axis.tick_params(labelbottom=bottom, labelleft=left)
             if use_design_space_as_axis_limits:
                 _set_design_axis_limits(axis, result, first, second)
             # The arrow head scales with the final display limits.
@@ -387,7 +436,11 @@ def plot_objective_value_progress_nd(
                         + (", slice through the initial design" if dimension > 2 else "")
                         + "\npoint color: iteration (light early, dark late)"
                     )
-                _legend_above(axis, handles, title=background, max_columns=2, heading=False)
+                elif triangle:
+                    background = "point color: iteration (light early, dark late)"
+                # In the triangle layout one legend above the objective history lists both.
+                if not triangle:
+                    _legend_above(axis, handles, title=background, max_columns=2, heading=False)
         objective_axis = axes[-1]
         _plot_objective_history(
             objective_axis,
@@ -396,7 +449,7 @@ def plot_objective_value_progress_nd(
             label="objective",
             line_type=renderer,
             options=_artist_options(
-                {"color": item_color(0), "marker": "None", "alpha": 0.6 if dense else 1.0},
+                {"color": item_color(0), "marker": "None", "alpha": 0.85 if dense else 1.0},
                 styles.objective_line,
             ),
         )
@@ -405,21 +458,43 @@ def plot_objective_value_progress_nd(
             objective_axis.lines[0],
         )
         objective_points = objective_axis.scatter(
-            iteration_coordinates,
-            objective_history,
-            c=order,
+            iteration_coordinates[marked_rows],
+            objective_history[marked_rows],
+            c=order[marked_rows],
             cmap=ORDER_COLORMAP,
             norm=order_norm,
-            s=5.0 if dense else 26.0,
-            edgecolors="none" if dense else ORDER_EDGE_COLOR,
-            linewidths=0.0 if dense else 0.5,
+            s=26.0,
+            edgecolors=ORDER_EDGE_COLOR,
+            linewidths=0.5,
             zorder=3.0,
             clip_on=False,
             in_layout=False,
-            label="recorded design",
+            label=marker_label,
         )
         _set_grid(objective_axis, show_grid)
-        if include_legend:
+        if include_legend and triangle:
+            # The objective panel legend adds its own lines to the path symbols; one recorded
+            # design symbol serves both panels.
+            # The objective line has the style of the design path, so one entry names both.
+            history_handles, _ = objective_axis.get_legend_handles_labels()
+            extra = [
+                item
+                for item in history_handles
+                if item is not objective_points and item is not objective_line
+            ]
+            _legend_above(
+                objective_axis,
+                [*handles, *extra],
+                [
+                    "design path (pair panels), objective (history)",
+                    *(str(item.get_label()) for item in handles[1:]),
+                    *(str(item.get_label()) for item in extra),
+                ],
+                title=background,
+                max_columns=3,
+                heading=False,
+            )
+        elif include_legend:
             _legend_above(objective_axis)
         if title:
             figure.suptitle(title)
@@ -455,14 +530,15 @@ def plot_objective_value_progress_nd(
         coordinate pairs.
         """
         stop = frame + 1
+        shown_marks = marked_rows < stop
         updated: list[Artist] = []
         for index, ((first, second), scatter, line, population_scatter) in enumerate(
             zip(pairs, path_scatters, path_lines, population_scatters, strict=True)
         ):
-            scatter.set_offsets(path[:stop, [first, second]])
+            scatter.set_offsets(path[marked_rows[shown_marks]][:, [first, second]])
             colors = scatter_colors[index]
             if colors is not None:
-                scatter.set_array(colors[:stop])
+                scatter.set_array(colors[shown_marks])
             line.set_data(path[:stop, first], path[:stop, second])
             # The final-design marker appears with the last recorded design.
             end_markers[index].set_visible(stop == path.shape[0])
@@ -485,10 +561,11 @@ def plot_objective_value_progress_nd(
                 arrow_artists[index] = new_arrow
                 updated.append(new_arrow)
         objective_line.set_data(iteration_coordinates[:stop], objective_history[:stop])
+        visible_rows = marked_rows[shown_marks]
         objective_points.set_offsets(
-            np.column_stack((iteration_coordinates[:stop], objective_history[:stop]))
+            np.column_stack((iteration_coordinates[visible_rows], objective_history[visible_rows]))
         )
-        objective_points.set_array(order[:stop])
+        objective_points.set_array(order[visible_rows])
         updated.extend((objective_line, objective_points))
         for artist in objective_axis.collections:
             if isinstance(artist, LineCollection):
@@ -505,10 +582,32 @@ def plot_objective_value_progress_nd(
         figure.suptitle(f"{algorithm or 'Optimization'}, iteration {iteration_coordinates[frame]}")
         return tuple(updated)
 
+    def ringed_update(frame: int) -> tuple[Artist, ...]:
+        """Draw one frame and ring its current design in every panel.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based (first index is 0) animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Artists of :func:`update` and the current-design rings.
+        """
+        updated = update(frame)
+        for ring, (first, second) in zip(rings, pairs, strict=False):
+            _set_marker_offsets(ring, path[frame : frame + 1, [first, second]])
+        _set_marker_offsets(rings[-1], [[iteration_coordinates[frame], objective_history[frame]]])
+        return (*updated, *rings)
+
     with _figure_context(True):
         _mark_end_of_run_entries(figure)
+        rings = [_current_ring(axis) for axis in axes]
+        # One legend entry names the ring, in the objective-history legend.
+        _add_legend_entry(axes[-1], rings[-1], "current design")
         return plot_create_gif_video_slider(
-            figure, objective_history.size, update, animation_options=animation_options
+            figure, objective_history.size, ringed_update, animation_options=animation_options
         )
 
 
@@ -612,6 +711,47 @@ def _feasibility_note(tolerance: float | None) -> str:
     return f"feasible: largest violation at most {_number(tolerance)}"
 
 
+def _start_constraint_state(
+    result: OptimizationResult,
+    records: Sequence[ConstrainedIteration],
+    evaluate: bool,
+) -> tuple[float, bool] | None:
+    """Evaluate the constraints at the start design, when the history does not record them.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result whose ``initial_point`` is the start design.
+    records : Sequence[ConstrainedIteration]
+        Nonempty constraint records; a record with iteration 0 already holds the start.
+    evaluate : bool
+        False returns None without a constraint evaluation.
+
+    Returns
+    -------
+    tuple[float, bool] | None
+        Largest raw violation (``ConstraintValues.violation``) and feasibility under the
+        source tolerances (``ConstraintValues.feasible``) of the start, or None when
+        ``evaluate`` is False, the problem has no constraint sources, or a record of iteration 0
+        exists.
+
+    Notes
+    -----
+    Solvers record constraint values for the designs that they accept, not for the start.
+    One call of the constraint sources at the start design (``evaluate_constraints``) gives
+    the violation at iteration 0, so the violation history starts where the objective
+    history starts. The call can run user callbacks once more; it does not change the solver
+    counts in the result.
+    """
+    if not evaluate or not result.problem.has_constraints or records[0].iteration == 0:
+        return None
+    values = result.problem.evaluate_constraints(result.initial_point)
+    return (
+        float(np.asarray(values.violation()).reshape(-1)[0]),
+        bool(np.asarray(values.feasible()).reshape(-1)[0]),
+    )
+
+
 def _violation_panel(
     axis: Axes,
     iterations: np.ndarray,
@@ -619,6 +759,8 @@ def _violation_panel(
     feasible: np.ndarray,
     styles: ProgressStyleOptions,
     tolerance: float | None,
+    *,
+    tolerance_label: str,
 ) -> tuple[Line2D, PathCollection, PathCollection]:
     """Draw the largest constraint violation with feasible and infeasible markers.
 
@@ -637,6 +779,9 @@ def _violation_panel(
     tolerance : float | None
         Shared feasibility tolerance, drawn as a dotted reference line when it is visible, or
         None.
+    tolerance_label : str
+        Legend entry of the tolerance line. A figure that states the tolerance value elsewhere
+        uses a short entry, so the value appears once.
 
     Notes
     -----
@@ -709,7 +854,7 @@ def _violation_panel(
             linestyle=":",
             linewidth=1.0,
             zorder=1.0,
-            label=f"tolerance, {_number(tolerance)}",
+            label=tolerance_label,
         )
     # On the logarithmic axis, one and a half decades of head room keep the scale note clear
     # of the largest value.
@@ -738,6 +883,7 @@ def plot_constraint_optimization_progress(
     use_design_space_as_axis_limits: bool = True,
     arrow_scale: float = 0.01,
     include_legend: bool = True,
+    evaluate_start_constraints: bool = True,
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
     animation_options: AnimationOptions | None = None,
@@ -775,6 +921,11 @@ def plot_constraint_optimization_progress(
         stretches its components by these spans.
     include_legend : bool
         Whether to add legends above the panels, including one entry per constraint kind.
+    evaluate_start_constraints : bool
+        True (the default) evaluates the constraint sources once at the start design, which no
+        solver record holds. The violation history then starts at iteration 0, and the start
+        gets a feasibility marker. The evaluation can run user callbacks once more. False
+        evaluates nothing; the violation history then starts at the first record.
     style_options : ProgressStyleOptions | None
         Per-artist overrides for contour, path, point, and constraint artists.
     animate : bool
@@ -802,8 +953,9 @@ def plot_constraint_optimization_progress(
     recorded residual values. The violation axis starts at zero.
 
     Green filled circles mark designs that are feasible under the source tolerances
-    (``ConstraintValues.feasible``), and red crosses mark infeasible ones, in the design panel
-    and in the violation panel. The start has no feasibility record and is an open circle.
+    (``ConstraintValues.feasible``), and red crosses mark infeasible ones, in all three
+    panels. The start is an open circle; with
+    ``evaluate_start_constraints`` its evaluated feasibility marker lies inside it.
     Two-variable results show spatial progress beside the objective and violation histories.
     Other dimensions support static history panels only. Animation requires exactly two
     variables. Optional boundaries are zero contours of each constraint residual; the hatched
@@ -839,6 +991,7 @@ def plot_constraint_optimization_progress(
             styles,
             plot_options,
             float(np.asarray(result.objective_history, dtype=np.float64)[0]),
+            _start_constraint_state(result, records, evaluate_start_constraints),
         )
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
@@ -854,6 +1007,7 @@ def plot_constraint_optimization_progress(
         [bool(np.asarray(item.constraints.feasible()).reshape(-1)[0]) for item in records],
         dtype=bool,
     )
+    record_objectives = np.asarray([item.objective_value for item in records], dtype=np.float64)
     # Path row k + 1 belongs to history record k. Violation values use the same row numbers.
     constrained_frames = np.asarray(
         [
@@ -862,10 +1016,19 @@ def plot_constraint_optimization_progress(
             if isinstance(item, ConstrainedIteration)
         ]
     )
+    start_state = _start_constraint_state(result, records, evaluate_start_constraints)
+    if start_state is not None:
+        # The evaluated start is path row 0 at iteration 0.
+        flags[0] = int(start_state[1])
+        violation_values = np.concatenate(([start_state[0]], violation_values))
+        violation_iterations = np.concatenate(([0], violation_iterations))
+        violation_feasible = np.concatenate(([start_state[1]], violation_feasible))
+        record_objectives = np.concatenate(([float(objective_values[0])], record_objectives))
+        constrained_frames = np.concatenate(([0], constrained_frames))
 
     with _figure_context(True):
         figure, axes_array = plt.subplots(
-            1, 3, figsize=(14.0, 5.8 if animate else 5.0), width_ratios=(1.3, 1.0, 1.0)
+            1, 3, figsize=(13.0, 5.8 if animate else 5.0), width_ratios=(1.1, 1.0, 1.0)
         )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         spatial_axis, history_axis, violation_axis = axes
@@ -949,6 +1112,14 @@ def plot_constraint_optimization_progress(
             _set_marker_offsets(latest_infeasible, point if flags[row] == 0 else empty_point)
 
         show_latest(path.shape[0] - 1)
+        if flags[0] >= 0:
+            # A smaller feasibility marker of the evaluated start lies inside its open circle.
+            spatial_axis.scatter(
+                path[:1, 0],
+                path[:1, 1],
+                **{**(_FEASIBLE_MARKER if flags[0] == 1 else _INFEASIBLE_MARKER), "s": 18.0}
+                | {"zorder": 3.55},
+            )
         lower = np.asarray([_design_limits(result, coordinate)[0] for coordinate in range(2)])
         span = np.asarray([np.ptp(_design_limits(result, coordinate)) for coordinate in range(2)])
         start = lower + 0.1 * span
@@ -991,7 +1162,7 @@ def plot_constraint_optimization_progress(
             _legend_above(
                 spatial_axis,
                 legend_handles,
-                title=(f"background: {_scalar_name(result)}; " if show_contour else "")
+                title=(f"background: {_scalar_name(result)}\n" if show_contour else "")
                 + _feasibility_note(tolerance),
                 max_columns=3,
                 heading=False,
@@ -1006,8 +1177,14 @@ def plot_constraint_optimization_progress(
         )
         objective_line = history_axis.lines[0]
         # Red crosses mark objective values of infeasible designs, which can lie below the
-        # final value only because they violate a constraint.
-        record_objectives = np.asarray([item.objective_value for item in records], dtype=np.float64)
+        # final value only because they violate a constraint; green circles mark feasible
+        # designs, as in the other two panels.
+        objective_good = history_axis.scatter(
+            violation_iterations[violation_feasible],
+            record_objectives[violation_feasible],
+            label="feasible design" if np.any(violation_feasible) else None,
+            **_FEASIBLE_MARKER,
+        )
         objective_bad = history_axis.scatter(
             violation_iterations[~violation_feasible],
             record_objectives[~violation_feasible],
@@ -1024,6 +1201,8 @@ def plot_constraint_optimization_progress(
             violation_feasible,
             styles,
             tolerance,
+            # The design-panel note states the tolerance value.
+            tolerance_label="feasibility tolerance",
         )
         _set_grid(violation_axis, True)
         if include_legend:
@@ -1101,6 +1280,15 @@ def plot_constraint_optimization_progress(
                 )
             ),
         )
+        _set_marker_offsets(
+            objective_good,
+            np.column_stack(
+                (
+                    violation_iterations[shown & violation_feasible],
+                    record_objectives[shown & violation_feasible],
+                )
+            ),
+        )
         figure.suptitle(
             f"{optimization_method or 'Constrained optimization'}, "
             f"iteration {iteration_coordinates[frame]}"
@@ -1118,12 +1306,49 @@ def plot_constraint_optimization_progress(
             violation_good,
             violation_bad,
             objective_bad,
+            objective_good,
         )
 
     with _figure_context(True):
         _mark_end_of_run_entries(figure)
+        constraint_rings = (
+            _current_ring(spatial_axis),
+            _current_ring(history_axis),
+            _current_ring(violation_axis),
+        )
+        _add_legend_entry(history_axis, constraint_rings[1], "current design")
+
+        def ringed_update(frame: int) -> tuple[Artist, ...]:
+            """Draw one frame and ring its current design in all three panels.
+
+            Parameters
+            ----------
+            frame : int
+                Zero-based (first index is 0) animation frame index.
+
+            Returns
+            -------
+            tuple[Artist, ...]
+                Artists of the frame update and the three current-design rings.
+            """
+            updated = update(frame)
+            _set_marker_offsets(constraint_rings[0], path[frame : frame + 1, :2])
+            _set_marker_offsets(
+                constraint_rings[1],
+                [[iteration_coordinates[frame], objective_values[frame]]],
+            )
+            # The violation panel rings the newest record already reached.
+            reached = np.flatnonzero(constrained_frames <= frame)
+            _set_marker_offsets(
+                constraint_rings[2],
+                [[violation_iterations[reached[-1]], violation_values[reached[-1]]]]
+                if reached.size
+                else np.empty((0, 2)),
+            )
+            return (*updated, *constraint_rings)
+
         return plot_create_gif_video_slider(
-            figure, path.shape[0], update, animation_options=animation_options
+            figure, path.shape[0], ringed_update, animation_options=animation_options
         )
 
 
@@ -1133,6 +1358,7 @@ def _constraint_history_plot(
     styles: ProgressStyleOptions,
     plot_options: PlotOptions | None,
     start_objective: float,
+    start_state: tuple[float, bool] | None,
 ) -> PlotResult:
     """Plot recorded objective values and largest constraint violations.
 
@@ -1140,8 +1366,7 @@ def _constraint_history_plot(
     largest constraint violations (``ConstraintValues.violation``). It uses each record's stored
     iteration identifier for objective and violation histories. Complete records keep their
     evidence attached to the same design. Green circles mark feasible designs and red crosses
-    infeasible ones in the violation panel; red crosses also mark infeasible designs in the
-    objective panel.
+    infeasible ones in both panels.
 
     Parameters
     ----------
@@ -1157,8 +1382,11 @@ def _constraint_history_plot(
         Objective of the start design, drawn at iteration 0 as an open circle, as in the
         two-variable view. On a linear axis, a start more than three paddings outside the
         finite recorded range would flatten the history. It is then drawn as an open triangle
-        on the axis edge, with its value written beside it. A start at or below zero keeps the
+        on the axis edge, and its legend entry states its value. A start at or below zero keeps the
         objective axis linear.
+    start_state : tuple[float, bool] | None
+        Largest violation and feasibility of the start design, drawn at iteration 0 of the
+        violation panel, or None to start the violation history at the first record.
 
     Returns
     -------
@@ -1178,6 +1406,13 @@ def _constraint_history_plot(
         _plot_objective_history(
             axes[0], iterations, objectives, label="objective", options=styles.objective_line
         )
+        if np.any(feasible):
+            axes[0].scatter(
+                iterations[feasible],
+                objectives[feasible],
+                label="feasible design",
+                **_FEASIBLE_MARKER,
+            )
         if np.any(~feasible):
             axes[0].scatter(
                 iterations[~feasible],
@@ -1208,15 +1443,6 @@ def _constraint_history_plot(
         if off_scale:
             axes[0].set_ylim(low - pad, high + pad)
             shown_start = high + pad if start_objective > high else low - pad
-            axes[0].annotate(
-                f"start {_number(start_objective)} (off scale)",
-                xy=(0.0, shown_start),
-                xytext=(8.0, -4.0 if start_objective > high else 4.0),
-                textcoords="offset points",
-                va="top" if start_objective > high else "bottom",
-                fontsize=0.85 * plt.rcParams["font.size"],
-                color=NEUTRAL_COLOR,
-            )
         axes[0].plot(
             [0],
             [shown_start],
@@ -1224,16 +1450,58 @@ def _constraint_history_plot(
             marker=("^" if start_objective > high else "v") if off_scale else "o",
             markersize=8.0,
             markerfacecolor="white",
-            markeredgecolor=NEUTRAL_COLOR,
+            # An infeasible start carries the infeasible color, as in the violation panel.
+            markeredgecolor=(
+                BAD_COLOR if start_state is not None and not start_state[1] else NEUTRAL_COLOR
+            ),
             markeredgewidth=1.5,
             zorder=3.5,
             clip_on=False,
-            label="start",
+            # The legend states an off-scale start value, clear of every line in the panel.
+            label=f"start, {_number(start_objective)} (off scale, at the edge; dashed link)"
+            if off_scale
+            else "start",
         )
+        if off_scale and finite.size:
+            # A dashed link from the edge mark to the first record keeps the first change
+            # visible; the axis break is the dash pattern.
+            axes[0].plot(
+                [0.0, float(iterations[0])],
+                [shown_start, float(objectives[0])],
+                color=NEUTRAL_COLOR,
+                linestyle=(0.0, (2.0, 2.0)),
+                linewidth=1.0,
+                zorder=2.0,
+                clip_on=False,
+            )
         tolerance = _common_tolerance(records)
-        _violation_panel(axes[1], iterations, violation, feasible, styles, tolerance)
+        if start_state is not None:
+            iterations = np.concatenate(([0], iterations))
+            violation = np.concatenate(([start_state[0]], violation))
+            feasible = np.concatenate(([start_state[1]], feasible))
+        tolerance_label = (
+            "feasibility tolerance"
+            if tolerance is None
+            else f"feasibility tolerance, {_number(tolerance)}"
+        )
+        _violation_panel(
+            axes[1],
+            iterations,
+            violation,
+            feasible,
+            styles,
+            tolerance,
+            tolerance_label=tolerance_label,
+        )
         _legend_above(axes[0])
-        _legend_above(axes[1], title=_feasibility_note(tolerance), max_columns=3, heading=False)
+        # A drawn tolerance line names the feasibility test; otherwise a note states it.
+        tolerance_drawn = any(line.get_label() == tolerance_label for line in axes[1].lines)
+        _legend_above(
+            axes[1],
+            title=None if tolerance_drawn else _feasibility_note(tolerance),
+            max_columns=3,
+            heading=False,
+        )
         figure.suptitle(
             f"{optimization_method or 'Constrained optimization'}, "
             f"{np.asarray(records[-1].point).size} variables: "

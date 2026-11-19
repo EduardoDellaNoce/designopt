@@ -1774,7 +1774,15 @@ Figure style:
 - A plot that creates its own figure uses the shared DesignOptPy style (`designoptpy.core.plotting.style.figure_style`): the Computer Modern font, Paul Tol's colorblind-safe colors, and the constrained layout. A plot that draws into a supplied `ax` keeps the caller's font and sizes.
 - Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, always with a second cue (marker shape, fill, or hatching). Other series take blue, cyan, yellow, and purple.
 - Objective backgrounds are a light field with thin contour lines. A level count places the levels at value quantiles, so steep fields still show their valleys; the colorbar says so.
-- Legends sit above the panels. Dense histories drop their markers. Converged populations in static population figures are zoomed, and the title says so.
+- Legends sit above the panels. In `plot_objective_value_progress_nd` and in the whole-space panel of `plot_point_gradient_progress`, a dense design path marks about ten landmark designs instead of every design; the other dense histories draw lines without markers. Converged populations in static population figures are zoomed, the title says so, and grey triangles on the edges mark designs outside the zoom.
+- Design-space panels of coordinates with comparable bound spans (within a factor of four) use equal scaling, so distances and angles are true. Animations keep one panel layout in every frame.
+- `plot_point_gradient_progress` draws the gradient and the search direction as long as the step by default (`arrow_scale=None`): the arrows show directions, and the legend states both norms. A number for `arrow_scale` draws both vectors at that multiple, so their lengths stay comparable.
+- `plot_constraint_optimization_progress` evaluates the constraints once at the start design (`evaluate_start_constraints=True`), so the violation history starts at iteration 0. This can run the constraint callbacks once more; `False` avoids it.
+- Large differential-evolution and genetic-algorithm stage figures draw the connector lines of at most 12 evenly spaced targets or couples; the title states the count. Markers show every design.
+- Stage figures trace one decision through all stages with dark rings and lines (one target, couple, or particle) and count designs that stack on one point.
+  A count includes the designs within 0.5 % of the bound range of both plotted coordinates of the most crowded design; the figure footnote states this.
+- `selected_pairs=[(0, 2)]` makes a stage figure show chosen coordinate pairs; one pair gives a two-by-two grid of the four stages.
+  Use one pair for a report or a slide: the four-column figures of many pairs are for screen inspection.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
 The other views create their own figure.
 Constraint boundaries:
@@ -1801,7 +1809,7 @@ Progress plot layout:
 
 - Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 - To show fewer views, use `selected_pairs` or `panel_budget`. `panel_budget` keeps the objective history.
-- `subplot_structure="grid"` arranges a two-column dashboard in one figure.
+- `subplot_structure="grid"` (the default) arranges a two-column dashboard in one figure; `"horizontal"` puts all panels in one row and `"vertical"` in one column.
 - Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair.
   These evaluations are outside the completed solver counts. Disabling both backgrounds avoids model work.
 - For more than two dimensions, unplotted coordinates stay at `initial_point`.

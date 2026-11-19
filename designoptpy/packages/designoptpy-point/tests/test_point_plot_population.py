@@ -199,11 +199,11 @@ def test_default_stage_keeps_the_generic_current_next_projection() -> None:
             assert_xy_data(pair_axes, identifier, expected[:, [first, second]])
 
 
-def test_population_progress_uses_all_ordered_pairs_and_style_overrides() -> None:
-    """Three variables produce six current/next-population projections.
+def test_population_progress_shows_each_pair_once_with_style_overrides() -> None:
+    """Three variables produce three current/next-population projections, one per pair.
 
-    Regression: Three-variable population progress must expose all six ordered pairs and preserve
-    styled data.
+    Regression: Three-variable population progress must show every unordered pair exactly once,
+    with the lower-numbered variable across, and preserve styled data.
 
     No explicit inputs.
 
@@ -214,8 +214,8 @@ def test_population_progress_uses_all_ordered_pairs_and_style_overrides() -> Non
 
     Notes
     -----
-    Ordered pairs distinguish horizontal from vertical coordinates, so reversing a pair
-    reverses the displayed columns.
+    The lower triangle of the scatterplot matrix holds each pair once; a swapped panel would
+    repeat the same designs.
     """
 
     result = population_trace_result()
@@ -231,10 +231,13 @@ def test_population_progress_uses_all_ordered_pairs_and_style_overrides() -> Non
         ),
     )
     assert not isinstance(plotted, AnimationController)
-    assert not isinstance(plotted, AnimationController)
+    shown = [(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes]
+    assert sorted(shown) == sorted(
+        (names[first], names[second]) for first in range(3) for second in range(first + 1, 3)
+    )
     for first, first_name in enumerate(names):
         for second, second_name in enumerate(names):
-            if first == second:
+            if first >= second:
                 continue
             axis = next(
                 axis
@@ -246,8 +249,9 @@ def test_population_progress_uses_all_ordered_pairs_and_style_overrides() -> Non
                 ("next", result.history[-1].population),
             ):
                 assert_xy_data((axis,), identifier, expected[:, [first, second]])
-    np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.0, 1.0])
-    np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.0, 1.0])
+    # The bounds [-1, 1] are shown with a 3 % display margin on each side.
+    np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.06, 1.06])
+    np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.06, 1.06])
 
 
 def test_population_observed_limits_enclose_shifted_samples() -> None:
@@ -1067,3 +1071,43 @@ def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
         matplotlib.colors.to_rgb("brown"),
     )
     controller.figure.canvas.draw()
+
+
+def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
+    """One selected coordinate pair gives the four stages a two-by-two grid of that pair.
+
+    Regression: ``selected_pairs`` must choose the shown coordinates of a stage figure, place
+    the four stages of one pair in a two-by-two grid, and be rejected by the generic view.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A three-variable result has three pairs; selecting (0, 2) shows variables 1 and 3 only.
+    """
+    result = population_stage_result("differential_evolution", 3)
+    plotted = plot_population_progress(
+        result,
+        stage="differential_evolution",
+        show_contour=False,
+        variable_names=("a", "b", "c"),
+        selected_pairs=[(0, 2)],
+    )
+    assert not isinstance(plotted, AnimationController)
+    assert len(plotted.axes) == 4
+    assert {(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes} == {("a", "c")}
+    rows = {round(axis.get_position().y0, 6) for axis in plotted.axes}
+    columns = {round(axis.get_position().x0, 6) for axis in plotted.axes}
+    assert len(rows) == 2 and len(columns) == 2
+    plt.close(plotted.figure)
+    with pytest.raises(ValueError, match="selected_pairs"):
+        plot_population_progress(result, show_contour=False, selected_pairs=[(0, 1)])
+    with pytest.raises(ValueError, match="selected_pairs"):
+        plot_population_progress(
+            result, stage="differential_evolution", show_contour=False, selected_pairs=[(1, 1)]
+        )

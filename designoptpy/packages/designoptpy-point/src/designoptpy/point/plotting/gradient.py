@@ -25,8 +25,9 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
@@ -43,6 +44,7 @@ from designoptpy.point.results import GradientIteration, OptimizationResult
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
     DENSE_POINTS,
+    LANDMARK_COUNT,
     ORDER_COLORMAP,
     PlotOptions,
     PlotResult,
@@ -58,11 +60,13 @@ from .base import (
     _legend_above,
     _log_if_wide,
     _mark_end_of_run_entries,
+    _mark_persistent,
     _number,
     _objective_grid,
     _order_norm,
     _plot_objective,
     _plot_objective_contour,
+    _set_design_axis_limits,
     _set_grid,
     _set_marker_offsets,
     _target_axes,
@@ -111,7 +115,10 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
     gradient of iteration ``k`` is the gradient at the start of that step, so the label says
     "at the step start". A
     panel uses a logarithmic axis when its positive values span more than two decades, so
-    late, small values stay visible. Above 40 records the markers are dropped. Each
+    late, small values stay visible. Above 40 records the markers are dropped, and even and
+    odd iterations become two lines (solid and dashed): a step size or norm that alternates
+    from one iteration to the next, as in the zig-zag of steepest descent, then shows as two
+    separate curves instead of a solid band. Each
     gradient belongs to its record starting_point, before the accepted design update. A raw gradient
     can remain nonzero at a bound-constrained optimum because the box blocks descent. Projected
     stationarity tests only feasible descent directions. The norm curve is diagnostic evidence, not
@@ -125,28 +132,58 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
         for item in gradient_steps
     ):
         raise ValueError("gradient evidence is unavailable; enable retain_derivatives.")
-    iterations = [item.iteration for item in gradient_steps]
-    norms = [float(np.linalg.norm(item.gradient)) for item in gradient_steps]
-    steps = [item.step_size for item in gradient_steps]
+    iterations = np.asarray([item.iteration for item in gradient_steps])
+    norms = np.asarray([float(np.linalg.norm(item.gradient)) for item in gradient_steps])
+    steps = np.asarray([item.step_size for item in gradient_steps], dtype=np.float64)
     dense = len(gradient_steps) > DENSE_POINTS
     style: dict[str, Any] = {
         "color": item_color(0),
-        "linewidth": 1.1 if dense else 1.5,
-        "marker": "None" if dense else "o",
+        "linewidth": 1.5,
+        "marker": "o",
         "markersize": 4.5,
     }
     with _figure_context(True):
         figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.0))
         axes = tuple(np.asarray(axes_array).reshape(-1))
-        for axis, values, label in (
-            (axes[0], norms, r"gradient norm at the step start $\|\nabla f\|_2$"),
-            (axes[1], steps, r"accepted step size $\alpha$"),
+        for axis, values, title, quantity in (
+            (axes[0], norms, "gradient norm at the step start", r"$\|\nabla f\|_2$"),
+            (axes[1], steps, "accepted step size", r"$\alpha$"),
         ):
-            axis.plot(iterations, values, **style)
+            if dense:
+                # Two curves, so an alternation from step to step does not fill a band.
+                even = iterations % 2 == 0
+                axis.plot(
+                    iterations[even],
+                    values[even],
+                    color=item_color(0),
+                    linewidth=1.0,
+                    label="even iteration",
+                )
+                axis.plot(
+                    iterations[~even],
+                    values[~even],
+                    color=darker_color(item_color(1), 0.7),
+                    linewidth=1.0,
+                    linestyle=(0.0, (3.0, 1.5)),
+                    label="odd iteration",
+                )
+            else:
+                axis.plot(iterations, values, **style)
             if not _log_if_wide(axis, values):
                 axis.set_ylim(bottom=0.0)
-            axis.set_ylabel(label)
+            axis.set_ylabel(quantity)
+            axis.set_title(title, loc="left")
             _iteration_axis(axis)
+        if dense:
+            figure.legend(
+                *axes[0].get_legend_handles_labels(),
+                loc="outside upper center",
+                ncols=2,
+                frameon=False,
+                title="even and odd iterations as separate lines: a value that alternates "
+                "from step to step (zig-zag) shows as two curves",
+                title_fontsize=plt.rcParams["legend.fontsize"],
+            )
     _finish_owned_figure(figure)
     return PlotResult(figure=figure, axes=axes)
 
@@ -372,13 +409,62 @@ def _spatial_quiver(
     )
 
 
+def _frame_arrow_scales(
+    requested: float | None,
+    step: np.ndarray,
+    vectors: tuple[np.ndarray, np.ndarray],
+    bound_spans: np.ndarray,
+) -> tuple[float, float]:
+    """Return the drawing multipliers of the gradient and search-direction arrows of one step.
+
+    Parameters
+    ----------
+    requested : float | None
+        Finite multiplier of the caller for both arrows, or None for automatic multipliers.
+    step : np.ndarray
+        Step displacement (end minus start), shape (n_variables,).
+    vectors : tuple[np.ndarray, np.ndarray]
+        Stored gradient and search direction, each shape (n_variables,).
+    bound_spans : np.ndarray
+        Upper minus lower bound of each variable; infinite spans are allowed.
+
+    Returns
+    -------
+    tuple[float, float]
+        Multipliers of the gradient and of the search direction. A given ``requested`` applies to
+        both. Otherwise each multiplier draws its vector as long as the step; for a zero step, as
+        long as one tenth of the smallest finite bound span (1 when no span is finite). A zero
+        or nonfinite vector gets 1.
+
+    Notes
+    -----
+    A fixed multiplier fails across a run: an early direction can be thousands of times longer
+    than a late step, so the local view either loses the step or the arrow. The gradient and the
+    search direction can also differ in length by orders of magnitude (conjugate gradient and
+    quasi-Newton directions include curvature), so one shared multiplier hides the shorter
+    arrow. The automatic multipliers therefore show directions only, each at the length of the
+    step; the legend states the vector norms.
+    """
+    if requested is not None:
+        return float(requested), float(requested)
+    target = float(np.linalg.norm(step))
+    if not np.isfinite(target) or target == 0.0:
+        finite = bound_spans[np.isfinite(bound_spans) & (bound_spans > 0.0)]
+        target = 0.1 * float(np.min(finite)) if finite.size else 1.0
+    scales: list[float] = []
+    for vector in vectors:
+        length = float(np.linalg.norm(vector))
+        scales.append(target / length if np.isfinite(length) and length > 0.0 else 1.0)
+    return scales[0], scales[1]
+
+
 @_close_new_figures_on_error
 def plot_point_gradient_progress(
     result: OptimizationResult,
     *,
     optimization_method: str = "Conjugate gradient",
     design_variable_names: tuple[str, ...] | None = None,
-    arrow_scale: float = 0.01,
+    arrow_scale: float | None = None,
     show_contour: bool = True,
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
@@ -400,8 +486,12 @@ def plot_point_gradient_progress(
         Method label displayed in the figure. No solver is executed.
     design_variable_names : tuple[str, ...] | None
         Labels for the plotted design coordinates.
-    arrow_scale : float
-        Multiplier for both stored gradient and search-direction vectors.
+    arrow_scale : float | None
+        Finite multiplier for both stored gradient and search-direction vectors, so their
+        lengths stay comparable. None (the default) shows directions only: each arrow is drawn
+        as long as the step (one tenth of the smallest bound span for a zero step), and the
+        legend states the norms of both vectors. Gradient and search direction can differ in
+        length by orders of magnitude, so a shared multiplier can hide the shorter arrow.
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
@@ -432,8 +522,8 @@ def plot_point_gradient_progress(
     Notes
     -----
     The detail panel is a local view: its limits follow the current step and its arrows, with
-    equal scaling of both coordinates for two variables, and grey marks the space outside the
-    bounds where the objective field ends.
+    equal scaling of all coordinates (a cubic box for three variables), and grey marks the space
+    outside the bounds where the objective field ends.
     The detail panel draws each stored gradient (purple arrow, named by its gradient symbol) and
     search direction (blue arrow, named ``d``)
     at the starting point of one step (open circle), with the dashed step to its end point (dark
@@ -465,7 +555,7 @@ def plot_point_gradient_progress(
         raise ValueError("gradient and search_direction evidence was not retained for this plot.")
     if dimension not in (2, 3):
         raise ValueError("gradient progress requires two or three variables.")
-    if not np.isfinite(arrow_scale):
+    if arrow_scale is not None and not np.isfinite(arrow_scale):
         raise ValueError("arrow_scale must be finite.")
     names = _variable_names(dimension, design_variable_names)
     styles = style_options or ProgressStyleOptions()
@@ -537,11 +627,16 @@ def plot_point_gradient_progress(
                 assert isinstance(axis, Axes3D)
                 axis.set_zlabel(names[2])
                 limit_setters.append(axis.set_zlim)
-                # A smaller box keeps the tick labels inside the figure.
-                axis.set_box_aspect(None, zoom=0.8)
-                # Few ticks keep the labels of the three axes apart.
+                # A smaller box keeps the tick labels inside the figure. The local view has
+                # equal spans on all three axes, so a cubic box keeps its directions true.
+                axis.set_box_aspect((1.0, 1.0, 1.0) if axis is iteration_axis else None, zoom=0.8)
+                # Few ticks keep the labels of the three axes apart; the local view has the
+                # longest tick labels, so it takes three ticks per axis.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
-                    coordinate_axis.set_major_locator(MaxNLocator(4))
+                    coordinate_axis.set_major_locator(
+                        MaxNLocator(3 if axis is iteration_axis else 4)
+                    )
+                    coordinate_axis.labelpad = 10.0
             for coordinate, set_limits in enumerate(limit_setters):
                 if use_design_space_as_axis_limits:
                     set_limits(*_design_limits(result, coordinate))
@@ -550,6 +645,9 @@ def plot_point_gradient_progress(
                         float(path[:, coordinate].min()) - 0.05,
                         float(path[:, coordinate].max()) + 0.05,
                     )
+            if dimension == 2 and use_design_space_as_axis_limits and axis is progress_axis:
+                # Equal scaling for comparable spans, as in the local view and other panels.
+                _set_design_axis_limits(axis, result, 0, 1)
             _set_grid(axis, True)
         previous_point = _plot_spatial_line(
             iteration_axis,
@@ -579,7 +677,14 @@ def plot_point_gradient_progress(
             iteration_axis,
             empty,
             _artist_options(
-                {"color": NEUTRAL_COLOR, "linestyle": "--", "linewidth": 1.3, "label": "step"},
+                {
+                    "color": NEUTRAL_COLOR,
+                    "linestyle": "--",
+                    "linewidth": 1.0,
+                    "label": "step",
+                    # Below the arrows: a search direction along the step stays visible.
+                    "zorder": 1.5,
+                },
                 styles.path,
             ),
         )
@@ -589,7 +694,7 @@ def plot_point_gradient_progress(
             _artist_options(
                 {
                     "color": item_color(0),
-                    "alpha": 0.6 if dense else 1.0,
+                    "alpha": 0.85 if dense else 1.0,
                     "linestyle": "-",
                     "linewidth": 1.0 if dense else 1.4,
                     "label": "accepted path",
@@ -598,10 +703,16 @@ def plot_point_gradient_progress(
                 styles.path,
             ),
         )
+        # A dense path marks about ten landmark designs instead of every accepted design.
+        stride = int(np.ceil((path.shape[0] - 1) / LANDMARK_COUNT)) if dense else 1
         accepted_style = marker_style(
-            "o", 3.0 if dense else 5.0, item_color(0), "white", "accepted design"
+            "o",
+            5.0,
+            item_color(0),
+            "white",
+            f"accepted design, 1 of every {stride}" if stride > 1 else "accepted design",
         )
-        accepted_style["markeredgewidth"] = 0.0 if dense else 0.6
+        accepted_style["markeredgewidth"] = 0.6
         accepted_points = _plot_spatial_line(
             progress_axis,
             empty,
@@ -630,17 +741,24 @@ def plot_point_gradient_progress(
             math_fontfamily=plt.rcParams["mathtext.fontset"],
         )
         gradient_options = _artist_options(
-            {"color": item_color(3), "linewidth": 1.5, "label": "gradient (ascent)"},
+            {"color": item_color(3), "linewidth": 1.5, "label": "gradient (ascent)", "zorder": 3.0},
             styles.gradient_arrow,
         )
         search_options = _artist_options(
-            {"color": item_color(0), "linewidth": 1.5, "label": "search direction"},
+            {"color": item_color(0), "linewidth": 1.5, "label": "search direction", "zorder": 3.0},
             styles.search_direction_arrow,
         )
         # Proxy symbols list the arrows, which each frame creates again.
         arrow_symbols = [
-            Line2D([], [], color=gradient_options.get("color"), linewidth=2.5),
-            Line2D([], [], color=search_options.get("color"), linewidth=2.5),
+            Line2D(
+                [],
+                [],
+                linestyle="None",
+                marker=r"$\rightarrow$",
+                markersize=14.0,
+                color=options.get("color"),
+            )
+            for options in (gradient_options, search_options)
         ]
         full_limits = [
             axis_limits() for axis_limits in (iteration_axis.get_xlim, iteration_axis.get_ylim)
@@ -651,16 +769,44 @@ def plot_point_gradient_progress(
         shaded_outside = show_contour and dimension == 2
         if shaded_outside:
             iteration_axis.set_facecolor("#E4E4E4")
+        local_window: Rectangle | None = None
         if dimension == 2:
             iteration_axis.set_aspect("equal", adjustable="box")
+            # Few ticks: the local view can be narrow, with long tick labels.
+            for coordinate_axis in (iteration_axis.xaxis, iteration_axis.yaxis):
+                coordinate_axis.set_major_locator(MaxNLocator(4))
+            # The whole-space panel outlines the window of the local view.
+            local_window = Rectangle(
+                (0.0, 0.0),
+                0.0,
+                0.0,
+                fill=False,
+                edgecolor=NEUTRAL_COLOR,
+                linewidth=1.0,
+                linestyle=(0.0, (2.0, 1.5)),
+                # Above the final-design marker, with a white halo, so the box stays visible
+                # when the local view is the last step.
+                zorder=4.5,
+                path_effects=[withStroke(linewidth=2.5, foreground="white")],
+                label="local view (left panel), at least 3 % wide",
+            )
+            progress_axis.add_patch(local_window)
         if dimension == 3:
             full_limits.append(cast(Axes3D, iteration_axis).get_zlim())
         _legend_above(
             iteration_axis,
-            [previous_point, step_line, current_point, *arrow_symbols, final_point],
+            # With directions drawn as long as the step, the search-direction arrow covers a
+            # step along it, so the step line gets a legend entry only for a fixed arrow scale.
+            [
+                previous_point,
+                *([step_line] if arrow_scale is not None else []),
+                current_point,
+                *arrow_symbols,
+                final_point,
+            ],
             [
                 "step start",
-                "step",
+                *(["step"] if arrow_scale is not None else []),
                 "step end",
                 str(gradient_options.get("label")),
                 str(search_options.get("label")),
@@ -668,10 +814,17 @@ def plot_point_gradient_progress(
             ],
             title="local view of one step",
             heading=False,
+            max_columns=2,
         )
         _legend_above(
             progress_axis,
-            [accepted_path, initial_point, accepted_points, progress_final],
+            [
+                accepted_path,
+                initial_point,
+                accepted_points,
+                progress_final,
+                *([] if local_window is None else [local_window]),
+            ],
             title="whole design space" if show_contour else None,
             heading=False,
         )
@@ -710,11 +863,17 @@ def plot_point_gradient_progress(
                 current.reshape(1, -1) if frame == len(gradient_steps) - 1 else empty,
             )
             _set_spatial_line(step_line, np.vstack((previous, current)))
+            gradient_scale, direction_scale = _frame_arrow_scales(
+                arrow_scale,
+                current - previous,
+                (step.gradient, step.search_direction),
+                bounds_high[:dimension] - bounds_low[:dimension],
+            )
             vector_artists.append(
                 _spatial_quiver(
                     iteration_axis,
                     previous,
-                    arrow_scale * np.asarray(step.gradient, dtype=np.float64),
+                    gradient_scale * np.asarray(step.gradient, dtype=np.float64),
                     gradient_options,
                 )
             )
@@ -722,24 +881,42 @@ def plot_point_gradient_progress(
                 _spatial_quiver(
                     iteration_axis,
                     previous,
-                    arrow_scale * np.asarray(step.search_direction, dtype=np.float64),
+                    direction_scale * np.asarray(step.search_direction, dtype=np.float64),
                     search_options,
                 )
             )
             # Names at the arrow tips tell the two arrows apart without color.
-            for vector, name, options in (
-                (step.gradient, r"$\nabla f$", gradient_options),
-                (step.search_direction, r"$d$", search_options),
+            for vector, name, options, scale in (
+                (step.gradient, r"$\nabla f$", gradient_options, gradient_scale),
+                (step.search_direction, r"$d$", search_options, direction_scale),
             ):
-                tip = previous + arrow_scale * np.asarray(vector, dtype=np.float64)
+                tip = previous + scale * np.asarray(vector, dtype=np.float64)
                 color = options.get("color", NEUTRAL_COLOR)
                 if dimension == 2:
+                    # Past the head along the arrow (the panel has equal scaling, so the data
+                    # direction is the drawn direction): the name covers neither its own shaft
+                    # nor its head.
+                    along = np.asarray(vector, dtype=np.float64)[:2]
+                    along = along / max(float(np.linalg.norm(along)), np.finfo(float).tiny)
                     vector_artists.append(
                         iteration_axis.annotate(
                             name,
                             xy=(float(tip[0]), float(tip[1])),
-                            # The two labels sit on opposite sides, so neither covers a head.
-                            xytext=(6.0, 6.0) if name == r"$\nabla f$" else (6.0, -12.0),
+                            xytext=(8.0 * float(along[0]), 8.0 * float(along[1])),
+                            horizontalalignment=(
+                                "left"
+                                if along[0] > 0.3
+                                else "right"
+                                if along[0] < -0.3
+                                else "center"
+                            ),
+                            verticalalignment=(
+                                "bottom"
+                                if along[1] > 0.3
+                                else "top"
+                                if along[1] < -0.3
+                                else "center"
+                            ),
                             textcoords="offset points",
                             color=color,
                             fontproperties=label_font,
@@ -748,8 +925,9 @@ def plot_point_gradient_progress(
                         )
                     )
                 else:
-                    # Past the tip along the arrow, so the name does not cover the head.
-                    beyond_tip = tip + 0.15 * (tip - previous)
+                    # Past the tip along the arrow, so the name covers neither the head nor a
+                    # marker at the step end; a white halo keeps it readable over the path.
+                    beyond_tip = tip + 0.3 * (tip - previous)
                     vector_artists.append(
                         cast(Axes3D, iteration_axis).text(
                             float(beyond_tip[0]),
@@ -758,6 +936,8 @@ def plot_point_gradient_progress(
                             name,
                             color=color,
                             fontproperties=label_font,
+                            path_effects=[withStroke(linewidth=2.5, foreground="white")],
+                            zorder=6.0,
                         )
                     )
             # The detail panel zooms to this step, so short late steps and their arrows stay
@@ -766,13 +946,15 @@ def plot_point_gradient_progress(
                 (
                     previous,
                     current,
-                    previous + arrow_scale * np.asarray(step.gradient, dtype=np.float64),
-                    previous + arrow_scale * np.asarray(step.search_direction, dtype=np.float64),
+                    previous + gradient_scale * np.asarray(step.gradient, dtype=np.float64),
+                    previous
+                    + direction_scale * np.asarray(step.search_direction, dtype=np.float64),
                 )
             )
             low, high = corners.min(axis=0), corners.max(axis=0)
             spans = np.array([np.ptp(limits) for limits in full_limits])
-            half = np.maximum(0.6 * (high - low), 1e-6 * spans)
+            # A margin of 20 % of the step box on each side leaves room for the arrow names.
+            half = np.maximum(0.7 * (high - low), 1e-6 * spans)
             center = 0.5 * (low + high)
             limit_setters: list[Callable[[float, float], object]] = [
                 iteration_axis.set_xlim,
@@ -780,9 +962,9 @@ def plot_point_gradient_progress(
             ]
             if dimension == 3:
                 limit_setters.append(cast(Axes3D, iteration_axis).set_zlim)
-            if dimension == 2:
-                # Equal scaling keeps the angle between the gradient and the level sets true.
-                half[:] = float(np.max(half))
+            # Equal scaling keeps the angles between the step, the gradient, and the level sets
+            # true, also in three dimensions (with a cubic box).
+            half[:] = float(np.max(half))
             for coordinate, set_limits in enumerate(limit_setters):
                 set_limits(
                     center[coordinate] - half[coordinate], center[coordinate] + half[coordinate]
@@ -794,16 +976,32 @@ def plot_point_gradient_progress(
             detail_legend = iteration_axis.get_legend()
             if detail_legend is not None:
                 detail_legend.set_title(
-                    f"local view of iteration {step.iteration}: "
+                    f"local view of iteration {step.iteration}:\n"
                     rf"$\|\nabla f\|_2$ = {_number(float(np.linalg.norm(step.gradient)))}, "
+                    rf"$\|d\|_2$ = {_number(float(np.linalg.norm(step.search_direction)))}, "
                     f"step length {_number(float(np.linalg.norm(current - previous)))}\n"
-                    rf"arrows drawn at {_number(arrow_scale)} $\times$ their vectors"
-                    + ("; grey: outside the bounds" if beyond and shaded_outside else "")
-                    + ("; axes not to equal scale" if dimension == 3 else "")
+                    + (
+                        "arrows: directions only, drawn as long as the step"
+                        if arrow_scale is None
+                        else rf"arrows drawn at {_number(arrow_scale)} $\times$ their vectors"
+                    )
+                    + ("\ngrey: outside the bounds" if beyond and shaded_outside else "")
                 )
             revealed = path[: frame + 2]
             _set_spatial_line(accepted_path, revealed)
-            _set_spatial_line(accepted_points, revealed[1:])
+            # Landmarks: every stride-th accepted design (row numbers counted from the start).
+            landmark_rows = np.arange(stride, revealed.shape[0], stride)
+            _set_spatial_line(accepted_points, revealed[landmark_rows])
+            if local_window is not None:
+                # A window below 3 % of the whole-space span is drawn at that size around its
+                # center, so the box stays visible; the legend says so.
+                shown_half = np.maximum(half[:2], 0.015 * np.asarray(spans[:2]))
+                local_window.set_bounds(
+                    float(center[0] - shown_half[0]),
+                    float(center[1] - shown_half[1]),
+                    float(2.0 * shown_half[0]),
+                    float(2.0 * shown_half[1]),
+                )
             _set_spatial_line(
                 progress_final,
                 revealed[-1:] if frame == len(gradient_steps) - 1 else empty,
@@ -905,7 +1103,7 @@ def plot_point_line_search_progress(
     ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
     at the full recorded designs. Background evaluations can call user callbacks again; they do not
     alter completed solver counts. Animation reveals successive evaluations; the selected-step
-    reference is drawn on every frame, and its legend entry says "(at end)".
+    reference is drawn on every frame, and its legend entry says "(end result)".
 
     Each saved phase has its own item color and marker: bracketing trials are cyan circles,
     sectioning trials yellow squares, backtracking trials purple downward triangles, and other
@@ -1075,10 +1273,34 @@ def plot_point_line_search_progress(
             label=selection_label,
             **_artist_options({**selection_style, "zorder": 3.5}, styles.accepted_point),
         )
+        # One dotted guide per trial step size; the first one names them in the legend.
         evaluation_lines = [
-            axis.axvline(value, color=PHASE_COLOR, linestyle=":", linewidth=0.7, zorder=1.0)
-            for value in step_sizes
+            axis.axvline(
+                value,
+                color=PHASE_COLOR,
+                linestyle=":",
+                linewidth=0.7,
+                zorder=1.0,
+                label="trial step size" if index == 0 else None,
+            )
+            for index, value in enumerate(step_sizes)
         ]
+        # An animation rings the newest trial, which the legend title names.
+        current_ring = None
+        if animate:
+            current_ring = axis.scatter(
+                [],
+                [],
+                s=150.0,
+                facecolors="none",
+                edgecolors=NEUTRAL_COLOR,
+                linewidths=1.4,
+                zorder=4.0,
+                clip_on=False,
+                in_layout=False,
+                label="current trial",
+            )
+            current_ring.set_visible(False)
         accepted_line = axis.axvline(
             selected_step,
             color=reference_color,
@@ -1087,7 +1309,13 @@ def plot_point_line_search_progress(
             zorder=1.5,
             label=reference_label,
         )
+        # The reference is drawn in every frame; its legend entry says "(end result)".
+        _mark_persistent(accepted_line)
         axis.set_xlim(*_finite_limits(0.0, maximum_step))
+        # Tick labels in the number form of the figure (powers of ten below 0.001).
+        axis.xaxis.set_major_formatter(
+            FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
+        )
         axis.set_xlabel(r"step size $\alpha$")
         axis.set_ylabel("objective")
         _set_grid(axis, True)
@@ -1106,7 +1334,6 @@ def plot_point_line_search_progress(
         *evaluation_lines,
     ):
         trace_artist.set_visible(False)
-    legend = axis.get_legend()
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -1144,8 +1371,15 @@ def plot_point_line_search_progress(
         )
         for index, line in enumerate(evaluation_lines):
             line.set_visible(index <= frame)
-        if legend is not None:
-            legend.set_title(
+        if current_ring is not None:
+            newest = np.array([[step_sizes[frame], objectives[frame]]])
+            _set_marker_offsets(
+                current_ring, newest if np.all(np.isfinite(newest)) else np.empty((0, 2))
+            )
+        # The legend sync rebuilds the legend each frame, so the current one is looked up.
+        current_legend = axis.get_legend()
+        if current_legend is not None:
+            current_legend.set_title(
                 f"iteration {step.iteration}, trial {frame + 1} of {len(trace)}: "
                 f"{trace[frame].search_type.replace('_', ' ')}"
             )
@@ -1154,6 +1388,7 @@ def plot_point_line_search_progress(
             accepted_artist,
             accepted_line,
             *evaluation_lines,
+            *([] if current_ring is None else [current_ring]),
         )
 
     base_configuration = animation_options or AnimationOptions()

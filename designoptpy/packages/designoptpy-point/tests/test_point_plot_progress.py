@@ -1605,7 +1605,8 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     """Constraint boundaries, path prefixes, and recorded histories use the requested styles.
 
     Regression: Constraint animation must retain boundary geometry, recorded histories,
-    and requested styles.
+    and requested styles. The violation history must start with the evaluated start design at
+    iteration 0, and only the records without the start evaluation.
 
     No explicit inputs.
 
@@ -1616,7 +1617,8 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
 
     Notes
     -----
-    The inequality boundary is x + y = 0.75; the equality boundary is x - y = 0.
+    The inequality boundary is x + y = 0.75; the equality boundary is x - y = 0. The start
+    (0.8, 0.8) has the inequality residual 0.85 and the equality residual 0.
     """
 
     result = constrained_trace_result()
@@ -1640,7 +1642,11 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     assert_xy_data(static.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
     assert_xy_data(static.axes, "objective", [[0.0, 1.28], [1.0, 0.41], [2.0, 0.08]])
     # The largest violation of the residuals 0.15 (inequality) and 0.1 (equality) is 0.15.
-    assert_xy_data(static.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
+    assert_xy_data(static.axes, "violation", [[0.0, 0.85], [1.0, 0.15], [2.0, 0.0]])
+    records_only = plot_constraint_optimization_progress(
+        result, show_contour=False, evaluate_start_constraints=False, style_options=styles
+    )
+    assert_xy_data(records_only.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
     inequality_vertices = contour_vertices(static.axes, "inequality")
     equality_vertices = contour_vertices(static.axes, "equality")
     assert_allclose(np.sum(inequality_vertices, axis=1), 0.75, atol=1e-12)
@@ -1686,7 +1692,7 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
     animated.set_frame(2)
     assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
-    assert_xy_data(animated.figure.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
+    assert_xy_data(animated.figure.axes, "violation", [[0.0, 0.85], [1.0, 0.15], [2.0, 0.0]])
     assert animated.current_frame == 2
     assert "<script" in animated.animation.to_jshtml()
 
@@ -1773,7 +1779,8 @@ def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
     Notes
     -----
     A history can contain records without constraint evidence. Frame position controls
-    visibility; stored iteration identifiers preserve history chronology.
+    visibility; stored iteration identifiers preserve history chronology. The evaluated start
+    (2, 1) has the residual 1.5 at iteration 0.
     """
     base = sparse_gradient_result()
     history = (
@@ -1812,14 +1819,14 @@ def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
     assert isinstance(plotted, AnimationController)
     plotted.set_frame(2)
     assert_xy_data(plotted.figure.axes, "objective", [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125]])
-    assert_xy_data(plotted.figure.axes, "violation", [[1.0, 1.0]])
+    assert_xy_data(plotted.figure.axes, "violation", [[0.0, 1.5], [1.0, 1.0]])
     plotted.set_frame(3)
     assert_xy_data(
         plotted.figure.axes,
         "objective",
         [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125], [6.0, 0.17578125]],
     )
-    assert_xy_data(plotted.figure.axes, "violation", [[1.0, 1.0], [6.0, 0.0]])
+    assert_xy_data(plotted.figure.axes, "violation", [[0.0, 1.5], [1.0, 1.0], [6.0, 0.0]])
 
 
 @pytest.mark.parametrize("dimension", [1, 3])

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Any, Literal, cast
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,11 +32,12 @@ from matplotlib.collections import PathCollection
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, Normalize, to_rgba
 from matplotlib.container import StemContainer
 from matplotlib.contour import QuadContourSet
-from matplotlib.figure import Figure
+from matplotlib.figure import Figure, SubFigure
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
-from matplotlib.patches import Patch
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch, Rectangle
+from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -44,6 +45,7 @@ from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    GOOD_COLOR,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     darker_color,
@@ -58,6 +60,7 @@ from designoptpy.point.problem import (
     normalize_constraint_matrix,
 )
 from designoptpy.point.results import (
+    ConstrainedIteration,
     OptimizationResult,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -677,11 +680,72 @@ def _set_design_axis_limits(
     Returns
     -------
     None
-        The function applies finite display limits in place. Display limits describe the plotted
-        view, not additional optimization constraints.
+        The function applies finite display limits in place: the bounds widened by
+        :data:`DESIGN_MARGIN` of each span, so designs on a bound stay clear of the spines, and a
+        thin grey outline at the finite bounds. Display limits describe the plotted
+        view, not additional optimization constraints. When the two spans differ by at most a
+        factor of :data:`EQUAL_SCALE_SPAN_RATIO`, the axes also get equal scaling (one data unit
+        has the same length on both axes).
+
+    Notes
+    -----
+    Equal scaling shows true distances and angles in the design space: a circle stays a circle
+    and a step keeps its direction. Coordinates with very different spans usually have
+    different units, and equal scaling would squeeze one axis into a sliver, so they keep
+    independent scales.
     """
-    axis.set_xlim(*_design_limits(result, first))
-    axis.set_ylim(*_design_limits(result, second))
+    x_limits = _design_limits(result, first)
+    y_limits = _design_limits(result, second)
+    x_span, y_span = x_limits[1] - x_limits[0], y_limits[1] - y_limits[0]
+    # A margin of DESIGN_MARGIN of each span keeps designs on a bound clear of the spines; a
+    # thin grey outline marks the true bounds.
+    axis.set_xlim(x_limits[0] - DESIGN_MARGIN * x_span, x_limits[1] + DESIGN_MARGIN * x_span)
+    axis.set_ylim(y_limits[0] - DESIGN_MARGIN * y_span, y_limits[1] + DESIGN_MARGIN * y_span)
+    bounds = result.problem.bounds
+    if all(
+        np.isfinite(value)
+        for value in (
+            bounds.lower[first],
+            bounds.upper[first],
+            bounds.lower[second],
+            bounds.upper[second],
+        )
+    ) and not any(patch.get_gid() == BOUNDS_GID for patch in axis.patches):
+        # The outline uses the declared bounds, not the display limits, so a fixed
+        # coordinate (equal bounds) shows as a line, not as a range.
+        axis.add_patch(
+            Rectangle(
+                (float(bounds.lower[first]), float(bounds.lower[second])),
+                float(bounds.upper[first] - bounds.lower[first]),
+                float(bounds.upper[second] - bounds.lower[second]),
+                fill=False,
+                edgecolor="#9A9A9A",
+                linewidth=0.8,
+                zorder=0.6,
+                gid=BOUNDS_GID,
+            )
+        )
+    if (
+        x_span > 0.0
+        and y_span > 0.0
+        and max(x_span, y_span) <= EQUAL_SCALE_SPAN_RATIO * min(x_span, y_span)
+    ):
+        axis.set_aspect("equal", adjustable="box")
+        # One tick step on both axes: equal scaling then shows equal steps as equal lengths.
+        ticks = MaxNLocator(7, steps=[1, 2, 5, 10]).tick_values(0.0, max(x_span, y_span))
+        step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else max(x_span, y_span)
+        axis.xaxis.set_major_locator(MultipleLocator(step))
+        axis.yaxis.set_major_locator(MultipleLocator(step))
+
+
+DESIGN_MARGIN = 0.03
+"""Display margin around the design bounds, as a fraction of each span."""
+
+BOUNDS_GID = "design-bounds"
+"""Identifier of the thin outline that marks the design bounds inside a padded panel."""
+
+EQUAL_SCALE_SPAN_RATIO = 4.0
+"""Largest ratio of two design spans that still gets equal scaling in a design-space panel."""
 
 
 def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
@@ -845,6 +909,9 @@ def _plot_contour(
 DENSE_POINTS = 40
 """Point count above which a series drops its per-point markers and thins its line."""
 
+LANDMARK_COUNT = 10
+"""Number of landmark designs that a dense path marks (plus its ends) instead of every design."""
+
 FIELD_COLORMAP = LinearSegmentedColormap.from_list("designopt_field", ["#FFFFFF", "#CCD5DE"])
 """Light single-hue map of an objective background: white is low, slate grey is high."""
 
@@ -948,6 +1015,27 @@ END_OF_RUN_ENTRIES: tuple[str, ...] = ("final", "accepted step", "selected")
 """Starts of legend entries that name a result of the whole run or search."""
 
 
+_PERSISTENT_REFERENCES: WeakSet[Artist] = WeakSet()
+"""Reference artists of an end result that every animation frame draws."""
+
+
+def _mark_persistent(artist: Artist) -> None:
+    """Mark a reference artist of an end result that every animation frame draws.
+
+    Parameters
+    ----------
+    artist : Artist
+        Reference line, such as the final value or the selected step of a line search.
+
+    Returns
+    -------
+    None
+        :func:`_mark_end_of_run_entries` writes "(end result)" for its legend entry, not
+        "(at end)": the line is visible from the first frame.
+    """
+    _PERSISTENT_REFERENCES.add(artist)
+
+
 def _mark_end_of_run_entries(figure: Figure) -> None:
     """Mark legend entries of an animation that name a result shown only at the end.
 
@@ -959,9 +1047,11 @@ def _mark_end_of_run_entries(figure: Figure) -> None:
     Returns
     -------
     None
-        The function appends ``" (at end)"`` to each legend entry that starts with one of
-        :data:`END_OF_RUN_ENTRIES`, such as the final design, the final value, or the accepted
-        step, in place.
+        The function appends a mark to each legend entry that starts with one of
+        :data:`END_OF_RUN_ENTRIES`, in place: ``" (end result)"`` for a reference artist that
+        every frame draws (marked with :func:`_mark_persistent`: the final value, the selected
+        or accepted step), ``" (at end)"`` for a mark that appears only at the end (the final
+        design).
 
     Notes
     -----
@@ -973,13 +1063,20 @@ def _mark_end_of_run_entries(figure: Figure) -> None:
         legend = axis.get_legend()
         if legend is None:
             continue
+        persistent = {
+            str(artist.get_label())
+            for artist in axis.get_children()
+            if artist in _PERSISTENT_REFERENCES
+        }
         for text in legend.get_texts():
             label = text.get_text()
             end_of_run = label.startswith(END_OF_RUN_ENTRIES) or label.startswith(
                 ("accepted (", "no-motion")
             )
-            if (end_of_run or label == "accepted") and not label.endswith("(at end)"):
-                text.set_text(f"{label} (at end)")
+            if (end_of_run or label == "accepted") and not label.endswith(
+                ("(at end)", "(end result)")
+            ):
+                text.set_text(f"{label} ({'end result' if label in persistent else 'at end'})")
     # The longer entries can push a legend past the figure edge.
     _fit_legends(figure)
 
@@ -1031,6 +1128,7 @@ def _plot_objective_contour(
     *,
     levels: int | Sequence[float],
     options: Mapping[str, object] | None,
+    light: bool = False,
 ) -> tuple[QuadContourSet | None, QuadContourSet]:
     """Draw an objective background: a light filled field under thin contour lines.
 
@@ -1046,6 +1144,9 @@ def _plot_objective_contour(
     options : Mapping[str, object] | None
         Caller contour-line options, which replace the defaults. A ``cmap`` option replaces
         the default single line color, and a ``levels`` option replaces ``levels``.
+    light : bool
+        True draws the field at half opacity and the lines thinner and fainter, for panels
+        whose many small markers must stand out (population and stage panels).
 
     Returns
     -------
@@ -1088,8 +1189,13 @@ def _plot_objective_contour(
             cmap=field_colors,
             norm=band_norm,
             zorder=0.1,
+            alpha=0.5 if light else None,
         )
-    defaults: dict[str, object] = {"linewidths": 0.5, "zorder": 0.2}
+    defaults: dict[str, object] = {
+        "linewidths": 0.35 if light else 0.5,
+        "zorder": 0.2,
+        "alpha": 0.6 if light else 1.0,
+    }
     if "cmap" not in overrides:
         defaults["colors"] = FIELD_LINE_COLOR
     lines = _plot_contour(
@@ -1128,12 +1234,16 @@ def _field_colorbar(
     Returns
     -------
     None
-        The function adds the colorbar. Bands have equal height; the ticks name every band
+        The function adds the colorbar as an inset just right of the axes box, so it follows
+        the box of an equal-aspect panel. Bands have equal height; the ticks name every band
         limit, including the lowest and highest sampled value, with three significant digits.
     """
+    # The colorbar is an inset of the axes box itself, so it stays next to an equal-aspect
+    # slice that is narrower than its layout cell; the layout reserves room for the inset.
+    colorbar_axis = axis.inset_axes((1.04, 0.0, 0.045, 1.0))
     colorbar = figure.colorbar(
         filled if filled is not None else lines,
-        ax=axis,
+        cax=colorbar_axis,
         label=f"{label}, levels at quantiles" if quantile_levels else label,
     )
     colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
@@ -1310,19 +1420,306 @@ def _build_legend(
                 size=plt.rcParams["axes.titlesize" if heading else "legend.fontsize"]
             ),
         )
+    _show_legend_symbols(legend)
+    _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
+    return legend
+
+
+LEGEND_PADDING_GID = "legend-padding"
+"""Identifier of an empty legend row that only keeps legends of one row at equal heights."""
+
+
+def _current_ring(axis: Axes) -> PathCollection:
+    """Create the empty ring that marks the current design of an animation frame.
+
+    Parameters
+    ----------
+    axis : Axes
+        Panel that shows a path or a history.
+
+    Returns
+    -------
+    PathCollection
+        Hidden open dark ring labeled "current design", above the data; frames move it with
+        :func:`_set_marker_offsets`.
+    """
+    ring = axis.scatter(
+        [],
+        [],
+        s=170.0,
+        facecolors="none",
+        edgecolors="#1A1A1A",
+        linewidths=1.4,
+        zorder=4.4,
+        clip_on=False,
+        in_layout=False,
+        label="current design",
+    )
+    ring.set_visible(False)
+    return ring
+
+
+def _add_legend_entry(axis: Axes, artist: Artist, label: str) -> None:
+    """Append one entry to the legend that this module built above an axes.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes with a legend from :func:`_build_legend`; without one nothing changes.
+    artist : Artist
+        Plotted artist that the new entry lists.
+    label : str
+        Entry text.
+
+    Returns
+    -------
+    None
+        The legend is rebuilt with the same columns, title, and fonts, plus the new entry.
+    """
+    legend = axis.get_legend()
+    source = None if legend is None else _LEGEND_SOURCES.get(legend)
+    if legend is None or source is None:
+        return
+    handles, columns, heading = source
+    texts = legend.get_texts()
+    title = legend.get_title().get_text() or None
+    fonts = (
+        texts[0].get_fontproperties().copy() if texts else FontProperties(),
+        legend.get_title().get_fontproperties().copy() if title is not None else None,
+    )
+    _build_legend(
+        axis,
+        [*handles, artist],
+        [*(text.get_text() for text in texts), label],
+        columns,
+        title,
+        heading,
+        fonts,
+    )
+
+
+_COUNTED_ENTRIES: WeakSet[Artist] = WeakSet()
+"""Artists whose legend entry states a count; the entry is shown also for a count of zero."""
+
+
+def _mark_counted(artist: Artist) -> None:
+    """Mark an artist whose legend entry states a count of its designs.
+
+    Parameters
+    ----------
+    artist : Artist
+        Artist whose legend text carries a count, such as ``"target kept: 0"``.
+
+    Returns
+    -------
+    None
+        The legend sync shows the entry in every frame: a zero count is information, not an
+        absent feature.
+    """
+    _COUNTED_ENTRIES.add(artist)
+
+
+def _artist_has_data(artist: Artist) -> bool:
+    """Tell whether a plotted artist shows anything in the current frame.
+
+    Parameters
+    ----------
+    artist : Artist
+        Artist that a legend entry lists.
+
+    Returns
+    -------
+    bool
+        False for a padding row (gid :data:`LEGEND_PADDING_GID`), an artist of an axes that
+        is hidden, a marker set without a finite position, or a line without a finite segment
+        (a marker line without a finite point). True otherwise,
+        also for a proxy symbol outside any axes and for an entry that states a count
+        (:func:`_mark_counted`).
+    """
+    if artist.get_gid() == LEGEND_PADDING_GID:
+        return False
+    if artist.axes is None or artist in _COUNTED_ENTRIES:
+        return True
+    if not artist.get_visible():
+        return False
+    if isinstance(artist, PathCollection):
+        offsets = np.ma.filled(
+            np.ma.asarray(artist.get_offsets(), dtype=np.float64).reshape(-1, 2), np.nan
+        )
+        return bool(np.any(np.all(np.isfinite(offsets), axis=1)))
+    if isinstance(artist, Line2D):
+        points = np.ma.filled(
+            np.ma.asarray(artist.get_xydata(), dtype=np.float64).reshape(-1, 2), np.nan
+        )
+        finite = np.all(np.isfinite(points), axis=1)
+        # A marker shows at one finite point; a line without markers needs a segment of two
+        # consecutive finite points.
+        if artist.get_marker() not in (None, "None", "none", "", " "):
+            return bool(np.any(finite))
+        return bool(np.any(finite[:-1] & finite[1:]))
+    return True
+
+
+ABSENT_ENTRY_ALPHA = 0.3
+"""Opacity of an animation legend entry whose feature is absent in the shown frame."""
+
+
+def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
+    """Show only the legend entries of artists that show something.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure whose legends were built by :func:`_build_legend`.
+    keep_slots : bool
+        True (animations) keeps every entry in its built slot, so no entry moves between
+        frames; an absent entry stays readable but faded (:data:`ABSENT_ENTRY_ALPHA`), so the
+        reader sees that its feature appears in a later frame and the legend has no blank row.
+        False (a static figure) lists the shown entries in their built order and moves the
+        absent entries to the end as transparent rows, so the list has no gap.
+
+    Returns
+    -------
+    int
+        Number of faded entries (animations only; static figures return 0). Each legend is
+        rebuilt; entries without data in the shown frame (an empty marker set,
+        a final design that is not reached yet, a survivor decision with no design) are faded
+        or transparent as described above, and padding rows are always transparent. The legend
+        keeps its height, so the panels do not move. Proxy symbols, such as arrow keys, always
+        count as shown.
+    """
+    faded = 0
+    for legend in list(figure.findobj(Legend)):
+        source = _LEGEND_SOURCES.get(legend)
+        axis = legend.axes
+        if source is None or axis is None:
+            continue
+        handles, columns, heading = source
+        texts = legend.get_texts()
+        entries = [
+            (artist, text.get_text(), _artist_has_data(artist))
+            for artist, text in zip(handles, texts, strict=False)
+        ]
+        # The source keeps the built (canonical) order; only a static figure moves absent
+        # entries to the end.
+        ordered = (
+            entries
+            if keep_slots
+            else [entry for entry in entries if entry[2]]
+            + [entry for entry in entries if not entry[2]]
+        )
+        title = legend.get_title().get_text() or None
+        fonts = (
+            texts[0].get_fontproperties().copy() if texts else FontProperties(),
+            legend.get_title().get_fontproperties().copy() if title is not None else None,
+        )
+        rebuilt = _build_legend(
+            axis,
+            [artist for artist, _, _ in ordered],
+            [label for _, label, _ in ordered],
+            columns,
+            title,
+            heading,
+            fonts,
+        )
+        if keep_slots:
+            # The rebuilt legend keeps the canonical order for the next frame.
+            _LEGEND_SOURCES[rebuilt] = (list(handles), columns, heading)
+        # Faded or transparent, not hidden: a hidden text takes no height, and the legend
+        # would shrink and move the panel below it.
+        for (artist, _, shown), text, symbol in zip(
+            ordered, rebuilt.get_texts(), rebuilt.legend_handles, strict=False
+        ):
+            if not shown:
+                padding = artist.get_gid() == LEGEND_PADDING_GID
+                alpha = ABSENT_ENTRY_ALPHA if keep_slots and not padding else 0.0
+                faded += alpha > 0.0
+                text.set_alpha(alpha)
+                if symbol is not None:
+                    symbol.set_alpha(alpha)
+    return faded
+
+
+def _show_legend_symbols(legend: Legend) -> None:
+    """Make every symbol of a legend visible and give scatter symbols a readable size.
+
+    Parameters
+    ----------
+    legend : Legend
+        New legend whose symbols are adjusted in place.
+
+    Returns
+    -------
+    None
+        A legend symbol copies the visibility of its artist, and an empty marker set waits
+        hidden for its first frame; the symbol itself is made visible. Scatter symbols take
+        their plotted size between 24 and 70 square points, so the small markers of a large
+        population still show and large markers stay compact.
+    """
     for symbol in legend.legend_handles:
         if symbol is None:
             continue
-        # A legend symbol copies the visibility of its artist, and an empty marker set
-        # waits hidden for its first frame; the key itself stays visible.
         symbol.set_visible(True)
-        # Scatter symbols take their plotted size within readable limits, so the small
-        # markers of a large population still show and large markers stay compact.
         if isinstance(symbol, PathCollection):
             sizes = symbol.get_sizes()
             plotted = float(sizes[0]) if len(sizes) else 30.0
             symbol.set_sizes([float(np.clip(plotted, 24.0, 70.0))])
-    _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
+
+
+def _figure_legend_above(
+    figure: Figure | SubFigure,
+    handles: Sequence[Artist],
+    labels: Sequence[str],
+    *,
+    max_columns: int,
+) -> Legend:
+    """Place one legend for all panels above them, centered, in the most columns that fit.
+
+    Parameters
+    ----------
+    figure : Figure | SubFigure
+        Figure with a constrained layout, or a subfigure of one; the layout reserves the legend
+        height. A subfigure below the figure title keeps the legend under the title.
+    handles : Sequence[Artist]
+        Nonempty plotted artists that the legend lists.
+    labels : Sequence[str]
+        Entry texts, one per handle.
+    max_columns : int
+        Largest number of columns; balanced rows decide the count below it.
+
+    Returns
+    -------
+    Legend
+        Figure legend at ``"outside upper center"``, below the figure title, whose width is
+        at most 96 percent of the figure width (one column when nothing narrower fits).
+
+    Notes
+    -----
+    A figure of many equal panels shares one set of symbols. One legend across the top then
+    takes one or two rows instead of a tall column above the first, narrow panel.
+    """
+    width = figure.bbox.width
+    legend: Legend | None = None
+    for columns in range(min(max_columns, len(handles)), 0, -1):
+        rows = int(np.ceil(len(handles) / columns))
+        if int(np.ceil(len(handles) / rows)) != columns:
+            continue
+        if legend is not None:
+            legend.remove()
+        legend = figure.legend(
+            handles,
+            labels,
+            loc="outside upper center",
+            ncols=columns,
+            frameon=False,
+            handlelength=1.6,
+            handletextpad=0.5,
+            columnspacing=1.6,
+        )
+        _show_legend_symbols(legend)
+        if legend.get_window_extent().width <= 0.96 * width:
+            break
+    assert legend is not None
     return legend
 
 
@@ -1628,6 +2025,24 @@ def _constraint_grids(
     return inequality, equality
 
 
+_INEQUALITY_LINE_STYLES: tuple[str | tuple[float, tuple[float, ...]], ...] = (
+    "solid",
+    (0.0, (4.0, 1.5, 1.0, 1.5)),
+    (0.0, (1.0, 1.5)),
+    (0.0, (3.0, 1.2, 1.0, 1.2, 1.0, 1.2)),
+)
+"""Line styles of inequality boundaries 1, 2, 3, 4 (then repeated): solid, dash-dot, dotted,
+dash-dot-dot, with short periods that show in a legend key."""
+
+_EQUALITY_LINE_STYLES: tuple[str | tuple[float, tuple[float, ...]], ...] = (
+    (0.0, (3.0, 1.5)),
+    (0.0, (6.0, 2.0)),
+    (0.0, (1.5, 1.5, 1.5, 3.5)),
+)
+"""Line styles of equality boundaries 1, 2, 3 (then repeated): dashed, long dashes, dash pairs,
+with short periods that show in a legend key."""
+
+
 def plot_constraint_boundaries_2d(
     ax: Axes,
     x_grid: ArrayLike,
@@ -1659,9 +2074,12 @@ def plot_constraint_boundaries_2d(
         A vector holds one constraint. A scalar applies at every grid point.
         None or an empty array means that the corresponding constraint kind is absent.
     inequality_options, equality_options : Mapping[str, object] or None, optional
-        Matplotlib contour styles, including colors, linewidths, gid, and label.
+        Matplotlib contour styles, including colors, linewidths, linestyles, gid, and label.
         Defaults use width 1.6 and identifiers ``OptimizationInequalityConstraintBoundary``
-        and ``OptimizationEqualityConstraintBoundary``. Contour levels are fixed at zero.
+        and ``OptimizationEqualityConstraintBoundary``. Without a caller ``linestyles``,
+        boundaries of one kind take different line styles in order (inequalities: solid,
+        dash-dot, dotted, dash-dot-dot; equalities: dashed, long dashes, dash pairs), so
+        each boundary has its own legend key. Contour levels are fixed at zero.
 
     Returns
     -------
@@ -1724,17 +2142,32 @@ def plot_constraint_boundaries_2d(
     if any("levels" in options for options in styles):
         raise ValueError("constraint boundary levels are fixed at zero.")
     groups: list[tuple[QuadContourSet, ...]] = []
-    for values, options, kind in zip(residuals, styles, ("inequality", "equality"), strict=True):
+    caller_styles = (inequality_options or {}, equality_options or {})
+    for values, options, kind, caller, cycle in zip(
+        residuals,
+        styles,
+        ("inequality", "equality"),
+        caller_styles,
+        (_INEQUALITY_LINE_STYLES, _EQUALITY_LINE_STYLES),
+        strict=True,
+    ):
         label = options.pop("label", None)
         handles: list[QuadContourSet] = []
         for index in range(values.shape[1]):
+            # Boundaries of one kind differ by line style, so each has its own legend key; a
+            # caller line style applies to all of them.
+            style = (
+                options
+                if "linestyles" in caller
+                else {**options, "linestyles": [cycle[index % len(cycle)]]}
+            )
             handle = _plot_contour(
                 ax,
                 x_values,
                 y_values,
                 values[:, index].reshape(x_values.shape),
                 levels=[0.0],
-                **options,
+                **style,
             )
             handle.set_label(f"{kind} boundary {index + 1}" if label is None else str(label))
             handles.append(handle)
@@ -2033,8 +2466,20 @@ def _finalize_plot(
                 if "fontsize" in caller:
                     entry_font.set_size(caller.pop("fontsize"))
                 legend_defaults["prop"] = entry_font
+            # Faded or transparent entries (absent features, padding rows) keep their opacity.
+            text_alphas = [text.get_alpha() for text in legend.get_texts()]
+            symbol_alphas = [
+                None if symbol is None else symbol.get_alpha() for symbol in legend.legend_handles
+            ]
             legend.remove()
-            axis.legend(**_artist_options(legend_defaults, caller))
+            rebuilt = axis.legend(**_artist_options(legend_defaults, caller))
+            if "handles" not in caller:
+                for text, alpha in zip(rebuilt.get_texts(), text_alphas, strict=False):
+                    if alpha is not None:
+                        text.set_alpha(alpha)
+                for symbol, alpha in zip(rebuilt.legend_handles, symbol_alphas, strict=False):
+                    if symbol is not None and alpha is not None:
+                        symbol.set_alpha(alpha)
     # A figure of this package already uses the constrained layout, which also places
     # colorbars and legends; only a caller figure without a layout engine is tightened.
     if result.figure.get_layout_engine() is None:
@@ -2084,11 +2529,29 @@ def _number(value: float, *, trailing_zeros: bool = True) -> str:
     -------
     str
         For example ``"0.0412"``, ``"1.40"``, ``"$-1.50$"``, or ``"$2.37 \\times 10^{-5}$"``.
+        Magnitudes below 0.001 or from 100000 on use a power of ten, and magnitudes from 1000
+        to 100000 are rounded integers (``"2510"``), so the numbers of one figure share one
+        form.
         Negative values and powers of ten use math text, which has the minus sign that the
-        Computer Modern text font lacks.
+        Computer Modern text font lacks. NaN gives ``"unavailable"``; infinities give the
+        math-text infinity sign.
     """
+    if np.isnan(value):
+        return "unavailable"
     if not np.isfinite(value):
-        return str(value)
+        return r"$\infty$" if value > 0.0 else r"$-\infty$"
+    # The branches use the magnitude after rounding to three significant digits, so 999.6
+    # (shown as 1000) and 99999 (shown as 1.00 x 10^5) take the form of their shown value.
+    magnitude = abs(float(f"{value:.2e}"))
+    if value != 0.0 and (magnitude < 1e-3 or magnitude >= 1e5):
+        mantissa, exponent = f"{value:.2e}".split("e")
+        if not trailing_zeros:
+            mantissa = mantissa.rstrip("0").rstrip(".")
+        return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
+    if magnitude >= 1e3:
+        # Three significant digits as a plain integer: 2510, not 2.51 x 10^3.
+        text = f"{float(f'{value:.2e}'):.0f}"
+        return f"${text}$" if value < 0.0 else text
     text = f"{value:#.3g}" if trailing_zeros and value != 0.0 else f"{value:.3g}"
     text = text.rstrip(".")
     if "e" in text:
@@ -2148,15 +2611,18 @@ def _plot_variable_histories(
         color = item_color(index)
         marker, size = _MARKERS[index % len(_MARKERS)]
         defaults: dict[str, object] = {
-            "color": color,
+            # A light color (cyan, yellow) is drawn darker as a line, so a thin dense history
+            # stays visible when the figure is reduced or printed.
+            "color": darker_color(color, 0.8) if is_light_color(color) else color,
             # Dense histories lose their markers, so each one also takes its own line style.
             "linestyle": _LINE_STYLES[
                 ((index + index // len(ITEM_COLORS)) if dense else index // len(ITEM_COLORS))
                 % len(_LINE_STYLES)
             ],
-            "linewidth": 1.1 if dense else 1.5,
+            "linewidth": 1.3 if dense else 1.5,
             "marker": "None" if dense else marker,
             "markersize": size,
+            "markerfacecolor": color,
             "markeredgecolor": darker_color(color, 0.6) if is_light_color(color) else color,
             "markeredgewidth": 0.8,
             "label": names[column],
@@ -2168,6 +2634,79 @@ def _plot_variable_histories(
             line_type=line_type,
             options=_artist_options(defaults, options),
         )
+
+
+def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:
+    """Mark the objective values of infeasible recorded designs with red crosses.
+
+    Parameters
+    ----------
+    axis : Axes
+        Objective-history axes with iteration numbers across.
+    result : OptimizationResult
+        Result whose ``ConstrainedIteration`` records hold constraint values.
+
+    Returns
+    -------
+    PathCollection | None
+        Red crosses at ``(iteration, objective)`` of each record that is infeasible under its
+        source tolerances (``ConstraintValues.feasible``), labeled "infeasible design", or None
+        when no record is infeasible. The start design (iteration 0), which no record holds, is
+        evaluated once with the constraint sources (``evaluate_constraints``) and marked too
+        when it is infeasible. Feasible records get green circles (labeled "feasible design"),
+        as in the constraint-progress views.
+
+    Notes
+    -----
+    An infeasible design can have an objective below the final value only because it violates
+    a constraint; the cross keeps the reader from reading that dip as progress. The start
+    evaluation can run the constraint callbacks once more; it does not change solver counts.
+    """
+    records = [item for item in result.history if isinstance(item, ConstrainedIteration)]
+    bad = [
+        (float(item.iteration), float(item.objective_value))
+        for item in records
+        if not bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
+    ]
+    if records and records[0].iteration != 0 and result.problem.has_constraints:
+        start = result.problem.evaluate_constraints(result.initial_point)
+        if not bool(np.asarray(start.feasible()).reshape(-1)[0]):
+            bad.insert(0, (0.0, float(np.asarray(result.objective_history)[0])))
+    good = [
+        (float(item.iteration), float(item.objective_value))
+        for item in records
+        if bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
+    ]
+    if good:
+        # Feasible records are green circles, as in the constraint-progress views.
+        good_points = np.asarray(good)
+        axis.scatter(
+            good_points[:, 0],
+            good_points[:, 1],
+            marker="o",
+            s=34.0,
+            color=GOOD_COLOR,
+            edgecolors="white",
+            linewidths=0.5,
+            zorder=3.3,
+            clip_on=False,
+            label="feasible design",
+        )
+    if not bad:
+        return None
+    points = np.asarray(bad)
+    return axis.scatter(
+        points[:, 0],
+        points[:, 1],
+        marker="X",
+        s=34.0,
+        color=BAD_COLOR,
+        edgecolors=darker_color(BAD_COLOR, 0.6),
+        linewidths=0.5,
+        zorder=3.3,
+        clip_on=False,
+        label="infeasible design",
+    )
 
 
 def _plot_objective_history(
@@ -2221,16 +2760,22 @@ def _plot_objective_history(
     if line_type in {"line", "stairs"}:
         _log_if_wide(axis, values)
     if values.size:
-        axis.axhline(
-            float(values[-1]),
-            color=NEUTRAL_COLOR,
-            linestyle=":",
-            linewidth=1.0,
-            zorder=1.0,
-            label=f"final value, {_number(float(values[-1]))}",
+        _mark_persistent(
+            axis.axhline(
+                float(values[-1]),
+                color=NEUTRAL_COLOR,
+                linestyle=":",
+                linewidth=1.0,
+                zorder=1.0,
+                label=f"final value, {_number(float(values[-1]))}",
+            )
         )
     axis.set_ylabel(label)
     _iteration_axis(axis)
+
+
+MAX_BOUNDARY_ENTRIES = 4
+"""Largest number of boundaries of one kind that get one legend entry each."""
 
 
 def _draw_constraint_slice(
@@ -2259,9 +2804,9 @@ def _draw_constraint_slice(
     Returns
     -------
     list[Artist]
-        Legend symbols: the shaded region, when present, then one symbol per constraint
-        kind. Boundaries of one kind share a style, so one entry names them all, with their
-        count.
+        Legend symbols: the shaded region, when present, then one symbol per boundary, with
+        its own line style. More than :data:`MAX_BOUNDARY_ENTRIES` boundaries of one kind, or a
+        caller label, give one entry for that kind, with the count.
     """
     symbols: list[Artist] = []
     region = _infeasible_region(axis, x_grid, y_grid, inequality)
@@ -2290,11 +2835,20 @@ def _draw_constraint_slice(
     ):
         if not handles:
             continue
+        count = len(handles)
+        caller_label = None if options is None else options.get("label")
+        if caller_label is None and count <= MAX_BOUNDARY_ENTRIES:
+            for index, handle in enumerate(handles, start=1):
+                own_symbols, _ = handle.legend_elements()
+                if own_symbols:
+                    own_symbols[0].set_label(
+                        f"{kind} boundary" if count == 1 else f"{kind} boundary {index}"
+                    )
+                    symbols.append(own_symbols[0])
+            continue
         boundary_symbols, _ = handles[0].legend_elements()
         if boundary_symbols:
-            count = len(handles)
             # A caller label names the boundaries; otherwise the kind and count do.
-            caller_label = None if options is None else options.get("label")
             boundary_symbols[0].set_label(
                 str(caller_label)
                 if caller_label is not None

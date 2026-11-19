@@ -22,16 +22,17 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex
 from matplotlib.lines import Line2D
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, item_color
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
 from designoptpy.point.differentiation import finite_difference_gradient
 from designoptpy.point.problem import Bounds, ConstraintValues
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 from .base import (
+    _MARKERS,
     DENSE_POINTS,
     ORDER_COLORMAP,
     HistoryRenderer,
@@ -52,6 +53,8 @@ from .base import (
     _history_renderer,
     _iteration_axis,
     _legend_above,
+    _mark_infeasible_history,
+    _number,
     _objective_grid,
     _plot_history,
     _plot_objective,
@@ -130,6 +133,7 @@ def plot_results(
         _iteration_axis(axes[0])
         _legend_above(axes[0])
         _plot_objective_history(axes[1], iterations, result.objective_history, label="objective")
+        _mark_infeasible_history(axes[1], result)
         _legend_above(axes[1])
         if panel_count == 3:
             axis = axes[2]
@@ -156,6 +160,8 @@ def plot_results(
             path_artists = _draw_design_path(axis, history[:, :2], path_options=None)
             axis.set_xlabel(names[0])
             axis.set_ylabel(names[1])
+            # The bounds as limits, with equal scaling for comparable spans.
+            _set_design_axis_limits(axis, result, 0, 1)
             _legend_above(
                 axis,
                 [*path_artists, *symbols],
@@ -181,7 +187,7 @@ def plot_point_optimization_results(
     contour_use_design_space_limits: bool = True,
     use_design_space_as_axis_limits: bool = True,
     line_type: HistoryRenderer = "line",
-    subplot_structure: Literal["horizontal", "vertical", "grid"] = "horizontal",
+    subplot_structure: Literal["horizontal", "vertical", "grid"] = "grid",
     gradient_arrow_scale: float = 0.25,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
@@ -225,7 +231,9 @@ def plot_point_optimization_results(
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     subplot_structure : Literal['horizontal', 'vertical', 'grid']
-        Arrange panels in a row, column, or two-column grid. All panels share one figure.
+        Arrange panels in a row, column, or two-column grid (the default). All panels share
+        one figure. The grid keeps every panel readable at one-page width; a row of four or
+        more panels shrinks the equal-scale design slice.
     gradient_arrow_scale : float
         Nonnegative scale for the schematic finite-difference gradient arrow on the contour, drawn
         at the start design.
@@ -363,6 +371,7 @@ def plot_point_optimization_results(
                     line_type=renderer,
                     options=styles.path,
                 )
+                _mark_infeasible_history(axis, result)
                 _legend_above(axis)
             elif panel == "normalized":
                 _plot_variable_histories(
@@ -551,9 +560,10 @@ def plot_point_optimization_results(
                             styles.surface_scatter,
                         ),
                     )
-                axis.set_xlabel(names[0])
-                axis.set_ylabel(names[1])
-                axis.set_zlabel(scalar)
+                # Extra padding keeps each axis label clear of its tick labels.
+                axis.set_xlabel(names[0], labelpad=8.0)
+                axis.set_ylabel(names[1], labelpad=8.0)
+                axis.set_zlabel(scalar, labelpad=10.0)
                 # A smaller box keeps the three axis labels inside the panel.
                 axis.set_box_aspect(None, zoom=0.9)
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
@@ -784,10 +794,11 @@ def plot_point_multiobjective_optimization_results(
     -----
     The archive contains nondominated objective vectors. The function plots the first two
     objective coordinates, even when the archive has more objectives. The design panel uses the
-    first two design coordinates. For one design variable, plot that coordinate against the first
-    objective value. With more than two objectives, a full-space nondominated point can be dominated
-    in this projection. Connecting stored points guides the eye; it does not certify a continuous
-    frontier or feasible intermediate designs.
+    first two design coordinates. For one design variable, the design panel plots every objective
+    of the Pareto designs over that variable, one marker shape per objective. With more than two
+    objectives, a full-space nondominated point can be dominated in this projection. Connecting
+    stored points guides the eye; it does not certify a continuous frontier or feasible
+    intermediate designs.
 
     Each Pareto design has the same color in both panels: its first objective value on a light
     to dark blue scale, explained by the colorbar. The colors therefore link a point of the
@@ -858,7 +869,7 @@ def plot_point_multiobjective_optimization_results(
             off_front = objective_axis.scatter(
                 others[:, 0] if others.size else [],
                 others[:, 1] if others.size else [],
-                label="final member off the front",
+                label="final member not in the archive",
                 **_artist_options(
                     {
                         "facecolors": "none",
@@ -899,8 +910,42 @@ def plot_point_multiobjective_optimization_results(
         design_options.pop("label", None)
         design_points: PathCollection
         if dimension == 1:
-            design_points = design_axis.scatter(designs[:, 0], front[:, 0], **design_options)
-            design_axis.set_ylabel(objective_names[0])
+            # One variable: every objective of the Pareto designs over that variable, so the
+            # panel shows how the design trades the objectives.
+            design_points = design_axis.scatter(
+                designs[:, 0], front[:, 0], label=objective_names[0], **design_options
+            )
+            for column in range(1, objective_count):
+                design_axis.scatter(
+                    designs[:, 0],
+                    front[:, column],
+                    label=objective_names[column],
+                    **_artist_options(
+                        {
+                            "marker": _MARKERS[column % len(_MARKERS)][0],
+                            "facecolors": "none",
+                            "edgecolors": darker_color(item_color(column), 0.75),
+                            "s": 10.0 if dense else 30.0,
+                            "linewidths": 0.8,
+                            "zorder": 2.9,
+                        },
+                        # Caller Pareto styles apply here too, except the label, the identifier,
+                        # and the color mapping of the first objective. Singular aliases take the
+                        # plural names of the defaults, so a caller "facecolor" replaces the
+                        # default "facecolors" instead of clashing with it.
+                        {
+                            {
+                                "facecolor": "facecolors",
+                                "edgecolor": "edgecolors",
+                                "linewidth": "linewidths",
+                                "size": "s",
+                            }.get(key, key): value
+                            for key, value in (styles.optimum_candidate or {}).items()
+                            if key not in {"label", "gid", "c", "cmap", "norm", "vmin", "vmax"}
+                        },
+                    ),
+                )
+            design_axis.set_ylabel("objective")
             if use_design_space_as_axis_limits:
                 design_axis.set_xlim(
                     *_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0])
@@ -916,7 +961,41 @@ def plot_point_multiobjective_optimization_results(
                     *_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1])
                 )
         design_axis.set_xlabel(design_names[0])
-        design_axis.set_title("design space of the Pareto designs", loc="left")
+        # Tick labels in the number form of the figure (powers of ten below 0.001).
+        for coordinate_axis in (design_axis.xaxis, design_axis.yaxis):
+            coordinate_axis.set_major_formatter(
+                FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
+            )
+        if dimension == 1:
+            design_title = f"objectives of the Pareto designs over {design_names[0]}"
+        else:
+            design_title = "design space of the Pareto designs"
+            if dimension > 2:
+                design_title += (
+                    f"\nprojection on {design_names[0]} and {design_names[1]} "
+                    f"of {dimension} variables"
+                )
+            if not use_design_space_as_axis_limits:
+                design_title += "\naxis ranges fitted to the designs (not the bounds)"
+                # Fitted ranges of different size stretch one axis; the title says how much.
+                design_axis.autoscale_view()
+                x_span = float(np.ptp(design_axis.get_xlim()))
+                y_span = float(np.ptp(design_axis.get_ylim()))
+                if x_span > 0.0 and y_span > 0.0 and not 0.25 <= x_span / y_span <= 4.0:
+                    wide, narrow, ratio = (
+                        (design_names[0], design_names[1], x_span / y_span)
+                        if x_span > y_span
+                        else (design_names[1], design_names[0], y_span / x_span)
+                    )
+                    design_title += (
+                        f"\n{narrow} axis magnified {_number(ratio, trailing_zeros=False)} "
+                        f"times against {wide}"
+                    )
+        if dimension == 1:
+            # The legend names the objectives; its heading names the panel.
+            _legend_above(design_axis, title=design_title, max_columns=objective_count)
+        else:
+            design_axis.set_title(design_title, loc="left")
         # The colorbar explains the plotted value colors, including a caller colormap; a
         # fixed caller color or an empty archive has no value scale.
         if value_colors and front.size:

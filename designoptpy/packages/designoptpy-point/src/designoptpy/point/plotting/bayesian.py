@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from designoptpy.core.arrays import as_float_array
 from designoptpy.core.io.outputs import staged_output_files
@@ -40,6 +41,7 @@ from .base import (
     _finalize_plot,
     _finish_owned_figure,
     _legend_above,
+    _number,
     _target_axes,
 )
 
@@ -102,10 +104,13 @@ def plot_bayesian(
     -----
     The function predicts on 400 equally spaced points across the design bounds.
     It draws the mean as a blue line and ``mean +/- 1.96 * standard_deviation`` as a light blue
-    band, with the evaluated designs as dark points on top.
-    This approximates a central 95-percent interval for a Gaussian predictive response.
-    It is not the one-standard-deviation display used by the progress plot. A supplied axes
-    keeps the font of its caller; ``None`` creates a figure in the package style.
+    band, with the evaluated designs as dark points on top. An open dark diamond marks the best
+    evaluated design (lowest objective), and short ticks just inside the bottom edge (a rug)
+    mark the position of every evaluated design, so designs that overlap in a cluster stay
+    countable.
+    The band approximates a central 95-percent interval for a Gaussian predictive response,
+    as in the progress frames. A supplied axes keeps the font of its caller; ``None`` creates a
+    figure in the package style.
     """
 
     if result.problem.bounds.dimension != 1:
@@ -139,6 +144,36 @@ def plot_bayesian(
             zorder=3.0,
             clip_on=False,
             label="evaluated design",
+        )
+        objectives = np.asarray(result.evaluated_objectives, dtype=np.float64).reshape(-1)
+        if objectives.size and np.any(np.isfinite(objectives)):
+            best = int(np.nanargmin(objectives))
+            axis.plot(
+                result.evaluated_points[best : best + 1, 0],
+                objectives[best : best + 1],
+                linestyle="None",
+                marker="D",
+                markersize=10.0,
+                markerfacecolor="none",
+                markeredgecolor=NEUTRAL_COLOR,
+                markeredgewidth=1.6,
+                zorder=3.5,
+                clip_on=False,
+                label=f"best evaluated design, {_number(float(objectives[best]))}",
+            )
+        # A rug: one tick per evaluated design along the bottom edge, in axes height units.
+        axis.plot(
+            result.evaluated_points[:, 0],
+            # Just inside the bottom edge, so the rug does not read as axis ticks.
+            np.full(result.evaluated_points.shape[0], 0.04),
+            linestyle="None",
+            marker="|",
+            markersize=8.0,
+            markeredgewidth=0.9,
+            color=NEUTRAL_COLOR,
+            transform=axis.get_xaxis_transform(),
+            clip_on=False,
+            label="evaluated position (rug)",
         )
         axis.set_xlim(float(grid[0, 0]), float(grid[-1, 0]))
         axis.set_xlabel("$x_{1}$")
@@ -194,7 +229,8 @@ def _bayesian_progress_frame(
 
     The function calls the saved model's ``predict`` method on the supplied grid.
     It draws the objective as a dark dashed line, the mean as a blue line, and a light blue
-    band one prediction standard deviation above and below the mean.
+    band ``mean +/- 1.96 * standard_deviation``, the central 95-percent interval of a Gaussian
+    prediction, as in :func:`plot_bayesian`.
     It rejects a frame whose model does not retain prediction support.
 
     Parameters
@@ -228,7 +264,7 @@ def _bayesian_progress_frame(
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
     # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
     figure, (axis, acquisition_axis) = plt.subplots(
-        2, 1, sharex=True, figsize=(6.4, 5.6), height_ratios=(3.0, 1.2)
+        2, 1, sharex=True, figsize=(6.4, 6.0), height_ratios=(3.0, 1.6)
     )
     if not with_acquisition:
         acquisition_axis.text(
@@ -245,12 +281,12 @@ def _bayesian_progress_frame(
         acquisition_axis.grid(False)
     axis.fill_between(
         grid[:, 0],
-        prediction.mean - prediction.standard_deviation,
-        prediction.mean + prediction.standard_deviation,
+        prediction.mean - 1.96 * prediction.standard_deviation,
+        prediction.mean + 1.96 * prediction.standard_deviation,
         color=item_color(0),
         alpha=_BAND_ALPHA,
         linewidth=0.0,
-        label=r"mean $\pm$ 1 standard deviation",
+        label=r"95 % interval, mean $\pm 1.96\,\sigma$",
     )
     axis.plot(
         grid[:, 0],
@@ -271,9 +307,13 @@ def _bayesian_progress_frame(
     axis.set_xlim(float(np.min(grid)), float(np.max(grid)))
     axis.set_ylabel("objective")
     figure.suptitle(title)
-    acquisition_axis.set_ylabel("EI")
+    acquisition_axis.set_ylabel("expected\nimprovement")
+    # Both y labels sit at one fixed distance from the spine, so they line up and do not move
+    # between frames with and without tick labels.
+    for labeled in (axis, acquisition_axis):
+        labeled.yaxis.set_label_coords(-0.14, 0.5)
     acquisition_axis.set_title(
-        "acquisition: expected improvement (EI) of the previous model"
+        "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design"
         if with_acquisition
         else "acquisition",
         loc="left",
@@ -281,6 +321,13 @@ def _bayesian_progress_frame(
     )
     acquisition_axis.set_xlabel("$x_{1}$")
     return figure, axis, acquisition_axis
+
+
+FRAME_LEFT = 0.18
+"""Left edge of the panels of every progress frame, as a fraction of the figure width."""
+
+NUMERICALLY_ZERO_EI = 1e-12
+"""Expected improvement at most this fraction of the objective range counts as zero."""
 
 
 @_close_new_figures_on_error
@@ -418,13 +465,21 @@ def plot_bayesian_progress_1d(
         """
         if include_legend:
             _legend_above(axis)
+        _finish_owned_figure(figure)
+        # Frames are separate figures; one left edge for every frame keeps the design axis in
+        # place when a reader flips through them. The layout is computed once and then frozen,
+        # with the panels starting at FRAME_LEFT of the figure width.
+        figure.draw_without_rendering()
+        figure.set_layout_engine("none")
+        for frame_axis in figure.axes:
+            box = frame_axis.get_position()
+            frame_axis.set_position((FRAME_LEFT, box.y0, box.x1 - FRAME_LEFT, box.height))
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
             with staged_output_files((folder / filename,)) as (staged,):
                 figure.savefig(staged, **keyword_save_options)
             if close_figure_after_saving:
                 plt.close(figure)
-        _finish_owned_figure(figure)
         if retain_figures:
             plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
         else:
@@ -445,6 +500,8 @@ def plot_bayesian_progress_1d(
             **cast(dict[str, Any], _OLD_POINT),
         )
         finish(figure, axis, "InitialData.png")
+        finite_objective = objective_values[np.isfinite(objective_values)]
+        objective_scale = (float(np.ptp(finite_objective)) if finite_objective.size else 0.0) or 1.0
         for index, record in enumerate(iterations):
             if index % frame_stride and index != len(iterations) - 1:
                 continue
@@ -483,18 +540,44 @@ def plot_bayesian_progress_1d(
                     acquisition_axis.axvline(
                         float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0
                     )
-            acquisition_axis.fill_between(
-                grid[:, 0], 0.0, improvement, color=item_color(3), alpha=0.15, linewidth=0.0
-            )
-            acquisition_axis.plot(
-                grid[:, 0],
-                improvement,
-                "-",
-                color=item_color(3),
-                linewidth=1.5,
-                label="expected improvement (previous model)",
-            )
             top = float(np.max(improvement)) if improvement.size else 0.0
-            acquisition_axis.set_ylim(0.0, 1.05 * top if top > 0.0 else 1.0)
+            # An expected improvement far below the objective scale is rounding noise of the
+            # normal distribution tail; drawn to its own scale it would look like structure.
+            if top <= NUMERICALLY_ZERO_EI * objective_scale:
+                acquisition_axis.text(
+                    0.5,
+                    0.5,
+                    "expected improvement numerically zero on the whole grid\n"
+                    f"(largest {_number(top)}, objective range {_number(objective_scale)});\n"
+                    "the search still returns its candidate with the largest value",
+                    transform=acquisition_axis.transAxes,
+                    ha="center",
+                    va="center",
+                    color=NEUTRAL_COLOR,
+                    fontsize=0.9 * plt.rcParams["font.size"],
+                    # A white box keeps the note readable where the selected-design line crosses.
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 2.0},
+                    zorder=3.0,
+                )
+                acquisition_axis.set_ylim(0.0, 1.0)
+                acquisition_axis.tick_params(left=False, labelleft=False)
+            else:
+                acquisition_axis.fill_between(
+                    grid[:, 0], 0.0, improvement, color=item_color(3), alpha=0.18, linewidth=0.0
+                )
+                acquisition_axis.plot(
+                    grid[:, 0],
+                    improvement,
+                    "-",
+                    color=item_color(3),
+                    linewidth=1.5,
+                    label="expected improvement (previous model)",
+                )
+                acquisition_axis.set_ylim(0.0, 1.05 * top)
+                # Tick labels in the number form of the figure, without an offset text.
+                acquisition_axis.yaxis.set_major_locator(MaxNLocator(3))
+                acquisition_axis.yaxis.set_major_formatter(
+                    FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
+                )
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
