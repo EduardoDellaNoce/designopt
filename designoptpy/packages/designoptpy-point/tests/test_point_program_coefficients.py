@@ -8,23 +8,27 @@ Independent validation samples compare variations, so a large constant cannot hi
 Callbacks receive bounded batches inside their domain. Reported counts include every callback row.
 Rounded probe offsets raise before a callback runs. Recovered models are finite and symmetric, or
 extraction raises; a dependence below the response resolution gives a warning.
+Recovered models report the probe geometry that produced them. A row cap below the planned rows
+raises before any callback runs.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
     FunctionEvaluation,
+    ProbeGeometry,
     QuadraticCoefficients,
     extract_affine_coefficients,
     extract_program_coefficients,
@@ -1530,3 +1534,336 @@ def test_callback_lp_qp_facades_and_history_controls() -> None:
     assert quadratic.point[0] == pytest.approx(1.5, abs=5e-8)
     assert quadratic.n_iterations > 0
     assert quadratic.history == ()
+
+
+_INFINITE_PLANE = Bounds([-np.inf, -np.inf], [np.inf, np.inf])
+
+
+@pytest.mark.parametrize("quadratic", [False, True])
+@pytest.mark.parametrize(
+    ("bounds", "center", "scale", "free", "domain"),
+    [
+        (
+            Bounds([2.0, 0.0], [2.0, 4.0]),
+            [2.0, 2.0],
+            [0.0, 2.0],
+            [1],
+            Bounds([2.0, 0.0], [2.0, 4.0]),
+        ),
+        (None, [0.0, 0.0], [1.0, 1.0], [0, 1], _INFINITE_PLANE),
+    ],
+)
+def test_recovered_models_report_their_probe_geometry(
+    quadratic: bool,
+    bounds: Bounds | None,
+    center: list[float],
+    scale: list[float],
+    free: list[int],
+    domain: Bounds,
+) -> None:
+    """Each recovered model reports the center, steps, free coordinates, and domain of its probes.
+
+    Regression: The probe geometry stays private, or the reported geometry differs from the
+    probes that the callback received.
+
+    Parameters
+    ----------
+    quadratic : bool
+        Use quadratic recovery when true; otherwise use affine recovery. Cases: ``False``,
+        ``True``.
+    bounds : Bounds | None
+        Probe bounds. Cases: the box ``[2, 2] x [0, 4]`` with a fixed first coordinate, and no
+        bounds.
+    center, scale : list[float]
+        Expected probe center and half-steps.
+    free : list[int]
+        Expected zero-based indices of the moved coordinates.
+    domain : Bounds
+        Expected declared domain: the supplied bounds, or infinite bounds without them.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The interval ``[0, 4]`` gives the midpoint 2 and the half width 2. The equal bounds of the
+    first coordinate give the step 0, so only coordinate 1 moves. Without bounds, the probes use
+    the origin and unit steps, and the domain is infinite. An explicit center and scale take
+    precedence over the defaults, so the reported geometry reproduces the same probe rows and
+    the same coefficients.
+    """
+
+    def function(points: FloatArray) -> FloatArray:
+        """Evaluate the affine or quadratic test polynomial inside the declared domain.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Probe rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            ``x1**2 + x1*x2 + x2**2`` for quadratic recovery, else ``3*x1 + 2*x2 + 7``.
+
+        Notes
+        -----
+        The assertion fails when a probe row leaves the declared domain.
+        """
+        assert np.all(domain.contains(points))
+        first, second = points[:, 0], points[:, 1]
+        if quadratic:
+            return first**2 + first * second + second**2
+        return 3.0 * first + 2.0 * second + 7.0
+
+    extract = extract_quadratic_coefficients if quadratic else extract_affine_coefficients
+    model = extract(function, 2, probe_options=CoefficientProbeOptions(bounds=bounds))
+    assert isinstance(model, AffineCoefficients)
+    geometry = model.geometry
+    assert isinstance(geometry, ProbeGeometry)
+    assert_array_equal(geometry.center, center)
+    assert_array_equal(geometry.scale, scale)
+    assert geometry.free_coordinates.dtype == np.int64
+    assert_array_equal(geometry.free_coordinates, free)
+    assert_array_equal(geometry.bounds.lower, domain.lower)
+    assert_array_equal(geometry.bounds.upper, domain.upper)
+    assert model.evaluation is not None
+    assert np.all(geometry.bounds.contains(model.evaluation.points))
+
+    replay = extract(
+        function,
+        2,
+        probe_options=CoefficientProbeOptions(
+            bounds=geometry.bounds, center=geometry.center, scale=geometry.scale
+        ),
+    )
+    assert isinstance(replay, type(model))
+    assert replay.evaluation is not None
+    assert_array_equal(replay.evaluation.points, model.evaluation.points)
+    assert replay == model
+    absent = extract(None, 2)
+    assert isinstance(absent, AffineCoefficients)
+    assert absent.geometry is None
+
+
+@pytest.mark.parametrize(
+    ("quadratic", "n_dimension", "bounds", "cap", "required", "accepted"),
+    [
+        (True, 2, None, 5, 6, False),
+        (True, 2, None, 6, 6, True),
+        (True, 2, None, None, 6, True),
+        (False, 2, Bounds([2.0, 0.0], [2.0, 4.0]), 2, 2, True),
+        (True, 2, Bounds([2.0, 0.0], [2.0, 4.0]), 2, 3, False),
+        (False, 1, None, 0, 2, False),
+    ],
+)
+def test_max_evaluations_rejects_a_recovery_before_any_callback(
+    quadratic: bool,
+    n_dimension: int,
+    bounds: Bounds | None,
+    cap: int | None,
+    required: int,
+    accepted: bool,
+) -> None:
+    """A row cap below the planned probe rows raises before the callback receives any row.
+
+    Regression: The cap counts fixed coordinates, counts batches or columns instead of rows, or
+    rejects only after callbacks ran.
+
+    Parameters
+    ----------
+    quadratic : bool
+        Use quadratic recovery when true; otherwise use affine recovery.
+    n_dimension : int
+        Number of design variables.
+    bounds : Bounds | None
+        Probe bounds; ``[2, 2] x [0, 4]`` fixes the first coordinate.
+    cap : int | None
+        ``CoefficientProbeOptions.max_evaluations``; None sets no cap.
+    required : int
+        Probe rows of the recovery: ``n_free + 1`` (affine) or ``(n_free + 1)(n_free + 2)/2``
+        (quadratic), where ``n_free`` counts the moved coordinates.
+    accepted : bool
+        Whether the cap admits the recovery.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The callback returns two columns and receives at most two rows per batch. A cap on batches
+    (3 for 6 rows) would accept the cap 5, and a cap on row-column products (12 for 6 rows)
+    would reject the cap 6. The fixed coordinate moves in no probe, so it adds no row: the
+    affine recovery needs 2 rows and the quadratic recovery 3. An absent callback returns the
+    empty model before the cap check, also for the cap 0.
+    """
+    received: list[int] = []
+
+    def function(points: FloatArray) -> FloatArray:
+        """Record the rows of each batch and return two affine columns.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Probe rows, shape (n_rows, n_dimension).
+
+        Returns
+        -------
+        FloatArray
+            The row sums and the first coordinates, shape (n_rows, 2).
+        """
+        received.append(len(points))
+        return np.column_stack((points.sum(axis=1), points[:, 0]))
+
+    extract = extract_quadratic_coefficients if quadratic else extract_affine_coefficients
+    options = CoefficientProbeOptions(bounds=bounds, batch_size=2, max_evaluations=cap)
+    if not accepted:
+        message = (
+            f"coefficient recovery needs {required} probe rows, which exceeds "
+            f"max_evaluations ({cap})"
+        )
+        with pytest.raises(ValueError, match=re.escape(message)):
+            extract(function, n_dimension, probe_options=options)
+        assert received == []
+    else:
+        extract(function, n_dimension, probe_options=options)
+        assert sum(received) == required
+    empty = extract(None, n_dimension, probe_options=CoefficientProbeOptions(max_evaluations=0))
+    assert isinstance(empty, AffineCoefficients)
+    assert empty.constant.shape == (0,)
+    assert empty.geometry is None
+
+
+@pytest.mark.parametrize(
+    ("value", "error", "stored"),
+    [
+        (True, TypeError, None),
+        (2.0, TypeError, None),
+        ("3", TypeError, None),
+        (-1, ValueError, None),
+        (None, None, None),
+        (0, None, 0),
+        (np.int64(7), None, 7),
+    ],
+)
+def test_max_evaluations_accepts_only_a_nonnegative_integer_or_none(
+    value: object, error: type[Exception] | None, stored: int | None
+) -> None:
+    """The row cap is None or a nonnegative integer, stored as a built-in ``int``.
+
+    Regression: A Boolean or fractional cap silently becomes a count.
+
+    Parameters
+    ----------
+    value : object
+        Candidate ``max_evaluations``.
+    error : type[Exception] | None
+        Expected exception type, or None for an accepted value.
+    stored : int | None
+        Expected stored value of an accepted candidate.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    ``True`` and ``2.0`` are not counts, although Python can compare them with integers. A
+    negative count is the right kind of value outside its domain, so it raises ValueError.
+    """
+    if error is not None:
+        with pytest.raises(error, match="max_evaluations"):
+            CoefficientProbeOptions(max_evaluations=value)  # type: ignore[arg-type]
+        return
+    options = CoefficientProbeOptions(max_evaluations=value)  # type: ignore[arg-type]
+    assert options.max_evaluations == stored
+    assert options.max_evaluations is None or type(options.max_evaluations) is int
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "extract_program_coefficients",
+        "optimization_linear_programming",
+        "optimization_quadratic_programming",
+    ],
+)
+@pytest.mark.parametrize("validate", [False, True])
+def test_program_routes_check_the_validation_rows_before_any_callback(
+    route: str, validate: bool
+) -> None:
+    """A cap below the four validation rows raises before any callback when validation is on.
+
+    Regression: Validation rows escape the cap, or the cap fails only after recovery callbacks
+    ran.
+
+    Parameters
+    ----------
+    route : str
+        Program function under test. Cases: ``'extract_program_coefficients'`` (linear mode),
+        ``'optimization_linear_programming'``, ``'optimization_quadratic_programming'``.
+    validate : bool
+        Enable model validation when true. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    One variable on ``[0, 1]`` and the cap 3. Affine recovery needs 2 rows and quadratic
+    recovery 3, so both fit. Validation needs 4 rows, so it raises before the recovery
+    callbacks run. Without validation, the objective receives only its recovery rows; no
+    constraint callback exists, so no final check row is evaluated.
+    """
+    rows = {"objective": 0}
+    quadratic = route == "optimization_quadratic_programming"
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count objective rows and return an affine or quadratic scalar.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 1).
+
+        Returns
+        -------
+        FloatArray
+            ``(x - 0.25)**2`` for the quadratic route, else ``x + 5``.
+        """
+        rows["objective"] += len(points)
+        return (points[:, 0] - 0.25) ** 2 if quadratic else points[:, 0] + 5.0
+
+    probes = CoefficientProbeOptions(bounds=Bounds([0.0], [1.0]), max_evaluations=3)
+
+    def run() -> None:
+        """Call the selected program function with the capped probe options.
+
+        Returns
+        -------
+        None
+            The function discards the result; the test checks only the callback rows.
+        """
+        if route == "extract_program_coefficients":
+            extract_program_coefficients(
+                objective, None, None, 1, validate=validate, probe_options=probes
+            )
+            return
+        solve = optimization_quadratic_programming if quadratic else optimization_linear_programming
+        solve(objective, [0.5], [0.0], [1.0], validate_model=validate, probe_options=probes)
+
+    if validate:
+        message = "coefficient validation needs 4 rows, which exceeds max_evaluations (3)"
+        with pytest.raises(ValueError, match=re.escape(message)):
+            run()
+        assert rows["objective"] == 0
+        return
+    run()
+    assert rows["objective"] == (3 if quadratic else 2)
