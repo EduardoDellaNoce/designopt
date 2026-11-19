@@ -1588,8 +1588,10 @@ The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplo
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.
 Each run adds about ten such figures. Pass `include_run_views=False` to draw only the cross-run views, for example to inspect a large batch without saving.
 The cross-run views are `PerformanceComparison-Evaluations` (measure and sample purity over the evaluations), `PerformanceComparison-Cost` (last measure against total evaluations, one labeled point per run), `PerformanceComparisonFinal` (one row per run: last measure, last purity, total evaluations), and one `OptionSensitivity/<option>/<reference ID>/Sensitivity` figure per numeric option and reference case.
+In a large batch, the Cost view labels clusters of overlapping points with letters, named in a key below the plot.
 Reference runs are dark grey with diamonds. Up to six runs, each other run has its own color, line style, and marker; with more runs, the others become grey context lines. Open markers flag runs whose last sample purity is below 1.
-`plot_sso_comparison_box_component_metrics` keeps its eight views; its box runs are solid lines and its component runs dashed lines, and color and marker give the run position within each method.
+`plot_sso_comparison_box_component_metrics` draws up to nine views, including `ComparisonFinal` (the end values of each run by name); box runs are dashed lines and component runs solid, dotted, or dash-dot lines, and color and marker give the run position within each method.
+With more than four runs of both methods, the history views stack the two methods in separate blocks.
 
 ## Box X-Ray engine
 

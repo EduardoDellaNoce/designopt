@@ -204,10 +204,20 @@
   the six `Sensitivity{All,Individual}{Measure,TotalEvaluations,Purity}` files are removed, with no alias.
 - `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `include_run_views` (default `True`). `False` draws
   only the cross-run views, so a large batch shown without saving does not open about ten figures per run.
-- `plot_sso_comparison_box_component_metrics` keeps its eight views. `MeasureRatioPurity` and
-  `EvaluationsPurityNormalizedMeasure` are two-panel views (were a twin-axis view and a 3-D view), and
-  `PurityNormalizedMeasure` draws arrows from the end of exploration to the last state. Default labels are `box 1` and
-  `component 1`; box runs are solid lines and component runs dashed lines.
+- `plot_sso_comparison_box_component_metrics` draws up to nine views: the new `ComparisonFinal` lists the last
+  normalized measure, last sample purity, and total evaluations of each run by name. `MeasureRatioPurity` and
+  `EvaluationsPurityNormalizedMeasure` are two-panel views (were a twin-axis view and a 3-D view). `NumberSamples` is left
+  out when every run keeps one sample count (the `TotalTime` caption names the counts), and
+  `EvaluationsPurityNormalizedMeasure` when all runs share one count. With more than four runs of both methods, the history
+  views stack a box block above a component block, each with a grey band of the other method's range. A start peak far
+  above the settled values gets a short panel above an axis break. Run names stand at the ends of the histories, with a
+  degree sign when the last sample purity is below 1. `PurityNormalizedMeasure` adds one small panel per run (purity 0.9
+  to 1, shared scales). Default labels are `box 1` and `component 1`; box runs are dashed lines and component runs solid,
+  dotted, and dash-dot lines.
+- The batch Cost view labels clusters of overlapping points with letters and lists their members with their last
+  measures in a key below the plot; the front key says that it ignores the sample purity. The Sensitivity view of the
+  option `growth_rate` marks requested rates that the optimizer clipped (hatched band, "(requested value)" axis, no line
+  into those runs). Sensitivity figures are drawn only for a reference with at least one single-option variant.
 - In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
 - X-Ray domain defaults follow the color roles. A violated quantity defaults to the red of bad designs (`#EE6677`; was
   pure red), also for a workbook violation cell without a resolved fill. The draggable bound lines default to the blue

@@ -510,3 +510,188 @@ def test_batch_later_render_failure_closes_previous_owned_figures(
     assert set(plt.get_fignums()) == before
     axis.plot([0, 1], [1, 0])
     assert plt.fignum_exists(sentinel.number)
+
+
+def _caption_text(figure: Figure) -> str:
+    """Return the caption below the axes of a batch figure.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure drawn by a batch plotting function.
+
+    Returns
+    -------
+    str
+        Caption text, or an empty string without a caption.
+    """
+    return figure.get_supxlabel()
+
+
+def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
+    """A requested growth rate that the optimizer clipped is named in the sensitivity view.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run "high" requests 0.3 but records 0.2 as its first exploration growth rate, the
+    executed rate after clipping. Without the mark, the runs beyond the clip value form an
+    unexplained plateau. A run that executes its requested rate gets no mark.
+
+    Regression: Prevent clipped growth rates from showing as an unexplained plateau, and
+    prevent a clipping mark for runs that were not clipped.
+    """
+    _, box, _ = _metric_fixture()
+    clipped = replace(box, growth_rate=np.array([0.2, 0.05]))
+    cases = (
+        BatchCase("base", "base", {"growth_rate": 0.1}),
+        BatchCase("high", "base", {"growth_rate": 0.3}),
+    )
+    figures = plot_batch_box_metrics(cases, (box, clipped), include_run_views=False)
+    assert any("clipped rate 0.2" in _caption_text(figure) for figure in figures)
+    honest = replace(box, growth_rate=np.array([0.3, 0.05]))
+    figures = plot_batch_box_metrics(cases, (box, honest), include_run_views=False)
+    assert not any("clipped" in _caption_text(figure) for figure in figures)
+
+
+def test_start_peak_stays_visible_above_an_axis_break() -> None:
+    """A start peak far above the settled history is shown in a panel above an axis break.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run starts at 30, overshoots to 50 in its second iteration, and then stays near 1.
+    The history axis ends below 30 so that the settled history stays readable; the peak
+    panel above the break must still contain both peaks, and the caption gives the largest
+    value.
+
+    Regression: Prevent a limited history axis from hiding a value.
+    """
+    count = 12
+    measure = np.ones(count)
+    measure[0] = 30.0
+    measure[1] = 50.0
+    box = BoxRunMetrics(
+        phase=(OptimizationPhase.EXPLORATION,) * count,
+        evaluations=np.full(count, 2),
+        cumulative_evaluations=np.arange(2, 2 * count + 1, 2),
+        purity=np.full(count, 1.0),
+        measure_before_trim=measure,
+        measure_after_trim=measure,
+        normalized_measure=measure / 100.0,
+        growth_rate=np.full(count, 0.1),
+        cumulative_time=np.linspace(0.1, 1.2, count),
+    )
+    measure_view = plot_sso_comparison_box_component_metrics((box,), ())[0]
+    peak_panel, history = measure_view.axes
+    assert history.get_ylim()[1] < 30.0
+    low, high = peak_panel.get_ylim()
+    assert low <= 30.0
+    assert high >= 50.0
+    assert "largest 50.0" in _caption_text(measure_view)
+
+
+def test_comparison_final_view_names_every_run() -> None:
+    """The box-versus-component comparison ends with one named row per run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The history views end in one crowded point per run; the final-value view lists the box
+    runs first and then the component runs, with their default labels.
+
+    Regression: Prevent the final-value view from losing a run or its name.
+    """
+    _, box, component = _metric_fixture()
+    figures = plot_sso_comparison_box_component_metrics((box,), (component, component))
+    assert len(figures) == 9
+    labels = [label.get_text() for label in figures[-1].axes[0].get_yticklabels()]
+    assert labels == ["box 1", "component 1", "component 2"]
+
+
+def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
+    """A cost view of equal costs and a sensitivity view without an isolated run are omitted.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary export root from pytest.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both runs have 9 evaluations, so the cost plane would hold one column of points; the
+    final-value view shows the same ranking. The second run changes ``gain`` together with
+    ``other``, so no run shows the effect of ``gain`` alone.
+
+    Regression: Prevent figures that look like results but cannot carry one.
+    """
+    _, box, _ = _metric_fixture()
+    cases = (
+        BatchCase("base", "", {"gain": 1}),
+        BatchCase("mixed", "base", {"gain": 2, "other": 7}),
+    )
+    plot_batch_box_metrics(cases, (box, box), save_folder=tmp_path, include_run_views=False)
+    saved = {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.png")}
+    assert "PerformanceComparisonFinal.png" in saved
+    assert "PerformanceComparison-Cost.png" not in saved
+    assert not any(name.startswith("OptionSensitivity/") for name in saved)
+
+
+def test_many_runs_of_both_methods_get_separate_method_panels() -> None:
+    """Box and component runs are drawn in separate panels once more than four runs exist.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Three box runs and two component runs make five histories. The measure view then draws
+    the box histories in its upper panel and the component histories in its lower one, so
+    no axes holds runs of both methods; each panel shows the other method only as an unlabeled
+    grey range band.
+
+    Regression: Prevent many crossing histories of both methods from sharing one panel.
+    """
+    _, box, component = _metric_fixture()
+    measure_view = plot_sso_comparison_box_component_metrics((box,) * 3, (component,) * 2)[0]
+    box_axes, component_axes = measure_view.axes
+    # The labeled lines are the runs; the grey band of the other method is unlabeled.
+    box_values = {
+        tuple(np.asarray(line.get_ydata(), dtype=float).tolist())
+        for line in box_axes.lines
+        if not str(line.get_label()).startswith("_")
+    }
+    component_values = {
+        tuple(np.asarray(line.get_ydata(), dtype=float).tolist())
+        for line in component_axes.lines
+        if not str(line.get_label()).startswith("_")
+    }
+    assert (1.0, 1.5) in box_values and (1.2, 1.7) not in box_values
+    assert (1.2, 1.7) in component_values and (1.0, 1.5) not in component_values
