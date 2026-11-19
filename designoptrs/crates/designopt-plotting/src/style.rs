@@ -108,24 +108,44 @@ pub fn sequential_color(fraction: f64) -> [u8; 3] {
     )
 }
 
+/// Mid grey at the center of the diverging map, the color of a zero value (#949494).
+///
+/// Its contrast ratio with white is 3:1, the smallest contrast that the Web Content Accessibility
+/// Guidelines (WCAG 2.1, criterion 1.4.11) ask for graphical objects, so thin marks with a value
+/// near zero stay visible. DesignOptPy uses the same grey (`SIGNED_ZERO_COLOR`).
+pub const SIGNED_ZERO_COLOR: [u8; 3] = [0x94, 0x94, 0x94];
+
 /// Return the color of a signed quantity on a blue-grey-ochre diverging map.
 ///
 /// Input: a fraction; 0.5 is the center (zero for a symmetric range). Values outside `[0, 1]`
-/// saturate, and NaN gives the center. Output: dark blue at 0, mid grey at 0.5, and dark ochre
-/// at 1. The two arms run along the blue-yellow axis, which stays distinct for the common forms
-/// of color-vision deficiency, and avoid the reserved good (green) and bad (red) colors.
-/// The center is light grey (#C8C8C8), the lightest tone of the map, so lightness grows with
-/// the magnitude also in grayscale; it is not white, so values near zero stay visible on white.
+/// saturate, and NaN gives the center. Output: dark blue at 0, the mid grey
+/// [`SIGNED_ZERO_COLOR`] at 0.5, and dark ochre at 1.
+///
+/// Lightness shows the magnitude and hue shows the sign. The CIELAB lightness L* (0 black,
+/// 100 white, uniform steps for the eye) falls linearly from 61 at zero to 26 at both ends, so
+/// equal magnitudes of opposite sign have the same lightness, also in grayscale print. The hue is
+/// full (chroma 36) from one tenth of the range on, so a small value still shows its sign. The
+/// map interpolates in sRGB between anchors at most 0.25 apart in relative magnitude, which keeps
+/// L* within one unit of the linear target. The blue arm has the anchors of the DesignOptPy
+/// signed map. The ochre arm runs along the blue-yellow axis, which stays distinct for the common
+/// forms of color-vision deficiency (protanopia CVD Delta E 15 between the ends, OKLab x100),
+/// and avoids the reserved good (green) and bad (red) colors.
 pub fn diverging_color(fraction: f64) -> [u8; 3] {
     ramp(
         fraction,
         0.5,
         &[
-            (0.0, [0x1B, 0x3A, 0x6B]),
-            (0.25, [0x55, 0x88, 0xBB]),
-            (0.5, [0xC8, 0xC8, 0xC8]),
-            (0.75, [0xC4, 0xA2, 0x3C]),
-            (1.0, [0x6E, 0x50, 0x0C]),
+            (0.0, [0x03, 0x40, 0x69]),   // L* 26.0, blue
+            (0.125, [0x04, 0x55, 0x89]), // L* 34.7
+            (0.25, [0x27, 0x6B, 0xA2]),  // L* 43.5
+            (0.375, [0x45, 0x81, 0xBA]), // L* 52.3
+            (0.45, [0x54, 0x8E, 0xC9]),  // L* 57.5
+            (0.5, SIGNED_ZERO_COLOR),    // L* 61.3, grey
+            (0.55, [0xA0, 0x88, 0x4A]),  // L* 57.5, ochre
+            (0.625, [0x91, 0x7A, 0x3E]), // L* 52.2
+            (0.75, [0x7A, 0x65, 0x29]),  // L* 43.5
+            (0.875, [0x63, 0x50, 0x14]), // L* 34.8
+            (1.0, [0x4C, 0x3C, 0x00]),   // L* 26.0
         ],
     )
 }

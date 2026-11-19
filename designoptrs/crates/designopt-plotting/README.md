@@ -38,7 +38,8 @@ DesignOptRs and DesignOptPy, from Paul Tol's colorblind-safe "bright" palette:
 | `PHASE_COLOR` | light grey `#BBBBBB` | Shading and undeformed reference geometry. |
 
 `sequential_color` maps an ordered quantity to a light-to-dark blue ramp; `diverging_color` maps a
-signed quantity to blue (negative), grey (zero), and ochre (positive). Neither contains green or red.
+signed quantity to blue (negative), the mid grey `SIGNED_ZERO_COLOR` (#949494, zero), and ochre
+(positive), with equal lightness for equal magnitudes of either sign. Neither contains green or red.
 A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each sign has its own arm.
 `darker_color` and `is_light_color` give outlines for the light colors.
 

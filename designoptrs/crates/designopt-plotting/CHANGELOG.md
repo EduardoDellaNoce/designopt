@@ -63,7 +63,10 @@
   with units ("x3 = 1.3 mm"); an empty slice keeps "x3 = 1.3".
 - Add `BoxOverlay::dashed` and `TrussPlotOptions::area_label`. `contour_svg` names its quantity
   from `PlotOptions::color_label` in a note.
-- Result signal (colors): the diverging map's center is light grey (#C8C8C8), its lightest tone.
+- Result signal (colors): the diverging map is blue below zero, the mid grey
+  `style::SIGNED_ZERO_COLOR` (#949494, 3:1 contrast on white, the grey of DesignOptPy's signed map)
+  at zero, and ochre above. Its CIELAB lightness falls linearly from 61 at zero to 26 at both ends, so
+  equal magnitudes of opposite sign have equal lightness; the blue arm has DesignOptPy's anchors.
 - 3D box axes leave out tick labels at corners shared by two labeled edges. Isosurfaces with
   several levels carry direct level labels; their ramp stops short of navy.
 - Rank 0 is a diamond in every population figure. Truss diagnostic notes read

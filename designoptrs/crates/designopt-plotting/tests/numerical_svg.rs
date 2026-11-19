@@ -591,3 +591,37 @@ fn surrogate_note_survives_extreme_residuals() {
     assert!(tiny.svg.contains("root-mean-square error 7.07×10^−101"));
     assert!(tiny.svg.contains("5×10^−101"));
 }
+
+/// The diverging map shows zero as its 3:1 grey and magnitude as lightness: equal magnitudes of
+/// opposite sign have the same CIELAB lightness L*, which falls from zero to both ends.
+/// Regression: a lighter center (#C8C8C8) or an arm lighter than the center made the sign change
+/// how strong a magnitude looks, also in grayscale print.
+#[test]
+fn diverging_map_is_grey_at_zero_and_symmetric_in_lightness() {
+    use designopt_plotting::style::{SIGNED_ZERO_COLOR, diverging_color};
+    fn lightness(color: [u8; 3]) -> f64 {
+        let linear = color.map(|channel| {
+            let c = f64::from(channel) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let y = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+        116.0 * y.cbrt() - 16.0
+    }
+    assert_eq!(diverging_color(0.5), SIGNED_ZERO_COLOR);
+    let mut previous = lightness(SIGNED_ZERO_COLOR);
+    for step in 1..=10 {
+        let magnitude = 0.05 * f64::from(step);
+        let below = lightness(diverging_color(0.5 - magnitude));
+        let above = lightness(diverging_color(0.5 + magnitude));
+        assert!(
+            (below - above).abs() < 1.5,
+            "{below} vs {above} at {magnitude}"
+        );
+        assert!(below < previous, "lightness must fall with the magnitude");
+        previous = below;
+    }
+}
