@@ -2,13 +2,28 @@
 
 ## Unreleased
 
+- Caller plot options keep their effect: a caller marker without a face (for example `"x"`) for an open default mark
+  takes the category color (before, `plot_projection` and `plot_component_evolution` drew such marks invisible);
+  the slice panels of `plot_component_evolution` accept the same `scatter_options` as its surface view (the options
+  of the surface view only, `depthshade`, `depthshade_minalpha`, `axlim_clip`, `zs`, and `zdir`, are dropped; arrays
+  with one entry per sample of `c`, `s`, `sizes`, `alpha`, `linewidths`, `antialiaseds`, and the color properties follow
+  the sliced samples; a single color and a marker specification stay as given); a
+  caller `markevery` in `line_options` keeps its spacing in long runs.
+- `plot_component_evolution` with partial evidence: a one-coordinate figure gives no sample counts when the samples
+  are not retained, and names the not acceptable row "trimmed region not retained" when the trimmed regions are
+  missing (before, it wrote n = 0 and a membership it could not know).
+- `plot_intervals` writes the raw-value ticks of a shared design space so that distinct ticks never read the same:
+  the fewest decimals (up to six) that keep them exact, else the fewest significant digits that keep them apart (a
+  general format wrote 1000000.2 and 1000000.8 both as 1e+06).
 - **Breaking:** `plot_box_metrics` and `plot_component_metrics` draw a revised set of views, so some saved file names change.
   - `TotalMeasureNormalized` is removed. `TotalMeasure` shows the normalized measure on its right axis.
   - `TotalEvaluationsPurityNormalizedMeasure` is removed. `NumberLabelSamplePoints` and `TotalMeasure` show the cumulative
     evaluations on a top axis (`TotalMeasure` only when the evaluations per iteration vary).
   - `TotalMeasureRelativeRatio` is renamed `TotalMeasureRelativeChange`. On one axis it draws the signed relative change of
     the measure after trimming, the fraction kept by trimming, and the sample purity. A change above the axis range is marked
-    on the top edge with its value in percent.
+    as an upward arrow on the top edge at its own iteration (the off-scale mark of every view; no series uses it), with
+    its value in the unit of the axis, and short-dashed lines join it to
+    its in-range neighbors (a clipped steep segment read as a spike of the next iteration).
   - The new `IntervalBounds` view of `plot_box_metrics` draws where the box sits in the design space, one panel per variable
     (up to six). It needs a `BoxOptimizationResult` whose iterations keep their boxes (`save_candidate_box_before_trim` and
     `save_candidate_box_after_trim`). Before, only the interval widths were drawn, so a box that moved sideways was hidden.
@@ -19,10 +34,51 @@
   "bright" palette. Green and red mean good and bad samples only; variables, components, and stages take blue, cyan,
   yellow, and purple. Every view over the iterations shades the consolidation phase. Line styles, marker shapes, and
   hatching repeat the color distinctions, so the views stay readable in grayscale.
+- `PaddingRatio` (component runs) draws the padding share of the rows that build the regions on the full range 0 to 1
+  (as filled steps with a thin outline over many iterations, where a gap in the fill is an iteration without padding)
+  and states what the share counts.
+- `GrowthRate` labels the round tick at or above the largest rate and keeps a small margin above it, so a peak
+  keeps its whole marker.
+- Callouts with leaders (`NormalizedMeasureSample`) are placed by weighted hard violations first (text on a line,
+  marker, or label weighs most; then a leader across a line or another leader; then a leader that touches markers,
+  by their number), then by clearance; leaders end at
+  the milestone ring and have a white edge, so a crossing that no position avoids reads as one line over the other. A
+  leader through a marker weighs as much as text on a line, so the white edge never erases a marker.
 - Long runs stay readable: above 40 iterations, lines drop their per-iteration markers and get thinner, bars become step
-  areas, and the size-purity points take their iteration as color (with a colorbar) over a faded path.
+  areas, and the size-purity points take their iteration as color (with a colorbar) over a faded path. The lines of
+  `IntervalSizeNormalized` and `ComponentMeasures` keep about ten markers each, so the items stay apart without
+  color; the milestone iterations of `NormalizedMeasureSample` become callouts with leaders, away from the point cloud.
+- `plot_box_metrics` and `plot_component_metrics` gain `column` (default `"full"`, as before). `column="single"`
+  designs every view for one column of a paper: 3.4 inches wide with 9-point text, legends that take more rows,
+  and captions that wrap, so a figure saved at its own size keeps its text size in print (a full-width figure
+  scaled to one column shrinks 12-point text to about 6 points). Markers are 0.7 and lines 0.85 of their full-width
+  size there. An unknown name raises `ValueError`.
+- `plot_box_metrics` and `plot_component_metrics` read the target purity of `GrowthRate` from the options of an
+  optimization result (when its growth rate adapts): `target_accepted_fraction=None` now draws the run's own target
+  (before: no target), and a caller value that differs from it, or is given for a run without growth adaptation,
+  raises `ValueError`. A hand-passed target that the adaptation never used made the growth rule look broken.
+  Precomputed metrics keep the old behavior (no options to read).
+- Views with one axes over the iterations (and the size-purity path) keep a plot height of 3.2 inches: the figure
+  height follows the legend and caption rows, so the plot rectangle does not change between views. Shares of the
+  run time use one format in every time view (three significant digits, at most two decimals, "<0.01 %" for a
+  positive share below 0.005 %). `NormalizedMeasureSample` names only the first, largest, phase-change, and last
+  iterations, each as a callout with a leader to a ring around its point (bare numbers could be read as the number of
+  a neighboring point). The kept-fraction line of long runs is solid (a dash pattern broke up on the jagged line).
+- Metric views put definitions (of a symbol, a rule, or a count) in a caption block below the axes, so the key above
+  the axes stays short; for example `TotalMeasure` defines V_ds there and its right axis reads "normalized measure
+  V/V_ds". Dashed before-trimming lines of light items (cyan, yellow) take their darker shade.
+- Metric view texts: `GrowthRate` writes "purity at k sets g_{k+1}; purity 1 at k: g_{k+1} = g_k" and defines g for
+  component runs too; `NumberLabelSamplePoints` says what a good sample is (meets every performance requirement);
+  the kept-fraction line of `TotalMeasureRelativeChange` is dash-dot; the time not attributed to a stage names its
+  total and share in the legend; each phase mean of `CumulativeTimeElapsed` takes its own unit; the cumulative
+  evaluations use thousands separators; light item lines have a thinner darker casing.
 - The metric views explain more of the run:
-  - `TotalMeasure` fills the part removed by trimming and labels the final measure.
+  - `TotalMeasure` fills the part removed by trimming and writes the final measure above the right end of the axes, with
+    a ring on its point. A measure before trimming above five times the largest measure after trimming (an early growth
+    step that trimming undoes) is marked on the top edge with its iteration and value; the axis then stops at 2.5 times
+    that largest measure, so the rest of the run is not squeezed to the floor. The line and the band keep their
+    geometry, clipped at the top edge, and the label starts where the line comes back below the edge. A label beside the curve end covered the curves of long runs. The returned measure is
+    written beside the last iteration only when the two differ at three significant digits.
   - `GrowthRate` draws the sample purity that drives the growth rate in a panel below it, with a band of two binomial
     standard deviations of sampling noise around the target purity.
   - `NumberLabelSamplePoints` stacks good (green) and bad (red, hatched) samples when no requirement space is used. It
@@ -43,39 +99,84 @@
     first iteration. Stage times that were not recorded, or a zero run time, give one line per stage and the cumulative
     run time instead of stacked bars with invented zeros.
   - `TimeElapsed` and `TotalTimeElapsed` name the algorithm stages, merge stages under 2 % of the run time, and show the time
-    not attributed to a stage. When the largest stage takes more than ten times any other, `TotalTimeElapsed` adds a detail
-    axis that repeats the other stages on their own scale. Each time value takes its own unit (for example 284 µs), and
+    not attributed to a stage. `TotalTimeElapsed` groups the stages by the rule of
+    `TimeElapsed`: a stage of at least 2 % of the run time gets its own row in its stage color. With two or more minor
+    stages it gets a second panel: the top panel shows the major stages and the sum of the minor ones ("N minor
+    stages", with a second line "and not attributed" when it also holds that time) on one scale, and the lower panel
+    splits that sum on its own scale, titled "minor stages (each <2 % of the run), summed in the grey bar above"; both
+    panels read "total time over the run". A share that rounds to zero reads "<0.01 %". The time not attributed to a
+    stage follows one rule in `TimeElapsed`, `CumulativeTimeElapsed`, and `TotalTimeElapsed`: it is reported once its
+    sum reaches 0.1 % of the run time, so the stage times of every view add up to the same run time, and it is never
+    counted as a stage. The per-iteration views draw it as a light-grey hatched layer from 2 % of the run time (the
+    rule of the minor stages); below that, a note gives its sum, since such a layer is too thin to see. Time-axis ticks share one number of decimals. Each time value takes its own unit (for example 284 µs), and
     durations below one millisecond are given in microseconds.
 - The geometry views follow the same look and color roles (green good, red bad, blue for the box or region, grey for
   references):
   - `plot_projection`: requirement violations are red crosses (`requirement_colors` default red, was `"C3"`),
-    model-rejected rows dark-grey plus signs (`rejected_color` default dark grey, was `"C4"`), valid rows green dots.
-    Markers shrink and crosses get thinner above 400 rows, so dense projections stay readable. The solution box is
+    model-rejected rows dark-grey plus signs (`rejected_color` default dark grey, was `"C4"`), physically infeasible
+    rows dark-red open rings (were grey dots, which looked brown under the red crosses), valid rows green dots. Each
+    violated requirement has its own mark in the red of bad designs: a cross for requirement 1, then an open triangle,
+    square, diamond, and downward triangle (before, every requirement was a cross, so two requirements looked alike). A color
+    option of a class mapping (`c`, `color`, `facecolor(s)`, or `edgecolor(s)`) replaces all default colors of
+    that class.
+    Bad marks are a little smaller and thinner than the good dots, and markers shrink and crosses get thinner above 400
+    rows, so dense projections stay readable. The solution box is
     dark blue on a white under-stroke (was black), the color family of a computed result, and lies above the lighter
     grey interval guides. The box and the first guide carry the labels "solution box" and "box intervals", so a legend
-    of the axes names them in their drawn styles.
+    of the axes names them in their drawn styles. The class labels are lower case, as the other legend texts: "good
+    design", "valid design", and "violates requirement k" for a requirement without a supplied label (were "Good
+    design", "Valid design", and "requirement k").
   - `plot_selective_projection` draws its own figure with the shared style: square panels of about 3.3 inches with the
     same tick rule on both axes, and one legend above all panels. The legend lists good (or valid) designs first and
     leaves out a category without points. Its title gives the number of samples per panel and, for more than two
-    variables, says that the other variables are sampled inside the solution box. Fewer projections than `columns`
+    variables, says that the other variables are sampled inside the solution box. The legend takes fewer columns
+    until it fits the figure width. When a physically infeasible row also violates a requirement or is model rejected,
+    the legend title says that a ring around another mark means both. With two or more requirement classes, it also
+    says which requirement a bad sample's mark names (the most violated one, or one chosen at random). Fewer projections than `columns`
     take one column each, so no empty panel is left; `plot_options["plot_grid"]` reports the layout used. Default axis
     labels are one-based, `$x_1$` (was `x0`).
   - `plot_component_evolution` draws the region at the start of an iteration as a dashed outline, the grown region as
     a light fill with a hairline, and the trimmed region as a darker fill with an outline, in a square (or cubic) axes
-    box. The legend takes a second, empty axes right of the plot axes, so a figure with a legend holds two axes.
+    box. One and two coordinates place the axes at a fixed rectangle (in inches) with the legend in a band above it, so
+    the plot keeps its place and size across a series; three coordinates put the legend in a second, empty axes right of
+    the surface view, and their drawing notes in a caption below the figure (8.0 inches wide with slices). The region
+    after trimming is a lighter fill (opacity 0.32, was 0.4), and not acceptable samples have a thin white edge, so
+    red marks on the blue fills keep their contrast. The legend
+    title states the rule of the acceptable label for the requirement space of the run (for example "acceptable (the
+    trimming label): good performance in requirement space Omega2").
     Acceptable samples are green dots (`acceptable_points_color` default green, was `"C2"`). Not acceptable samples are
     red (`unacceptable_points_color` default red, was `"C3"`), split by the regions after trimming: outside the
     trimmed region of the component (crosses), excluded by the trimmed region of another component (plus signs), or
-    inside every trimmed region (filled crosses). Before, every not acceptable sample looked the same, so one inside
+    inside every trimmed region (filled squares with a dark edge). Before, every not acceptable sample looked the same, so one inside
     the drawn region seemed to contradict the trimming. When the grown and the trimmed region look the same on the
-    drawing grid, the legend says "no change on the drawing grid" instead of naming a grown region hidden under the
+    drawing grid, the legend says "trimming removed nothing visible" instead of naming a grown region hidden under the
     trimmed one. The legend names only the drawn states; its keys copy the drawn artists, and a fill key shows the
     color its region takes, with the drawn fills stacked in drawing order. A color sequence for the samples gives one
-    color per sample of its class. One coordinate draws each state as a row of intervals above a row of acceptable and
-    a row of not acceptable samples, each named with its count (before, all states and samples shared one line). Three
+    color per sample of its class. One coordinate draws each state as a row of intervals above three sample rows
+    (acceptable, not acceptable outside the trimmed region, not acceptable inside it), each named with its count
+    (before, all states and samples shared one line); its legend lists only the sample classes. Three
     coordinates draw no region at the start (an invisible surface before) and draw the samples over the surfaces, as
     the legend title states. `scatter_point_size` is 12 (was 40). Labels and titles are one-based: `$x_1$` and
     "component 1, exploration, iteration k = 1".
+  - `plot_component_evolution` gains `layout` (default `"separate"`, one figure per component and iteration, as
+    before) and `columns` (default 2, so a series of two- or three-coordinate panels stays within about 7 inches). `layout="series"` draws one figure per component with one panel per selected
+    iteration (small multiples) and one legend above the panels, so the growth and trimming of a region compare at
+    one glance. Saved series figures are named `Component<j>/Iterations`. Two-coordinate panels share both scales:
+    only the left column and the bottom panels carry tick labels and axis labels.
+  - `plot_component_evolution` gains `slice_panels` (default `True`). A three-coordinate figure adds three
+    two-dimensional slices below the surface view, through the center of the trimmed region, with the samples near
+    each slice in their classes. Samples drawn over surfaces can look inside a region they lie outside; a slice shows
+    membership directly. Cost: six two-dimensional grids per figure (63,001 nodes each with the default step).
+    `slice_panels=False` draws the surface view alone, as before. Not acceptable samples inside the trimmed region
+    but excluded by another component are open triangles (were plus signs, which looked like the crosses at print
+    size), named "not acceptable, inside the trimmed region, excluded by another component". In exploration the
+    grown region is "region after growth (before trimming)". A series of three coordinates with an empty grid cell
+    puts its legend in that cell. A one-coordinate
+    or two-coordinate figure of the first iteration says that no region exists before it. Sample marks are smaller (`scatter_point_size`
+    default 8, was 12), and the start region is a thinner mid-grey dashed outline, so the result regions read first. In
+    consolidation (no growth) the start region equals the region before trimming, so one key names both. The rule of the acceptable label is written in
+    plain words (for example "meets every performance requirement"). Legends of one- and two-coordinate figures
+    are anchored at the left margin, with the title at the size of the entries.
   - `plot_candidate_space_1d`, `_2d`, `_3d` and `plot_region` draw in the Tol blue: 3-point intervals (were black,
     2 points), 2-D fills with a thin darker outline, and 3-D surfaces shaded by the direction of each triangle (was
     flat). A 3-D surface is opaque by default (was opacity 0.25), with edges in the face colors that close the seams
@@ -84,7 +185,12 @@
   - `plot_intervals` shows each design-space range as a light-grey bar with the interval as a blue bar on it. The
     interval values sit below and above the ends of the blue bar, off the path of the guide lines, so a guide never
     crosses a digit. By default (`text_formatting=None`, was `" %.g"`), all values of a figure take the same number of
-    decimals and a true minus sign, and equal design-space bounds of all variables are written once. The comparison of several boxes draws, per variable, one bar per box
+    decimals and a true minus sign, with a thin white halo on the design-space bar, which is a light grey band as in
+    the several-box view. The vertical axis names its quantity (the position in the design space, or the variable value
+    without `normalize`), as in the several-box view. When all variables share one design space, the axis shows raw
+    values ("variable value"), in the unit of the value labels, so ticks and labels use one unit. **Breaking default:** `plot_corridor` is `False` (was `True`): lines that join the variables
+    suggest a relation between them, as the several-box view already avoids. Pass `plot_corridor=True` for the lines.
+    The comparison of several boxes draws, per variable, one bar per box
     side by side from its lower to its upper bound, with the end markers of that box, over a light band of the
     design-space range, and keeps the whole normalized range from 0 to 1 in view. Before, it drew a lower and an
     upper line per box across the variables, and the y-axis zoomed in on the data.
@@ -307,7 +413,7 @@ The [README](README.md) states the method, the options, the result signals, and 
   Compensation records now keep full designs, deficits, and the base evaluation metadata.
   Compensation options name valid initial designs, invalid closest starts, A-space order starts, and deficit weights directly.
 - Rename projection styles to `valid_options` and X-Ray styles to `plot_options_valid`.
-  Projection legends say "Valid design" when physical feasibility requirements exist, and "Good design" otherwise.
+  Projection legends say "valid design" when physical feasibility requirements exist, and "good design" otherwise.
   Compact projections retain the requirement-layout flag, so their legend does not depend on retained raw arrays.
   CSV classifications now distinguish `Valid`, `Bad`, `PhysicallyInfeasible`, and `Rejected`; `is_valid` records the full valid-design rule.
 - Rename `XRayWorkPlan.numeric_channel_layout` to `numeric_array_layout`.

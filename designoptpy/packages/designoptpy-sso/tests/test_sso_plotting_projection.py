@@ -22,7 +22,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
-from designoptpy.core.plotting.style import NEUTRAL_COLOR
+from designoptpy.core.plotting.style import BAD_COLOR, NEUTRAL_COLOR, darker_color
 from designoptpy.sso._projection import classify_projection_evaluation
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
@@ -72,7 +72,7 @@ def test_projection_legend_names_the_complete_valid_design_rule(
     try:
         plot_projection(axes, projection)
         labels = axes.get_legend_handles_labels()[1]
-        assert ("Valid design" if physical_required else "Good design") in labels
+        assert ("valid design" if physical_required else "good design") in labels
     finally:
         plt.close(figure)
 
@@ -1251,7 +1251,7 @@ def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> 
 def test_projection_draws_model_rejection_as_its_own_category(
     retain_full_evidence: bool,
 ) -> None:
-    """Draw physical failure in gray and model rejection as a separate category.
+    """Draw physical failure as red rings and model rejection as a separate category.
 
     Parameters
     ----------
@@ -1270,7 +1270,7 @@ def test_projection_draws_model_rejection_as_its_own_category(
     A finite positive physical deficit proves violation. An infinite performance deficit
     rejects that model result while the separate physical deficit still satisfies its
     requirement. The rejected row therefore gets its own artist in the rejection color, not
-    the gray one.
+    the red rings of physical infeasibility.
     """
     points = np.array([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]])
 
@@ -1319,9 +1319,13 @@ def test_projection_draws_model_rejection_as_its_own_category(
                 np.isclose(offsets[:, None, :], points[None, :, :], rtol=0, atol=1e-12), axis=2
             )
             assert matches.any(axis=1).all()
-            row_groups.append((matches.any(axis=0), artist.get_facecolors()))
+            # An open ring carries its color on the edge, a filled marker on the face.
+            colors = artist.get_facecolors()
+            row_groups.append(
+                (matches.any(axis=0), colors if len(colors) else artist.get_edgecolors())
+            )
         expected_groups = {
-            "gray": ([False, False, True, False], to_rgba("0.6")),
+            "infeasible": ([False, False, True, False], (*darker_color(BAD_COLOR, 0.75), 1.0)),
             "rejected": ([False, False, False, True], to_rgba(NEUTRAL_COLOR)),
         }
         for membership_expected, color in expected_groups.values():
@@ -1485,8 +1489,11 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
     assert axes.yaxis.label.get_fontsize() == pytest.approx(9, abs=1e-12)
     point_colors = {}
     for collection in axes.collections:
-        if hasattr(collection, "get_offsets") and len(collection.get_facecolors()):
-            colors = collection.get_facecolors()
+        # A filled mark carries its color on the face, an open mark on the edge.
+        colors = collection.get_facecolors()
+        if not len(colors):
+            colors = collection.get_edgecolors()
+        if hasattr(collection, "get_offsets") and len(colors):
             for index, point in enumerate(collection.get_offsets()):
                 point_colors[tuple(point)] = colors[0 if len(colors) == 1 else index]
     np.testing.assert_allclose(point_colors[(0.5, -0.5)], to_rgba("red"), atol=1e-12)

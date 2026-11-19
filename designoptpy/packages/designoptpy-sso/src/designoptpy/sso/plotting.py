@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import re
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -26,14 +27,18 @@ import numpy as np
 from matplotlib import patheffects
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.axis import Axis
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colors import LinearSegmentedColormap, is_color_like, to_hex, to_rgba
 from matplotlib.container import Container
 from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
 from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.transforms import offset_copy
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike
 
@@ -51,13 +56,13 @@ from designoptpy.core.arrays import (
     as_float_array,
 )
 from designoptpy.core.geometry import Box
-from designoptpy.core.plotting.colors import color_palette_tol
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     ITEM_COLORS,
     NEUTRAL_COLOR,
+    PHASE_COLOR,
     darker_color,
     figure_style,
 )
@@ -72,6 +77,8 @@ from .evaluation import MappingEvaluator
 from .models import (
     BoxOptimizationResult,
     BoxRunMetrics,
+    CommonSsoOptions,
+    ComponentIterationRecord,
     ComponentOptimizationResult,
     ComponentRunMetrics,
     OptimizationPhase,
@@ -1856,6 +1863,78 @@ def evaluate_selective_projection(
     return tuple(output)
 
 
+_REQUIREMENT_MARKERS = ("x", "^", "s", "D", "v")
+"""Marks of the violated requirements 1, 2, ... in :func:`plot_projection`, repeated in order."""
+
+
+def _fitted_figure_legend(
+    figure: Figure,
+    handles: Sequence[Artist],
+    labels: Sequence[str],
+    *,
+    maximum_columns: int,
+    title: str | None = None,
+    title_fontsize: float | None = None,
+) -> Legend:
+    """Add a figure legend above the axes with the most columns that fit the figure width.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure that receives the legend.
+    handles : Sequence[Artist]
+        Legend keys.
+    labels : Sequence[str]
+        Legend texts, one per key.
+    maximum_columns : int
+        Largest number of legend columns to try, at least 1.
+    title : str or None, default=None
+        Legend title; ``None`` draws none.
+    title_fontsize : float or None, default=None
+        Size of the title in points; ``None`` uses the legend text size.
+
+    Returns
+    -------
+    Legend
+        The legend, placed with ``loc="outside upper center"`` and without a frame.
+
+    Notes
+    -----
+    The function tries fewer columns until the measured legend width fits 97 % of the
+    figure width. A canvas that cannot measure text keeps the first layout. Scatter keys
+    are drawn at a fixed readable area of 30 square points, whatever the density of the
+    panels.
+    """
+    get_renderer = getattr(figure.canvas, "get_renderer", None)
+    columns = max(1, min(len(handles), maximum_columns))
+    while True:
+        legend = figure.legend(
+            list(handles),
+            list(labels),
+            loc="outside upper center",
+            ncols=columns,
+            frameon=False,
+            title=title,
+            # The style can give titles a larger size; the entry size is set explicitly.
+            title_fontsize=(
+                plt.rcParams["legend.fontsize"] if title_fontsize is None else title_fontsize
+            ),
+            alignment="left",
+        )
+        for legend_handle in legend.legend_handles:
+            if isinstance(legend_handle, PathCollection):
+                legend_handle.set_sizes([30.0])
+                legend_handle.set_linewidth(max(1.0, *np.atleast_1d(legend_handle.get_linewidth())))
+        if (
+            columns == 1
+            or get_renderer is None
+            or legend.get_window_extent(get_renderer()).width <= 0.97 * figure.bbox.width
+        ):
+            return legend
+        legend.remove()
+        columns -= 1
+
+
 def _scatter_category_style(
     defaults: Mapping[str, Any], options: Mapping[str, Any] | None
 ) -> dict[str, Any]:
@@ -1876,13 +1955,36 @@ def _scatter_category_style(
     Notes
     -----
     Matplotlib rejects ``c`` together with ``color`` and ignores ``facecolor`` or
-    ``facecolors`` when ``c`` is given. A caller color option therefore removes the default
-    ``c``, so that the caller's color applies.
+    ``facecolors`` when ``c`` is given. A caller color option (``c``, ``color``,
+    ``facecolor(s)``, or ``edgecolor(s)``) therefore removes every default color option
+    that the caller does not give, so that the caller's colors apply as a whole.
+
+    An open default mark (``facecolors="none"`` and a color in ``edgecolors``) draws nothing
+    when a caller marker without a face replaces it, such as ``"x"`` or ``"+"``: Matplotlib
+    draws such a marker with the face color only. The edge color then moves to ``c``, so the
+    category keeps its color and stays visible.
     """
+    color_keys = ("c", "color", "facecolor", "facecolors", "edgecolor", "edgecolors")
     caller = {} if options is None else dict(options)
-    style = {**defaults, **caller}
-    if "c" not in caller and any(name in caller for name in ("color", "facecolor", "facecolors")):
-        style.pop("c", None)
+    style = dict(defaults)
+    caller_colors = any(name in caller for name in color_keys)
+    if caller_colors:
+        for name in color_keys:
+            style.pop(name, None)
+    style.update(caller)
+    if (
+        not caller_colors
+        and isinstance(style.get("facecolors"), str)
+        and style["facecolors"] == "none"
+        and "edgecolors" in style
+        and "marker" in style
+        # ``None`` is the scatter default marker of the settings.
+        and not MarkerStyle(
+            plt.rcParams["scatter.marker"] if style["marker"] is None else style["marker"]
+        ).is_filled()
+    ):
+        style["c"] = style.pop("edgecolors")
+        style.pop("facecolors")
     return style
 
 
@@ -1924,7 +2026,7 @@ def plot_projection(
         default is the red that marks bad designs in every DesignOptPy figure.
     requirement_labels : Sequence[str] | None
         Legend labels in one-based requirement index order. ``None``, or an index beyond
-        the sequence, uses ``"requirement <index>"``.
+        the sequence, uses ``"violates requirement <index>"``.
     rejected_color : object, default=NEUTRAL_COLOR
         Matplotlib color of model-rejected rows, drawn as plus signs (dark grey by default).
     plot_intervals : bool
@@ -1941,7 +2043,9 @@ def plot_projection(
         model-rejected rows. A color option here replaces the category colors.
     infeasible_options : Mapping[str, Any] | None
         Matplotlib options for physically infeasible rows. A supplied ``label`` overrides
-        the default label.
+        the default label. A supplied color option (``c``, ``color``, ``facecolor(s)``, or
+        ``edgecolor(s)``) replaces all default colors of the class, as in the other option
+        mappings.
     interval_options : Mapping[str, Any] | None
         Matplotlib keyword options for requirement-limit guides.
     box_options : Mapping[str, Any] | None
@@ -1968,10 +2072,12 @@ def plot_projection(
     -----
     The categories are separate diagnostics:
 
-    1. Gray circles are physically infeasible rows: their physical feasibility label is
+    1. Dark-red open rings are physically infeasible rows: their physical feasibility label is
        False.
-    2. Requirement-colored crosses (red by default) are rows whose ``requirement_violated``
-       index is k. A model-rejected row has index 0, so it never appears here.
+    2. Requirement-colored marks (red by default) are rows whose ``requirement_violated``
+       index is k: a cross for requirement 1, then an open triangle, square, diamond, and
+       downward triangle, repeated after the fifth. A model-rejected row has index 0, so it
+       never appears here.
     3. Plus signs in ``rejected_color`` are model-rejected rows. An evaluator rejects a row
        with a positive-infinity deficit when its model result is unavailable, for example
        outside the trusted range of a surrogate. A rejection is not a finite requirement
@@ -1986,12 +2092,13 @@ def plot_projection(
     physically infeasible by its label.
 
     These categories expose independent diagnostics rather than the selected Omega acceptance
-    set. The legend reads "Valid design" when the problem has physical feasibility requirements,
-    and "Good design" when no physical feasibility requirements exist. Compact storage
+    set. The legend reads "valid design" when the problem has physical feasibility requirements,
+    and "good design" when no physical feasibility requirements exist. Compact storage
     retains this requirement layout even when it drops raw deficit arrays. An unknown
-    layout uses "Valid design" because the category always requires both labels.
+    layout uses "valid design" because the category always requires both labels. A violated
+    requirement without a supplied label reads "violates requirement k" (one-based ``k``).
     Under default Omega2, a performance-good but infeasible row is acceptable and not
-    useful; this renderer shows it with the gray points. Requirement-space rules combine
+    useful; this renderer shows it with the red rings. Requirement-space rules combine
     labels, while this plot preserves their separate performance and physical feasibility
     meanings.
 
@@ -2017,7 +2124,7 @@ def plot_projection(
             projection.physical_feasibility_deficit is None
             or projection.physical_feasibility_deficit.shape[1] > 0
         )
-    valid_label = "Valid design" if physical_required else "Good design"
+    valid_label = "valid design" if physical_required else "good design"
     colors = (
         (requirement_colors,)
         if is_color_like(requirement_colors)
@@ -2029,7 +2136,9 @@ def plot_projection(
     # Above 400 rows the markers shrink with the row count (down to 30 % of their area),
     # so dense projections stay readable.
     density = max(0.3, min(1.0, 400.0 / max(len(projection.samples), 1)))
-    bad_defaults = {"s": 24 * density, "marker": "x", "linewidths": 0.5 + 0.5 * density}
+    # Bad marks stay a little smaller and thinner than the good dots, so a dense red field
+    # does not dominate the good region and the solution box.
+    bad_defaults = {"s": 18 * density, "marker": "x", "linewidths": 0.4 + 0.4 * density}
     artists: list[PathCollection] = []
 
     def scatter(mask: BoolArray, style: Mapping[str, object]) -> None:
@@ -2055,10 +2164,21 @@ def plot_projection(
             )
         )
 
+    # Physically infeasible rows are red open rings: red marks every rejected design, and the
+    # ring keeps them apart from the requirement crosses also without color. A row can carry
+    # a ring and a cross.
     scatter(
         infeasible,
         _scatter_category_style(
-            {"c": "0.6", "s": 24 * density, "marker": "o", "label": "physically infeasible"},
+            {
+                "facecolors": "none",
+                # A darker red than the crosses: the rings stay apart in a dense red cloud.
+                "edgecolors": [(*darker_color(BAD_COLOR, 0.75), 1.0)],
+                "s": 22 * density,
+                "marker": "o",
+                "linewidths": 0.5 + 0.4 * density,
+                "label": "physically infeasible",
+            },
             infeasible_options,
         ),
     )
@@ -2066,14 +2186,22 @@ def plot_projection(
     for requirement in range(1, int(np.max(violated, initial=0)) + 1):
         color = colors[min(requirement - 1, len(colors) - 1)]
         label = (
-            labels[requirement - 1] if requirement <= len(labels) else f"requirement {requirement}"
+            labels[requirement - 1]
+            if requirement <= len(labels)
+            else f"violates requirement {requirement}"
         )
-        scatter(
-            violated == requirement,
-            _scatter_category_style(
-                {"c": [to_rgba(cast(Any, color))], "label": label, **bad_defaults}, bad_options
-            ),
-        )
+        # Each requirement has its own mark, so the classes stay apart when they share the
+        # red of bad designs: a cross for the first, then open shapes (the open circle is
+        # physical infeasibility). The marks repeat after the fifth requirement.
+        marker = _REQUIREMENT_MARKERS[(requirement - 1) % len(_REQUIREMENT_MARKERS)]
+        style: dict[str, object] = {**bad_defaults, "marker": marker, "label": label}
+        if marker == "x":
+            style["c"] = [to_rgba(cast(Any, color))]
+        else:
+            style.update(
+                {"facecolors": "none", "edgecolors": [to_rgba(cast(Any, color))], "s": 20 * density}
+            )
+        scatter(violated == requirement, _scatter_category_style(style, bad_options))
     if np.any(rejected):
         scatter(
             rejected,
@@ -2473,7 +2601,7 @@ def plot_selective_projection(
                 named,
                 key=lambda label: (
                     0
-                    if label in ("Valid design", "Good design")
+                    if label in ("valid design", "good design")
                     else 2
                     if label in geometry_labels
                     else 1
@@ -2491,19 +2619,57 @@ def plot_selective_projection(
             )
             if design_space.dimension > 2:
                 legend_title += "; other variables sampled inside the solution box"
+            notes: list[str] = []
+            # A bad row can violate several requirements but shows one mark. With two or
+            # more requirement classes drawn, the title says which requirement the mark names.
+            if (
+                max(
+                    (
+                        int(np.max(projection.requirement_violated, initial=0))
+                        for projection in projections
+                    ),
+                    default=0,
+                )
+                > 1
+            ):
+                notes.append(
+                    "a bad sample shows its most violated requirement"
+                    if marker_colors_criterion == "worst"
+                    else "a bad sample shows one violated requirement, chosen at random"
+                )
+            # A physically infeasible row that is also bad or rejected carries two marks: the
+            # ring around the mark of its other class. The title says so when it happens.
+            if any(
+                np.any(
+                    ~projection.is_feasible
+                    & (
+                        (projection.requirement_violated > 0)
+                        | (
+                            np.zeros(len(projection.samples), dtype=bool)
+                            if projection.model_rejected is None
+                            else projection.model_rejected
+                        )
+                    )
+                )
+                for projection in projections
+            ):
+                notes.append("a ring around another mark: physically infeasible as well")
+            if notes:
+                legend_title += "".join(f"\n{note}" for note in notes)
+                if owns_figure and "figsize" not in (figure_options or {}):
+                    # A figure this function sized gets room for each added title line, so
+                    # the panels keep their size.
+                    width, height = target_figure.get_size_inches()
+                    target_figure.set_size_inches(width, height + 0.25 * len(notes))
             if keys:
-                legend = target_figure.legend(
+                # The widest legend that fits the figure, with readable markers.
+                _fitted_figure_legend(
+                    target_figure,
                     keys,
                     texts,
-                    loc="outside upper center",
-                    ncols=min(len(keys), 4 if grid_columns > 1 else 2),
-                    frameon=False,
+                    maximum_columns=4 if grid_columns > 1 else 2,
                     title=legend_title,
                 )
-                # Legend markers at a readable size, whatever the density of the panels.
-                for legend_handle in legend.legend_handles:
-                    if isinstance(legend_handle, PathCollection):
-                        legend_handle.set_sizes([30.0])
         _emit_metric_views(
             (("SelectiveDesignSpaceProjection", target_figure),),
             save_folder=save_folder,
@@ -2767,6 +2933,139 @@ def _time_unit(longest: float) -> tuple[float, str]:
     return 1.0, "s"
 
 
+def _percent_text(share: float) -> str:
+    """Return a share of the run time in percent, written the same way in every view.
+
+    Parameters
+    ----------
+    share : float
+        Share in percent, at least 0.
+
+    Returns
+    -------
+    str
+        Three significant digits with at most two decimals, such as "96.8 %", "2.78 %", or
+        "0.45 %", so a share such as 1.98 % stays below a 2 % threshold. A positive share below
+        0.005 % reads "<0.01 %" (not "0.00 %"), and zero reads "0 %".
+
+    Notes
+    -----
+    The "<" sign is mathematical text, because the Computer Modern text font has no glyph
+    for it. Negative thin spaces remove the spacing that mathtext gives a relation sign.
+    """
+    if share <= 0.0:
+        return "0 %"
+    if share < 0.005:
+        return r"$\!<\!0.01$ %"
+    decimals = min(2, max(0, 2 - int(np.floor(np.log10(share)))))
+    return f"{share:.{decimals}f} %"
+
+
+def _edge_exit(values: FloatArray, index: int, top: float) -> float:
+    """Return the iteration where the line from an off-scale value comes back below the top.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Series values in iteration order (iteration ``k`` at index ``k - 1``).
+    index : int
+        Zero-based index of a value above ``top``.
+    top : float
+        Upper limit of the axes.
+
+    Returns
+    -------
+    float
+        The one-based iteration where the segment to the next value crosses ``top`` (linear
+        interpolation), or the iteration of the value itself when the next value is missing
+        or also above ``top``. A label of the off-scale value starts there, so the line does
+        not run through it.
+    """
+    position = float(index + 1)
+    following = index + 1
+    if following < values.size and np.isfinite(values[following]) and values[following] < top:
+        value = float(values[index])
+        position += (value - top) / (value - float(values[following]))
+    return position
+
+
+def _wrapped(note: str, width: int) -> str:
+    """Return a note broken into lines of at most ``width`` characters, outside math text.
+
+    Parameters
+    ----------
+    note : str
+        Text that can hold mathematical text between dollar signs.
+    width : int
+        Largest number of characters per line, at least 10.
+
+    Returns
+    -------
+    str
+        The note with line breaks at spaces. A space inside ``$...$`` is never a break, so
+        each mathematical expression stays on one line.
+    """
+    words: list[str] = []
+    for part_index, part in enumerate(note.split("$")):
+        # Odd parts lie between dollar signs: math text, kept whole.
+        chunk = part.replace(" ", "\u00a0") if part_index % 2 else part
+        words.append(chunk)
+    joined = "$".join(words)
+    lines = textwrap.wrap(joined, width=max(10, width), break_long_words=False)
+    return "\n".join(line.replace("\u00a0", " ") for line in lines)
+
+
+def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
+    """Return a tick formatter that scales values and gives every tick the same decimals.
+
+    Parameters
+    ----------
+    axis : Axis
+        Axis whose major ticks the formatter labels.
+    factor : float
+        Positive factor that converts the data values into the display unit, for example
+        1000 for seconds shown in milliseconds.
+
+    Returns
+    -------
+    FuncFormatter
+        Formatter that writes ``value * factor`` with as many decimals as the tick step
+        needs: steps of 0.25 give 0.00, 0.25, 0.50, and steps of 5 give 0, 5, 10.
+
+    Notes
+    -----
+    The decimals come from the tick step when the axis draws, so one axis never mixes "1"
+    with "1.75". The step is written in positional notation, without ``e``.
+    """
+
+    def text(value: float, _position: int | None) -> str:
+        """Return the label of one tick.
+
+        Parameters
+        ----------
+        value : float
+            Tick value in data units.
+        _position : int or None
+            Tick index from Matplotlib; not needed.
+
+        Returns
+        -------
+        str
+            The scaled value with the decimals of the tick step.
+        """
+        steps = np.abs(np.diff(np.asarray(axis.get_majorticklocs(), dtype=float))) * factor
+        steps = steps[steps > 0.0]
+        step = float(np.min(steps)) if steps.size else 0.0
+        decimals = (
+            len(np.format_float_positional(step, precision=6, trim="-").partition(".")[2])
+            if step > 0.0
+            else 0
+        )
+        return f"{value * factor:.{decimals}f}"
+
+    return FuncFormatter(text)
+
+
 def _is_light(color: str) -> bool:
     """Return whether a color is light enough to need extra weight on white.
 
@@ -2842,11 +3141,32 @@ def _math_number(value: float) -> str:
     return rf"{mantissa} \times 10^{{{int(exponent)}}}"
 
 
-_AXES_POINTS = (340.0, 230.0)
-"""Approximate axes size in points of a 6.4 by 4.8 inch metric figure, for placement estimates."""
+def _axes_points(axis: Axes) -> tuple[float, float]:
+    """Return the size of an axes in points, from its position and the figure size.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of a figure.
+
+    Returns
+    -------
+    tuple of float
+        Width and height in points (1/72 inch). Before the figure is drawn, the position is
+        the one of the figure's subplot grid; the layout can still change it a little, so
+        the size serves placement estimates, not exact geometry.
+    """
+    position = axis.get_position()
+    width, height = cast(Figure, axis.figure).get_size_inches()
+    return 72.0 * position.width * width, 72.0 * position.height * height
 
 
-def _to_points(axis: Axes, x: FloatArray, y: FloatArray) -> tuple[FloatArray, FloatArray]:
+def _to_points(
+    axis: Axes,
+    x: FloatArray,
+    y: FloatArray,
+    size: tuple[float, float] | None = None,
+) -> tuple[FloatArray, FloatArray]:
     """Return approximate display positions in points for data coordinates of an axes.
 
     Parameters
@@ -2855,12 +3175,15 @@ def _to_points(axis: Axes, x: FloatArray, y: FloatArray) -> tuple[FloatArray, Fl
         Axes with final data limits.
     x, y : FloatArray
         Data coordinates.
+    size : tuple of float or None, default=None
+        Final width and height of the axes in points, when known; ``None`` estimates them
+        with :func:`_axes_points`.
 
     Returns
     -------
     tuple of FloatArray
         Horizontal and vertical positions in points from the lower-left axes corner,
-        estimated for the axes size of a metric figure, so no drawn canvas is needed.
+        estimated from the axes size (see :func:`_axes_points`), so no drawn canvas is needed.
 
     Notes
     -----
@@ -2876,7 +3199,7 @@ def _to_points(axis: Axes, x: FloatArray, y: FloatArray) -> tuple[FloatArray, Fl
         )
     )
     fractions = (axis.transScale + axis.transLimits).transform(pairs)
-    width, height = _AXES_POINTS
+    width, height = _axes_points(axis) if size is None else size
     return (
         (fractions[:, 0] * width).reshape(shape),
         (fractions[:, 1] * height).reshape(shape),
@@ -2926,12 +3249,121 @@ def _clearance(
     return float(distance[keep].min()) if np.any(keep) else float("inf")
 
 
+def _segments_cross_box(
+    center_x: float,
+    center_y: float,
+    half_width: float,
+    half_height: float,
+    x: FloatArray,
+    y: FloatArray,
+) -> bool:
+    """Return whether any segment of a path passes through an axis-aligned box.
+
+    Parameters
+    ----------
+    center_x, center_y : float
+        Box center in points.
+    half_width, half_height : float
+        Half sizes of the box in points.
+    x, y : FloatArray
+        Path vertices in points, in order; segments join consecutive finite vertices.
+
+    Returns
+    -------
+    bool
+        True when a segment has a part inside the box.
+
+    Notes
+    -----
+    Each segment is clipped against the four box edges (the Liang-Barsky method): the part
+    of the segment between parameters ``t`` in ``[0, 1]`` that lies on the inner side of
+    every edge is inside the box. The segment crosses the box when that part is not empty.
+    A test at a few sample points of the box can miss a line that passes between them.
+    """
+    start_x, start_y = x[:-1], y[:-1]
+    delta_x, delta_y = x[1:] - start_x, y[1:] - start_y
+    finite = np.isfinite(start_x + start_y + delta_x + delta_y)
+    low = np.zeros(start_x.size)
+    high = np.ones(start_x.size)
+    for direction, distance in (
+        (-delta_x, start_x - (center_x - half_width)),
+        (delta_x, (center_x + half_width) - start_x),
+        (-delta_y, start_y - (center_y - half_height)),
+        (delta_y, (center_y + half_height) - start_y),
+    ):
+        parallel = direction == 0.0
+        # A segment parallel to this edge and outside it never enters the box.
+        finite &= ~(parallel & (distance < 0.0))
+        ratio = np.divide(distance, direction, out=np.zeros_like(distance), where=~parallel)
+        entering = direction < 0.0
+        low = np.where(~parallel & entering, np.maximum(low, ratio), low)
+        high = np.where(~parallel & ~entering, np.minimum(high, ratio), high)
+    return bool(np.any(finite & (low <= high)))
+
+
+def _segment_crosses_path(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    x: FloatArray,
+    y: FloatArray,
+    skip: Sequence[int] = (),
+) -> bool:
+    """Return whether a line segment crosses a segment of a path.
+
+    Parameters
+    ----------
+    start, end : tuple of float
+        End points of the line segment in points.
+    x, y : FloatArray
+        Path vertices in points, in order; segment ``i`` joins vertices ``i`` and ``i + 1``.
+    skip : sequence of int, default=()
+        Indices of path segments that are not tested, such as the two that end at the point
+        of a leader.
+
+    Returns
+    -------
+    bool
+        True when the line segment and a tested path segment intersect.
+
+    Notes
+    -----
+    Two segments intersect when the end points of each lie on opposite sides of the line
+    through the other (the orientation test): the signs of two cross products differ for both
+    segments. Collinear touching segments count as no crossing, which is safe for leader
+    lines, since a leader along a path segment is not a likely position.
+    """
+    first_x, first_y = x[:-1], y[:-1]
+    second_x, second_y = x[1:], y[1:]
+
+    def side(
+        ax: float | FloatArray,
+        ay: float | FloatArray,
+        bx: float | FloatArray,
+        by: float | FloatArray,
+        px: float | FloatArray,
+        py: float | FloatArray,
+    ) -> FloatArray:
+        # Sign of the cross product (b - a) x (p - a): the side of p relative to a to b.
+        return np.sign((bx - ax) * (py - ay) - (by - ay) * (px - ax))
+
+    path_sides = side(start[0], start[1], end[0], end[1], first_x, first_y) * side(
+        start[0], start[1], end[0], end[1], second_x, second_y
+    )
+    line_sides = side(first_x, first_y, second_x, second_y, start[0], start[1]) * side(
+        first_x, first_y, second_x, second_y, end[0], end[1]
+    )
+    crossing = (path_sides < 0.0) & (line_sides < 0.0)
+    crossing[list(skip)] = False
+    return bool(np.any(crossing))
+
+
 def _add_direction_arrows(
     axis: Axes,
     x: FloatArray,
     y: FloatArray,
     exploration_end: int | None,
     shades: Sequence[float],
+    head_scale: float = 1.0,
 ) -> int | None:
     """Draw up to four arrowheads that show the direction of a path through its points.
 
@@ -2945,6 +3377,8 @@ def _add_direction_arrows(
         One-based index of the last exploration iteration, or ``None``.
     shades : sequence of float
         Grey level of each path segment, in ``[0, 1]``.
+    head_scale : float, default=1.0
+        Factor on the arrowhead size, for figures whose markers are scaled.
 
     Returns
     -------
@@ -3034,7 +3468,7 @@ def _add_direction_arrows(
                 "arrowstyle": "-|>",
                 "color": (shade, shade, shade),
                 "linewidth": 1.2,
-                "mutation_scale": 16,
+                "mutation_scale": 16 * head_scale,
                 "shrinkA": 0.0,
                 "shrinkB": 0.0,
             },
@@ -3049,6 +3483,9 @@ def _label_iterations(
     y: FloatArray,
     indices: Sequence[int],
     callouts: Sequence[tuple[int, str]] = (),
+    font_scale: float = 1.0,
+    axes_size: tuple[float, float] | None = None,
+    ring_radius: float = 3.0,
 ) -> None:
     """Write iteration numbers and callouts next to selected points, where there is most room.
 
@@ -3065,6 +3502,14 @@ def _label_iterations(
         Zero-based point index and text of each callout, such as ``"last, $k = 20$"``. A
         callout sits farther from its point and has a thin leader line to it. Callouts are
         placed before the numbers.
+    font_scale : float, default=1.0
+        Factor on the text sizes (10 and 10.5 points), for figures of another width.
+    axes_size : tuple of float or None, default=None
+        Final width and height of the axes in points, when the figure size changes after the
+        labels are placed; ``None`` estimates them with :func:`_axes_points`.
+    ring_radius : float, default=3.0
+        Radius in points of the ring around each callout point. A leader starts at the ring
+        edge, and markers under the ring do not count against it.
 
     Returns
     -------
@@ -3074,28 +3519,35 @@ def _label_iterations(
     Notes
     -----
     A number tries six positions around its point (the four diagonal ones and the two
-    beside it, slightly lower); a callout tries twelve directions at 26, 42, and 58 points. Each
-    label takes the position whose box lies farthest from the path (its points and
-    segments) and from the boxes of the labels placed before it. A callout also scores its
-    leader line, which must keep clear of other markers and of segments that do not end at
-    its point, and should not lie on a major gridline. Distances are estimated in
-    points for the axes of a 6.4 by 4.8 inch figure, so the choice does not depend on a
+    beside it, slightly lower); a callout tries twelve directions at six leader lengths from
+    26 to 110 points. Positions are ranked first by their weighted hard violations. Text on a
+    path segment, on another label or leader, or on a marker weighs 3, because it hides
+    words. A leader that crosses a segment not ending at its point or another leader weighs
+    2, because it can point to the wrong place. A leader that touches markers weighs 1 per
+    marker, at most 3, and text that only touches a marker weighs 1. Among positions of equal
+    weight, the label takes the one whose box lies farthest from the path (its points and
+    segments) and from the placed labels; a callout also prefers a short leader that is
+    not on a major gridline. A leader has a white edge, so a crossing that no position
+    avoids reads as one line over the other. Distances are estimated in
+    points from the axes size (see :func:`_axes_points`), so the choice does not depend on a
     drawn canvas. A position whose box leaves the axes is chosen only when no position fits
     inside. Each label has a white halo.
     """
-    width, height = _AXES_POINTS
+    width, height = _axes_points(axis) if axes_size is None else axes_size
     finite = np.isfinite(x) & np.isfinite(y)
-    points_x, points_y = _to_points(axis, x[finite], y[finite])
+    points_x, points_y = _to_points(axis, x[finite], y[finite], axes_size)
     # Major gridlines in points: a vertical or horizontal leader on one would look like a
     # highlighted gridline.
     x_low, x_high = sorted(axis.get_xlim())
     y_low, y_high = sorted(axis.get_ylim())
     x_ticks = np.asarray([tick for tick in axis.get_xticks() if x_low <= tick <= x_high])
     y_ticks = np.asarray([tick for tick in axis.get_yticks() if y_low <= tick <= y_high])
-    grid_x = _to_points(axis, x_ticks, np.full(x_ticks.size, y_low))[0]
-    grid_y = _to_points(axis, np.full(y_ticks.size, x_low), y_ticks)[1]
+    grid_x = _to_points(axis, x_ticks, np.full(x_ticks.size, y_low), axes_size)[0]
+    grid_y = _to_points(axis, np.full(y_ticks.size, x_low), y_ticks, axes_size)[1]
     # Boxes of the placed labels: center and half sizes, in points.
     placed: list[tuple[float, float, float, float]] = []
+    # Leaders of the placed callouts: start (the point) and end (the text anchor), in points.
+    placed_leaders: list[tuple[FloatArray, FloatArray]] = []
     near = (
         (6.0, 4.0, "left", "bottom"),
         (6.0, -4.0, "left", "top"),
@@ -3104,12 +3556,12 @@ def _label_iterations(
         (8.0, -5.0, "left", "bottom"),
         (-8.0, -5.0, "right", "bottom"),
     )
-    # Callouts: twelve directions at three leader lengths. A steep or vertical leader can
+    # Callouts: twelve directions at six leader lengths. A steep or vertical leader can
     # start at the middle or at either end of its text, so the text can stay inside the
     # axes near an edge.
     far = tuple(
         (reach * step_x, reach * step_y, horizontal, vertical)
-        for reach in (26.0, 42.0, 58.0)
+        for reach in (26.0, 42.0, 58.0, 74.0, 90.0, 110.0)
         for step_x, step_y, horizontals, vertical in (
             (1.0, 0.7, ("left",), "bottom"),
             (-1.0, 0.7, ("right",), "bottom"),
@@ -3132,75 +3584,152 @@ def _label_iterations(
     for index, text, leader in labels:
         if not finite[index]:
             continue
-        anchor_x, anchor_y = _to_points(axis, np.asarray(x[index]), np.asarray(y[index]))
-        # The label box: about 6 points per visible character, 9 or 10 points high.
+        anchor_x, anchor_y = _to_points(axis, np.asarray(x[index]), np.asarray(y[index]), axes_size)
+        # The label box: about 4.6 points per visible character at 10.5 points (measured with
+        # the shared font) and 2 points of halo on each side; 9 or 10 points high.
         characters = sum(character not in "$\\{}" for character in text)
-        half_width, half_height = 3.0 * characters + 1.0, 5.0 if leader else 4.5
+        half_width = (2.3 * characters + 2.0) * font_scale
+        half_height = (5.0 if leader else 4.5) * font_scale
         # Position of the point among the finite points, and the two segments that end at it.
         target = int(np.count_nonzero(finite[:index]))
         adjacent = [segment for segment in (target - 1, target) if 0 <= segment < points_x.size - 1]
         others = np.arange(points_x.size) != target
-        best: tuple[float, float, float, str, str, float, float] | None = None
+        # A leader starts at the ring edge. Markers under the ring do not count against it.
+        # A marker whose disk (about 3.5 points in radius) overlaps the ring lies under it.
+        outside_ring = others & (
+            np.hypot(points_x - float(anchor_x), points_y - float(anchor_y)) > ring_radius + 3.5
+        )
+        # Score of the best position: (outside the axes, weighted hard violations, minus the
+        # clearance). Tuples compare in order, so a position with a smaller violation weight
+        # always wins, and the clearance only decides between equal weights. The weights
+        # rank the harm: a line through text or text on text hides words (3), a leader across
+        # a line or another leader can point to the wrong place (2), and a leader or text that
+        # only touches a marker is a near miss (1). Where every position violates something
+        # (a point boxed in by its neighbors), the label then stays readable.
+        best: tuple[tuple[bool, int, float], float, float, str, str, float, float] | None = None
         for offset_x, offset_y, horizontal, vertical in far if leader else near:
             center_x = float(anchor_x) + offset_x
             center_x += {"left": half_width, "right": -half_width}.get(horizontal, 0.0)
             center_y = float(anchor_y) + offset_y
             center_y += {"bottom": half_height, "top": -half_height}.get(vertical, 0.0)
+            # Weighted hard violations of this position.
+            violations = 0
             # The box keeps clear of the path at its center, corners, and edge midpoints.
             samples = [
                 (center_x + step_x * half_width, center_y + step_y * half_height)
                 for step_x in (-1, 0, 1)
                 for step_y in (-1, 0, 1)
             ]
+            box_gaps = [
+                # The gap between two boxes (negative when they overlap).
+                max(
+                    abs(center_x - other_x) - half_width - other_half_width,
+                    abs(center_y - other_y) - half_height - other_half_height,
+                )
+                for other_x, other_y, other_half_width, other_half_height in placed
+            ]
             clearance = min(
                 [
                     _clearance(sample_x, sample_y, points_x, points_y)
                     for sample_x, sample_y in samples
                 ]
-                + [
-                    # The gap between two boxes (negative when they overlap).
-                    max(
-                        abs(center_x - other_x) - half_width - other_half_width,
-                        abs(center_y - other_y) - half_height - other_half_height,
-                    )
-                    for other_x, other_y, other_half_width, other_half_height in placed
-                ]
+                + box_gaps
             )
-            if leader and np.any(others):
-                # A callout box is wide: it also keeps clear of every other marker disk
-                # (about 3.5 points in radius), not only of the lines.
-                box_gap = np.maximum(
-                    np.abs(points_x[others] - center_x) - half_width,
-                    np.abs(points_y[others] - center_y) - half_height,
-                )
-                clearance = min(clearance, float(box_gap.min()) - 3.5)
+            # A line through the text is much worse than a line near it. The segment test
+            # (Liang-Barsky) cannot miss a line that passes between the sample points.
+            violations += 3 * _segments_cross_box(
+                center_x, center_y, half_width, half_height, points_x, points_y
+            )
+            # Two labels closer than 3 points read as one block of text.
+            violations += 3 * any(gap < 3.0 for gap in box_gaps)
+            # A leader through another label hides its text, in both orders of placement: the
+            # new box must not lie on a placed leader, and a new leader must not cross a
+            # placed box.
+            violations += 3 * any(
+                _segments_cross_box(center_x, center_y, half_width, half_height, *line)
+                for line in placed_leaders
+            )
             if leader:
-                # The leader runs from the text anchor (the box corner or edge nearest the
-                # point) to the point. It must not cross a segment that does not end at the
-                # point, or pass close to another marker (about 3.5 points in radius), or it
-                # would seem to point there.
+                length = float(np.hypot(offset_x, offset_y))
+                start = (
+                    float(anchor_x) + ring_radius * offset_x / length,
+                    float(anchor_y) + ring_radius * offset_y / length,
+                )
+                finish = (float(anchor_x) + offset_x, float(anchor_y) + offset_y)
+                leader_line = (
+                    np.asarray([start[0], finish[0]]),
+                    np.asarray([start[1], finish[1]]),
+                )
+                violations += 3 * any(_segments_cross_box(*box, *leader_line) for box in placed)
+                # Two crossing leaders make it unclear which text names which point.
+                violations += 2 * any(
+                    _segment_crosses_path(start, finish, *line) for line in placed_leaders
+                )
+                if np.any(others):
+                    # A callout box is wide: it also keeps clear of every other marker disk
+                    # (about 3.5 points in radius), not only of the lines.
+                    box_gap = float(
+                        np.min(
+                            np.maximum(
+                                np.abs(points_x[others] - center_x) - half_width,
+                                np.abs(points_y[others] - center_y) - half_height,
+                            )
+                        )
+                    )
+                    clearance = min(clearance, box_gap - 3.5)
+                    # Text on a marker hides it; text that only touches it is a near miss.
+                    violations += 3 if box_gap < 0.0 else 1 if box_gap < 3.5 else 0
+                # The leader must not cross a segment that does not end at the point, or pass
+                # close to another marker outside the ring, or it would seem to point there.
                 leader_clearance = float("inf")
-                for fraction in (0.1, 0.3, 0.5, 0.7, 0.9):
-                    sample_x = float(anchor_x) + (1.0 - fraction) * offset_x
-                    sample_y = float(anchor_y) + (1.0 - fraction) * offset_y
+                for fraction in (0.0, 0.25, 0.5, 0.75, 1.0):
+                    sample_x = start[0] + fraction * (finish[0] - start[0])
+                    sample_y = start[1] + fraction * (finish[1] - start[1])
                     leader_clearance = min(
                         leader_clearance,
                         _clearance(sample_x, sample_y, points_x, points_y, skip=adjacent),
                     )
-                    if np.any(others):
+                    if np.any(outside_ring):
                         marker_gap = np.hypot(
-                            points_x[others] - sample_x, points_y[others] - sample_y
+                            points_x[outside_ring] - sample_x, points_y[outside_ring] - sample_y
                         )
                         leader_clearance = min(leader_clearance, float(marker_gap.min()) - 3.5)
+                # Five samples along the leader can miss a segment between them; the
+                # orientation test cannot.
+                # Markers outside the ring that the leader touches: their center lies within
+                # 5.5 points (marker radius 3.5 and 2 points of room) of the leader segment.
+                touched = 0
+                if np.any(outside_ring):
+                    along_x, along_y = finish[0] - start[0], finish[1] - start[1]
+                    fraction = np.clip(
+                        (
+                            (points_x[outside_ring] - start[0]) * along_x
+                            + (points_y[outside_ring] - start[1]) * along_y
+                        )
+                        / (along_x**2 + along_y**2),
+                        0.0,
+                        1.0,
+                    )
+                    distance = np.hypot(
+                        points_x[outside_ring] - (start[0] + fraction * along_x),
+                        points_y[outside_ring] - (start[1] + fraction * along_y),
+                    )
+                    # A leader through a marker disk hides the marker under its white edge;
+                    # one that only passes close to it is a near miss.
+                    through = int(np.count_nonzero(distance < 3.5))
+                    touched = 3 * through + int(np.count_nonzero(distance < 5.5)) - through
+                if _segment_crosses_path(start, finish, points_x, points_y, skip=adjacent):
+                    violations += 2
+                elif leader_clearance < 2.0 and touched == 0:
+                    # Close to a segment without crossing it.
+                    violations += 1
+                # A near miss weighs 1 per marker. A leader through a marker, or past a
+                # cluster of markers, weighs as much as a line through text.
+                violations += min(touched, 3)
                 # Beyond 10 points, more room does not help a callout; a longer leader then
                 # loses a little, so the shortest clear one wins.
-                clearance = min(clearance, leader_clearance, 10.0) - 0.05 * (
-                    float(np.hypot(offset_x, offset_y)) - 26.0
-                )
-                # A leader that crosses a segment or touches a marker is much worse than one
-                # on a major gridline, which only looks like a highlighted gridline.
-                if leader_clearance < 2.0:
-                    clearance -= 20.0
+                clearance = min(clearance, leader_clearance, 10.0) - 0.05 * (length - 26.0)
+                # A leader on a major gridline looks like a highlighted gridline.
                 on_grid = (offset_x == 0.0 and bool(np.any(np.abs(grid_x - anchor_x) < 1.5))) or (
                     offset_y == 0.0 and bool(np.any(np.abs(grid_y - anchor_y) < 1.5))
                 )
@@ -3210,24 +3739,23 @@ def _label_iterations(
                 half_width <= center_x <= width - half_width
                 and half_height <= center_y <= height - half_height
             )
-            if not inside:
-                clearance -= 1000.0
-            if best is None or clearance > best[0]:
-                best = (clearance, offset_x, offset_y, horizontal, vertical, center_x, center_y)
+            score = (not inside, int(violations), -clearance)
+            if best is None or score < best[0]:
+                best = (score, offset_x, offset_y, horizontal, vertical, center_x, center_y)
         assert best is not None
         _, offset_x, offset_y, horizontal, vertical, center_x, center_y = best
-        axis.annotate(
+        label = axis.annotate(
             text,
             xy=(float(x[index]), float(y[index])),
             xytext=(offset_x, offset_y),
             textcoords="offset points",
             ha=horizontal,
             va=vertical,
-            fontsize=10.5 if leader else 10.0,
+            fontsize=(10.5 if leader else 10.0) * font_scale,
             color="#222222",
             zorder=5,
             # A white halo keeps the label readable where it meets a line.
-            path_effects=[patheffects.withStroke(linewidth=2.0, foreground="white")],
+            path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
             # The leader starts at the text anchor and ends near the marker edge, about 3
             # points from its center.
             arrowprops=(
@@ -3240,13 +3768,28 @@ def _label_iterations(
                     "color": "#555555",
                     "linewidth": 0.7,
                     "shrinkA": 1.0,
-                    "shrinkB": 3.0,
+                    # The leader ends at the ring.
+                    "shrinkB": ring_radius,
                 }
                 if leader
                 else None
             ),
         )
+        if label.arrow_patch is not None:
+            # Where no position is free of crossings (a point in a corner of the path), the
+            # leader passes over the path. A white edge then breaks the path at the crossing,
+            # so the leader reads as lying on top, not as a junction of two lines.
+            label.arrow_patch.set_path_effects(
+                [patheffects.withStroke(linewidth=1.8, foreground="white")]
+            )
         placed.append((center_x, center_y, half_width, half_height))
+        if leader:
+            placed_leaders.append(
+                (
+                    np.asarray([float(anchor_x), float(anchor_x) + offset_x]),
+                    np.asarray([float(anchor_y), float(anchor_y) + offset_y]),
+                )
+            )
 
 
 class _OverlayKey(Container):
@@ -3352,58 +3895,12 @@ def _estimated_legend_width(labels: Sequence[str], columns: int) -> float:
     return total
 
 
-def _metric_style() -> dict[str, Any]:
-    """Return the Matplotlib settings of the metric views.
-
-    No inputs.
-
-    Returns
-    -------
-    dict[str, Any]
-        Matplotlib settings (rcParams) for :func:`matplotlib.pyplot.rc_context`.
-
-    Notes
-    -----
-    The text uses Computer Modern, the default font of LaTeX documents. Matplotlib ships
-    this font (``cmr10``) and renders mathematical text with its own TeX-like engine
-    (mathtext), so no LaTeX installation is needed. ``cmr10`` has no minus-sign glyph, so tick
-    labels are rendered as mathematical text, which draws the minus sign from the math font.
-    The font is named directly, not through the generic ``serif`` family, because a figure
-    resolves a generic family again each time it draws, also outside this context.
-
-    The line colors cycle through the Paul Tol "bright" palette. Its colors stay
-    distinguishable for the common forms of color-vision deficiency. The text sizes keep
-    labels readable when a 6.4 by 4.8 inch figure is scaled down to one column of a paper.
-    The constrained layout reserves room for the legends above the axes.
-    """
-    colors = [to_hex(row) for row in color_palette_tol(palette_type="bright")]
-    return {
-        "font.family": "cmr10",
-        "mathtext.fontset": "cm",
-        "axes.formatter.use_mathtext": True,
-        "axes.unicode_minus": False,
-        "axes.prop_cycle": f"cycler(color={colors!r})",
-        "font.size": 12.0,
-        "axes.labelsize": 13.5,
-        "legend.fontsize": 11.0,
-        "axes.linewidth": 0.8,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-        "lines.linewidth": 1.8,
-        "lines.markersize": 4.5,
-        "figure.figsize": (6.4, 4.8),
-        "figure.constrained_layout.use": True,
-        "figure.constrained_layout.w_pad": 0.12,
-        "figure.constrained_layout.h_pad": 0.1,
-    }
-
-
 # Neutral elements: the consolidation shading and its boundary, reference lines, the
 # line-style key, the size-purity path, and merged minor stages.
 _PHASE_ALPHA = 0.25
 _PHASE_EDGE_COLOR = "#8c8c8c"
 _NEUTRAL_COLOR = "#444444"
-_CONSOLIDATION_POINT_COLOR = "#555555"
+_CONSOLIDATION_POINT_COLOR = to_hex(darker_color(ITEM_COLORS[0]))
 _PATH_LIGHTEST = 0.65
 _PATH_DARKEST = 0.15
 # The grey of the Paul Tol "bright" palette. It is much lighter than the stage colors, so
@@ -3412,6 +3909,9 @@ _OTHER_STAGES_COLOR = "#bbbbbb"
 # Edge of the hatched bars and of the light-grey bars, so they stand out on white and on
 # the phase shading.
 _GREY_EDGE_COLOR = "#8c8c8c"
+# Fill under the hatch of the time not attributed to a stage: a light grey keeps the
+# hatched area solid on white and on the phase shading, so it does not read as loose lines.
+_UNATTRIBUTED_COLOR = "#eeeeee"
 _LEGEND_WIDTH = 6.1
 _ITEM_MARKERS = ("o", "s", "^", "D", "v", "P", "X")
 _STAGE_HATCHES = ("", "//", "..", "xx")
@@ -3420,6 +3920,9 @@ _FRACTION_TICKS = (0.0, 0.5, 1.0)
 # Above this many iterations, a marker or a bar per iteration hides the data: lines lose their
 # markers and get thinner, and bars become step areas.
 _DENSE_ITERATIONS = 40
+# Height in inches of the axes of a view with one axes over the iterations (or one path
+# view): the same in every such view, whatever its legend and caption need.
+_AXES_HEIGHT = 3.2
 
 
 def _metric_views(
@@ -3431,6 +3934,7 @@ def _metric_views(
     reference_measure: float | None = None,
     reference_label: str = "reference",
     bounds: BoxBounds | None = None,
+    column: Literal["full", "single"] = "full",
 ) -> tuple[tuple[str, Figure], ...]:
     """Render the available numerical histories for one optimization run.
 
@@ -3455,6 +3959,10 @@ def _metric_views(
     bounds : BoxBounds or None, default=None
         Normalized candidate-box bounds of every iteration (see :func:`_box_bounds`), drawn
         in ``IntervalBounds``; ``None`` draws no bounds view.
+    column : {"full", "single"}, default="full"
+        ``"full"`` sizes the figures for a full text width (6.4 inches, 12-point text);
+        ``"single"`` for one column of a paper (3.4 inches, 9-point text), so the text keeps
+        its size in print without scaling.
 
     Returns
     -------
@@ -3475,6 +3983,21 @@ def _metric_views(
     iterations gives no views.
     """
     options = {} if line_options is None else dict(line_options)
+    if column not in ("full", "single"):
+        raise ValueError("column must be 'full' or 'single'")
+    # One column of a paper is about 3.4 inches wide. The figures shrink by that ratio and
+    # the text by less, to about 9 points, so a figure printed at its own size stays
+    # readable; the legends and captions reflow to the narrower width.
+    size_scale = 3.4 / 6.4 if column == "single" else 1.0
+    text_scale = 0.75 if column == "single" else 1.0
+    axes_height = _AXES_HEIGHT * (0.6 if column == "single" else 1.0)
+    # Stacked panels and rows of bars keep more of their height: their text lines and panel
+    # labels need about the same room as at full width.
+    panel_scale = 0.8 if column == "single" else 1.0
+    # Marks and lines keep their full-width size poorly on half the width: markers would touch
+    # along a line, so they shrink to 0.7 and lines to 0.85 of their size.
+    mark_scale = 0.7 if column == "single" else 1.0
+    line_scale = 0.85 if column == "single" else 1.0
     before = np.asarray(metrics.measure_before_trim, dtype=float)
     if before.size == 0:
         # A run without iterations has no history to draw.
@@ -3491,9 +4014,10 @@ def _metric_views(
     # Unit-wide steps centered on the iterations, for step areas over many iterations.
     edges = np.arange(0.5, count + 1.0, dtype=float)
     dense = count > _DENSE_ITERATIONS
-    # Room beside the first and the last iteration: half an iteration, or 1.2 % of the run,
-    # so the end points of a long run do not sit on the axis lines.
-    x_pad = max(0.5, 0.012 * count)
+    # Room beside the first and the last iteration: 0.8 of an iteration, or 2.5 % of the run,
+    # so the end points of a long run, the final ring, and an off-scale arrow do not sit on
+    # the axis lines.
+    x_pad = max(0.8, 0.025 * count)
     x_low, x_high = 1.0 - x_pad, count + x_pad
     exploration_end = _exploration_end(metrics)
     if exploration_end is None:
@@ -3504,21 +4028,13 @@ def _metric_views(
         consolidation_start = 0.5 if consolidating and count else None
     else:
         consolidation_start = exploration_end + 0.5 if exploration_end < count else None
-    palette = [to_hex(row) for row in color_palette_tol(palette_type="bright")]
-    blue, red, green, yellow, cyan, purple = (
-        palette[0],
-        palette[1],
-        palette[2],
-        palette[3],
-        palette[4],
-        palette[5],
-    )
-    # Green and red keep one meaning in every view: good and bad samples. Items (variables,
-    # components, stages) therefore take the other colors, in Paul Tol's order; more items
-    # repeat the colors with other markers or hatches. Grey stays reserved for the phase
-    # shading and other neutral elements.
-    identity = [blue, cyan, yellow, purple]
-    grey = palette[-1]
+    # The color roles of every DesignOptPy figure (designoptpy.core.plotting.style). Green and
+    # red keep one meaning in every view: good and bad samples. Items (variables, components,
+    # stages) therefore take the item colors; more items repeat the colors with other markers
+    # or hatches. Grey stays reserved for the phase shading and other neutral elements.
+    green, red, grey = GOOD_COLOR, BAD_COLOR, PHASE_COLOR
+    blue, _, yellow, purple = ITEM_COLORS
+    identity = list(ITEM_COLORS)
     region = "total" if component else "box"
     scale = _normalization_scale(metrics)
     normalized_before = _normalized_before_trim(metrics)
@@ -3557,6 +4073,14 @@ def _metric_views(
                 key: value for key, value in defaults.items() if not key.startswith("marker")
             }
             defaults["linewidth"] = min(float(cast(float, defaults.get("linewidth", 1.8))), 1.1)
+        if mark_scale != 1.0 or line_scale != 1.0:
+            # The one-column layout scales the view's own sizes; caller options stay as given.
+            defaults["linewidth"] = float(cast(float, defaults.get("linewidth", 1.8))) * line_scale
+            for key in ("markersize", "markeredgewidth"):
+                if key in defaults:
+                    defaults[key] = float(cast(float, defaults[key])) * mark_scale
+            if "marker" in defaults and "markersize" not in defaults:
+                defaults["markersize"] = 4.5 * mark_scale
         return {**defaults, **options}
 
     def columns(
@@ -3626,9 +4150,9 @@ def _metric_views(
         )
 
     def new_figure(
-        rows: int = 1, heights: Sequence[float] | None = None
+        rows: int = 1, heights: Sequence[float] | None = None, *, share_x: bool = True
     ) -> tuple[Figure, list[Axes]]:
-        """Create one figure with ``rows`` stacked axes that share the horizontal coordinate.
+        """Create one figure with ``rows`` stacked axes.
 
         Parameters
         ----------
@@ -3636,25 +4160,30 @@ def _metric_views(
             Number of stacked axes.
         heights : sequence of float or None, default=None
             Relative axes heights from top to bottom; ``None`` gives equal heights.
+        share_x : bool, default=True
+            Whether the axes share the horizontal coordinate (the iteration). False gives
+            each axes its own horizontal scale.
 
         Returns
         -------
         tuple of (Figure, list of Axes)
             The new figure and its axes from top to bottom.
         """
-        figure = plt.figure()
+        figure = plt.figure(
+            figsize=(6.4 * size_scale, 4.8 * (size_scale if rows == 1 else panel_scale))
+        )
         owned.append(figure)
         grid = figure.subplots(
             rows,
             1,
-            sharex=True,
+            sharex=share_x,
             squeeze=False,
             gridspec_kw=None if heights is None else {"height_ratios": list(heights)},
         )
         axes = [cast(Axes, grid[row, 0]) for row in range(rows)]
         for axis in axes:
             # Tick labels made after this context ends copy these settings.
-            axis.tick_params(labelfontfamily="cmr10", labelsize=12.0)
+            axis.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
             axis.grid(visible=True, alpha=0.3, linewidth=0.6)
             axis.set_axisbelow(True)
         return figure, axes
@@ -3736,17 +4265,17 @@ def _metric_views(
             for tick in axis.get_xticks()
             if 1.0 <= tick <= count and float(tick).is_integer()
         ]
-        labels = [f"{round(float(spent[int(tick) - 1]))}" for tick in ticks]
+        labels = [f"{round(float(spent[int(tick) - 1])):,}" for tick in ticks]
         # About 6 points per digit: numbers that would fill more than half the axes width
         # crowd it, so only every other tick (ending at the last) is labeled.
-        if 6.0 * sum(len(label) for label in labels) > 0.5 * _AXES_POINTS[0]:
+        if 6.0 * text_scale * sum(len(label) for label in labels) > 0.5 * _axes_points(axis)[0]:
             labels = [
                 label if (len(labels) - 1 - position) % 2 == 0 else ""
                 for position, label in enumerate(labels)
             ]
         top.set_xticks(ticks, labels)
         top.set_xlabel("cumulative evaluations after iteration $k$")
-        top.tick_params(labelfontfamily="cmr10", labelsize=12.0)
+        top.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
 
     def phase_strip(axis: Axes, tops: FloatArray) -> None:
         """Mark the consolidation phase with a strip along the top edge, if bars hide it.
@@ -3848,9 +4377,27 @@ def _metric_views(
             Neutral dashed and solid entries for "before trimming" and "after trimming". They
             have no marker, because marker shapes identify the series.
         """
+        # Over many iterations the drawn lines are thinner and the before-trimming line is
+        # faded; the keys copy that.
+        before_width, after_width = (0.8, 1.0) if dense else (1.4, 1.8)
         return [
-            Line2D([], [], color=_NEUTRAL_COLOR, linestyle="--", label="before trimming"),
-            Line2D([], [], color=_NEUTRAL_COLOR, linestyle="-", label="after trimming"),
+            Line2D(
+                [],
+                [],
+                color=_NEUTRAL_COLOR,
+                linestyle="--",
+                linewidth=before_width,
+                alpha=0.7 if dense else 1.0,
+                label="before trimming",
+            ),
+            Line2D(
+                [],
+                [],
+                color=_NEUTRAL_COLOR,
+                linestyle="-",
+                linewidth=after_width,
+                label="after trimming",
+            ),
         ]
 
     def finish(
@@ -3860,6 +4407,7 @@ def _metric_views(
         *,
         phase_label: str | None = "consolidation phase",
         phase_alone: bool = False,
+        fixed_height: bool = True,
     ) -> None:
         """Add the figure legend above the axes, then retain the figure.
 
@@ -3876,13 +4424,62 @@ def _metric_views(
             has no shading.
         phase_alone : bool, default=False
             Put the phase entry in its own legend column instead of the last group.
+        fixed_height : bool, default=True
+            Set the figure height so that the first axes is ``_AXES_HEIGHT`` inches high,
+            whatever the legend and caption need. Views with several stacked axes or with
+            rows of bars pass False and keep their own height.
 
         Returns
         -------
         None
             No return value.
         """
-        grouped: list[list[LegendHandle]] = [list(group) for group in groups if group]
+
+        # Notes (entries without a line or a marker) are definitions, not keys: they go to a
+        # caption block below the axes, so the key above stays short.
+        def is_note(handle: LegendHandle) -> bool:
+            """Return whether a legend entry is a note: a line without a line or a marker.
+
+            Parameters
+            ----------
+            handle : LegendHandle
+                Legend entry.
+
+            Returns
+            -------
+            bool
+                True for an invisible line, whose label is a note.
+            """
+            return (
+                isinstance(handle, Line2D)
+                and str(handle.get_linestyle()).lower() in ("none", "")
+                and str(handle.get_marker()).lower() in ("none", "")
+            )
+
+        notes = [handle for group in groups for handle in group if is_note(handle)]
+        grouped: list[list[LegendHandle]] = [
+            kept
+            for group in groups
+            if (kept := [handle for handle in group if not is_note(handle)])
+        ]
+        if notes:
+            # A note longer than the figure width wraps onto further lines.
+            note_width = int(72.0 * figure.get_figwidth() / (0.5 * 10.0 * text_scale))
+            figure.legend(
+                handles=notes,
+                labels=[
+                    _wrapped(str(cast(Artist, note).get_label()), note_width) for note in notes
+                ],
+                loc="outside lower left",
+                ncols=1,
+                frameon=False,
+                borderpad=0.1,
+                handlelength=0.0,
+                handletextpad=0.0,
+                labelspacing=0.25,
+                fontsize=10.0 * text_scale,
+                labelcolor=_NEUTRAL_COLOR,
+            )
         if phase_label is not None and consolidation_start is not None:
             if grouped and not phase_alone:
                 grouped[-1].append(phase_key(phase_label))
@@ -3910,77 +4507,29 @@ def _metric_views(
             if position == len(layouts) - 1:
                 break
             if get_renderer is not None:
-                fits = legend.get_window_extent(get_renderer()).width <= 0.97 * figure.bbox.width
+                fits = legend.get_window_extent(get_renderer()).width <= 0.94 * figure.bbox.width
             else:
-                fits = _estimated_legend_width(labels, columns) <= _LEGEND_WIDTH
+                fits = _estimated_legend_width(labels, columns) <= _LEGEND_WIDTH * size_scale
             if fits:
                 break
             legend.remove()
         # Stacked panels share one label column.
         figure.align_ylabels()
+        # A view with one axes over the iterations keeps the same plot height in every view:
+        # the figure grows or shrinks with its legend and caption rows instead of the axes.
+        # The layout is computed, the axes measured, and the figure height corrected, twice,
+        # because the layout depends a little on the figure height.
+        engine = figure.get_layout_engine()
+        if fixed_height and engine is not None and get_renderer is not None:
+            main_axis = figure.axes[0]
+            for _ in range(2):
+                engine.execute(figure)
+                drawn_height = main_axis.get_position().height * figure.get_figheight()
+                figure.set_figheight(figure.get_figheight() + axes_height - drawn_height)
         manager = figure.canvas.manager
         if manager is not None:
             manager.set_window_title(name)
         views.append((name, figure))
-
-    def annotate_end(
-        axis: Axes, values: FloatArray, text: str, color: str, avoid: float | None = None
-    ) -> None:
-        """Write the final value of a series next to its last point, away from the curve.
-
-        Parameters
-        ----------
-        axis : Axes
-            Axes of the series, whose horizontal coordinate is the iteration.
-        values : FloatArray
-            Series values in iteration order; a NaN last value draws nothing.
-        text : str
-            Annotation text.
-        color : str
-            Text color, the color of the series.
-        avoid : float or None, default=None
-            Vertical value of a reference line that the text must not cover.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        The text sits to the left of the last point, on the side the series does not come
-        from: below the point when the series falls into it or ends flat, above it
-        otherwise. The curves of the last iterations therefore lie on the other side. When
-        ``avoid`` lies on the text side, the text moves beyond that line. Without room at the
-        axis edge, the text takes the other side.
-        """
-        if values.size == 0 or not np.isfinite(values[-1]):
-            return
-        last = float(values[-1])
-        # A flat end counts as falling: the curves of earlier iterations lie above it.
-        above = not (values.size > 1 and np.isfinite(values[-2]) and values[-2] >= last)
-        low, high = axis.get_ylim()
-        room = 0.15 * (high - low)
-        anchor = last if avoid is None else (max(last, avoid) if above else min(last, avoid))
-        if above and high - anchor < room:
-            above, anchor = False, last if avoid is None else min(last, avoid)
-        elif not above and anchor - low < room:
-            above, anchor = True, last if avoid is None else max(last, avoid)
-        axis.annotate(
-            text,
-            xy=(float(values.size), anchor),
-            xytext=(-4.0, 8.0 if above else -8.0),
-            textcoords="offset points",
-            ha="right",
-            va="bottom" if above else "top",
-            fontsize=11.0,
-            color=color,
-            # A white halo keeps the text readable on the shading without hiding the curves
-            # behind it, as a filled box would.
-            path_effects=[
-                patheffects.withStroke(linewidth=2.0, foreground=background(float(values.size)))
-            ],
-        )
 
     def item_view(
         name: str,
@@ -4038,10 +4587,10 @@ def _metric_views(
             # Line widths: a light line is thinner, on top of a darker underlay 0.9 points
             # wider, so a dark edge outlines it on white and on the shading.
             before_width, after_width = (1.3, 1.5) if light else (1.4, 1.8)
-            outline = 0.9
+            outline = 0.5
             if dense:
                 # Thin lines of many iterations keep the same encoding at a smaller weight.
-                before_width, after_width, outline = 0.8, 1.0, 0.7
+                before_width, after_width, outline = 0.8, 1.0, 0.4
             if light:
                 # A wider, darker line without markers underlies each light line, so its
                 # dashes keep an outline on white and on the shading. Dash lengths scale with
@@ -4072,10 +4621,12 @@ def _metric_views(
                     steps,
                     before_columns[:, index],
                     **styled(
-                        color=color,
+                        # A light item draws its dashed line in its darker shade, which keeps
+                        # contrast on white and in print; the solid line keeps the light hue.
+                        color=edge if light else color,
                         linestyle="--",
                         linewidth=before_width,
-                        alpha=0.5 if dense else 1.0,
+                        alpha=0.7 if dense else 1.0,
                         marker=marker,
                         markersize=size - 0.4,
                         markerfacecolor="white",
@@ -4103,6 +4654,18 @@ def _metric_views(
                         zorder=2.5 + 0.01 * index,
                     ),
                 )
+                if dense and not any(key.startswith("marker") for key in options):
+                    # Over many iterations a marker on every point hides the line, but lines
+                    # told apart by color alone fail in grayscale. A few markers, about ten per
+                    # line and staggered between items, keep the shape of each item.
+                    spacing = max(1, count // 10)
+                    line.set_marker(marker)
+                    # A caller "markevery" (not a "marker..." option) keeps its spacing.
+                    if "markevery" not in options:
+                        line.set_markevery((index * spacing // max(items, 1), spacing))
+                    line.set_markersize(0.8 * size)
+                    line.set_markeredgecolor(marker_edge)
+                    line.set_markeredgewidth(0.8)
                 # The legend key of a light item shows its outline under the line.
                 entries.append(
                     _OverlayKey(
@@ -4136,12 +4699,13 @@ def _metric_views(
                         break
         if ends:
             bottom, top_value = axis.get_ylim()
-            points_per_unit = _AXES_POINTS[1] / (top_value - bottom)
+            points_per_unit = _axes_points(axis)[1] / (top_value - bottom)
             # Each entry: line-end value, label position, item, iteration of the end.
             placed_ends = sorted([value, value, item, end] for value, item, end in ends)
             for position in range(1, len(placed_ends)):
                 placed_ends[position][1] = max(
-                    placed_ends[position][1], placed_ends[position - 1][1] + 12.0 / points_per_unit
+                    placed_ends[position][1],
+                    placed_ends[position - 1][1] + 12.0 * text_scale / points_per_unit,
                 )
             for value, label_value, item, end in placed_ends:
                 item_color = identity[int(item) % len(identity)]
@@ -4157,7 +4721,7 @@ def _metric_views(
                     textcoords=("axes fraction", "data"),
                     ha="left",
                     va="center",
-                    fontsize=11.0,
+                    fontsize=11.0 * text_scale,
                     color=text_color,
                     annotation_clip=False,
                     # A moved label keeps a short leader to the end of its line, so its height
@@ -4183,18 +4747,51 @@ def _metric_views(
 
     # Each figure and axes takes its font, sizes, layout, and color cycle from the settings
     # active when it is created, so the settings stay with the figure after this context.
-    with plt.rc_context(cast(Any, _metric_style())):
+    style_settings = figure_style(font_size=12.0 * text_scale)
+    style_settings["lines.linewidth"] = 1.8 * line_scale
+    style_settings["lines.markersize"] = 4.5 * mark_scale
+    with plt.rc_context(style_settings):
         try:
             # Measure: the band between the dashed and the solid line is the part of each
             # grown box that trimming removed.
             figure, (axis,) = new_figure()
+            # An early grown measure far above every later one (a growth step that trimming
+            # then undoes) would squeeze the rest of the run to the floor of the axes. Above
+            # five times the largest measure after trimming, the axis stops at 2.5 times that
+            # measure, and the values above it are marked on the top edge with their value. The
+            # line and the band keep their geometry, clipped
+            # at the top edge, so the values next to it are drawn as they are.
+            finite_after = after[np.isfinite(after)]
+            finite_before = before[np.isfinite(before)]
+            measure_cap: float | None = None
+            if (
+                finite_after.size
+                and finite_before.size
+                and float(finite_after.max()) > 0.0
+                and float(finite_before.max()) > 5.0 * float(finite_after.max())
+            ):
+                measure_cap = 2.5 * float(finite_after.max())
+                if reference_measure is not None:
+                    measure_cap = max(measure_cap, 1.08 * reference_measure)
+            off_scale = (
+                np.isfinite(before) & (before > measure_cap)
+                if measure_cap is not None
+                else np.zeros(count, dtype=bool)
+            )
             # Over many iterations, a dashed jagged line is noise; the band already shows the
             # grown box, so its edge becomes a thin, light solid line.
             (before_line,) = axis.plot(
                 steps,
                 before,
                 **(
-                    styled(color=blue, linewidth=0.7, alpha=0.6, label="before trimming")
+                    # Long dashes keep the line style of the short runs on a jagged line.
+                    styled(
+                        color=blue,
+                        linestyle=(0, (6.0, 2.0)),
+                        linewidth=0.8,
+                        alpha=0.7,
+                        label="before trimming",
+                    )
                     if dense
                     else styled(
                         color=blue,
@@ -4240,11 +4837,17 @@ def _metric_views(
                         lambda value: np.asarray(value, dtype=float) / inverse_design_measure,
                     ),
                 )
-                secondary.set_ylabel(
-                    "normalized measure $V/V_{\\mathrm{ds}}$\n"
-                    "($V_{\\mathrm{ds}}$: design-space measure)"
+                secondary.set_ylabel("normalized measure $V/V_{\\mathrm{ds}}$")
+                secondary.tick_params(labelfontfamily="cmr10", labelsize=12.0 * text_scale)
+                # The symbol is defined in the caption block below the axes.
+                band.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="$V_{\\mathrm{ds}}$: measure of the design space",
+                    )
                 )
-                secondary.tick_params(labelfontfamily="cmr10", labelsize=12.0)
             if reference_measure is not None:
                 band.append(
                     # Behind the data, so a curve that settles on it stays visible.
@@ -4259,15 +4862,48 @@ def _metric_views(
                 )
                 # The fixed lower limit stops autoscaling, so the range must include the line.
                 axis.set_ylim(0.0, max(axis.get_ylim()[1], 1.08 * reference_measure))
+            if measure_cap is not None:
+                axis.set_ylim(0.0, measure_cap)
+                for step, value in zip(steps[off_scale], before[off_scale], strict=True):
+                    axis.plot(
+                        [step],
+                        [measure_cap],
+                        # An upward arrow, a glyph no series uses, marks a value above the
+                        # axis range in every view.
+                        marker=r"$\uparrow$",
+                        color=blue,
+                        markersize=9.0,
+                        clip_on=False,
+                        zorder=4,
+                        # Half the arrow height lower, so its head ends at the top edge.
+                        transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
+                    )
+                    axis.annotate(
+                        f"$k = {int(step)}$: ${_math_number(float(value))}$ (off scale)",
+                        xy=(_edge_exit(before, int(step) - 1, measure_cap), measure_cap),
+                        xytext=(7.0, -2.0),
+                        textcoords="offset points",
+                        ha="left",
+                        va="top",
+                        fontsize=10.5 * text_scale,
+                        color=to_hex(_darker(blue)),
+                        annotation_clip=False,
+                        path_effects=[
+                            patheffects.withStroke(
+                                linewidth=3.0, foreground=background(float(step))
+                            )
+                        ],
+                    )
             if count and np.isfinite(after[-1]):
                 last = float(after[-1])
                 returned = metrics.final_measure
                 # The returned measure can differ from the last iteration, for example after a
-                # final leanness step; then the label gives both values.
+                # final leanness step; then the label gives both values. Values that read the
+                # same at the written precision (three significant digits) are written once.
                 differs = (
                     returned is not None
                     and bool(np.isfinite(returned))
-                    and not bool(np.isclose(returned, last, rtol=1e-9, atol=0.0))
+                    and _math_number(float(returned)) != _math_number(last)
                 )
                 final = float(returned) if differs and returned is not None else last
                 lines = (
@@ -4279,14 +4915,27 @@ def _metric_views(
                     else [f"final $V = {_math_number(last)}$"]
                 )
                 if scale is not None:
-                    lines.append(rf"($V/V_{{\mathrm{{ds}}}} = {_math_number(final * scale)}$)")
-                annotate_end(
-                    axis,
-                    after,
-                    "\n".join(lines),
-                    # A darker shade of the series color keeps the text contrast high.
-                    to_hex(_darker(blue)),
-                    avoid=reference_measure,
+                    lines[-1] += rf" ($V/V_{{\mathrm{{ds}}}} = {_math_number(final * scale)}$)"
+                # The final values sit in the title row above the right end of the axes, as in
+                # IntervalBounds. There they never cover the curves, which in long runs end at
+                # the same height as any label beside them. A ring marks the point they name.
+                # A darker shade of the series color keeps the text contrast high.
+                final_color = to_hex(_darker(blue))
+                axis.plot(
+                    [float(count)],
+                    [last],
+                    linestyle="none",
+                    marker="o",
+                    markersize=8.0,
+                    markerfacecolor="none",
+                    markeredgecolor=final_color,
+                    markeredgewidth=1.2,
+                    zorder=4,
+                    # The last iteration sits near the right spine; the ring may cross it.
+                    clip_on=False,
+                )
+                axis.set_title(
+                    "\n".join(lines), loc="right", fontsize=11.0 * text_scale, color=final_color
                 )
             # The top axis relates the measure to the evaluations spent on it, when the
             # evaluations per iteration vary (a constant count only rescales the iterations).
@@ -4333,7 +4982,9 @@ def _metric_views(
                     figure, panels = new_figure(shown)
                     if shown > 2:
                         # Each panel beyond two adds 1.1 inch, so every panel keeps its height.
-                        figure.set_size_inches(6.4, 4.8 + 1.1 * (shown - 2))
+                        figure.set_size_inches(
+                            6.4 * size_scale, (4.8 + 1.1 * (shown - 2)) * panel_scale
+                        )
                     band_keys: list[Artist] = []
                     for index, panel in enumerate(panels):
                         color = identity[index % len(identity)]
@@ -4362,7 +5013,9 @@ def _metric_views(
                             )
                         panel.set_ylim(-0.04, 1.04)
                         panel.set_yticks((0.0, 0.5, 1.0))
-                        panel.set_title(f"$x_{{{index + 1}}}$", loc="left", fontsize=12.0, pad=5.5)
+                        panel.set_title(
+                            f"$x_{{{index + 1}}}$", loc="left", fontsize=12.0 * text_scale, pad=5.5
+                        )
                         iteration_axis(panel, label=index == shown - 1)
                         # The final interval as numbers, in the title row above its right end.
                         last_lower, last_upper = lower_after[-1, index], upper_after[-1, index]
@@ -4370,15 +5023,15 @@ def _metric_views(
                             panel.set_title(
                                 f"final [{last_lower:.2f}, {last_upper:.2f}]",
                                 loc="right",
-                                fontsize=10.5,
+                                fontsize=10.5 * text_scale,
                                 pad=5.5,
                                 color="#333333",
                             )
-                        if index < 3:
+                        if index < len(identity):
                             band_keys.append(
                                 Patch(facecolor=to_rgba(color, 0.3), edgecolor=edge, linewidth=1.2)
                             )
-                    figure.supylabel("normalized position", fontsize=13.5)
+                    figure.supylabel("normalized position", fontsize=13.5 * text_scale)
                     bound_keys: list[LegendHandle] = [
                         # One swatch per variable color, side by side in one key.
                         Container(tuple(band_keys), label="interval after trimming"),
@@ -4406,13 +5059,23 @@ def _metric_views(
                                 label=f"first {shown} of {variables} variables",
                             )
                         )
-                    finish("IntervalBounds", figure, [bound_keys])
+                    finish("IntervalBounds", figure, [bound_keys], fixed_height=False)
 
             # Growth: the rate adapts to the sample purity, so the purity is drawn below it.
             figure, (axis, purity_axis) = new_figure(2, heights=(3.0, 2.0))
             rate = np.asarray(metrics.growth_rate, dtype=float)
             axis.plot(steps[: rate.size], rate, **styled(color=blue, marker="o"))
-            axis.set_ylim(bottom=0.0)
+            # The last labeled tick is the round value at or above the largest rate. The axis
+            # ends 6 % above that tick, so a peak on the tick keeps its whole marker.
+            finite_rate = rate[np.isfinite(rate)]
+            if finite_rate.size and float(finite_rate.max()) > 0.0:
+                rate_ticks = MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]).tick_values(
+                    0.0, float(finite_rate.max())
+                )
+                top_tick = float(rate_ticks[rate_ticks >= finite_rate.max()][0])
+                axis.set_ylim(0.0, 1.06 * top_tick)
+            else:
+                axis.set_ylim(bottom=0.0)
             # A box face moves outward by the growth rate times the design-space side length
             # (designoptpy.core.geometry.grow_box); component growth has its own rule.
             axis.set_ylabel("growth rate $g$")
@@ -4424,20 +5087,25 @@ def _metric_views(
             iteration_axis(purity_axis)
             # Handle-free legend entries hold the notes. The growth update after iteration k
             # uses the purity of iteration k, and the next exploration iteration grows with it.
-            notes: list[LegendHandle] = []
-            if not component:
-                notes.append(
-                    Line2D(
-                        [],
-                        [],
-                        linestyle="none",
-                        label="$g$ = outward face move / design-space width",
-                    )
+            # Box faces and component region boundaries (envelope faces and cut planes)
+            # move outward by g times the design-space width (designoptpy.core.geometry.grow_box
+            # and the region growth rules).
+            notes: list[LegendHandle] = [
+                Line2D(
+                    [],
+                    [],
+                    linestyle="none",
+                    label=(
+                        "$g$: outward boundary move / design-space width"
+                        if component
+                        else "$g$: outward face move / design-space width"
+                    ),
                 )
+            ]
             # The run itself shows whether g stayed unchanged after a purity of 1 (some update
             # rules skip adaptation at full purity); the notes then explain the flat start. They
             # state facts of this run, not a rule.
-            adaptation = "purity at $k$ adapts $g$ for $k+1$"
+            adaptation = "purity at $k$ sets $g_{k+1}$"
             kept_note: str | None = None
             if rate.size > 1 and purity.size >= rate.size:
                 full = (
@@ -4448,13 +5116,13 @@ def _metric_views(
                 kept_after_full = full & np.isclose(rate[1:], rate[:-1], rtol=1e-9, atol=0.0)
                 if np.any(full) and np.array_equal(kept_after_full, full):
                     # Every purity of 1 left g unchanged: a short clause says so.
-                    adaptation += "; held at purity 1"
+                    adaptation += "; purity 1 at $k$: $g_{k+1} = g_k$"
                 elif np.any(kept_after_full):
                     # Only some did: a separate note names them.
                     iterations = ", ".join(
                         str(index + 1) for index in np.flatnonzero(kept_after_full)
                     )
-                    kept_note = f"purity 1 at $k = {iterations}$ left $g$ unchanged"
+                    kept_note = f"purity 1 at $k = {iterations}$: $g_{{k+1}} = g_k$"
             notes.append(Line2D([], [], linestyle="none", label=adaptation))
             if kept_note is not None:
                 notes.append(Line2D([], [], linestyle="none", label=kept_note))
@@ -4494,7 +5162,7 @@ def _metric_views(
                             alpha=0.15,
                             linewidth=0.0,
                             zorder=1,
-                            label=rf"binomial $\pm 2\sigma$, {size_text}",
+                            label=rf"binomial $\pm 2\sigma$ around the target, {size_text}",
                         )
                     )
             finish(
@@ -4502,6 +5170,7 @@ def _metric_views(
                 figure,
                 [notes, reference],
                 phase_label="consolidation (no growth)",
+                fixed_height=False,
             )
 
             # Samples: without requirement spaces the good and bad samples of each iteration
@@ -4532,6 +5201,14 @@ def _metric_views(
                     )
                 )
                 entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="good sample: meets every performance requirement",
+                    )
+                )
+                entries.append(
                     columns(
                         axis,
                         good,
@@ -4539,7 +5216,7 @@ def _metric_views(
                         color=red,
                         # The white hatch keeps the bad share apart in grayscale print; a
                         # sparser one keeps thin slivers of long runs from speckling.
-                        hatch="/" if dense else "//",
+                        hatch="//",
                         edgecolor="white",
                         linewidth=0.0,
                         label="bad samples",
@@ -4625,6 +5302,9 @@ def _metric_views(
                 **styled(
                     color=kept_color,
                     marker="^",
+                    # Short dash patterns break up on a jagged line of many iterations; long
+                    # dashes stay a second cue there.
+                    linestyle=(0, (6.0, 2.0)) if dense else "-.",
                     zorder=2.2,
                     label=r"kept by trimming, $V_{\mathrm{after}}/V_{\mathrm{before}}$",
                 ),
@@ -4656,31 +5336,60 @@ def _metric_views(
             highest = max(1.0, float(shown_values.max())) if shown_values.size else 1.0
             # Early growth can change the box by several hundred percent; a cap keeps the
             # range near [0, 1], where the other values lie. A value above the cap is marked
-            # on the top edge with its value in percent.
+            # on the top edge with its value in the unit of the axis.
             top = min(highest, 1.6) + 0.05
-            # The ticks step by 0.25; a negative change gets a negative tick below 0.
-            lower_limit = float(np.floor(lowest / 0.25)) * 0.25 - 0.03 if lowest < 0.0 else -0.05
+            # The ticks keep one step of 0.25. A negative change sets the lower limit 0.05 below
+            # its lowest value, and at least down to -0.28, so the -0.25 tick is always shown
+            # and a negative change has a labeled tick to be read against.
+            lower_limit = min(lowest - 0.05, -0.28) if lowest < 0.0 else -0.05
             axis.set_ylim(lower_limit, top)
             axis.yaxis.set_major_locator(MultipleLocator(0.25))
             above = np.isfinite(change) & (change > top)
+            # An off-scale value is a triangle on the top edge at its own iteration, joined to
+            # its in-range neighbors by short-dashed lines (the dotted lines are references):
+            # the line visibly breaks there. A clipped
+            # solid segment would leave the edge near the next iteration (a steep line), so it
+            # read as a spike of that iteration. The label at the triangle names the value.
+            change_line.set_ydata(np.where(above, np.nan, change))
+            # Over many iterations a connector spans a few points and runs along the vertical
+            # axis line, so only the arrow and its label mark the value.
+            for edge_index in np.flatnonzero(above).tolist() if not dense else []:
+                for neighbor in (edge_index - 1, edge_index + 1):
+                    if (
+                        0 <= neighbor < count
+                        and np.isfinite(change[neighbor])
+                        and not above[neighbor]
+                    ):
+                        axis.plot(
+                            [steps[neighbor], steps[edge_index]],
+                            [change[neighbor], top],
+                            color=blue,
+                            linestyle=(0, (2.5, 2.0)),
+                            linewidth=1.2 * line_scale,
+                            clip_on=False,
+                            zorder=2,
+                        )
             for step, value in zip(steps[above], change[above], strict=True):
                 axis.plot(
-                    [step], [top], marker="^", color=blue, markersize=6.0, clip_on=False, zorder=4
+                    [step],
+                    [top],
+                    # The upward arrow of every off-scale value (the triangle is a series mark).
+                    marker=r"$\uparrow$",
+                    color=blue,
+                    markersize=9.0,
+                    clip_on=False,
+                    zorder=4,
+                    # Half the arrow height lower, so its head ends at the top edge.
+                    transform=offset_copy(axis.transData, fig=figure, y=-4.5, units="points"),
                 )
-                # The text starts right of where the line to the next point leaves the top
-                # edge, so the line does not cross it.
-                following = int(step)  # zero-based index of the next iteration
-                leave = float(step)
-                if following < count and np.isfinite(change[following]) and change[following] < top:
-                    leave += (value - top) / (value - float(change[following]))
                 axis.annotate(
-                    f"off scale: {value:+.2f} ({100.0 * value:+.0f} %)",
-                    xy=(leave, top),
-                    xytext=(6.0, -2.0),
+                    f"$k = {int(step)}$: $+{_math_number(float(value))}$ (off scale)",
+                    xy=(float(step), top),
+                    xytext=(7.0, -2.0),
                     textcoords="offset points",
                     ha="left",
                     va="top",
-                    fontsize=10.5,
+                    fontsize=10.5 * text_scale,
                     color=to_hex(_darker(blue)),
                     annotation_clip=False,
                     # The steep line from the off-scale point passes under the text.
@@ -4735,11 +5444,12 @@ def _metric_views(
             )
             order_keys: list[LegendHandle] = [
                 path_key,
-                Line2D([], [], linestyle="none", label="numbers: iteration $k$"),
             ]
             # Many iterations get smaller points (at least about 3.5 points wide), so the cloud
             # does not merge into one blot.
-            point_area = 1.0 if not dense else max(0.35, _DENSE_ITERATIONS / count)
+            point_area = (1.0 if not dense else max(0.35, _DENSE_ITERATIONS / count)) * (
+                mark_scale**2
+            )
             if dense:
                 # Light (early) to dark (late), as the path; one hue stays ordered in grayscale.
                 order_map = LinearSegmentedColormap.from_list(
@@ -4770,7 +5480,7 @@ def _metric_views(
                 ]
                 colorbar = figure.colorbar(colored[0], ax=axis, pad=0.02, fraction=0.05)
                 colorbar.set_label("iteration $k$")
-                colorbar.ax.tick_params(labelfontfamily="cmr10", labelsize=11.0)
+                colorbar.ax.tick_params(labelfontfamily="cmr10", labelsize=11.0 * text_scale)
                 # Legend keys at full size, in a neutral color: the shape gives the phase.
                 entries = [
                     Line2D(
@@ -4789,7 +5499,6 @@ def _metric_views(
                 ]
                 order_keys = [
                     Line2D([], [], color=(0.6, 0.6, 0.6), linewidth=0.8, label="path (faded)"),
-                    Line2D([], [], linestyle="none", label="numbers: iteration $k$"),
                 ]
             else:
                 entries = [
@@ -4836,54 +5545,69 @@ def _metric_views(
             # Purity lies in [0, 1], so the axis line ends there; the margin only holds labels.
             low, high = axis.get_xlim()
             axis.spines["bottom"].set_bounds(max(low, 0.0), min(high, 1.0))
-            late_step: int | None = None
             if count > 1 and not dense:
                 # The arrowheads need the final limits to keep clear of crossing segments.
-                late_step = _add_direction_arrows(
+                _add_direction_arrows(
                     axis,
                     purity,
                     path,
                     exploration_end,
                     list(np.linspace(_PATH_LIGHTEST, _PATH_DARKEST, count - 1)),
+                    # Arrowheads shrink with the one-column marks.
+                    head_scale=mark_scale,
                 )
             if count:
-                # Milestones only: the last exploration and the first consolidation iteration,
-                # the largest measure, the ends of the late-exploration arrow, and the point
-                # where the longest exploration step after the largest measure lands. Callouts
-                # with a leader line name the first and the last iteration.
-                milestones: list[int] = []
-                if exploration_end is not None and 0 < exploration_end <= count:
-                    milestones.append(exploration_end - 1)
-                    if exploration_end < count:
-                        milestones.append(exploration_end)
+                # Milestones only: the largest measure, the last exploration and the first
+                # consolidation iteration, and the first and the last iteration. Each is a
+                # callout away from the points, with a leader to a ring around its point, so
+                # no label can be read as the number of a neighboring point.
+                milestones: list[tuple[int, str]] = [(0, r"first, $k = 1$")]
                 if np.any(np.isfinite(path)):
-                    milestones.append(int(np.nanargmax(path)))
-                if late_step is not None:
-                    # The two ends of the late-exploration arrow give the order of the points
-                    # where the path loops back over itself.
-                    milestones.extend((late_step, late_step + 1))
-                if exploration_end is not None and np.any(np.isfinite(path)) and not dense:
-                    # Where the path lands after its longest step past the turn, it enters the
-                    # region it then explores; the number marks where that part starts.
-                    turn = int(np.nanargmax(path))
-                    drawn_x, drawn_y = _to_points(axis, purity, path)
-                    step_lengths = np.hypot(np.diff(drawn_x), np.diff(drawn_y))
-                    after_turn = [
-                        segment
-                        for segment in range(turn, exploration_end - 1)
-                        if np.isfinite(step_lengths[segment])
-                    ]
-                    if after_turn:
-                        landing = max(after_turn, key=lambda segment: float(step_lengths[segment]))
-                        milestones.append(landing + 1)
-                endpoints = {0, count - 1}
+                    peak = int(np.nanargmax(path))
+                    milestones.append((peak, f"largest, $k = {peak + 1}$"))
+                if exploration_end is not None and 0 < exploration_end < count:
+                    # The phase change: the marker shape changes there, so one callout at the
+                    # last exploration point names it.
+                    milestones.append(
+                        (exploration_end - 1, f"end of exploration, $k = {exploration_end}$")
+                    )
+                if count > 1:
+                    milestones.append((count - 1, rf"last, $k = {count}$"))
+                # One label per point, the first named one kept.
+                labeled: dict[int, str] = {}
+                for index, label in milestones:
+                    labeled.setdefault(index, label)
+                rings = [index for index in labeled if np.isfinite(purity[index] + path[index])]
+                ring_area = (110.0 if not dense else 70.0) * mark_scale**2
+                axis.scatter(
+                    purity[rings],
+                    path[rings],
+                    s=ring_area,
+                    facecolors="none",
+                    edgecolors=_NEUTRAL_COLOR,
+                    linewidths=0.8,
+                    zorder=4,
+                )
+                # The callouts are placed in points, so they need the final axes size: the
+                # layout runs now (the colorbar takes its width), and the height is the fixed
+                # plot height that the figure gets when it is finished.
+                engine = figure.get_layout_engine()
+                if engine is not None:
+                    engine.execute(figure)
+                final_size = (
+                    72.0 * axis.get_position().width * figure.get_figwidth(),
+                    72.0 * axes_height,
+                )
                 _label_iterations(
                     axis,
                     purity,
                     path,
-                    [index for index in dict.fromkeys(milestones) if index not in endpoints],
-                    callouts=[(0, r"first, $k = 1$")]
-                    + ([(count - 1, rf"last, $k = {count}$")] if count > 1 else []),
+                    [],
+                    callouts=list(labeled.items()),
+                    font_scale=text_scale,
+                    axes_size=final_size,
+                    # Ring area in square points; the radius is half the diameter.
+                    ring_radius=0.5 * float(np.sqrt(ring_area)),
                 )
             finish("NormalizedMeasureSample", figure, [order_keys, entries], phase_label=None)
 
@@ -4891,11 +5615,70 @@ def _metric_views(
                 padding = _metric_series(metrics, "padding_ratio")
                 if padding is not None:
                     figure, (axis,) = new_figure()
-                    axis.plot(steps[: padding.size], padding, **styled(color=blue, marker="o"))
-                    axis.set_ylim(bottom=0.0)
-                    axis.set_ylabel("ratio of padding samples")
+                    axis.plot(
+                        steps[: padding.size],
+                        padding,
+                        # Over many iterations a step per iteration shows the zero-padding
+                        # iterations as flat steps rather than a sawtooth.
+                        **styled(
+                            color=blue,
+                            marker="o",
+                            # A thin outline: a single padded iteration among unpadded ones
+                            # stays a light spike, not a dark bar.
+                            **(
+                                {"drawstyle": "steps-mid", "linewidth": 0.7}
+                                if dense
+                                # Unclipped and above the spine, so a zero share keeps its
+                                # whole marker on the axis line.
+                                else {"clip_on": False, "zorder": 3}
+                            ),
+                        ),
+                    )
+                    if dense:
+                        # A light fill under the steps reads as a share per iteration; the
+                        # iterations without padding are gaps in it, not drops of a line.
+                        axis.fill_between(
+                            steps[: padding.size],
+                            padding,
+                            step="mid",
+                            color=blue,
+                            alpha=0.25,
+                            linewidth=0.0,
+                        )
+                    # A share lies in [0, 1]; the whole range keeps its size honest.
+                    axis.set_ylim(0.0, 1.05)
+                    axis.set_yticks(_FRACTION_TICKS)
+                    axis.set_ylabel("padding share")
                     iteration_axis(axis)
-                    finish("PaddingRatio", figure, [])
+                    # Padding rows supplement the rows that build the regions without new
+                    # model evaluations (see ComponentSsoOptions); the notes say so.
+                    padding_notes: list[LegendHandle] = [
+                        Line2D(
+                            [],
+                            [],
+                            linestyle="none",
+                            label=(
+                                "padding share = padding rows / (evaluated samples + padding rows)"
+                            ),
+                        ),
+                        Line2D(
+                            [],
+                            [],
+                            linestyle="none",
+                            label="padding rows: extra trimming rows without new evaluations",
+                        ),
+                    ]
+                    if dense:
+                        # A gap in the fill is a drawn zero, not missing data.
+                        padding_notes.append(
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="none",
+                                label="gaps in the fill: iterations without padding (share 0)",
+                            )
+                        )
+                    finish("PaddingRatio", figure, [padding_notes], phase_alone=True)
 
             # Timing per iteration: stacked stage bars when the stages are parts of the
             # iteration time, else one line per stage.
@@ -4931,6 +5714,43 @@ def _metric_views(
             ranked = sorted(aligned, key=lambda item: -float(np.sum(item[1])))
             major = [item for item in ranked if np.sum(item[1]) >= 0.02 * run_time]
             minor = [item for item in ranked if np.sum(item[1]) < 0.02 * run_time]
+            # The time of each iteration that no stage records. One rule for all three time
+            # views: it is reported once its sum reaches 0.1 % of the run time, so the stage
+            # times of every view add up to the same run time. Below 2 % the per-iteration
+            # views give it as a note, not as a layer.
+            unattributed_time = (
+                np.clip(iteration_time - attributed, 0.0, None)
+                if stacked and iteration_time is not None and attributed is not None
+                else np.zeros(count)
+            )
+            show_unattributed = bool(
+                stacked and float(np.sum(unattributed_time)) > 0.001 * run_time
+            )
+            unattributed_sum = float(np.sum(unattributed_time))
+            unattributed_factor, unattributed_unit = _time_unit(unattributed_sum)
+            unattributed_label = (
+                "not attributed to a stage, "
+                f"{_three_digits(unattributed_sum * unattributed_factor)} {unattributed_unit} "
+                f"({_percent_text(100.0 * unattributed_sum / run_time)})"
+                if show_unattributed
+                else "not attributed to a stage"
+            )
+            # In the per-iteration views, a layer below 2 % of the run time (the rule of the
+            # minor stages) is too thin to see. A note then gives its sum, instead of a key
+            # without a visible bar. The run-total view always shows it as a row.
+            layer_unattributed = show_unattributed and unattributed_sum >= 0.02 * run_time
+            unattributed_notes: list[LegendHandle] = (
+                [
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label=f"{unattributed_label}: too thin to draw",
+                    )
+                ]
+                if show_unattributed and not layer_unattributed
+                else []
+            )
             if stage_series or iteration_time is not None:
                 figure, (axis,) = new_figure()
                 stage_entries: list[LegendHandle] = []
@@ -4964,22 +5784,22 @@ def _metric_views(
                                 color=_OTHER_STAGES_COLOR,
                                 edgecolor=_GREY_EDGE_COLOR,
                                 linewidth=0.5,
-                                label=f"{len(minor)} other stages, each $<2\\,\\%$ of run time",
+                                label=f"{len(minor)} minor stages (each $<2\\,\\%$ of the run)",
                             )
                         )
                         bottom = bottom + other
-                    remainder = np.clip(iteration_time - bottom, 0.0, None)
-                    if remainder.size and float(np.max(remainder)) > 0.005 * longest:
+                    rest_entries.extend(unattributed_notes)
+                    if layer_unattributed:
                         rest_entries.append(
                             columns(
                                 axis,
                                 bottom,
-                                remainder,
-                                color="white",
+                                unattributed_time,
+                                color=_UNATTRIBUTED_COLOR,
                                 edgecolor=_GREY_EDGE_COLOR,
                                 hatch="////",
                                 linewidth=0.4,
-                                label="not attributed to a stage",
+                                label=unattributed_label,
                             )
                         )
                 else:
@@ -5009,9 +5829,7 @@ def _metric_views(
                         )
                         stage_entries.append(line)
                 factor, unit = _time_unit(longest)
-                axis.yaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _, factor=factor: f"{value * factor:g}")
-                )
+                axis.yaxis.set_major_formatter(_scaled_tick_formatter(axis.yaxis, factor))
                 if stacked and longest > 0.0:
                     # Headroom above the bars leaves the top edge free for the phase strip.
                     axis.set_ylim(0.0, 1.06 * longest)
@@ -5044,20 +5862,19 @@ def _metric_views(
                     if minor:
                         layers.append(
                             (
-                                f"{len(minor)} other stages, each $<2\\,\\%$ of run time",
+                                f"{len(minor)} minor stages (each $<2\\,\\%$ of the run)",
                                 np.sum([values for _, values in minor], axis=0),
                                 _OTHER_STAGES_COLOR,
                                 None,
                             )
                         )
-                    layered = np.sum([values for _, values, _, _ in layers], axis=0)
-                    remainder = np.clip(iteration_time - layered, 0.0, None)
-                    if float(np.max(remainder)) > 0.005 * float(np.max(iteration_time)):
+                    layer_entries.extend(unattributed_notes)
+                    if layer_unattributed:
                         layers.append(
                             (
-                                "not attributed to a stage",
-                                remainder,
-                                "white",
+                                unattributed_label,
+                                unattributed_time,
+                                _UNATTRIBUTED_COLOR,
                                 "////",
                             )
                         )
@@ -5098,9 +5915,7 @@ def _metric_views(
                         label=f"total run time{total_text}",
                     ),
                 )
-                axis.yaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _, factor=factor: f"{value * factor:g}")
-                )
+                axis.yaxis.set_major_formatter(_scaled_tick_formatter(axis.yaxis, factor))
                 # Headroom above the curve holds the phase labels; a run time of zero keeps
                 # the automatic range.
                 if float(finite_total.max()) > 0.0:
@@ -5113,9 +5928,6 @@ def _metric_views(
                 # where the rising curve is lower; the consolidation label ends at the right
                 # edge, inside the shading.
                 per_iteration = np.diff(np.concatenate(([0.0], cumulative)))
-                # Only recorded durations choose the unit; none recorded gives seconds.
-                recorded = per_iteration[np.isfinite(per_iteration)]
-                rate_factor, rate_unit = _time_unit(float(recorded.max()) if recorded.size else 0.0)
                 top_limit = axis.get_ylim()[1]
                 for phase_name, chosen in (
                     ("exploration", steps <= (exploration_end or 0)),
@@ -5128,8 +5940,12 @@ def _metric_views(
                     position = int(middle[middle.size // 2]) - 1
                     if not np.isfinite(cumulative[position]):
                         continue
-                    mean = _three_digits(float(values.mean()) * rate_factor)
-                    label = f"{phase_name}\nmean {mean} {rate_unit}\nper iteration"
+                    # Each mean takes its own unit, so 0.0972 s reads 97.2 ms.
+                    phase_factor, phase_unit = _time_unit(float(values.mean()))
+                    mean = _three_digits(float(values.mean()) * phase_factor)
+                    # Three short lines: the consolidation label must fit inside the shaded
+                    # phase, right of the phase line, also when that phase is short.
+                    label = f"{phase_name}:\nmean {mean} {phase_unit}\nper iteration"
                     point = (float(steps[position]), float(cumulative[position]))
                     if phase_name == "exploration":
                         text_at = (point[0] - 0.04 * (x_high - x_low), point[1] + 0.1 * top_limit)
@@ -5147,7 +5963,7 @@ def _metric_views(
                         ha="right",
                         va="bottom",
                         multialignment="right",
-                        fontsize=10.5,
+                        fontsize=10.5 * text_scale,
                         color=_NEUTRAL_COLOR,
                         arrowprops={
                             "arrowstyle": "-",
@@ -5167,133 +5983,188 @@ def _metric_views(
             # Timing over the run: the total time of each stage, so minor stages keep their
             # names. It needs stage times that add up within each iteration time.
             if stacked and iteration_time is not None and aligned:
-                figure, (axis,) = new_figure()
                 totals = [(label, float(np.sum(values))) for label, values in ranked]
-                unattributed = max(0.0, run_time - sum(total for _, total in totals))
-                if unattributed > 0.005 * run_time:
+                if show_unattributed:
                     # Two lines keep the longest stage label inside the figure.
-                    totals.append(("not attributed\nto a stage", unattributed))
-                factor, unit = _time_unit(max(total for _, total in totals))
-                stage_totals = [total for _, total in totals]
-                # When the largest stage is more than ten times any other, the other bars are
-                # slivers. A detail axis then repeats them on their own scale, on the same rows,
-                # and a gap below the largest stage holds its scale.
-                detail = len(totals) >= 2 and stage_totals[0] > 10.0 * max(stage_totals[1:]) > 0.0
-                positions = np.arange(len(totals), dtype=float)[::-1]
-                if detail:
-                    positions[0] += 1.2
-                colors = [
-                    identity[index % len(identity)] if index < len(major) else _OTHER_STAGES_COLOR
+                    totals.append(("not attributed\nto a stage", float(np.sum(unattributed_time))))
+                # Fill color and hatch of each row, as in the per-iteration view: item colors
+                # for the major stages, light grey for the minor ones, and a hatched white bar
+                # for the time not attributed to a stage.
+                looks: list[tuple[str, str | None]] = [
+                    (
+                        identity[index % len(identity)]
+                        if index < len(major)
+                        else _OTHER_STAGES_COLOR,
+                        None,
+                    )
                     for index in range(len(totals))
                 ]
-                hatched = unattributed > 0.005 * run_time
-
-                def stage_bars(target: Axes, first: int) -> None:
-                    """Draw the stage totals from row ``first`` on, styled as in the iteration view.
-
-                    Parameters
-                    ----------
-                    target : Axes
-                        Axes to draw on.
-                    first : int
-                        Index of the first stage drawn; 1 leaves out the largest stage.
-
-                    Returns
-                    -------
-                    None
-                        No return value.
-                    """
-                    bars = target.barh(
-                        positions[first:],
-                        stage_totals[first:],
+                if show_unattributed:
+                    looks[-1] = (_UNATTRIBUTED_COLOR, "////")
+                rows_of = [
+                    (label, total, face, hatch)
+                    for (label, total), (face, hatch) in zip(totals, looks, strict=True)
+                ]
+                # One grouping rule for every time view: a stage of at least 2 % of the run
+                # time gets its own row (and its color, as in TimeElapsed), the minor stages
+                # below 2 % are summed. With two or more minor rows, the figure gets a second
+                # panel below: the top panel shows the major rows and the sum of the minor
+                # ones on one scale, and the lower panel splits that sum into its rows on their
+                # own scale. This is a zoom by panels: each panel has one scale, so no bar is
+                # read against the wrong axis. The time not attributed to a stage follows the
+                # same 2 % rule.
+                unattributed_major = show_unattributed and unattributed_sum >= 0.02 * run_time
+                large_rows = rows_of[: len(major)] + (
+                    [rows_of[-1]] if show_unattributed and unattributed_major else []
+                )
+                small_rows = rows_of[len(major) : len(ranked)] + (
+                    [rows_of[-1]] if show_unattributed and not unattributed_major else []
+                )
+                small_unattributed = bool(show_unattributed and not unattributed_major)
+                detail = len(small_rows) >= 2 and sum(row[1] for row in small_rows) > 0.0
+                time_panels: list[tuple[Axes, list[tuple[str, float, str, str | None]], str]]
+                if detail:
+                    others = len(small_rows)
+                    figure, (axis, detail_axis) = new_figure(
+                        2, heights=(len(large_rows) + 1.0, others + 0.6), share_x=False
+                    )
+                    # Every row keeps about the same height, however many stages there are.
+                    figure.set_size_inches(
+                        6.4 * size_scale,
+                        max(4.8, 2.4 + 0.34 * (others + len(large_rows) + 1)) * panel_scale,
+                    )
+                    time_panels = [
+                        (
+                            axis,
+                            [
+                                *large_rows,
+                                # The sum of the lower panel, in the grey of merged stages.
+                                (
+                                    _other_stages_label(others, small_unattributed),
+                                    float(sum(row[1] for row in small_rows)),
+                                    _OTHER_STAGES_COLOR,
+                                    None,
+                                ),
+                            ],
+                            "total time over the run",
+                        ),
+                        (
+                            detail_axis,
+                            small_rows,
+                            # The same quantity as above, on its own scale; the panel title
+                            # names the rows.
+                            "total time over the run",
+                        ),
+                    ]
+                else:
+                    figure, (axis,) = new_figure()
+                    # Every row keeps about the same height, however many stages there are.
+                    figure.set_size_inches(
+                        6.4 * size_scale,
+                        max(4.8 * size_scale, (1.4 + 0.28 * len(rows_of)) * panel_scale),
+                    )
+                    time_panels = [(axis, rows_of, "total time over the run")]
+                for panel, rows, quantity in time_panels:
+                    positions = np.arange(len(rows), dtype=float)[::-1]
+                    bars = panel.barh(
+                        positions,
+                        [total for _, total, _, _ in rows],
                         height=0.65,
-                        color=colors[first:],
+                        color=[face for _, _, face, _ in rows],
                         linewidth=0.0,
                     )
-                    for patch, color in zip(bars.patches, colors[first:], strict=True):
-                        if color == _OTHER_STAGES_COLOR:
+                    for patch, (_, _, face, hatch) in zip(bars.patches, rows, strict=True):
+                        if face in (_OTHER_STAGES_COLOR, _UNATTRIBUTED_COLOR):
+                            # Light bars keep a grey edge on white.
                             patch.set_edgecolor(_GREY_EDGE_COLOR)
                             patch.set_linewidth(0.5)
-                    if hatched:
-                        # The same hatched white bar as in the per-iteration view.
-                        bars.patches[-1].set_facecolor("white")
-                        bars.patches[-1].set_edgecolor(_GREY_EDGE_COLOR)
-                        bars.patches[-1].set_hatch("////")
-                        bars.patches[-1].set_linewidth(0.4)
-
-                stage_bars(axis, 0)
-                for position, (_, total) in zip(positions, totals, strict=True):
-                    share = 100.0 * total / run_time
-                    # Three significant digits with at most two decimals, so a share such as
-                    # 1.98 % stays below the 2 % threshold of the merged stages.
-                    decimals = (
-                        min(2, max(0, 2 - int(np.floor(np.log10(share))))) if share > 0 else 2
+                        if hatch is not None:
+                            patch.set_hatch(hatch)
+                    for position, (_, total, _, _) in zip(positions, rows, strict=True):
+                        # Each value takes its own unit, so small ones read as 284 us, not
+                        # 0.000284 s.
+                        own_factor, own_unit = _time_unit(total)
+                        panel.annotate(
+                            f"{_three_digits(total * own_factor)} {own_unit} "
+                            f"({_percent_text(100.0 * total / run_time)})",
+                            xy=(total, position),
+                            xytext=(4.0, 0.0),
+                            textcoords="offset points",
+                            va="center",
+                            fontsize=10.5 * text_scale,
+                            color="#222222",
+                        )
+                    panel.set_yticks(positions, [label for label, _, _, _ in rows])
+                    panel.set_ylim(-0.6, len(rows) - 0.4)
+                    panel.tick_params(axis="y", length=0.0)
+                    panel.grid(visible=False, axis="y")
+                    # Room right of the longest bar for its value label.
+                    largest = max(total for _, total, _, _ in rows)
+                    panel.set_xlim(0.0, 1.35 * largest)
+                    panel.xaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]))
+                    # Each panel takes its unit from its own largest value.
+                    panel_factor, panel_unit = _time_unit(largest)
+                    panel.xaxis.set_major_formatter(
+                        _scaled_tick_formatter(panel.xaxis, panel_factor)
                     )
-                    # Each value takes its own unit, so small ones read as 284 us, not 0.000284 s.
-                    own_factor, own_unit = _time_unit(total)
-                    axis.annotate(
-                        f"{_three_digits(total * own_factor)} {own_unit} ({share:.{decimals}f} %)",
-                        xy=(total, position),
-                        xytext=(4.0, 0.0),
-                        textcoords="offset points",
-                        va="center",
-                        fontsize=10.5,
-                        color="#222222",
-                    )
-                axis.set_yticks(positions, [label for label, _ in totals])
-                axis.tick_params(axis="y", length=0.0)
-                axis.grid(visible=False, axis="y")
-                axis.set_xlim(0.0, 1.35 * max(total for _, total in totals))
-                axis.xaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _, factor=factor: f"{value * factor:g}")
-                )
-                if detail:
-                    # The main vertical grid would cross the detail scale above its frame.
-                    axis.grid(visible=False, axis="x")
-                    # The detail axis spans the rows of the smaller stages (vertical data
-                    # coordinates) right of their value labels (horizontal axes coordinates).
-                    low, high = positions[-1] - 0.45, positions[1] + 0.45
-                    inset = axis.inset_axes(
-                        (0.40, low, 0.58, high - low), transform=axis.get_yaxis_transform()
-                    )
-                    stage_bars(inset, 1)
-                    inset.set_ylim(low, high)
-                    inset.set_xlim(0.0, 1.1 * max(stage_totals[1:]))
-                    inset.set_yticks([])
-                    inset.xaxis.tick_top()
-                    inset.xaxis.set_label_position("top")
-                    # The detail axis has its own unit, from its own largest value.
-                    detail_factor, detail_unit = _time_unit(max(stage_totals[1:]))
-                    inset.xaxis.set_major_formatter(
-                        FuncFormatter(lambda value, _, factor=detail_factor: f"{value * factor:g}")
-                    )
-                    inset.set_xlabel(
-                        f"separate scale: all but {totals[0][0]} ({detail_unit})",
-                        fontsize=11.0,
-                        labelpad=2.0,
-                    )
-                    inset.tick_params(labelfontfamily="cmr10", labelsize=10.5, length=2.5, pad=1.5)
-                    inset.grid(visible=True, axis="x", alpha=0.3, linewidth=0.6)
-                    inset.set_axisbelow(True)
-                    for spine in inset.spines.values():
-                        spine.set_visible(True)
-                        spine.set_color(_GREY_EDGE_COLOR)
-                        spine.set_linewidth(0.6)
-                axis.set_xlabel(f"total time over the run ({unit})")
+                    panel.set_xlabel(f"{quantity} ({panel_unit})")
+                factor, unit = _time_unit(run_time)
                 # The run total sits above the axes, where no bar or bar label can reach it.
                 axis.set_title(
                     f"run time {_three_digits(run_time * factor)} {unit} over {count} iterations",
                     loc="right",
-                    fontsize=11.0,
+                    fontsize=11.0 * text_scale,
                     color=_NEUTRAL_COLOR,
                 )
-                finish("TotalTimeElapsed", figure, [], phase_label=None)
+                if detail:
+                    # The lower panel names its rule where the reader sees it, in the words of
+                    # the TimeElapsed legend.
+                    detail_title = (
+                        "minor stages (each $<2\\,\\%$ of the run)"
+                        + (" and time not attributed" if small_unattributed else "")
+                        + ", summed in the grey bar above"
+                    )
+                    width = 46 if column == "single" else 70
+                    # A narrower wrap when the last line would hold a single word.
+                    while width > 20 and " " not in _wrapped(detail_title, width).split("\n")[-1]:
+                        width -= 4
+                    detail_axis.set_title(
+                        _wrapped(detail_title, width),
+                        loc="left",
+                        fontsize=10.0 * text_scale,
+                        color=_NEUTRAL_COLOR,
+                    )
+                finish("TotalTimeElapsed", figure, [], phase_label=None, fixed_height=False)
             return tuple(views)
 
         except BaseException:
             for figure in owned:
                 plt.close(figure)
             raise
+
+
+def _other_stages_label(others: int, unattributed: bool) -> str:
+    """Return the name of the summed lower panel of ``TotalTimeElapsed``.
+
+    Parameters
+    ----------
+    others : int
+        Number of rows of the lower panel, at least 1.
+    unattributed : bool
+        Whether the last of these rows is the time not attributed to a stage.
+
+    Returns
+    -------
+    str
+        "8 minor stages" (or "1 minor stage") when the lower panel holds stages only. When
+        it also holds the time not attributed to a stage, which is not a stage, a second line
+        "and not attributed" follows. Every run thus names the sum the same way.
+    """
+    stages = others - 1 if unattributed else others
+    name = "" if stages == 0 else "1 minor stage" if stages == 1 else f"{stages} minor stages"
+    if not unattributed:
+        return name
+    return f"{name}\nand not attributed" if name else "not attributed to a stage"
 
 
 def _emit_metric_views(
@@ -5432,6 +6303,54 @@ def _checked_target(target: float | None) -> float | None:
     return value
 
 
+def _run_target(target: float | None, options: CommonSsoOptions | None) -> float | None:
+    """Return the target purity to draw: the run's own target, or a checked caller value.
+
+    Parameters
+    ----------
+    target : float or None
+        Caller value of ``target_accepted_fraction``, or ``None``.
+    options : CommonSsoOptions or None
+        Options of the run when the plotted input is an optimization result; ``None`` for
+        precomputed metrics, which do not hold the options.
+
+    Returns
+    -------
+    float or None
+        For a result: its ``target_accepted_fraction`` when its growth rate adapts, else
+        ``None``. For metrics: the checked caller value.
+
+    Raises
+    ------
+    ValueError
+        If the caller value lies outside ``(0, 1]``, differs from the target of the run, or
+        is given for a run whose growth rate does not adapt.
+
+    Notes
+    -----
+    A drawn target that is not the run's own makes the growth rule look broken: the purity
+    panel then compares the purity with a value that the adaptation never used. The run's
+    options therefore decide, and a disagreeing caller value is an input error.
+    """
+    value = _checked_target(target)
+    if options is None:
+        return value
+    configured = float(options.target_accepted_fraction) if options.adaptive_growth else None
+    if value is None:
+        return configured
+    if configured is None:
+        raise ValueError(
+            "target_accepted_fraction is given, but the run does not adapt its growth rate "
+            "(adaptive_growth=False), so it has no target"
+        )
+    if not np.isclose(value, configured, rtol=1e-12, atol=0.0):
+        raise ValueError(
+            f"target_accepted_fraction {value!r} differs from the target of the run, "
+            f"{configured!r}; omit it to draw the run's target"
+        )
+    return configured
+
+
 def _checked_reference(reference: float | None) -> float | None:
     """Return a reference measure after checking that it is finite and positive.
 
@@ -5469,6 +6388,7 @@ def plot_box_metrics(
     target_accepted_fraction: float | None = None,
     reference_measure: float | None = None,
     reference_label: str = "reference",
+    column: Literal["full", "single"] = "full",
 ) -> tuple[Figure, ...]:
     """Create the single-run box-optimization metric figure set.
 
@@ -5482,6 +6402,9 @@ def plot_box_metrics(
 
     - ``TotalMeasure``: the measure before and after trimming, the part removed by
       trimming, the normalized measure on the right axis, and the optional reference measure;
+      the final measure is written above the right end of the axes and its point ringed; a
+      measure before trimming above five times the largest measure after trimming is marked
+      on the top edge with its value (the axis stops at 2.5 times that largest measure);
     - ``IntervalSizeNormalized``: the interval width of each design variable before and
       after trimming, divided by its design-space width;
     - ``IntervalBounds``: where the box sits in the design space, one panel per variable
@@ -5495,7 +6418,8 @@ def plot_box_metrics(
       evaluations on top;
     - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure
       after trimming between iterations, the fraction kept by trimming, and the sample
-      purity; a change above the axis range is marked on the top edge with its value;
+      purity; a change above the axis range is a triangle on the top edge with its value,
+      joined to its neighbors by short-dashed lines;
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order,
       with callouts at the first and the last iteration; the measure axis is logarithmic
       when the measure spans more than a factor of 100;
@@ -5504,10 +6428,13 @@ def plot_box_metrics(
       cumulative time of each stage stacked under it when stage times are recorded, and the
       mean time per iteration of each phase; its slope shows slowdowns;
     - ``TotalTimeElapsed``: the total time of each stage over the run, when stage times are
-      recorded. When the largest stage takes more than ten times any other, a detail axis
-      repeats the other stages on their own scale.
+      recorded. Stages of at least 2 % of the run time get their own row, as in
+      ``TimeElapsed``. With two or more minor stages (below 2 %), the top panel shows the major
+      stages and the sum of the minor ones, and a lower panel splits that sum on its own scale.
 
-    Every view over the iterations shades the consolidation phase. The figures use the
+    Definitions (for example of a symbol or a rule) stand in a caption block below the
+    axes, so the key above the axes stays short. Every view over the iterations shades the
+    consolidation phase. The figures use the
     Computer Modern font and the colorblind-safe Paul Tol "bright" palette; green and red
     mean good and bad samples only. Over more than 40 iterations, lines lose their markers
     and bars become step areas, so long runs stay readable.
@@ -5532,11 +6459,12 @@ def plot_box_metrics(
     figure_formatter : Callable[[Figure], object] | None
         Function applied to every figure before it is saved.
     target_accepted_fraction : float or None, default=None
-        Target purity of the growth adaptation, in ``(0, 1]``: the
-        ``target_accepted_fraction`` of the options that produced the run. When given, the
-        purity panel of ``GrowthRate`` draws it as a dotted reference line, so a reader sees
-        when the growth rate rises (purity above the target) or falls (purity below it).
-        ``None`` draws no target, because the metrics record does not hold the options.
+        Target purity of the growth adaptation, in ``(0, 1]``. The purity panel of
+        ``GrowthRate`` draws the target as a dotted reference line, so a reader sees when the
+        growth rate rises (purity above the target) or falls (purity below it). For an
+        optimization result, ``None`` draws the run's own ``target_accepted_fraction`` when its
+        growth rate adapts (none otherwise); a given value must equal it. Precomputed metrics
+        do not hold the options: there ``None`` draws no target and a given value is drawn.
     reference_measure : float or None, default=None
         Known positive reference measure in the units of the run, for example an analytic
         optimum in a tutorial or benchmark. ``TotalMeasure`` draws it as a dotted line.
@@ -5545,6 +6473,11 @@ def plot_box_metrics(
         Name of the reference measure in the legend of ``TotalMeasure``, followed by its
         value, for example ``"largest square"`` gives "largest square, V = 2". A specific
         name tells the reader what the line stands for.
+    column : {"full", "single"}, default="full"
+        Print width the figures are designed for. ``"full"``: a full text width, 6.4 inches
+        wide with 12-point text. ``"single"``: one column of a two-column paper, 3.4 inches
+        wide with 9-point text; legends take more rows and long captions wrap. Save the
+        figures at their own size, so the text keeps its designed size in print.
 
     Returns
     -------
@@ -5555,8 +6488,10 @@ def plot_box_metrics(
     Raises
     ------
     ValueError
-        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, or
-        ``reference_measure`` is not a finite positive number.
+        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, differs from
+        the target of the run, or is given for a run without growth adaptation, if
+        ``reference_measure`` is not a finite positive number, or if ``column`` is neither
+        ``"full"`` nor ``"single"``.
     """
 
     metrics = result if isinstance(result, BoxRunMetrics) else postprocess_box(result)
@@ -5566,9 +6501,13 @@ def plot_box_metrics(
             bounds=None if isinstance(result, BoxRunMetrics) else _box_bounds(result),
             component=False,
             line_options=line_options,
-            target_purity=_checked_target(target_accepted_fraction),
+            target_purity=_run_target(
+                target_accepted_fraction,
+                None if isinstance(result, BoxRunMetrics) else result.options,
+            ),
             reference_measure=_checked_reference(reference_measure),
             reference_label=reference_label,
+            column=column,
         ),
         save_folder=save_folder,
         close_after_saving=close_after_saving,
@@ -5589,6 +6528,7 @@ def plot_component_metrics(
     target_accepted_fraction: float | None = None,
     reference_measure: float | None = None,
     reference_label: str = "reference",
+    column: Literal["full", "single"] = "full",
 ) -> tuple[Figure, ...]:
     """Create the single-run component-optimization metric figure set.
 
@@ -5602,6 +6542,9 @@ def plot_component_metrics(
 
     - ``TotalMeasure``: the measure before and after trimming, the part removed by
       trimming, the normalized measure on the right axis, and the optional reference measure;
+      the final measure is written above the right end of the axes and its point ringed; a
+      measure before trimming above five times the largest measure after trimming is marked
+      on the top edge with its value (the axis stops at 2.5 times that largest measure);
     - ``ComponentMeasures``: the measure of each component before and after
       trimming, normalized when the normalized measures are recorded;
     - ``GrowthRate``: the growth rate, with the sample purity that drives it (and the
@@ -5611,20 +6554,25 @@ def plot_component_metrics(
       evaluations on top;
     - ``TotalMeasureRelativeChange``: on one axis, the signed relative change of the measure
       after trimming between iterations, the fraction kept by trimming, and the sample
-      purity; a change above the axis range is marked on the top edge with its value;
+      purity; a change above the axis range is a triangle on the top edge with its value,
+      joined to its neighbors by short-dashed lines;
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order,
       with callouts at the first and the last iteration; the measure axis is logarithmic
       when the measure spans more than a factor of 100;
-    - ``PaddingRatio``: the ratio of padding samples per iteration;
+    - ``PaddingRatio``: the share of padding rows among the rows that build the regions
+      (evaluated samples and padding rows) per iteration, on the full range 0 to 1;
     - ``TimeElapsed``: the time of each algorithm stage per iteration;
     - ``CumulativeTimeElapsed``: the cumulative run time over the iterations, with the
       cumulative time of each stage stacked under it when stage times are recorded, and the
       mean time per iteration of each phase; its slope shows slowdowns;
     - ``TotalTimeElapsed``: the total time of each stage over the run, when stage times are
-      recorded. When the largest stage takes more than ten times any other, a detail axis
-      repeats the other stages on their own scale.
+      recorded. Stages of at least 2 % of the run time get their own row, as in
+      ``TimeElapsed``. With two or more minor stages (below 2 %), the top panel shows the major
+      stages and the sum of the minor ones, and a lower panel splits that sum on its own scale.
 
-    Every view over the iterations shades the consolidation phase. The figures use the
+    Definitions (for example of a symbol or a rule) stand in a caption block below the
+    axes, so the key above the axes stays short. Every view over the iterations shades the
+    consolidation phase. The figures use the
     Computer Modern font and the colorblind-safe Paul Tol "bright" palette; green and red
     mean good and bad samples only. Over more than 40 iterations, lines lose their markers
     and bars become step areas, so long runs stay readable.
@@ -5650,11 +6598,12 @@ def plot_component_metrics(
     figure_formatter : Callable[[Figure], object] | None
         Function applied to every figure before it is saved.
     target_accepted_fraction : float or None, default=None
-        Target purity of the growth adaptation, in ``(0, 1]``: the
-        ``target_accepted_fraction`` of the options that produced the run. When given, the
-        purity panel of ``GrowthRate`` draws it as a dotted reference line, so a reader sees
-        when the growth rate rises (purity above the target) or falls (purity below it).
-        ``None`` draws no target, because the metrics record does not hold the options.
+        Target purity of the growth adaptation, in ``(0, 1]``. The purity panel of
+        ``GrowthRate`` draws the target as a dotted reference line, so a reader sees when the
+        growth rate rises (purity above the target) or falls (purity below it). For an
+        optimization result, ``None`` draws the run's own ``target_accepted_fraction`` when its
+        growth rate adapts (none otherwise); a given value must equal it. Precomputed metrics
+        do not hold the options: there ``None`` draws no target and a given value is drawn.
     reference_measure : float or None, default=None
         Known positive reference measure in the units of the run, for example an analytic
         optimum in a tutorial or benchmark. ``TotalMeasure`` draws it as a dotted line.
@@ -5663,6 +6612,11 @@ def plot_component_metrics(
         Name of the reference measure in the legend of ``TotalMeasure``, followed by its
         value, for example ``"largest square"`` gives "largest square, V = 2". A specific
         name tells the reader what the line stands for.
+    column : {"full", "single"}, default="full"
+        Print width the figures are designed for. ``"full"``: a full text width, 6.4 inches
+        wide with 12-point text. ``"single"``: one column of a two-column paper, 3.4 inches
+        wide with 9-point text; legends take more rows and long captions wrap. Save the
+        figures at their own size, so the text keeps its designed size in print.
 
     Returns
     -------
@@ -5673,8 +6627,10 @@ def plot_component_metrics(
     Raises
     ------
     ValueError
-        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, or
-        ``reference_measure`` is not a finite positive number.
+        If ``target_accepted_fraction`` is not a finite number in ``(0, 1]``, differs from
+        the target of the run, or is given for a run without growth adaptation, if
+        ``reference_measure`` is not a finite positive number, or if ``column`` is neither
+        ``"full"`` nor ``"single"``.
     """
 
     metrics = result if isinstance(result, ComponentRunMetrics) else postprocess_components(result)
@@ -5683,9 +6639,13 @@ def plot_component_metrics(
             metrics,
             component=True,
             line_options=line_options,
-            target_purity=_checked_target(target_accepted_fraction),
+            target_purity=_run_target(
+                target_accepted_fraction,
+                None if isinstance(result, ComponentRunMetrics) else result.options,
+            ),
             reference_measure=_checked_reference(reference_measure),
             reference_label=reference_label,
+            column=column,
         ),
         save_folder=save_folder,
         close_after_saving=close_after_saving,
@@ -5781,6 +6741,171 @@ def _same_drawing(first: object, second: object) -> bool:
     return all(np.array_equal(left, right) for left, right in zip(first, second, strict=True))
 
 
+_EVOLUTION_FRAMES: dict[int, tuple[tuple[float, float], tuple[float, float, float, float]]] = {
+    1: ((7.8, 4.9), (3.0, 0.65, 4.55, 3.05)),
+    2: ((6.6, 6.6), (1.25, 0.75, 4.2, 4.2)),
+}
+"""Figure size and axes rectangle (left, bottom, width, height), in inches, of a separate
+evolution figure with one or two coordinates and a legend: the same in every figure."""
+
+_EVOLUTION_LEGEND_BAND: dict[int, float] = {1: 0.85, 2: 1.3}
+"""Height in inches of the legend band above the axes rectangle of ``_EVOLUTION_FRAMES``."""
+
+_SURFACE_NOTES: tuple[str, ...] = (
+    "region at the start not shown",
+    "a sample drawn over a surface can lie outside it",
+)
+"""Notes of a three-coordinate evolution view on what it leaves out and how it draws samples."""
+
+_SLICE_NOTE: tuple[str, ...] = (
+    "slices: cuts through the region center; samples near a slice are projected onto it",
+)
+"""Note on the slice panels of a three-coordinate evolution figure."""
+
+
+def _draw_evolution_slices(
+    slice_axes: Sequence[Axes],
+    record: ComponentIterationRecord,
+    component: int,
+    design_space: Box,
+    dimensions: IntArray,
+    labels: Sequence[str],
+    drawn_classes: Sequence[tuple[FloatArray, dict[str, Any]]],
+    point_style: Mapping[str, Any],
+    *,
+    step_size: float,
+    maximum_grid_points: int | None,
+    membership_batch_size: int | None,
+    coarse_factor: int | None,
+) -> None:
+    """Draw three two-dimensional slices of a three-coordinate component region.
+
+    Parameters
+    ----------
+    slice_axes : Sequence[Axes]
+        Three axes; panel ``j`` fixes local coordinate ``2 - j`` and shows the other two.
+    record : ComponentIterationRecord
+        Iteration record with the regions before and after trimming.
+    component : int
+        Zero-based component index.
+    design_space : Box
+        Design space of the run; its bounds set the panel limits.
+    dimensions : IntArray
+        Global design coordinates of the component, three entries.
+    labels : Sequence[str]
+        Axis labels of the three component coordinates.
+    drawn_classes : Sequence[tuple[FloatArray, dict[str, Any]]]
+        Sample rows (component coordinates) and scatter defaults of each drawn class.
+    point_style : Mapping[str, Any]
+        Caller scatter options; they win over the defaults, as in the surface view.
+    step_size : float
+        Grid step of each slice, as a fraction of each plotted interval, in ``(0, 1]``.
+    maximum_grid_points, membership_batch_size, coarse_factor
+        Grid controls, as in :func:`plot_region`.
+
+    Returns
+    -------
+    None
+        The function draws into ``slice_axes``.
+
+    Notes
+    -----
+    A slice fixes one coordinate, so it shows membership directly: a sample inside the
+    drawn area of a slice lies inside the region, up to the grid resolution. Each slice
+    passes through the center of the box around the trimmed region (its membership box, or
+    its bounds). The samples of a slice lie within 5 % of the fixed coordinate's
+    design-space range of that center, so a sample near a boundary can look misplaced by
+    up to that distance.
+    """
+    after = record.candidate_regions_after_trim
+    before = record.candidate_regions_before_trim
+    trimmed = None if after is None else cast(CandidateRegion, after[component])
+    grown = None if before is None else cast(CandidateRegion, before[component])
+    reference = trimmed if trimmed is not None else grown
+    if reference is None:
+        return
+    box = reference.membership_box if reference.membership_box is not None else reference.bounds
+    centers = 0.5 * (np.asarray(box.lower, dtype=float) + np.asarray(box.upper, dtype=float))
+    trimmed_edge = to_hex(darker_color(ITEM_COLORS[0]))
+    for panel, fixed in zip(slice_axes, (2, 1, 0), strict=True):
+        shown = tuple(index for index in range(3) if index != fixed)
+        center = float(centers[fixed])
+        for region, alpha, edge, width in (
+            (grown, 0.2, ITEM_COLORS[0], 0.6),
+            (trimmed, 0.4, trimmed_edge, 1.2),
+        ):
+            if region is None:
+                continue
+            filled = plot_region(
+                panel,
+                region,
+                dimensions=shown,
+                fixed_variables=np.array([center]),
+                step_size=step_size,
+                maximum_grid_points=maximum_grid_points,
+                membership_batch_size=membership_batch_size,
+                coarse_factor=coarse_factor,
+                colors=ITEM_COLORS[0],
+                alpha=alpha,
+            )
+            # The outline of the filled area, in the style of the two-coordinate figures.
+            for collection in getattr(filled, "collections", ()) or (
+                [filled] if isinstance(filled, Artist) else []
+            ):
+                collection.set_edgecolor(edge)
+                collection.set_linewidth(width)
+        global_fixed = int(dimensions[fixed])
+        half = 0.05 * float(design_space.upper[global_fixed] - design_space.lower[global_fixed])
+        for values, defaults in drawn_classes:
+            near = np.abs(values[:, fixed] - center) <= half
+            if not np.any(near):
+                continue
+            # Caller options first, then the slice: options of the surface view only (depth
+            # shading, a third coordinate) are dropped, and per-sample arrays (colors, sizes,
+            # line widths) follow the selected rows.
+            settings = {
+                key: value
+                for key, value in _scatter_category_style(defaults, point_style).items()
+                if key
+                not in ("label", "depthshade", "depthshade_minalpha", "zs", "zdir", "axlim_clip")
+            }
+            # Only the per-sample properties of a scatter can hold one entry per sample, and
+            # only an array with one entry per sample follows the slice. Numbers per sample
+            # (sizes, opacities, line widths, antialiasing) and ``c`` (numbers to map or one
+            # color per sample, as Matplotlib reads a ``c`` of the sample count) always do. A
+            # color property keeps a single color, such as an RGB tuple whose length happens
+            # to equal the sample count. A marker specification is never masked.
+            per_sample = ("c", "s", "sizes", "alpha", "linewidths", "antialiaseds")
+            color_properties = ("color", "facecolor", "facecolors", "edgecolor", "edgecolors")
+            for key in per_sample + color_properties:
+                setting = settings.get(key)
+                if (
+                    setting is not None
+                    and not isinstance(setting, str)
+                    and np.ndim(setting) >= 1
+                    and len(setting) == len(values)
+                    and not (key in color_properties and is_color_like(setting))
+                ):
+                    settings[key] = np.asarray(setting)[near]
+            panel.scatter(values[near, shown[0]], values[near, shown[1]], **settings)
+        first, second = (int(dimensions[index]) for index in shown)
+        panel.set_xlim(design_space.lower[first], design_space.upper[first])
+        panel.set_ylim(design_space.lower[second], design_space.upper[second])
+        panel.set_xlabel(labels[shown[0]])
+        panel.set_ylabel(labels[shown[1]])
+        panel.set_box_aspect(1.0)
+        for coordinate_axis in (panel.xaxis, panel.yaxis):
+            coordinate_axis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+        panel.grid(visible=True, alpha=0.25)
+        # A center within rounding noise of zero (a symmetric region) is written as 0.
+        written = 0.0 if abs(center) <= 1e-9 * max(1.0, 20.0 * half) else center
+        panel.set_title(
+            f"slice at ${labels[fixed].strip('$')} = {_math_number(written)}$\n"
+            f"samples within $\\pm {_math_number(half)}$ of it",
+            fontsize=10.0,
+        )
+
+
 def plot_component_evolution(
     result: ComponentOptimizationResult,
     *,
@@ -5789,12 +6914,14 @@ def plot_component_evolution(
     grid_style: str = "both",
     plot_title: bool = True,
     plot_legend: bool = True,
+    layout: Literal["separate", "series"] = "separate",
+    columns: int = 2,
     variable_names: Sequence[str] | None = None,
     plot_evaluated_points: bool = True,
     missing_evidence_policy: Literal["error", "partial"] = "error",
     acceptable_points_color: object = GOOD_COLOR,
     unacceptable_points_color: object = BAD_COLOR,
-    scatter_point_size: float = 12.0,
+    scatter_point_size: float = 8.0,
     scatter_options: Mapping[str, Any] | None = None,
     initial_options: Mapping[str, Any] | None = None,
     grown_options: Mapping[str, Any] | None = None,
@@ -5804,6 +6931,7 @@ def plot_component_evolution(
     membership_batch_size: int | None = 10_000,
     coarse_factor: int | None = None,
     reuse_trimmed_grid: bool = True,
+    slice_panels: bool = True,
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
@@ -5825,19 +6953,37 @@ def plot_component_evolution(
         Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
     plot_title : bool
         Whether to add component index, optimization phase, and iteration number to
-        each axes title.
+        each axes title. In the ``"series"`` layout, the component index becomes the figure
+        title and each panel names its iteration and phase.
     plot_legend : bool
         Whether to add a legend identifying region states and any evaluated-point classes.
-        The legend takes a second, empty axes right of the plot axes, so each figure then
-        holds two axes; the plot axes come first.
+        In the ``"separate"`` layout, one and two coordinates place the axes at a fixed
+        rectangle with the legend in a band above it, so the plot keeps its place and size in
+        every figure; three coordinates put the legend in a second, empty axes right of the
+        surface view, so such a figure holds that axes too (the plot axes come first), and
+        their drawing notes in a caption below the figure. In the ``"series"`` layout, one legend
+        above the panels names every state and sample class that any panel draws. The legend
+        title states the rule of the acceptable label (the label that drives trimming) for the
+        requirement space of the run.
+    layout : {"separate", "series"}, default="separate"
+        ``"separate"`` draws one figure per component and iteration, all with the same plot
+        rectangle, for flipping through or saving one file per iteration. ``"series"`` draws
+        one figure per component with one panel per selected iteration, in iteration order
+        (small multiples), so the growth and trimming of the region can be compared at one
+        glance. Choose a few iterations for it, for example the first, a middle, and the
+        last one.
+    columns : int, default=2
+        Maximum number of panel columns in the ``"series"`` layout. A one-coordinate
+        component always uses one column, because its panels are wide rows. Two columns keep
+        a series of two- or three-coordinate panels within a text width of about 7 inches.
     variable_names : Sequence[str] | None
         Display labels aligned with the corresponding variable names entries.
     plot_evaluated_points : bool
         Whether to scatter retained evaluated samples. Acceptable samples are green dots.
         Not acceptable samples are red, split by the regions after trimming: outside the
         trimmed region of this component (crosses), inside it but excluded by the trimmed
-        region of another component (plus signs), or inside every trimmed region (filled
-        crosses).
+        region of another component (open triangles), or inside every trimmed region (filled
+        squares with a dark edge).
     missing_evidence_policy : {"error", "partial"}
         The function validates every selected record before creating figures. The default
         rejects missing requested region or sample evidence. ``"partial"``
@@ -5850,7 +6996,7 @@ def plot_component_evolution(
     unacceptable_points_color : object
         A Matplotlib color, or a sequence with one color per not acceptable sample of an
         iteration, in sample order. Each class of not acceptable samples takes its part.
-    scatter_point_size : float, default=12.0
+    scatter_point_size : float, default=8.0
         Scatter marker area in square points.
     scatter_options : Mapping[str, Any] | None
         Matplotlib keyword options for the scatter graphics.
@@ -5894,6 +7040,16 @@ def plot_component_evolution(
         The reuse assumes that ``classify`` returns the same result for the same region and
         points, as every built-in region does. Pass ``False`` for a region whose
         classification can change between calls.
+    slice_panels : bool, default=True
+        Whether a three-coordinate figure of the ``"separate"`` layout adds three
+        two-dimensional slices below the surface view. Each slice fixes one coordinate at
+        the center of the box around the trimmed region and draws the region before
+        trimming (light fill) and after trimming (darker fill with outline). It shows the
+        samples within 5 % of that coordinate's design-space range of the slice, in their
+        classes. Samples drawn over surfaces can look inside a region they lie outside; a
+        slice shows membership directly. Cost: six two-dimensional grids per figure, each
+        with ``step_size`` (0.004 when ``step_size`` is ``None``: 63,001 nodes).
+        ``False`` draws the surface view alone, as before.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
@@ -5909,8 +7065,10 @@ def plot_component_evolution(
     Returns
     -------
     tuple[Figure, ...]
-        One figure per selected component and iteration, ordered first by
-        component and then by iteration.
+        In the ``"separate"`` layout, one figure per selected component and iteration,
+        ordered first by component and then by iteration. In the ``"series"`` layout, one
+        figure per selected component; its axes are the panels in iteration order. Saved
+        series figures are named ``Component<j>/Iterations``.
 
     Notes
     -----
@@ -5920,8 +7078,9 @@ def plot_component_evolution(
     axes box and three a cube, so equal design-space ranges get equal scales. Three
     coordinates show no region at the start, because a surface has no outline-only form;
     their samples are drawn over the surfaces, and the legend title says so. One coordinate
-    draws each state as a row of intervals above a row of acceptable and a row of not
-    acceptable samples.
+    draws each state as a row of intervals above three sample rows: acceptable, not
+    acceptable outside the trimmed region, and not acceptable inside it. The rows name the
+    states, so its legend lists only the sample classes.
 
     Enable region retention before optimization with
     ``ComponentSsoOptions(save_candidate_regions_before_trim=True,
@@ -5965,6 +7124,10 @@ def plot_component_evolution(
         raise ValueError("missing_evidence_policy must be error or partial")
     if not isinstance(reuse_trimmed_grid, bool):
         raise TypeError("reuse_trimmed_grid must be bool")
+    if layout not in {"separate", "series"}:
+        raise ValueError("layout must be separate or series")
+    if isinstance(columns, bool) or not isinstance(columns, int) or columns <= 0:
+        raise ValueError("columns must be a positive integer")
     # The grid controls are keywords of this function, so a state option mapping holds only
     # graphics properties. A grid key there is an input error for every region dimension.
     # A slice key is an input error too. The axes, limits, and labels of every figure show
@@ -6057,31 +7220,114 @@ def plot_component_evolution(
             )
             # The region drawn last and its classified grid record.
             previous_drawn: tuple[CandidateRegion, object] | None = None
-            for iteration in iterations:
-                record = result.iterations[iteration]
-                subplot = {"projection": "3d"} if count == 3 else {}
-                # The figure and its axes take the shared DesignOptPy style when created. The
-                # legend gets its own empty axes right of the square plot axes: the layout
-                # then reserves room for the axis labels, which it does not do reliably for a
-                # square axes box beside a figure legend. The legend axes is wide enough for
-                # the longest key (a one-coordinate figure has wider row names), and the
-                # legend stays out of the layout, so the plot axes have the same place and
-                # size in every figure of a series.
+            # The sample classes use the acceptable label, which drives trimming; the legend
+            # states its rule, because it differs from "good" in some requirement spaces.
+            space = RequirementSpace.parse(result.options.requirement_space)
+            # The rule in plain words, from the requirement space of the run (Omega0 to Omega3).
+            acceptable_note = (
+                "acceptable (the label that drives trimming): "
+                + {
+                    RequirementSpace.OMEGA_0: "meets every performance requirement",
+                    RequirementSpace.OMEGA_1: "meets every performance and feasibility requirement",
+                    RequirementSpace.OMEGA_2: "meets every performance requirement",
+                    RequirementSpace.OMEGA_3: (
+                        "meets every performance requirement, or is infeasible"
+                    ),
+                }[space]
+            )
+            subplot = {"projection": "3d"} if count == 3 else {}
+            series = layout == "series"
+            if series and not iterations:
+                continue
+            # The keys of every panel of a series, by legend text, in drawing order.
+            series_region_keys: dict[str, Artist] = {}
+            series_point_keys: dict[str, Artist] = {}
+            series_axes: list[Axes] = []
+            legend_cell = False
+            if series:
+                # Small multiples: one panel per iteration, row by row. Wide one-coordinate
+                # panels stack in one column. Each panel keeps the square (or cubic) box of
+                # the separate figures, so shapes compare across panels.
+                grid_columns = 1 if count == 1 else min(columns, len(iterations))
+                grid_rows = -(-len(iterations) // grid_columns)
+                panel_width, panel_height = {1: (7.6, 3.1), 2: (3.05, 2.75), 3: (3.8, 3.5)}[count]
+                # Cube panels leave an empty last cell when the iterations do not fill the
+                # grid. The legend then takes that cell instead of a band above the panels.
+                legend_cell = plot_legend and count == 3 and len(iterations) % grid_columns != 0
                 with plt.rc_context(figure_style()):
                     figure = plt.figure(
                         figsize=(
-                            (10.4 if count == 1 else 9.2) if plot_legend else 5.0,
-                            3.4 if count == 1 else 4.8,
+                            panel_width * grid_columns + 0.3,
+                            panel_height * grid_rows
+                            + (1.5 if plot_legend and not legend_cell else 0.5),
                         )
                     )
-                    if plot_legend:
-                        grid = figure.add_gridspec(1, 2, width_ratios=(1.0, 1.0))
-                        axes = figure.add_subplot(grid[0], **subplot)
-                        legend_axes = figure.add_subplot(grid[1])
-                        legend_axes.axis("off")
-                    else:
-                        axes = figure.add_subplot(**subplot)
+                    series_axes = [
+                        figure.add_subplot(grid_rows, grid_columns, position + 1, **subplot)
+                        for position in range(len(iterations))
+                    ]
                 owned_figures.append(figure)
+            for position, iteration in enumerate(iterations):
+                record = result.iterations[iteration]
+                if series:
+                    axes = series_axes[position]
+                else:
+                    # The figure and its axes take the shared DesignOptPy style when created.
+                    # One and two coordinates place the axes at a fixed rectangle, in inches,
+                    # with the legend in a band above it: the plot has the same place and size
+                    # in every figure of a series, whatever its legend and row names need.
+                    # Three coordinates keep the legend in an empty axes right of the surface
+                    # view, where the cube leaves room; the legend stays out of the layout there.
+                    sliced = count == 3 and slice_panels
+                    legend_right = plot_legend and count == 3
+                    with plt.rc_context(figure_style()):
+                        if count in (1, 2):
+                            # Width, height, then the axes left, bottom, width, height (inches).
+                            size, frame = _EVOLUTION_FRAMES[count]
+                            if not plot_legend:
+                                # Without a legend, the band above the axes is not needed.
+                                size = (size[0], size[1] - _EVOLUTION_LEGEND_BAND[count])
+                            figure = plt.figure(figsize=size, layout="none")
+                            axes = figure.add_axes(
+                                (
+                                    frame[0] / size[0],
+                                    frame[1] / size[1],
+                                    frame[2] / size[0],
+                                    frame[3] / size[1],
+                                )
+                            )
+                            slice_axes = []
+                        else:
+                            figure = plt.figure(
+                                # About the text width of a report page: the cube, the
+                                # legend beside it, and a row of three slices below.
+                                figsize=(
+                                    8.0 if legend_right or sliced else 5.0,
+                                    4.4 + (3.0 if sliced else 0.0),
+                                )
+                            )
+                    if count == 3:
+                        with plt.rc_context(figure_style()):
+                            # With slices, a second row of three square panels lies below.
+                            outer = figure.add_gridspec(
+                                2 if sliced else 1, 1, height_ratios=(4.4, 3.0) if sliced else None
+                            )
+                            if legend_right:
+                                grid = outer[0].subgridspec(1, 2, width_ratios=(1.0, 1.0))
+                                axes = figure.add_subplot(grid[0], **subplot)
+                                legend_axes = figure.add_subplot(grid[1])
+                                legend_axes.axis("off")
+                            else:
+                                axes = figure.add_subplot(outer[0], **subplot)
+                            slice_axes = (
+                                [
+                                    figure.add_subplot(outer[1].subgridspec(1, 3)[panel])
+                                    for panel in range(3)
+                                ]
+                                if sliced
+                                else []
+                            )
+                    owned_figures.append(figure)
                 if count == 3:
                     # Draw in the order of the artists (regions, then samples), so the
                     # translucent surfaces do not cover the samples.
@@ -6106,10 +7352,13 @@ def plot_component_evolution(
                 # The region before this iteration is a dashed grey outline, the grown region a
                 # light fill with a hairline, and the trimmed region a darker fill with a solid
                 # outline, so the three states stay apart where they overlap.
-                state_fill = {"initial": 0.0, "grown": 0.2, "before trim": 0.2, "trimmed": 0.4}
+                # The trimmed fill stays light enough for red sample marks on it to keep contrast.
+                state_fill = {"initial": 0.0, "grown": 0.2, "before trim": 0.2, "trimmed": 0.32}
                 trimmed_edge = to_hex(darker_color(ITEM_COLORS[0]))
                 state_line = {
-                    "initial": (NEUTRAL_COLOR, 1.2, "--"),
+                    # A mid grey and a thin dash: the start region is context, so it gives
+                    # way to the result outlines where they meet.
+                    "initial": (_PHASE_EDGE_COLOR, 1.0, "--"),
                     "grown": (ITEM_COLORS[0], 0.6, "-"),
                     "before trim": (ITEM_COLORS[0], 0.6, "-"),
                     "trimmed": (trimmed_edge, 1.2, "-"),
@@ -6120,9 +7369,9 @@ def plot_component_evolution(
                 state_artists: dict[str, Artist] = {}
                 # One coordinate: each state gets its own row above two sample rows (acceptable
                 # and not acceptable), so intervals and samples do not hide each other.
-                state_row = {"initial": 4.0, "grown": 3.0, "before trim": 3.0, "trimmed": 2.0}
+                state_row = {"initial": 5.0, "grown": 4.0, "before trim": 4.0, "trimmed": 3.0}
                 row_style: dict[str, dict[str, Any]] = {
-                    "initial": {"color": NEUTRAL_COLOR, "linestyle": "--", "linewidth": 1.5},
+                    "initial": {"color": _PHASE_EDGE_COLOR, "linestyle": "--", "linewidth": 1.2},
                     "grown": {"color": to_rgba(ITEM_COLORS[0], 0.45), "linewidth": 6.0},
                     "before trim": {"color": to_rgba(ITEM_COLORS[0], 0.45), "linewidth": 6.0},
                     "trimmed": {"color": trimmed_edge, "linewidth": 6.0},
@@ -6217,6 +7466,8 @@ def plot_component_evolution(
                     drawn[name] = sampled
                 acceptable = record.is_acceptable
                 point_keys: list[PathCollection] = []
+                # The drawn sample classes, for the slice panels: rows and scatter defaults.
+                drawn_classes: list[tuple[FloatArray, dict[str, Any]]] = []
                 if (
                     plot_evaluated_points
                     and record.evaluated_samples is not None
@@ -6276,15 +7527,18 @@ def plot_component_evolution(
                                     bad & inside_here & ~inside_every,
                                     bad,
                                     unacceptable_points_color,
-                                    "not acceptable, excluded by another component",
-                                    "+",
+                                    # Inside this trimmed region but not acceptable:
+                                    # another component excludes it.
+                                    "not acceptable, inside the trimmed region,\n"
+                                    "excluded by another component",
+                                    "^",
                                 ),
                                 (
                                     bad & inside_every,
                                     bad,
                                     unacceptable_points_color,
                                     "not acceptable, inside every trimmed region",
-                                    "X",
+                                    "s",
                                 ),
                             )
                         )
@@ -6303,20 +7557,31 @@ def plot_component_evolution(
                                     "a point color sequence needs one color per sample of its class"
                                 )
                             colors = np.asarray(sequence)[mask[group]]
-                        point_settings: dict[str, Any] = {
+                        point_defaults: dict[str, Any] = {
                             "s": scatter_point_size * (1.0 if marker in "ox" else 1.6),
-                            "c": colors,
                             "marker": marker,
-                            "linewidths": 0.5 if marker == "X" else 1.2,
+                            "linewidths": {"s": 0.8, "^": 1.0}.get(marker, 1.2),
                             "zorder": 3,
                             "label": name,
-                            **point_style,
                         }
-                        if marker == "X":
-                            point_settings.setdefault(
-                                "edgecolors",
-                                np.asarray([darker_color(to_hex(row)) for row in colors]),
+                        if marker == "^":
+                            # An open triangle: unlike a plus sign, it stays apart from the
+                            # cross also at a small print size.
+                            point_defaults.update({"facecolors": "none", "edgecolors": colors})
+                        else:
+                            point_defaults["c"] = colors
+                        if marker == "s":
+                            point_defaults["edgecolors"] = np.asarray(
+                                [darker_color(to_hex(row)) for row in colors]
                             )
+                        if marker != "o":
+                            # A thin white edge keeps the red marks visible on the blue fills.
+                            point_defaults["path_effects"] = [
+                                patheffects.withStroke(linewidth=2.6, foreground="white")
+                            ]
+                        drawn_classes.append((values, dict(point_defaults)))
+                        # Caller options win; a caller color replaces the default colors.
+                        point_settings = _scatter_category_style(point_defaults, point_style)
                         if count == 3:
                             # Depth shading would fade the samples behind the region.
                             point_settings.setdefault("depthshade", False)
@@ -6324,12 +7589,30 @@ def plot_component_evolution(
                             point_keys.append(
                                 axes.scatter(
                                     values[:, 0],
-                                    np.full(values.shape[0], 1.0 if marker == "o" else 0.0),
+                                    # Acceptable samples, then the not acceptable ones
+                                    # outside the trimmed region, then those inside it
+                                    # (excluded by another component, or in every region).
+                                    np.full(values.shape[0], {"o": 2.0, "x": 1.0}.get(marker, 0.0)),
                                     **point_settings,
                                 )
                             )
                         else:
                             point_keys.append(axes.scatter(*values.T, **point_settings))
+                if not series and count == 3 and slice_panels:
+                    _draw_evolution_slices(
+                        slice_axes,
+                        record,
+                        component,
+                        result.design_space,
+                        dimensions,
+                        labels,
+                        drawn_classes,
+                        point_style,
+                        step_size=0.004 if step_size is None else step_size,
+                        maximum_grid_points=maximum_grid_points,
+                        membership_batch_size=membership_batch_size,
+                        coarse_factor=coarse_factor,
+                    )
                 bounds = result.design_space
                 axes.set_xlim(bounds.lower[dimensions[0]], bounds.upper[dimensions[0]])
                 axes.set_xlabel(labels[0])
@@ -6352,26 +7635,67 @@ def plot_component_evolution(
                 if count == 1:
                     # The rows of a one-coordinate figure are named on the vertical axis.
                     # The sample rows name their counts, which overlapping markers hide.
-                    shown = (
-                        np.asarray(record.is_acceptable)
-                        if plot_evaluated_points and record.is_acceptable is not None
-                        else None
+                    # Counts only from retained samples and labels: a record without them has
+                    # no count, not a count of zero.
+                    counted = (
+                        plot_evaluated_points
+                        and record.is_acceptable is not None
+                        and record.evaluated_samples is not None
                     )
+                    # Without the trimmed regions, the membership of a not acceptable sample is
+                    # unknown: its row says so, and the inside row has no count.
+                    membership_known = record.candidate_regions_after_trim is not None
+                    # Samples per row, from the drawn classes (by their mark).
+                    row_counts = {"o": 0, "x": 0, "inside": 0}
+                    for values, defaults in drawn_classes:
+                        mark = str(defaults["marker"])
+                        row_counts[mark if mark in row_counts else "inside"] += len(values)
+                    row_names = {
+                        key: name
+                        + (
+                            f" ($n = {row_counts[key]}$)"
+                            if counted and (membership_known or key != "inside")
+                            else ""
+                        )
+                        for key, name in (
+                            ("inside", "not acceptable,\ninside the trimmed region"),
+                            (
+                                "x",
+                                "not acceptable,\noutside the trimmed region"
+                                if membership_known
+                                else "not acceptable,\ntrimmed region not retained",
+                            ),
+                            ("o", "acceptable"),
+                        )
+                    }
                     axes.set_yticks(
-                        [0.0, 1.0, 2.0, 3.0, 4.0],
+                        [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
                         [
-                            "not acceptable"
-                            + ("" if shown is None else f" ($n = {int(np.sum(~shown))}$)"),
-                            "acceptable"
-                            + ("" if shown is None else f" ($n = {int(np.sum(shown))}$)"),
+                            row_names["inside"],
+                            row_names["x"],
+                            row_names["o"],
                             "after trimming",
-                            "after growth"
+                            "after growth,\nbefore trimming"
                             if record.phase is OptimizationPhase.EXPLORATION
                             else "before trimming",
                             "at the start",
                         ],
                     )
-                    axes.set_ylim(-0.6, 4.6)
+                    axes.set_ylim(-0.6, 5.6)
+                    if iteration == 0:
+                        # The first iteration starts from the initial design, not a region.
+                        low, high = axes.get_xlim()
+                        # A text takes the font of the settings active when it is created.
+                        with plt.rc_context(figure_style()):
+                            axes.text(
+                                0.5 * (low + high),
+                                5.0,
+                                "no region before the first iteration",
+                                ha="center",
+                                va="center",
+                                fontsize=10.0,
+                                color=NEUTRAL_COLOR,
+                            )
                 elif count == 3:
                     # At most four tick intervals with round steps per axis keep the tick
                     # labels of the cube apart.
@@ -6385,11 +7709,28 @@ def plot_component_evolution(
                     alpha=0.25,
                     axis="x" if count == 1 else "both",
                 )
+                if series and count == 1 and position < len(iterations) - 1:
+                    # Stacked one-coordinate panels share the scale; the bottom one labels it.
+                    axes.tick_params(labelbottom=False)
+                    axes.set_xlabel("")
+                if series and count == 2:
+                    # Panels of one series share both scales: only the left column names the
+                    # vertical axis and only the panels without one below name the horizontal
+                    # axis, so the panels can sit closer together.
+                    if position % grid_columns:
+                        axes.tick_params(labelleft=False)
+                        axes.set_ylabel("")
+                    if position + grid_columns < len(iterations):
+                        axes.tick_params(labelbottom=False)
+                        axes.set_xlabel("")
                 if plot_title:
-                    # One-based numbers, as in the metric views (component 1 is index 0).
+                    # One-based numbers, as in the metric views (component 1 is index 0). A
+                    # series names the component once, in the legend title.
                     axes.set_title(
-                        f"component {component + 1}, {record.phase.value}, "
-                        f"iteration $k = {iteration + 1}$",
+                        f"iteration $k = {iteration + 1}$, {record.phase.value}"
+                        if series
+                        else f"component {component + 1}, iteration $k = {iteration + 1}$, "
+                        f"{record.phase.value}",
                         fontsize=12.0,
                     )
                 if plot_legend:
@@ -6409,34 +7750,62 @@ def plot_component_evolution(
                         and "trimmed" in drawn
                         and _same_drawing(drawn[grown_name], drawn["trimmed"])
                     )
+                    # In exploration the region before trimming is the grown region. A series
+                    # names it one way for every panel, so its legend has one key for it.
                     grown_label = (
-                        "region after growth"
-                        if record.phase is OptimizationPhase.EXPLORATION
+                        "region after growth\n(before trimming)"
+                        if record.phase is OptimizationPhase.EXPLORATION and not series
                         else "region before trimming"
                     )
+                    # A series legend serves every panel, so it carries no note of one panel. The
+                    # note takes a second line, so the legend keeps inside the figure width.
                     trimmed_label = "region after trimming" + (
-                        "\n(no change on the drawing grid)" if unchanged else ""
+                        "\n(trimming removed nothing visible)" if unchanged and not series else ""
                     )
-                    if count == 1:
-                        # Interval rows: the drawn lines are their own keys.
-                        for state, text in (
-                            ("initial", "region at the start"),
-                            (grown_name, grown_label),
-                            ("trimmed", trimmed_label),
-                        ):
-                            if state in state_artists and not (state == grown_name and unchanged):
-                                region_keys.append((state_artists[state], text))
-                    else:
-                        if "initial" in state_artists and count == 2:
+                    # One coordinate: the rows name the region states, so the legend lists only
+                    # the sample classes.
+                    if count != 1:
+                        # Without growth (consolidation), the start region is the region
+                        # before trimming: its outline lies under that one, so it gets no key
+                        # of its own, and the before-trimming key names both.
+                        start_hidden = (
+                            "initial" in drawn
+                            and grown_name in drawn
+                            and _same_drawing(drawn["initial"], drawn[grown_name])
+                            and not series
+                        )
+                        if start_hidden:
+                            grown_label = "region at the start\nand before trimming"
+                        if "initial" in state_artists and count == 2 and not start_hidden:
                             # The start region is a dashed grey outline.
                             region_keys.append(
                                 (
                                     Line2D(
-                                        [], [], color=NEUTRAL_COLOR, linestyle="--", linewidth=1.2
+                                        [],
+                                        [],
+                                        color=_PHASE_EDGE_COLOR,
+                                        linestyle="--",
+                                        linewidth=1.0,
                                     ),
                                     "region at the start",
                                 )
                             )
+                        elif iteration == 0 and count == 2:
+                            # The first iteration starts from the initial design, not a
+                            # region. As in a one-coordinate figure, the plot says so where
+                            # the start region would be drawn; a legend row without a key
+                            # would read as a missing swatch.
+                            with plt.rc_context(figure_style()):
+                                axes.text(
+                                    0.5,
+                                    0.96,
+                                    "no region before the first iteration",
+                                    transform=axes.transAxes,
+                                    ha="center",
+                                    va="top",
+                                    fontsize=10.0,
+                                    color=NEUTRAL_COLOR,
+                                )
                         # A fill key shows the color its region takes on white: the drawn fills
                         # stacked in drawing order (by zorder, then drawing sequence). The
                         # trimmed region lies in the grown one, so its key stacks every fill;
@@ -6477,31 +7846,88 @@ def plot_component_evolution(
                                     trimmed_label,
                                 )
                             )
+                    if series:
+                        # The series legend is made after the last panel from these keys.
+                        for key, key_text in region_keys:
+                            series_region_keys.setdefault(key_text, key)
+                        for point_key in point_keys:
+                            series_point_keys.setdefault(str(point_key.get_label()), point_key)
+                        continue
                     # The legend is created in the shared style too, so its font does not
                     # depend on the settings of the caller.
                     with plt.rc_context(figure_style()):
-                        legend = legend_axes.legend(
-                            [key for key, _ in region_keys] + list(point_keys),
-                            [text for _, text in region_keys]
-                            + [str(key.get_label()) for key in point_keys],
-                            loc="upper left",
-                            borderaxespad=0.0,
-                            frameon=False,
-                            # A surface view states what it leaves out and how it draws samples.
-                            title=(
-                                "region at the start not shown;\n"
-                                "samples are drawn on top: a sample can look\n"
-                                "inside a surface yet lie outside it"
-                                if count == 3
-                                else None
-                            ),
-                            title_fontsize=10.0,
-                            alignment="left",
-                        )
-                    legend.set_in_layout(False)
+                        if count == 3:
+                            legend = legend_axes.legend(
+                                [key for key, _ in region_keys] + list(point_keys),
+                                [text for _, text in region_keys]
+                                + [str(key.get_label()) for key in point_keys],
+                                loc="upper left",
+                                borderaxespad=0.0,
+                                frameon=False,
+                                title=acceptable_note.replace(": ", ":\n", 1),
+                                # The title has the size of the entries, in every
+                                # evolution figure.
+                                title_fontsize=plt.rcParams["legend.fontsize"],
+                                alignment="left",
+                            )
+                            legend.set_in_layout(False)
+                            # A surface view states what it leaves out and how it draws
+                            # samples: one note per line, in a caption block below.
+                            # Before the first iteration no region exists at all.
+                            surface_notes = (
+                                ("no region before the first iteration", *_SURFACE_NOTES[1:])
+                                if iteration == 0
+                                else _SURFACE_NOTES
+                            ) + (_SLICE_NOTE if sliced else ())
+                            figure.legend(
+                                [Line2D([], [], linestyle="none")] * len(surface_notes),
+                                list(surface_notes),
+                                loc="outside lower left",
+                                frameon=False,
+                                borderpad=0.1,
+                                handlelength=0.0,
+                                handletextpad=0.0,
+                                labelspacing=0.25,
+                                fontsize=10.0,
+                                labelcolor=NEUTRAL_COLOR,
+                            )
+                        else:
+                            # Two columns, regions left and samples right, each padded to a
+                            # fixed number of rows with empty entries: the band above the axes
+                            # has the same height in every figure, so the axes do not move.
+                            rows = 4 if count == 2 else 2
+                            region_column = list(region_keys)[:rows]
+                            point_column = [(key, str(key.get_label())) for key in point_keys][
+                                : 2 * rows - len(region_column)
+                            ]
+                            empty = (Line2D([], [], linestyle="none"), "")
+                            entries = (
+                                region_column
+                                + [empty] * (rows - len(region_column))
+                                + point_column
+                                + [empty] * (rows - len(point_column))
+                                if region_column
+                                else point_column + [empty] * (2 * rows - len(point_column))
+                            )
+                            legend = figure.legend(
+                                [key for key, _ in entries],
+                                [entry_text for _, entry_text in entries],
+                                # Anchored at the left margin of the figure, so the legend
+                                # keeps its place in every figure of a series.
+                                loc="upper left",
+                                bbox_to_anchor=(0.1 / figure.get_figwidth(), 1.0),
+                                ncols=2,
+                                frameon=False,
+                                title=acceptable_note,
+                                title_fontsize=plt.rcParams["legend.fontsize"],
+                                alignment="left",
+                                borderpad=0.3,
+                            )
                     for handle in legend.legend_handles:
                         if isinstance(handle, PathCollection):
                             handle.set_sizes([30.0])
+                if series:
+                    continue
                 if figure_formatter is not None:
                     figure_formatter(figure)
                 _retain_figure(
@@ -6509,6 +7935,93 @@ def plot_component_evolution(
                     figure,
                     folder,
                     f"Component{component}/Iteration{iteration}",
+                    close_after_saving,
+                    save_style,
+                )
+            if series:
+                # The title and the legend of the series, in the shared style. The region keys
+                # come in time order, then the sample classes, as in a separate figure.
+                state_order = (
+                    "region at the start",
+                    "region after growth",
+                    "region before trimming",
+                    "region after trimming",
+                )
+                region_texts = sorted(
+                    series_region_keys,
+                    key=lambda key_text: next(
+                        (
+                            position
+                            for position, name in enumerate(state_order)
+                            if key_text.startswith(name)
+                        ),
+                        len(state_order),
+                    ),
+                )
+                handles = [series_region_keys[key_text] for key_text in region_texts] + list(
+                    series_point_keys.values()
+                )
+                texts = region_texts + list(series_point_keys)
+                with plt.rc_context(figure_style()):
+                    # The legend title names the component (a figure title would overlap a
+                    # legend above the axes) and, for surfaces, the drawing convention.
+                    title_lines = [f"component {component + 1}"] if plot_title else []
+                    title_lines.append(acceptable_note)
+                    if plot_legend and handles and legend_cell:
+                        # The legend fills the empty last cell of the grid, in one column.
+                        cell = figure.add_subplot(grid_rows, grid_columns, grid_rows * grid_columns)
+                        cell.set_axis_off()
+                        # The title lines wrap to the cell width, and the legend stays out of
+                        # the layout, so it cannot shrink the panels.
+                        cell_legend = cell.legend(
+                            handles,
+                            texts,
+                            loc="center left",
+                            borderaxespad=0.0,
+                            frameon=False,
+                            # Line breaks at the colon of the acceptable rule, as in a
+                            # separate three-coordinate figure.
+                            title="\n".join(line.replace(": ", ":\n", 1) for line in title_lines),
+                            title_fontsize=plt.rcParams["legend.fontsize"],
+                            alignment="left",
+                        )
+                        cell_legend.set_in_layout(False)
+                        for cell_handle in cell_legend.legend_handles:
+                            if isinstance(cell_handle, PathCollection):
+                                cell_handle.set_sizes([30.0])
+                    elif plot_legend and handles:
+                        _fitted_figure_legend(
+                            figure,
+                            handles,
+                            texts,
+                            maximum_columns=2,
+                            title="\n".join(title_lines) or None,
+                        )
+                    elif title_lines:
+                        # Without a legend, the same lines are the figure title.
+                        figure.suptitle("\n".join(title_lines), fontsize=12.0)
+                    if count == 3:
+                        # The drawing notes of surfaces: a caption below, as in a separate
+                        # three-coordinate figure.
+                        figure.legend(
+                            [Line2D([], [], linestyle="none")] * len(_SURFACE_NOTES),
+                            list(_SURFACE_NOTES),
+                            loc="outside lower left",
+                            frameon=False,
+                            borderpad=0.1,
+                            handlelength=0.0,
+                            handletextpad=0.0,
+                            labelspacing=0.25,
+                            fontsize=10.0,
+                            labelcolor=NEUTRAL_COLOR,
+                        )
+                if figure_formatter is not None:
+                    figure_formatter(figure)
+                _retain_figure(
+                    figures,
+                    figure,
+                    folder,
+                    f"Component{component}/Iterations",
                     close_after_saving,
                     save_style,
                 )

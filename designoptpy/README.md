@@ -183,8 +183,8 @@ Terms of the result contract:
 - A physically feasible design meets all physical feasibility requirements.
 - A valid design is good and physically feasible.
 - A model rejection, represented by `+inf`, means that the model gave no usable response.
-- A projection legend says "Good design" when no physical feasibility requirement exists.
-  Otherwise, it says "Valid design" for the accepted category.
+- A projection legend says "good design" when no physical feasibility requirement exists.
+  Otherwise, it says "valid design" for the accepted category.
 
 SSO keeps the count of requested designs.
 Optional evaluation metadata keeps composite evaluation costs.

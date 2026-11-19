@@ -1530,13 +1530,13 @@ For the same rows, changing Omega does not change these masks or performance sco
 
 Categories drawn by `plot_projection`:
 
-- physically infeasible rows (gray circles);
-- rows of each violated requirement (crosses in the requirement color);
-- model-rejected rows (crosses in `rejected_color`, purple by default);
-- good rows (green dots).
+- physically infeasible rows (dark-red open rings);
+- rows of each violated requirement (marks in the requirement color, red by default: a cross for requirement 1, then an open triangle, square, diamond, and downward triangle), labeled "violates requirement k" without `requirement_labels`;
+- model-rejected rows (plus signs in `rejected_color`, dark grey by default);
+- valid rows (green dots), labeled "valid design", or "good design" when the problem has no physical feasibility requirement.
 
 Rejected rows have no ordinary requirement violation category.
-A model rejection does not establish physical infeasibility. A row is gray only when its physical feasibility label is false.
+A model rejection does not establish physical infeasibility. A row has a ring only when its physical feasibility label is false.
 This keeps unavailable model results separate from finite requirement violations.
 `requirement_labels` names the requirement categories, and `plot_solution_box=False` omits the box outline for a caller that draws its own bound lines.
 
@@ -1576,10 +1576,14 @@ Grid limits:
 `plot_component_evolution` needs evidence that the compact defaults do not keep.
 Set `save_candidate_regions_before_trim=True` and `save_candidate_regions_after_trim=True` before the run for geometry. Also set `save_evaluated_samples=True` and `save_is_acceptable=True` to plot sample points.
 The plot supports one to three coordinates per component. Close generated figures after use.
+By default (`layout="separate"`), it draws one figure per component and iteration, all with the same plot rectangle. `layout="series"` draws one figure per component with one panel per selected iteration (small multiples, at most `columns` per row) and one legend above them; choose a few iterations, for example the first, a middle, and the last one.
+A three-coordinate figure of the separate layout adds three two-dimensional slices through the center of the trimmed region (`slice_panels=True`, the default), because samples drawn over surfaces can look inside a region they lie outside. Each slice costs two grids of 63,001 nodes with the default step; `slice_panels=False` draws the surface view alone.
 Its `step_size`, `maximum_grid_points`, and `membership_batch_size` set the grid of every drawn region, with the defaults of `plot_region`.
 Up to three regions are drawn per figure, so a coarser step, such as 0.004 (63,001 two-dimensional nodes instead of 1,002,001), speeds up a long history at the cost of resolution.
 With `reuse_trimmed_grid=True`, the default, a state that draws the same region object as the state before it reuses that classified grid. The initial region of an iteration is the trimmed region of the iteration before, so consecutive iterations classify about one region in three less. The reuse assumes a deterministic `classify`; pass `False` for a region whose classification can change between calls.
 Metric plotters return figures and close only figures that they created when a step fails. No plotter calls `show`.
+`plot_box_metrics(..., column="single")` and `plot_component_metrics(..., column="single")` draw the views for one column of a paper (3.4 inches wide, 9-point text); the default `"full"` draws them for a full text width (6.4 inches, 12-point text). Save a figure at its own size, so its text keeps the designed size in print.
+The `GrowthRate` view of `plot_box_metrics` and `plot_component_metrics` draws the target purity of the run, read from the options of the result when its growth rate adapts; a different `target_accepted_fraction` raises `ValueError`, because a target that the adaptation never used makes the growth rule look broken. Precomputed metrics hold no options, so there the argument sets the drawn target.
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.
 Each run adds about ten such figures. Pass `include_run_views=False` to draw only the cross-run views, for example to inspect a large batch without saving.

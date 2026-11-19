@@ -15,10 +15,12 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 import numpy as np
+from matplotlib import patheffects
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.colors import to_hex, to_rgba
 from matplotlib.patches import Rectangle
+from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designoptpy.core.plotting.style import (
@@ -204,7 +206,7 @@ def plot_intervals(
     label_options: dict[str, Any] | None = None,
     text_formatting: str | None = None,
     text_options: dict[str, Any] | None = None,
-    plot_corridor: bool = True,
+    plot_corridor: bool = False,
     line_options: dict[str, Any] | None = None,
     corridor_options: dict[str, Any] | None = None,
     design_space_options: dict[str, Any] | None = None,
@@ -216,8 +218,9 @@ def plot_intervals(
     The single-box view can normalize each variable independently, draw the design-space range
     as a light grey bar and the interval as a blue bar on top of it, connect both interval
     boundaries, and annotate all four values (design-space bounds left of the bar in grey,
-    interval bounds below and above the ends of the blue bar). When every variable has the
-    same design-space bounds, only the first variable shows them. The multi-box view draws
+    interval bounds below and above the ends of the blue bar). The vertical axis names its
+    quantity; when every variable has the same design-space bounds, its label gives them once
+    instead of a label at every bar. The multi-box view draws
     several boxes on shared axes as a compact comparison: per variable, one thin bar per box
     from its lower to its upper bound, side by side, in the color and end marker of that box.
     With ``domain``, a
@@ -255,9 +258,10 @@ def plot_intervals(
         magnitude has three significant digits, and writes a true minus sign.
     text_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval annotations.
-    plot_corridor : bool
+    plot_corridor : bool, default=False
         Whether to draw lines connecting the lower and upper interval endpoints across
-        variables in the single-box view.
+        variables in the single-box view. Off by default: lines that join the variables
+        suggest a relation between them, as in the multi-box view, which draws none.
     line_options : dict[str, Any] | None
         Matplotlib keyword options for the plotted lines.
     corridor_options : dict[str, Any] | None
@@ -524,9 +528,11 @@ def _plot_single_interval_box(
     corridor_style.update(shared)
     corridor_style.update(corridor_options or {})
     # The design space is a wide light-grey bar; the interval is a narrower blue bar on it.
+    # The design space is a light band, as in the several-box view, so the interval and its
+    # values carry the weight.
     space_style: dict[str, Any] = {
         "linewidth": 9.0,
-        "color": PHASE_COLOR,
+        "color": to_rgba(PHASE_COLOR, 0.55),
         "solid_capstyle": "butt",
     }
     space_style.update(shared)
@@ -542,9 +548,14 @@ def _plot_single_interval_box(
     if plot_corridor:
         artists.extend(axes.plot(positions, shown_intervals[0], **corridor_style))
         artists.extend(axes.plot(positions, shown_intervals[1], **corridor_style))
-    configured_text: dict[str, Any] = {"fontsize": 10.5}
+    # A thin white halo keeps each value readable on the grey design-space bar without
+    # cutting the bar the way a filled box would.
+    configured_text: dict[str, Any] = {
+        "fontsize": 10.5,
+        "path_effects": [patheffects.withStroke(linewidth=2.0, foreground="white")],
+    }
     configured_text.update(text_options or {})
-    # Equal design-space bounds of every variable are written once, at the first variable.
+    # Equal design-space bounds of every variable are written once, on the vertical axis.
     shared_space = bool(np.all(lower == lower[0]) and np.all(upper == upper[0]))
     for index, position in enumerate(positions):
         artists.extend(
@@ -593,9 +604,7 @@ def _plot_single_interval_box(
                 interval_color,
             ),
         )
-        for shown, raw, offset, (across, along), color in annotated[
-            2 if shared_space and index else 0 :
-        ]:
+        for shown, raw, offset, (across, along), color in annotated[2 if shared_space else 0 :]:
             artists.append(
                 axes.annotate(
                     value_text(float(raw)),
@@ -615,11 +624,66 @@ def _plot_single_interval_box(
                 )
             )
     axes.set_xticks(positions, tick_labels, **(label_options or {}))
-    axes.set_xlim(0.4, dimension + 0.6)
-    axes.set_yticks([])
-    axes.spines["left"].set_visible(False)
+    # Bound values left of the first bar need room beside the vertical axis.
+    axes.set_xlim(0.4 if shared_space else 0.1, dimension + 0.6)
+    # The vertical axis names its quantity, as in the several-box view, so the two views read
+    # the same way; the bound values at the bars give the numbers in each variable's unit.
+    if normalize and shared_space:
+        # One design space for all variables: normalized and raw positions differ by the same
+        # linear map, so the axis shows raw values, in the unit of the value labels.
+        axes.set_ylim(-0.04, 1.04)
+        raw_ticks = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]).tick_values(lower[0], upper[0])
+        raw_ticks = raw_ticks[(raw_ticks >= lower[0]) & (raw_ticks <= upper[0])]
+        axes.set_yticks(
+            (raw_ticks - lower[0]) / (upper[0] - lower[0]),
+            [f"${text}$" for text in _distinct_tick_texts(raw_ticks)],
+        )
+        axes.set_ylabel("variable value")
+    elif normalize:
+        axes.set_ylim(-0.04, 1.04)
+        axes.set_yticks([0.0, 0.5, 1.0])
+        axes.set_ylabel("position in the design space\n(0: lower, 1: upper bound)")
+    else:
+        axes.set_ylabel("variable value")
     axes.grid(False)
     return tuple(artists)
+
+
+def _distinct_tick_texts(ticks: np.ndarray) -> list[str]:
+    """Write tick values so that distinct ticks never read the same.
+
+    Parameters
+    ----------
+    ticks : np.ndarray
+        Distinct finite tick values, in increasing order.
+
+    Returns
+    -------
+    list of str
+        One text per tick, without math delimiters.
+
+    Notes
+    -----
+    Fixed-point texts with 0 to 6 decimals are tried first: the fewest decimals whose texts
+    are all different and whose rounding error is below a thousandth of the smallest tick
+    step win. Ticks that need more decimals (for example steps of 1e-11), or whose step is
+    below the resolution of fixed decimals at their magnitude, get general texts with the
+    fewest significant digits that keep them different (for example 1e-11, 2e-11). A general
+    format with a fixed six significant digits wrote 1000000.2 and 1000000.8 both as 1e+06.
+    """
+    values = [float(tick) + 0.0 for tick in ticks]
+    steps = np.diff(np.asarray(values, dtype=float))
+    step = float(np.min(np.abs(steps))) if steps.size else 1.0
+    for decimals in range(7):
+        texts = [f"{value:.{decimals}f}" for value in values]
+        exact = all(abs(round(value, decimals) - value) <= 1e-3 * step for value in values)
+        if exact and len(set(texts)) == len(texts):
+            return texts
+    for digits in range(2, 18):
+        texts = [f"{value:.{digits}g}" for value in values]
+        if len(set(texts)) == len(texts):
+            return texts
+    return [repr(value) for value in values]
 
 
 def _interval_bound(

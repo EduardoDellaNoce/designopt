@@ -270,6 +270,7 @@ def test_design_interval_plot_applies_supplied_options() -> None:
         design_space_lower_bound=[0.0, 10.0],
         design_space_upper_bound=[10.0, 20.0],
         variable_labels=["length", "width"],
+        plot_corridor=True,
         corridor_options={"color": "purple"},
         design_intervals_options={"color": "cyan"},
         text_formatting="%.1f",
@@ -1376,6 +1377,88 @@ def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
     _assert_series(figures, [0.01, 0.02])
 
 
+def test_single_column_metric_views_are_one_column_wide() -> None:
+    """``column="single"`` sizes every metric view for one column of a paper.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    One column is about 3.4 inches wide, so each figure is that wide and its tick labels
+    are 9 points (12 points at full width). An unknown layout name raises ``ValueError``.
+
+    Regression: Prevent the one-column layout from falling back to the full-width size,
+    which shrinks the text to about 5 points when a full-width figure is printed in one
+    column.
+    """
+    figures = plot_box_metrics(_box_metrics(), column="single")
+    try:
+        assert figures
+        for figure in figures:
+            assert figure.get_figwidth() == pytest.approx(3.4, abs=1e-9)
+            labels = figure.axes[0].get_yticklabels()
+            assert labels[0].get_fontsize() == pytest.approx(9.0, abs=1e-9)
+    finally:
+        for figure in figures:
+            plt.close(figure)
+    with pytest.raises(ValueError, match="column"):
+        plot_box_metrics(_box_metrics(), column="double")  # type: ignore[arg-type]
+
+
+def test_growth_view_draws_the_target_purity_of_the_run() -> None:
+    """The purity panel draws the run's own target, and a different caller value is refused.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run adapts its growth rate toward ``target_accepted_fraction=0.65``. Without a caller
+    value the view draws 0.65; a caller value of 0.8 contradicts the run and raises
+    ``ValueError`` before any figure is drawn.
+
+    Regression: Prevent a hand-passed target that the adaptation never used from making the
+    growth rule look broken (a drawn 0.8 against a run that used 0.7).
+    """
+    result = optimize_box(
+        BatchEvaluator(),
+        np.zeros(2),
+        Box(np.full(2, -2.0), np.full(2, 2.0)),
+        options=BoxSsoOptions(
+            number_samples=20,
+            maximum_iterations=3,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=1,
+            target_accepted_fraction=0.65,
+        ),
+        rng=0,
+    )
+    figures = plot_box_metrics(result)
+    try:
+        targets = [
+            float(np.asarray(collection.get_segments())[0][0, 1])
+            for figure in figures
+            for axis in figure.axes
+            for collection in axis.collections
+            if str(collection.get_label()).startswith("target purity")
+        ]
+        assert targets == [pytest.approx(0.65, abs=1e-12)]
+    finally:
+        for figure in figures:
+            plt.close(figure)
+    with pytest.raises(ValueError, match="differs from the target of the run"):
+        plot_box_metrics(result, target_accepted_fraction=0.8)
+
+
 def test_box_bounds_view_draws_saved_boxes_as_design_space_positions() -> None:
     """A run that keeps its boxes draws each bound as a position in the design space.
 
@@ -1775,8 +1858,15 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     Regression: Prevent the view from reporting the last iteration as the returned result.
     """
     figures = plot_box_metrics(replace(_box_metrics(), final_measure=1.2))
+    # The values can sit in a text on the axes or in a title row above it.
     texts = " ".join(
-        text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
+        [text.get_text() for figure in figures for axis in figure.axes for text in axis.texts]
+        + [
+            axis.get_title(loc=location)
+            for figure in figures
+            for axis in figure.axes
+            for location in ("left", "center", "right")
+        ]
     )
     assert "returned $V = 1.2$" in texts
     assert "last iteration $V = 1.6$" in texts
@@ -2047,6 +2137,120 @@ def test_component_evolution_preserves_evaluated_points() -> None:
         plt.close(figure)
 
 
+def test_evolution_series_puts_every_iteration_of_a_component_in_one_figure() -> None:
+    """The series layout draws one figure per component with one panel per iteration.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two components and two iterations give two figures (not four). Each figure holds the
+    two panels in iteration order, titled with their one-based iteration, and one legend.
+
+    Regression: Prevent the small-multiples layout from splitting a component over several
+    figures or from losing the iteration order of its panels.
+    """
+    result = optimize_components(
+        BatchEvaluator(),
+        np.zeros(2),
+        Box(-np.ones(2), np.ones(2)),
+        ComponentLayout((np.array([0]), np.array([1])), 2),
+        options=ComponentSsoOptions(
+            number_samples=8,
+            maximum_iterations=2,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=0,
+            adaptive_growth=False,
+            save_evaluated_samples=True,
+            save_is_acceptable=True,
+            save_candidate_regions_before_trim=True,
+            save_candidate_regions_after_trim=True,
+        ),
+        rng=np.random.default_rng(5),
+    )
+    figures = plot_component_evolution(result, layout="series")
+    try:
+        assert len(figures) == 2
+        for figure in figures:
+            titles = [axes.get_title() for axes in figure.axes]
+            assert titles == [
+                "iteration $k = 1$, exploration",
+                "iteration $k = 2$, exploration",
+            ]
+            assert len(figure.legends) == 1
+            # The legend title names the component; a second figure title would overlap it.
+            assert figure.get_suptitle() == ""
+    finally:
+        for figure in figures:
+            plt.close(figure)
+
+
+def test_evolution_slices_show_a_three_coordinate_region_in_two_dimensions() -> None:
+    """A three-coordinate figure adds three slice panels unless ``slice_panels`` is False.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The slices fix one coordinate each and draw on two-dimensional axes, so the figure holds
+    the surface axes, the legend axes, and three slice axes. ``slice_panels=False`` leaves
+    the surface axes and the legend axes.
+
+    Regression: Prevent the slices, which show sample membership that the surface view cannot,
+    from disappearing or losing their region area, and keep the option that turns them off.
+    """
+    result = optimize_components(
+        BatchEvaluator(),
+        np.zeros(3),
+        Box(-np.ones(3), np.ones(3)),
+        ComponentLayout((np.array([0, 1, 2]),), 3),
+        options=ComponentSsoOptions(
+            number_samples=8,
+            maximum_iterations=1,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            adaptive_growth=False,
+            save_evaluated_samples=True,
+            save_is_acceptable=True,
+            save_candidate_regions_before_trim=True,
+            save_candidate_regions_after_trim=True,
+        ),
+        rng=np.random.default_rng(5),
+    )
+    figures = plot_component_evolution(result, step_size=0.1)
+    plain = plot_component_evolution(result, step_size=0.1, slice_panels=False)
+    try:
+        (figure,) = figures
+        slices = [axes for axes in figure.axes if axes.get_title().startswith("slice at")]
+        assert len(slices) == 3
+        assert all(axes.name == "rectilinear" for axes in slices)
+        # Each slice passes through the center of the trimmed region, so it draws a region
+        # area (a filled path that is not a sample marker collection).
+        for axes in slices:
+            region_vertices = [
+                path.vertices
+                for collection in axes.collections
+                if not isinstance(collection, PathCollection)
+                for path in collection.get_paths()
+                if len(path.vertices)
+            ]
+            assert region_vertices, axes.get_title()
+        assert len(plain[0].axes) == 2
+    finally:
+        for created in (*figures, *plain):
+            plt.close(created)
+
+
 def test_evolution_names_why_a_not_acceptable_sample_lies_inside_the_region() -> None:
     """Not acceptable samples are split by the regions after trimming.
 
@@ -2103,7 +2307,7 @@ def test_evolution_names_why_a_not_acceptable_sample_lies_inside_the_region() ->
     assert points == {
         "acceptable sample": [0.5],
         "not acceptable, outside the trimmed region": [0.9],
-        "not acceptable, excluded by another component": [0.5],
+        "not acceptable, inside the trimmed region,\nexcluded by another component": [0.5],
         "not acceptable, inside every trimmed region": [0.3],
     }
     plt.close(figure)
@@ -2807,3 +3011,101 @@ def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() 
     assert set(plt.get_fignums()) == previous
     assert plt.fignum_exists(caller.number)
     np.testing.assert_allclose(axes.lines[0].get_ydata(), [2, 3], atol=1e-12)
+
+
+def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -> None:
+    """Callout text avoids path segments and leaders avoid markers, even in a crowded corner.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The path is the size-purity path of a 20-iteration box run. Its last point lies between
+    the consolidation squares above it, the first path segment to its left and below, and the
+    right edge of the axes, so every callout position touches something. Protects against the
+    regression in which "last, k = 20" was placed on the first path segment: a line through
+    text hid words, while a leader beside a marker would only have been a near miss. It also
+    protects against a leader through a marker, whose white edge erased that marker. Markers
+    whose disk overlaps the ring of the labeled point lie under the ring and are exempt.
+    """
+    from itertools import pairwise
+
+    from matplotlib.text import Annotation, Text
+
+    from designoptpy.sso.plotting import _label_iterations
+
+    # Purity and normalized measure per iteration, in iteration order.
+    purity = np.array(
+        [
+            1.0, 0.93, 0.31, 0.38, 0.46, 0.52, 0.59, 0.6, 0.76, 0.74,
+            0.67, 0.73, 0.71, 0.7, 0.9, 0.93, 0.94, 0.95, 0.98, 0.98,
+        ]
+    )  # fmt: skip
+    measure = np.array(
+        [
+            0.0016, 0.0256, 0.229, 0.2, 0.151, 0.123, 0.103, 0.0884, 0.0726, 0.0742,
+            0.0873, 0.0726, 0.0701, 0.0808, 0.0484, 0.0387, 0.0313, 0.0254, 0.0226, 0.0209,
+        ]
+    )  # fmt: skip
+    figure = plt.figure(figsize=(6.4, 4.26))
+    try:
+        axis = figure.add_axes((0.127, 0.136, 0.854, 0.751))
+        axis.set_yscale("log")
+        axis.set_xlim(0.2548, 1.0552)
+        axis.set_ylim(0.00125, 0.293)
+        axis.plot(purity, measure)
+        _label_iterations(
+            axis,
+            purity,
+            measure,
+            [],
+            callouts=[
+                (0, "first, $k = 1$"),
+                (2, "largest, $k = 3$"),
+                (13, "end of exploration, $k = 14$"),
+                (19, "last, $k = 20$"),
+            ],
+            ring_radius=5.24,
+        )
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()  # type: ignore[attr-defined]
+        path = axis.transData.transform(np.column_stack((purity, measure)))
+        # Dense points along every segment, in display coordinates.
+        steps = np.linspace(0.0, 1.0, 400)[:, None]
+        dense = np.concatenate([start + steps * (end - start) for start, end in pairwise(path)])
+        callouts = [text for text in axis.texts if isinstance(text, Annotation)]
+        assert len(callouts) == 4
+        callout_indices = {
+            "first, $k = 1$": 0,
+            "largest, $k = 3$": 2,
+            "end of exploration, $k = 14$": 13,
+            "last, $k = 20$": 19,
+        }
+        for callout in callouts:
+            box = Text.get_window_extent(callout, renderer)
+            inside = (
+                (dense[:, 0] > box.x0)
+                & (dense[:, 0] < box.x1)
+                & (dense[:, 1] > box.y0)
+                & (dense[:, 1] < box.y1)
+            )
+            assert not inside.any(), callout.get_text()
+            # The leader in display coordinates, and the markers it must not cross.
+            leader = callout.arrow_patch
+            assert leader is not None
+            ends = leader.get_transform().transform_path(leader.get_path()).vertices
+            start, end = ends[0], ends[-1]
+            point = path[callout_indices[callout.get_text()]]
+            to_pixels = figure.dpi / 72.0
+            exempt = np.hypot(*(path - point).T) <= (5.24 + 3.5) * to_pixels
+            along = end - start
+            fraction = np.clip((path - start) @ along / (along @ along), 0.0, 1.0)
+            gaps = np.hypot(*(path - (start + fraction[:, None] * along)).T)
+            assert np.all(gaps[~exempt] >= 3.5 * to_pixels), callout.get_text()
+    finally:
+        plt.close(figure)
