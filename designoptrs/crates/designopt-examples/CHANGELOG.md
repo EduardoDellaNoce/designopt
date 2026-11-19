@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Portable toolchain instructions (documentation)
+
+- The README setup adds `%USERPROFILE%\.cargo\bin`, where the rustup installer puts `cargo`, to `PATH` instead of a
+  personal folder. It no longer sets `CARGO_TARGET_DIR`, so Cargo builds into `designoptrs/target`, and it marks the
+  repository-local `CARGO_HOME` as optional.
+- The `--output` example writes below `RESULTS/my-box`. Local verification output goes to a new `.artifacts` folder
+  named after the current time, instead of a fixed dated `.artifacts` folder.
+  Binaries and results do not change.
+
 ### Figure colors for the light SVG theme
 
 - The figures of `application_continuous_area_stiffness` and `application_uav_product_family` use
