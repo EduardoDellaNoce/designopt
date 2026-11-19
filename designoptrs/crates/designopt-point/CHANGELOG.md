@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Portable toolchain instructions (documentation)
+
+- The local qualification commands of `population.md` add `%USERPROFILE%\.cargo\bin`, where the rustup installer puts
+  `cargo`, to `PATH` instead of a personal folder. They no longer set `CARGO_TARGET_DIR`, mark the repository-local
+  `CARGO_HOME` as optional, and state that `--offline` needs every dependency in the selected cache.
+- `README.md`, `SCALARIZATION.md`, and `population.md` name new `.artifacts` folders by the pattern
+  `YYYY-MM-DD<-HH-MM-SS>_descriptive-name` instead of a fixed dated `.artifacts` folder.
+  `programming.md` no longer points to historical logs in disposable `.artifacts` folders. Code and results do not change.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

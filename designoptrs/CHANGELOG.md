@@ -167,6 +167,21 @@
 
 ## Unreleased
 
+### Portable toolchain instructions (documentation)
+
+- `PORTING.md`, `qualification.md`, and the guides of `designopt-core`, `designopt-examples`, and `designopt-point`
+  no longer name a personal Cargo folder or a fixed dated `.artifacts` folder. The setup commands add
+  `%USERPROFILE%\.cargo\bin`, where the rustup installer puts `cargo`, to `PATH` for the current process.
+- User-facing commands no longer set `CARGO_TARGET_DIR`, so Cargo builds into its default folder `designoptrs/target`.
+  The `designopt-surrogate` guide no longer refers to a shared build directory. `CARGO_HOME = .cargo-home` is marked
+  as an optional repository-local registry cache. The `xtask` launcher build names `designoptrs/target` with
+  `--target-dir`, and the snapshot build uses `.artifacts/<YYYY-MM-DD>_snapshot-build` with the current date.
+- Logs and results go to a new `.artifacts` folder named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`, or to a run folder
+  below `RESULTS`. Statements about historical logs in disposable `.artifacts` folders are removed.
+- `PORTING.md` states the toolchain requirement (current stable Rust and a platform linker; on Windows,
+  `x86_64-pc-windows-msvc` with the Microsoft C++ build tools) and the version that local qualification uses
+  (Rust 1.99.1). Code, `xtask`, and results do not change.
+
 ### Examples save their results and show their figures (breaking)
 
 - A plain `cargo run --bin NAME` of a `designopt-examples` binary now saves into the new run folder

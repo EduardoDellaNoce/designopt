@@ -571,6 +571,5 @@ A thread start costs some tens of microseconds, so a parallel loop pays only for
 ## Qualification
 
 Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.
-Behavior tests live in `tests`. Historical result logs live under `.artifacts/2026-10-22_rust-port/core`.
-Continuation checks live under `.artifacts/2026-10-22_rust-parity-continuation/core`.
+Behavior tests live in `tests`.
 This crate does not yet claim full feature parity with DesignOptPy.

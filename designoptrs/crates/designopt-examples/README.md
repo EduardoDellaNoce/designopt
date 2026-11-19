@@ -20,12 +20,17 @@ Run these PowerShell commands from the repository root.
 Use the existing compiler described in [the development contract](../../PORTING.md#local-toolchain).
 
 ```powershell
-$repo = (Get-Location).Path
-$env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
-$env:CARGO_HOME = Join-Path $repo '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path $repo '.artifacts/2026-10-22_rust-port/build'
+$env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
+# Optional: keep downloaded crates in the repository-local registry cache.
+$env:CARGO_HOME = Join-Path $PWD '.cargo-home'
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
 ```
+
+The first command adds `%USERPROFILE%\.cargo\bin`, where the rustup installer puts `cargo`, to `PATH` for this process only.
+If `cargo` is installed in another folder, put that folder on `PATH` instead.
+The `CARGO_HOME` line is optional. It selects `.cargo-home`, a repository-local registry cache that Git ignores.
+Without it, Cargo uses its default folder `%USERPROFILE%\.cargo`.
+Cargo builds into its default folder `designoptrs/target`, which Git also ignores.
 
 Select another binary with `--bin NAME`.
 
@@ -57,10 +62,10 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 
-For example, this command creates `.artifacts/2026-10-22_rust-port/examples/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
+For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
 ```powershell
-cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output .artifacts/2026-10-22_rust-port/examples/my-box
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output RESULTS/my-box
 ```
 
 The solver still reports its termination, actual work, and final result when diagnostic retention is disabled.
@@ -464,7 +469,8 @@ Reducing an evaluation budget, candidate pool, or measure sample count can chang
 ## Local verification
 
 Keep behavior tests, static checks, and package qualification separate.
-Store logs and generated output under the ignored `.artifacts/2026-10-22_rust-port/examples` directory.
+Store logs and generated output in a new folder below the ignored `.artifacts` directory.
+Name the folder `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`. `.artifacts` is disposable scratch space: anything in it can be deleted at any time.
 From the repository root, with the environment above:
 
 ```powershell
@@ -481,7 +487,7 @@ Run a representative analytic path.
 `--no-show` keeps the viewer closed. Open `index.html` of a run folder to see its figures.
 
 ```powershell
-$examples = '.artifacts/2026-10-22_rust-port/examples'
+$examples = '.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_examples'
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping -- --output $examples
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization -- --no-show --output $examples
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_truss -- --no-show --output $examples

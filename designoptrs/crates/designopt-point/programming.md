@@ -632,9 +632,6 @@ They also cover degeneracy, tiny positive curvature, rank-deficient residuals, h
 Audit regressions cover fixed bounds near 1e308, unresolved positive curvature, and represented small Newton steps.
 They also cover nearly dependent equality/inequality rows and valid exact affine recession directions in both solvers.
 Contradictory affine rows test that approximate feasible origins never establish unboundedness in either solver.
-Local qualification logs reside under `.artifacts/2026-10-22_rust-port/programming` at the repository root.
-Continuation callback recovery checks reside under `.artifacts/2026-10-22_rust-parity-continuation/programming`.
-Reviewed geometry and severe-scale arithmetic repairs use `.artifacts/2026-10-22_rust-parity-continuation/programming-p2-repairs`.
 
 ## Change record — 22 October 2026
 

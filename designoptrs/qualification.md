@@ -7,21 +7,28 @@ It does not establish feature parity with DesignOptPy.
 
 ## Prepare the installed compiler
 
-Use the existing compiler described in [PORTING.md](PORTING.md).
+Use the existing compiler described in [PORTING.md](PORTING.md#local-toolchain).
 Run these commands from the repository root in PowerShell.
 They change the current process environment only.
 
 ```powershell
-$env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
+$env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
 $env:CARGO_HOME = Join-Path $PWD '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path $PWD '.artifacts/2026-10-22_rust-port/build'
-cargo build --manifest-path designoptrs/Cargo.toml --package xtask
+$qaBuild = Join-Path $PWD 'designoptrs/target'
+cargo build --manifest-path designoptrs/Cargo.toml --package xtask --target-dir $qaBuild
 if ($LASTEXITCODE -ne 0) { throw 'xtask build failed.' }
 $qaLaunch = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_qualification-runner')
 New-Item -ItemType Directory -Path $qaLaunch | Out-Null
 $qa = Join-Path $qaLaunch 'xtask.exe'
-Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/xtask.exe') -Destination $qa
+Copy-Item -LiteralPath (Join-Path $qaBuild 'debug/xtask.exe') -Destination $qa
 ```
+
+The first command adds `%USERPROFILE%\.cargo\bin`, where the rustup installer puts `cargo`, to `PATH` for this process only.
+If `cargo` is installed in another folder, put that folder on `PATH` instead.
+`CARGO_HOME` selects `.cargo-home`, the repository-local registry cache, which Git ignores.
+`xtask` gives the same folder to every Cargo command that it starts, so the launcher build and the checks share one cache.
+`$qaBuild` is Cargo's default build folder `designoptrs/target`, which Git ignores.
+`--target-dir` names it explicitly, so the copy command finds the new `xtask.exe` even when the environment sets `CARGO_TARGET_DIR`.
 
 The runner uses `serde`, `serde_json`, `proc-macro2`, `syn`, `toml_edit`, and the Rust standard library.
 Rust syntax parsing excludes comments and literals from source checks. TOML parsing reads lint and release settings.
@@ -89,12 +96,15 @@ Set `$snapshotManifest` to the extracted workspace manifest first.
 Set `$snapshotResults` to a new folder beneath that snapshot's `.artifacts` folder.
 
 ```powershell
-$shortTarget = Join-Path $PWD '.artifacts/2026-10-22_rust-port/snapshot-build'
+$shortTarget = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd') + '_snapshot-build')
 & $qa test --manifest-path $snapshotManifest --artifacts $snapshotResults --target-dir $shortTarget --offline
 ```
 
-The explicit target can be reused for sequential checks.
+The target folder name follows the pattern `.artifacts/<YYYY-MM-DD>_<purpose>`, with the current date and the purpose `snapshot-build`.
+The runner creates the folder when it is missing.
+The explicit target can be reused for sequential checks on the same day.
 Keep it beneath `.artifacts`. Do not share a locked target with a parent Cargo process.
+`.artifacts` is disposable. When the target folder was deleted, the next check builds everything again.
 
 ## Current source selection
 

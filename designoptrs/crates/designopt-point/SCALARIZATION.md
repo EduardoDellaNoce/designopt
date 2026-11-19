@@ -57,8 +57,10 @@ Optional selected-term diagnostics do not change numerical acceptance or scores.
 
 ## Local qualification
 
-Use the installed compiler and repository Cargo paths from `../../PORTING.md`.
+Use the installed compiler and the toolchain environment from `../../PORTING.md`.
 Run `cargo test --offline --manifest-path designoptrs/Cargo.toml -p designopt-point --test scalarization_behavior` from the repository root.
-Keep behavior, static, and documentation results separate under `.artifacts/2026-10-22_rust-port/point`.
+`--offline` prevents network access, so the Cargo cache must already hold every dependency.
+Keep behavior, static, and documentation results separate.
+Put each kind in a new folder below the ignored `.artifacts` directory, named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.

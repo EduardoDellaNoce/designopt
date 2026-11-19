@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Portable toolchain instructions (documentation)
+
+- The local qualification section of the README no longer refers to a shared build directory, because `PORTING.md`
+  no longer names one. Cargo builds into its default folder `designoptrs/target`. Code and results do not change.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

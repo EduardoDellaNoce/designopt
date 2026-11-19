@@ -758,14 +758,22 @@ The parent integration owns Python bindings and shared release notes.
 
 ## Local qualification
 
-Run the owned component suites with the installed compiler:
+Run the owned component suites with the installed compiler from the repository root:
 
 ```powershell
-$env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
+$env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
+# Optional: keep downloaded crates in the repository-local registry cache.
 $env:CARGO_HOME = Join-Path (Get-Location) '.cargo-home'
-$env:CARGO_TARGET_DIR = Join-Path (Get-Location) '.artifacts/2026-10-22_rust-port/build'
 cargo test --offline --manifest-path designoptrs/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_mixed_domain_extension_behavior --test benchmark_behavior
 ```
+
+The first command adds `%USERPROFILE%\.cargo\bin`, where the rustup installer puts `cargo`, to `PATH` for this process only.
+If `cargo` is installed in another folder, put that folder on `PATH` instead.
+The `CARGO_HOME` line is optional. It selects `.cargo-home`, a repository-local registry cache that Git ignores.
+Without it, Cargo uses its default folder `%USERPROFILE%\.cargo`.
+`--offline` prevents network access, so the selected cache must already hold every dependency.
+Leave out `--offline` for the first build with an empty cache.
+Cargo builds into its default folder `designoptrs/target`, which Git also ignores.
 
 These tests check behavior, budgets, replay, boundary handling, diagnostics, and selected mathematical reference values.
 They do not establish exhaustive cross-language parity or global convergence.
