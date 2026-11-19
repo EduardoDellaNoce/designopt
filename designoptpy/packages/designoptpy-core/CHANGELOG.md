@@ -41,9 +41,20 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   `plot_convex_hull_1d` marks the interval bounds with vertical bars instead of circles.
   `plot_line_with_shaded_region` gives each band the color of its own line, behind the line and without an outline; before,
   every band had the first cycle color, so a second line and its band had different colors.
-  `plot_ellipsoid_3d` and `plot_sphere_3d` draw a translucent surface (opacity 0.5) without edge lines at the full grid
-  resolution; before, the surface was opaque and Matplotlib downsampled the grid to 50 by 50.
+  `plot_ellipsoid_3d` and `plot_sphere_3d` draw a translucent surface (opacity 0.5) without edge lines, with at most
+  60 drawn rows and columns sampled evenly from the grid (`SURFACE_MESH_LIMIT`; finer translucent facets form a striped
+  texture and dark specks at the poles). Before, the surface was opaque and Matplotlib downsampled the grid to 50 by 50.
+  Pass `rcount` and `ccount` to draw more grid lines. The surface is lit from the upper left at 45 degrees
+  (`lightsource=matplotlib.colors.LightSource()`), so the top and the bottom of a flat ellipsoid get different shades and
+  its thickness shows. Before, the low default light of `plot_surface` (19.5 degrees) shaded them almost the same.
+  Pass `lightsource` to change the light, or `shade=False` to draw one flat color.
+- **Breaking:** the rotation angles of `plot_ellipsoid_3d` are named `angle_x`, `angle_y`, and `angle_z` (positions
+  unchanged). Before, they were named `alpha`, `beta`, and `gamma`, so a surface option `alpha=` (opacity) was taken as
+  the rotation angle about x, also through `plot_sphere_3d`. `alpha=` now sets the surface opacity.
   A light cycle color (Tol cyan or yellow) gets a darker outline or line, so it stays visible on white.
+  A line or outline in an item color also gets the line style of that color (new constant `ITEM_LINESTYLES`: solid,
+  dashed, dash-dotted, dotted for blue, cyan, yellow, purple), so shapes stay apart in grayscale; a `linestyle` option
+  replaces it. The 3-D hull facet edges and the surfaces keep solid lines.
   A `facecolor` or `edgecolor` option replaces only that part, and `color` replaces both.
 - Visible change: `style_axes` and `format_figure_text` use the sizes of `figure_style()`. `style_axes` now defaults to
   `font_size=12.0` (before 11.0), sets axis labels and titles to 1.125 times and legend text to 0.92 times that size,

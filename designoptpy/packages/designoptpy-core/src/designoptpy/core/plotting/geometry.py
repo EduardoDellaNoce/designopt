@@ -12,7 +12,9 @@ shape takes the next color of the axes color cycle, as a line from ``axes.plot``
 :func:`designoptpy.core.plotting.style.figure_style`, that cycle holds the item colors, so a
 shape does not read as good (green) or bad (red) unless the caller chooses those colors.
 Filled regions are translucent and have an opaque outline in the same color. Data behind a
-region therefore stays visible, and the boundary stays sharp.
+region therefore stays visible, and the boundary stays sharp. A line or outline in an item
+color also gets the line style of that color (:data:`ITEM_LINESTYLES`: solid, dashed,
+dash-dotted, dotted), so several shapes stay apart without color.
 """
 
 from __future__ import annotations
@@ -25,17 +27,17 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PolyCollection
-from matplotlib.colors import to_hex, to_rgba
+from matplotlib.colors import LightSource, to_hex, to_rgba
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
-from matplotlib.typing import ColorType
+from matplotlib.typing import ColorType, LineStyleType
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
 from designoptpy.core.geometry.ellipsoid import ellipsoid_3d
-from designoptpy.core.plotting.style import darker_color, is_light_color
+from designoptpy.core.plotting.style import ITEM_COLORS, darker_color, is_light_color
 from designoptpy.core.validation import validate_integer
 
 REGION_FACE_ALPHA = 0.25
@@ -44,10 +46,25 @@ REGION_FACE_ALPHA = 0.25
 ELLIPSOID_ALPHA = 0.5
 """Default opacity of an ellipsoid or sphere surface."""
 
+SURFACE_MESH_LIMIT = 60
+"""Largest number of drawn rows and columns of an ellipsoid or sphere surface.
+
+Finer drawn facets add no visible detail at figure sizes, but their translucent seams form a
+striped (moire) texture.
+"""
+
 LIGHT_EDGE_SHADE = 0.75
 """Channel factor of the darker default outline of a light color, such as Tol cyan or yellow.
 
 At 0.75 the darkened cyan stays lighter than Tol blue, so the two remain apart in grayscale.
+"""
+
+ITEM_LINESTYLES: tuple[LineStyleType, ...] = ("-", "--", "-.", ":")
+"""Line style of each item color, in the order of the item colors of the shared style.
+
+The style is the second cue that tells series apart when color is lost, for example in
+grayscale printing or for a color-vision deficiency. Darkened cyan and Tol blue, for example,
+are close in grayscale.
 """
 
 _COLOR_OPTION_NAMES = frozenset({"color", "colors"})
@@ -100,6 +117,28 @@ def _line_color(color: ColorType) -> ColorType:
     return color
 
 
+def _item_linestyle(color: ColorType) -> LineStyleType:
+    """Return the line style that belongs to an item color.
+
+    Parameters
+    ----------
+    color : matplotlib.typing.ColorType
+        Series color, usually from the axes color cycle.
+
+    Returns
+    -------
+    str
+        The entry of :data:`ITEM_LINESTYLES` at the position of ``color`` in
+        :data:`designoptpy.core.plotting.style.ITEM_COLORS`, or ``"-"`` (solid) for any other
+        color, such as a color of Matplotlib's default cycle.
+    """
+    hex_color = to_hex(color).upper()
+    for index, item in enumerate(ITEM_COLORS):
+        if hex_color == item.upper():
+            return ITEM_LINESTYLES[index]
+    return "-"
+
+
 def _region_options(
     axes: Axes,
     options: Mapping[str, object],
@@ -108,6 +147,7 @@ def _region_options(
     edge_shade: float | None = None,
     edge_alpha: float = 1.0,
     face_alpha: float = REGION_FACE_ALPHA,
+    item_linestyle: bool = True,
 ) -> dict[str, Any]:
     """Return region options with a translucent face and an outline of the same color.
 
@@ -127,6 +167,9 @@ def _region_options(
         Opacity in ``[0, 1]`` of the default outline.
     face_alpha : float, default=REGION_FACE_ALPHA
         Opacity in ``[0, 1]`` of the default face.
+    item_linestyle : bool, default=True
+        Give the outline the line style of its item color (:func:`_item_linestyle`) unless
+        the caller sets ``linestyle``.
 
     Returns
     -------
@@ -148,6 +191,8 @@ def _region_options(
     edge = _line_color(color) if edge_shade is None else darker_color(to_hex(color), edge_shade)
     merged.setdefault("facecolor", to_rgba(color, face_alpha))
     merged.setdefault("edgecolor", to_rgba(edge, edge_alpha))
+    if item_linestyle:
+        merged.setdefault("linestyle", _item_linestyle(color))
     return merged
 
 
@@ -219,7 +264,8 @@ def plot_convex_hull_1d(
     Place the selected one-dimensional endpoints on y=0. Their x coordinates retain the hull's
     interval. The caller supplies its endpoints; this function does not calculate a convex hull.
     Without ``color``, the line takes the next color of the axes color cycle; a light color
-    (Tol cyan or yellow) is darkened so that it stays visible on white. Each endpoint defaults
+    (Tol cyan or yellow) is darkened so that it stays visible on white. Without ``linestyle``,
+    an item color also selects its line style (:data:`ITEM_LINESTYLES`). Each endpoint defaults
     to a vertical bar marker (``"|"``, 14 points tall, edge width 2 points). The bars mark the
     interval bounds also where sample markers lie on the same line.
     """
@@ -232,6 +278,8 @@ def plot_convex_hull_1d(
     # The plotted line takes its color (and any other cycle property) from one cycle step.
     (line,) = axes.plot(selected, np.zeros(selected.size), **options)
     if "color" not in options:
+        if "linestyle" not in options:
+            line.set_linestyle(_item_linestyle(line.get_color()))
         line.set_color(_line_color(line.get_color()))
     return line
 
@@ -274,7 +322,8 @@ def plot_convex_hull_2d(
 
     Without ``color``, ``colors``, or ``edgecolor``, the edges take the next color of the axes
     color cycle; a light color (Tol cyan or yellow) is darkened so that it stays visible on
-    white. Round caps and joins (``capstyle`` and ``joinstyle``) close the corners where
+    white, and an item color selects its line style (:data:`ITEM_LINESTYLES`) unless the
+    caller sets one. Round caps and joins (``capstyle`` and ``joinstyle``) close the corners where
     two separate edge segments meet.
     """
 
@@ -283,7 +332,9 @@ def plot_convex_hull_2d(
     options: dict[str, Any] = {"capstyle": "round", "joinstyle": "round"}
     options.update(normalize_kwargs(dict(collection_options), LineCollection))
     if not (_COLOR_OPTION_NAMES | {"edgecolor"}) & options.keys():
-        options["colors"] = _line_color(_next_cycle_color(axes))
+        color = _next_cycle_color(axes)
+        options["colors"] = _line_color(color)
+        options.setdefault("linestyle", _item_linestyle(color))
     collection = LineCollection(list(samples[indices]), **options)
     axes.add_collection(collection)
     axes.autoscale_view()
@@ -342,6 +393,7 @@ def plot_convex_hull_3d(
         edge_shade=0.7,
         edge_alpha=0.35,
         face_alpha=0.15,
+        item_linestyle=False,
     )
     options.setdefault("linewidth", 0.3)
     collection = Poly3DCollection(list(samples[indices]), **options)
@@ -453,9 +505,10 @@ def plot_ellipse_2d(
 
     Without ``color``, the polygon takes the next color of the axes color cycle: a translucent
     face (opacity 0.25) and an opaque outline. A light cycle color, such as Tol cyan or yellow,
-    gets a darker outline (:data:`LIGHT_EDGE_SHADE`) that stays visible on white. A caller
-    ``facecolor`` or ``edgecolor`` replaces only that part; ``fill=False`` draws the outline
-    alone.
+    gets a darker outline (:data:`LIGHT_EDGE_SHADE`) that stays visible on white. The
+    outline of an item color has the line style of that color (:data:`ITEM_LINESTYLES`)
+    unless the caller sets ``linestyle``. A caller ``facecolor`` or ``edgecolor`` replaces only
+    that part; ``fill=False`` draws the outline alone.
     """
 
     center_value = as_vector(center, name="center", size=2)
@@ -487,9 +540,9 @@ def plot_ellipsoid_3d(
     axes: Axes3D,
     center: ArrayLike,
     semi_axes: ArrayLike,
-    alpha: float = 0.0,
-    beta: float = 0.0,
-    gamma: float = 0.0,
+    angle_x: float = 0.0,
+    angle_y: float = 0.0,
+    angle_z: float = 0.0,
     *,
     number_points: int = 100,
     **surface_options: object,
@@ -510,8 +563,11 @@ def plot_ellipsoid_3d(
         Three finite center coordinates.
     semi_axes : float or array_like
         Positive scalar radius or three positive semi-axis lengths.
-    alpha, beta, gamma : float, default=0.0
-        Finite x/y/z rotation angles in radians, applied as ``Rz @ Ry @ Rx``.
+    angle_x, angle_y, angle_z : float, default=0.0
+        Finite rotation angles in radians about the x, y, and z axes, applied as
+        ``Rz @ Ry @ Rx``. They are the ``alpha``, ``beta``, and ``gamma`` of
+        :func:`designoptpy.core.geometry.ellipsoid_3d`. The names leave ``alpha`` free for the
+        surface opacity, as for every Matplotlib artist.
     number_points : int, default=100
         Exact azimuth and polar grid size, at least two.
     **surface_options : object
@@ -534,16 +590,26 @@ def plot_ellipsoid_3d(
     Without ``color``, the surface takes the next color of the axes color cycle, as
     :meth:`Axes3D.plot_surface` chooses it. The surface defaults to opacity
     :data:`ELLIPSOID_ALPHA` (0.5), like the translucent two-dimensional regions, so points or
-    shapes inside stay visible. It has no edge lines, and every grid point is used
-    (``rcount`` and ``ccount`` equal ``number_points``), so no mesh seams or downsampling show.
-    A caller ``rstride`` or ``cstride`` replaces these counts. A ``facecolors`` array of one
+    shapes inside stay visible. It has no edge lines. The default ``lightsource`` is
+    :class:`matplotlib.colors.LightSource` with its own defaults: light from the upper left
+    (azimuth 315 degrees) at 45 degrees above the horizon. Facets that face the light are
+    brighter and facets that face away are darker; this shading is the main depth cue of a
+    surface without edge lines. The light of :meth:`Axes3D.plot_surface` itself is low (19.5
+    degrees), so the top and the bottom of a flat ellipsoid get almost the same shade, and
+    the ellipsoid looks like a flat disc. The drawn mesh has at most
+    :data:`SURFACE_MESH_LIMIT` (60) rows and columns (``rcount`` and ``ccount``), sampled evenly
+    from the ``number_points`` grid; a smaller grid is drawn completely. Neighboring translucent
+    facets leave thin light seams, and facets smaller than a few pixels turn these seams into a
+    striped (moire) texture and dark specks at the poles. A caller
+    ``rcount`` and ``ccount``, or ``rstride`` and ``cstride``, replace these counts; for
+    example ``rcount=number_points`` draws every grid point. A ``facecolors`` array of one
     color per grid face passes to :meth:`Axes3D.plot_surface` unchanged.
     """
 
     count = validate_integer(number_points, "number_points", minimum=2)
     raw_axes = np.asarray(semi_axes)
     axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
-    geometry = ellipsoid_3d(center, axes_value, alpha, beta, gamma)
+    geometry = ellipsoid_3d(center, axes_value, angle_x, angle_y, angle_z)
     azimuth = np.linspace(0.0, 2 * np.pi, count)
     polar = np.linspace(0.0, np.pi, count)
     polar_grid, azimuth_grid = np.meshgrid(polar, azimuth)
@@ -561,14 +627,22 @@ def plot_ellipsoid_3d(
     # plot_surface reads the per-face color array ``facecolors`` itself; collection alias
     # normalization would rename it to the single-color ``facecolor``.
     face_colors = caller.pop("facecolors", None)
-    options: dict[str, Any] = {"alpha": ELLIPSOID_ALPHA, "linewidth": 0.0, "edgecolor": "none"}
+    # Light from the upper left at 45 degrees (the LightSource default) shades the top and the
+    # bottom of a flat ellipsoid differently, so its thickness shows.
+    options: dict[str, Any] = {
+        "alpha": ELLIPSOID_ALPHA,
+        "linewidth": 0.0,
+        "edgecolor": "none",
+        "lightsource": LightSource(),
+    }
     options.update(normalize_kwargs(caller, Poly3DCollection))
     if face_colors is not None:
         options["facecolors"] = face_colors
     if not {"rstride", "cstride"} & options.keys():
-        # Matplotlib accepts either strides or counts; counts equal to the grid use every point.
-        options.setdefault("rcount", count)
-        options.setdefault("ccount", count)
+        # Matplotlib accepts either strides or counts. A count below the grid size samples
+        # the grid lines evenly and keeps both ends.
+        options.setdefault("rcount", min(count, SURFACE_MESH_LIMIT))
+        options.setdefault("ccount", min(count, SURFACE_MESH_LIMIT))
     return axes.plot_surface(points[..., 0], points[..., 1], points[..., 2], **options)
 
 
@@ -708,7 +782,9 @@ def plot_line_with_shaded_region(
     The band spans ``line - lower_difference`` to ``line + upper_difference``. When
     ``lower_difference`` is omitted, the band is symmetric. Unless ``line_options`` sets a
     color, the line and the band take the next color of the axes color cycle; a light line
-    color (Tol cyan or yellow) is darkened so that it stays visible on white. Without ``color``
+    color (Tol cyan or yellow) is darkened so that it stays visible on white, and an item color
+    selects the line style of the line (:data:`ITEM_LINESTYLES`) unless ``line_options`` sets
+    one. Without ``color``
     or ``colors`` in ``region_options``, the band has that color at opacity 0.25, with no
     outline.
     The band lies behind its line. Several calls on one axes therefore give bands that match
@@ -734,6 +810,8 @@ def plot_line_with_shaded_region(
     (line_artist,) = axes.plot(x_values, y_values, **line_properties)
     series_color = line_artist.get_color()
     if "color" not in line_properties:
+        if "linestyle" not in line_properties:
+            line_artist.set_linestyle(_item_linestyle(series_color))
         line_artist.set_color(_line_color(series_color))
     if not _COLOR_OPTION_NAMES & region_properties.keys():
         if "facecolor" not in region_properties:

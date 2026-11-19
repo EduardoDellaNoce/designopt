@@ -33,6 +33,7 @@ from designoptpy.core.plotting import (
     plot_line_with_shaded_region,
     plot_sphere_3d,
 )
+from designoptpy.core.plotting.style import ITEM_COLORS
 
 
 @pytest.fixture
@@ -367,3 +368,59 @@ def test_hull_indices_reject_complex_object_values(figure: Figure) -> None:
         plot_convex_hull_2d(
             figure.subplots(), [[0.0, 0.0], [1.0, 1.0]], np.asarray([[0, 1 + 0j]], dtype=object)
         )
+
+
+def test_shapes_in_successive_item_colors_differ_in_line_style(figure: Figure) -> None:
+    """Check that shapes in the first two item colors also differ in line style.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Regression: Two shapes drawn one after the other must stay apart without color, for
+    example in grayscale, where darkened cyan and Tol blue look alike. A caller line style
+    must still win.
+    """
+    axes = figure.subplots()
+    axes.set_prop_cycle(color=list(ITEM_COLORS))
+    square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+    first = plot_convex_hull_2d(axes, square, [[0, 1], [1, 2], [2, 0]])
+    second = plot_convex_hull_2d(axes, square, [[0, 1], [1, 2], [2, 0]])
+    chosen = plot_ellipse_2d(axes, (0.5, 0.5), 0.2, linestyle=":")
+
+    assert first.get_linestyle()[0][1] is None
+    assert second.get_linestyle()[0][1] is not None
+    assert chosen.get_linestyle() == ":"
+
+
+def test_surface_opacity_option_does_not_rotate_the_sphere(figure: Figure) -> None:
+    """Check that ``alpha`` sets the surface opacity of a sphere and leaves its geometry alone.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Regression: the rotation angle about x was once named ``alpha``, so the Matplotlib
+    opacity option ``alpha=0.2`` became a rotation and the surface kept its default opacity.
+    """
+    axes_3d = figure.add_subplot(projection="3d")
+    surface = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, number_points=9, alpha=0.2)
+
+    assert surface.get_alpha() == pytest.approx(0.2)
+    _assert_rendered_points(axes_3d, surface, [[0, 0, 1], [0, 0, -1], [1, 0, 0]])

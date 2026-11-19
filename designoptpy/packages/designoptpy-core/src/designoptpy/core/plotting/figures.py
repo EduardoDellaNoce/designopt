@@ -182,7 +182,10 @@ def format_figure_text(
     Notes
     -----
     Each text object gets one size: tick labels, axis labels, titles, and legend texts get their
-    category size, and every other text object gets ``text_font_size``.
+    category size, and every other text object gets ``text_font_size``. The title category
+    holds the centered axes title (``axes.set_title(...)`` with the default ``loc="center"``).
+    Left and right axes titles, legend titles, and figure or subfigure titles
+    (``suptitle``) are other text objects, so they get ``text_font_size``.
     With use_minimum_font_size=True, take the larger of the stored and requested sizes.
     The latex and tex settings enable Matplotlib's math parsing; none disables it.
 
