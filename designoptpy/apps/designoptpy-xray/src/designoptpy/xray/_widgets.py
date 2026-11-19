@@ -20,6 +20,7 @@ from matplotlib.path import Path
 from matplotlib.ticker import EngFormatter, Formatter, MaxNLocator
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFocusEvent,
     QKeyEvent,
@@ -257,20 +258,24 @@ def line_icon(
     return pixmap
 
 
-def patch_icon(face: str, edge: str, size: QSize | None = None) -> QPixmap:
+def patch_icon(face: str, edge: str, size: QSize | None = None, hatch: str = "") -> QPixmap:
     """Draw a filled rectangle as an icon, for legend entries of areas.
 
     Parameters
     ----------
     face, edge : str
-        Qt color names of the fill and the border.
+        Qt color names of the fill and of the border and the hatch.
     size : QSize or None, default=None
         Icon size in pixels. None gives 22 by 16 pixels.
+    hatch : str, default=""
+        Matplotlib hatch of the area, such as ``"////"`` or ``"...."``. Its first character
+        selects the nearest Qt brush pattern: diagonal, dotted, vertical, horizontal, or
+        crossed lines. The empty text draws no hatch.
 
     Returns
     -------
     QPixmap
-        Transparent icon with a rectangle in its middle.
+        Transparent icon with a rectangle in its middle, hatched like the area it explains.
     """
     size = QSize(22, 16) if size is None else size
     pixmap = QPixmap(size)
@@ -278,9 +283,26 @@ def patch_icon(face: str, edge: str, size: QSize | None = None) -> QPixmap:
     painter = QPainter(pixmap)
     painter.setPen(QPen(QColor(edge), 1.0))
     painter.setBrush(QColor(face))
-    painter.drawRect(QRectF(2.5, 4.5, size.width() - 5.0, size.height() - 9.0))
+    rectangle = QRectF(2.5, 4.5, size.width() - 5.0, size.height() - 9.0)
+    painter.drawRect(rectangle)
+    pattern = _HATCH_PATTERNS.get(hatch[:1])
+    if pattern is not None:
+        painter.setBrush(QBrush(QColor(edge), pattern))
+        painter.drawRect(rectangle)
     painter.end()
     return pixmap
+
+
+# Qt brush pattern nearest to the first character of a Matplotlib hatch, for legend icons.
+_HATCH_PATTERNS = {
+    "/": Qt.BrushStyle.BDiagPattern,
+    "\\": Qt.BrushStyle.FDiagPattern,
+    ".": Qt.BrushStyle.Dense6Pattern,
+    "|": Qt.BrushStyle.VerPattern,
+    "-": Qt.BrushStyle.HorPattern,
+    "+": Qt.BrushStyle.CrossPattern,
+    "x": Qt.BrushStyle.DiagCrossPattern,
+}
 
 
 class LegendStrip(QWidget):
@@ -329,9 +351,16 @@ class LegendStrip(QWidget):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        Qt deletes a replaced entry only when control returns to its event loop. The entry is
+        hidden at once, so it never shows on top of the new entries, also in a caller that
+        processes events without returning to the event loop.
         """
         for old_group in self._groups:
             for old_item in old_group:
+                old_item.hide()
                 old_item.deleteLater()
         self._groups = []
         current: int | None = None

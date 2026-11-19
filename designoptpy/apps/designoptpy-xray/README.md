@@ -262,8 +262,8 @@ Tab tooltips hold the full names. Names and units render TeX-style subscripts an
 The projection panel holds, from top to bottom:
 
 - A header with display choices, which change no model input:
-  **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **1 per row** to **N per row**, and **Matrix view**), the marker size (**Auto**, **Small**, **Normal**, **Large**),
-  and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
+  **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **1 per row** to **N per row**, and **Matrix view**), the marker size (**Auto**, **Tiny**, **Small**, **Normal**, **Large**),
+  **Show** (**Samples** or **Class shares**), and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
   Choosing one pair opens a single-projection view with one large plot that fills the panel width. **Show All Projections** returns to the grid.
   The canvas of this view holds one tile, so its pixels and each full draw cover one projection, whatever the number of projections.
   ◀, ▶, and the mouse wheel therefore draw the next projection instead of scrolling to it. A save still writes every projection.
@@ -280,8 +280,17 @@ The projection panel holds, from top to bottom:
   A fixed count, such as **3 per row**, places exactly that many projections per row.
   All these layouts use at most `maximum_number_of_plots_per_row` columns (the workbook uses the same name),
   so N is the smaller of this maximum and the number of projections. A session with many projections therefore does not get a long list of narrow layouts.
-- **Matrix view** shows every ordered pair of design variables. Row i holds variable i on the vertical axis against each other variable,
-  so each row holds one projection less than the number of variables, whatever the configured maximum.
+- **Matrix view** shows every ordered pair of design variables as a scatterplot matrix. Row i holds variable i on the vertical axis,
+  column j holds variable j on the horizontal axis. The grid therefore has one row and one column per variable, whatever the configured
+  maximum, and the projections of one row or one column share an axis at the same scale. Only the leftmost projection of a row repeats the
+  vertical axis name. A saved matrix shows the horizontal axis names in its bottom row only; the window grid scrolls, so it keeps them on
+  every tile.
+  The lower triangle shows the samples; the upper triangle shows the class shares of the same pairs in cells, as **Show: Class shares** does, so no tile repeats another with the axes swapped.
+  Each diagonal tile shows the class share along its variable: for each interval of the variable, the share of valid (good) samples, of each
+  violated requirement, of physically infeasible, and of rejected samples, as stacked areas from 0 to 100 %, with the box bounds as black lines.
+  The tile counts the samples of its column whose other plotted variable lies inside the box, so every counted sample has all other variables
+  inside the box. It shows where along the variable each requirement starts to fail, and so which bound it limits. An interval with fewer than
+  five samples shows no share.
   When the view opens, a background job evaluates the pairs that the shown projections lack. With `reuse_transposed_pair_samples`
   (on by default; the workbook uses the same name), a pair (b, a) shows the samples of the pair (a, b) with the axes swapped, so each unordered pair is evaluated once.
   When the shown projections hold every pair or its transpose, the view opens without new samples.
@@ -312,11 +321,29 @@ This count is sampled evidence. It is not a proof that every design in the box i
 
 Each projection holds two box outlines:
 
-- The solid black box is the solution box at the last plot update. The shown samples describe this box.
+- The solid black box is the solution box of the shown samples (points, for stored rows): the box at the last plot update. The shown samples describe this box.
 - The dashed box is the current solution box. Drag one of its edges to move that bound. The full-length line of a bound shows while you drag it.
 
 The two outlines separate when you move a bound. This shows that the samples do not describe the current box.
 The black outline is wider, so it shows in the gaps of the dashes, and the two outlines read as one dashed line when the boxes match.
+A moved side of the dashed box has a white halo, so it stays visible over dense samples.
+A saved figure always shows current evidence, so its two boxes match; it draws the solid box alone.
+
+The title of each projection counts the samples inside the solid box and how many of them are good, with the whole-percent share, for example **Solid box: 57 of 256 good (22 %)** (valid, when the problem has physical feasibility requirements).
+A partial share never reads 0 or 100 %; it reads <1 % or >99 %. A title shrinks to fit a narrow tile.
+The other variables of every sample already lie inside the box, so these samples estimate the share of good designs in the box. They are evidence, not a proof.
+Stored-row titles count the shown rows instead: every stored projection holds the same rows inside the box, so a line below the window legend and the note of a saved figure state that count once.
+The note of a saved figure also states that samples are evidence, not proof, and in how many projections samples that are not good remain inside a box that comes from a box optimization.
+
+**Show: Class shares** replaces the markers with shares. Each projection is divided into cells, 5 to 24 per axis, so that a cell holds about 100 samples and the sampling noise of a share stays below the width of a shade level; the box holds up to 6 cells per axis: the finest of 6 to 2 for which a cell of every projection keeps about 50 samples, one value for the whole figure, so the tiles compare cell for cell (a coarser grid has more support and less spatial detail), and the note states the mean count per cell. The legend lists all share levels, so the scale reads the same in every figure.
+The bounds of the box of the shown samples are cell edges, so a cell lies either inside or outside the box.
+Each cell has one of six shades of green by the share of its good samples: 100 % (the full good color), 75 to under 100 %, 50 to under 75 %, 25 to under 50 %, above 0 and under 25 %, or 0 % (white).
+In every cell that is not all good, a hatch shows the most frequent failure (pale, at a low contrast, where at least half are good, so the green shade stays the main signal): each requirement has its own hatch in its color, and physical infeasibility has small circles, the area version of the open ring.
+A sample that is physically infeasible and also bad counts as infeasible, and the legend says so. A failure counts as the most frequent only when its count a leads the next count b by at least 2√(a + b), about two standard deviations of their difference; otherwise the cell shows one small gray cross (6 pt, at most half the cell) at its center ("Unclear: two failures nearly tied"), so a near tie that a new sample could flip draws no false pattern. A cell with one failure kind shows that failure.
+A cell with fewer than five samples is plain gray, so it differs from a cell with no good sample. The note states the mean number of samples per cell.
+In a narrow tile, the projection titles shorten their "Solid box:" prefix to "Solid:" before they shrink below 8.5 pt ("Solid: 1,452 of 7,483 good (19 %)"); in the narrowest tiles, such as the matrix window, they show the share alone ("Solid: 19 % good").
+The legend lists only the shades and the failures that the projections show.
+Use it for dense data, where markers cover one another and their shapes cannot be read. It shows no single sample; **Samples** shows those. A save exports the shown display.
 A gray band outside the white design space shows where no sample can lie, so a bound at the edge of the design space stays visible.
 Large values use prefixes, such as `250k` and `1M`, on the axes and on the sliders, which share their tick positions.
 Each violated requirement has its own filled marker shape (an upward triangle, a square, a downward triangle, a diamond, a cross, then a plus) as well as its own color, so the classes stay distinct without color.
@@ -325,8 +352,13 @@ Good-design dots and requirement shapes have a thin edge in a darker shade of th
 The classes have about the same marker area, so no class looks more frequent only because its marker is larger.
 A projection with many samples draws its classes in up to 16 interleaved layers, so in a crowded region each class shows about in proportion to its sample count.
 Inside one layer, the valid samples lie lowest, so a region that holds bad designs never looks good.
-The **Auto** marker size draws small markers in a projection whose normal markers would together cover more than half of its plot area, and normal markers otherwise.
-The rule uses the tile size and the number of samples. It changes only the display: every sample stays drawn.
+When the box of the shown samples holds only a few samples that are not good (at most 10, or 5 % of its samples), they lie above all good samples and above the box outlines, at 2.5 times the normal marker area whatever the marker size, with a thicker edge, so a single bad sample in a nearly clean box stays visible, also on a box edge.
+More such samples stay in the interleaved layers, so a mixed box keeps its proportions and shows no false edge at its outline.
+The one common bad class of `marker_colors_criterion=None` is a diamond.
+The **Auto** marker size compares the summed area of the normal markers of a projection with its plot area (the coverage).
+Above 35 %, it shrinks the markers until they cover 35 % of the plot area again, down to 0.45 times the normal area while shapes can be read, or down to the tiny size when the coverage is above 2.5, so a small window tile and a large export tile show about the same density; tiny markers with thin edges show the share of each class as a fine texture.
+Below 8 %, for example on the large tile of the single-projection view, it draws large markers; otherwise normal markers.
+The rule uses the tile size and the number of samples. Auto applies the factor of the densest projection to every projection, so one class has one marker size in the whole figure. It changes only the display: every sample stays drawn.
 A long axis, as in the single-projection view, uses up to 10 round tick intervals.
 
 ### Editing values
@@ -448,7 +480,7 @@ Axis labels use 12 points from the first draw, unless `axis_labels_options` over
 
 The sample categories, with their default marks, are:
 
-- physically infeasible samples: red open rings;
+- physically infeasible samples: open rings in a darker red, larger than the requirement shapes;
 - samples that violate a requirement: a filled shape per requirement, in its quantity color;
 - model-rejected samples: dark gray open squares;
 - valid samples: green filled circles.
@@ -466,7 +498,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
 
 `XRayController.save` creates a timestamped folder containing:
 
-- `projections.png`, the combined projection figure. A save adds the legend as the first tile, or beside the projections when they fit in one row, so the image explains its marks. In the matrix view, the legend takes a column at the right. A legend entry shows the ring around a requirement shape when a sample is physically infeasible and also bad. A save needs current evidence, so the two box outlines lie on each other, and the legend shows them once as the solution box of the shown samples. The last legend line, smaller and gray, states what each projection samples and which violated requirement a bad sample shows.
+- `projections.png`, the combined projection figure. A save adds the legend as the first tile, or beside the projections when they fit in one row, so the image explains its marks. In the matrix view, the legend takes a column at the right. A legend entry shows the ring around a requirement shape when a sample is physically infeasible and also bad. A save needs current evidence, so the two box outlines lie on each other; the image draws the solid box alone, and the legend shows it once as the solution box of the shown samples (or points). The last legend entry states the result: the count of stored rows inside the box in every variable; for a box from an optimization, how many samples inside it are not good and in how many projections; otherwise the count of good samples inside the box pooled over the projections (each such sample is a uniform sample of the box; a transposed pair that reuses the samples of its pair counts once). A gray note in a band below the projections states what each projection samples and which violated requirement a bad sample shows.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
 - `results.csv`, a comma-separated values (CSV) table with one row per sample.
   Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.

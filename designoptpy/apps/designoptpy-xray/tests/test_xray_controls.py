@@ -18,7 +18,7 @@ from threading import Event, get_ident
 import numpy as np
 import pytest
 from matplotlib.backend_bases import MouseEvent, ResizeEvent
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Rectangle, StepPatch
 from numpy.testing import assert_allclose
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPalette
@@ -1459,6 +1459,43 @@ def test_initial_matrix_view_evaluates_the_matrix_pairs_at_start(tmp_path: Path)
         controller.close()
 
 
+def test_matrix_view_aligns_each_variable_in_one_row_and_one_column(tmp_path: Path) -> None:
+    """The matrix view places every projection of one variable in one row or one column.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    In a scatterplot matrix, pair ``(j, i)`` lies in row ``i`` and column ``j``, so the
+    projections with one horizontal variable share their left edge, and the projections with
+    one vertical variable share their bottom edge. Each variable has its own column and row.
+
+    Regression: a matrix whose columns mix horizontal variables, so a reader cannot compare a
+    column at one axis scale.
+    """
+    controller = _three_variable_controller(tmp_path, initial_view="matrix")
+    try:
+        lefts: dict[int, set[float]] = {}
+        bottoms: dict[int, set[float]] = {}
+        for (column, row), axes in controller.axes.items():
+            position = axes.get_position()
+            lefts.setdefault(column, set()).add(round(position.x0, 6))
+            bottoms.setdefault(row, set()).add(round(position.y0, 6))
+        assert all(len(values) == 1 for values in (*lefts.values(), *bottoms.values()))
+        assert len({next(iter(values)) for values in lefts.values()}) == 3
+        assert len({next(iter(values)) for values in bottoms.values()}) == 3
+    finally:
+        controller.close()
+
+
 def test_reverted_bound_returns_the_notice_to_unchanged_inputs(tmp_path: Path) -> None:
     """Reverting a changed row returns the input notice to unchanged inputs.
 
@@ -1579,5 +1616,114 @@ def test_relabel_command_labels_the_shown_samples_for_a_new_limit_without_a_job(
         assert not np.any(second.projections[0].is_good)
         assert controller.runtime.is_current("projection")
         assert "Plot relabeled" in displayed_text(controller)
+    finally:
+        controller.close()
+
+
+def test_matrix_diagonal_shows_the_good_share_along_its_variable(tmp_path: Path) -> None:
+    """The diagonal tile of a variable shows where along it the designs are good.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The model accepts a design when its first variable ``a`` is at most one half, whatever the
+    other variables. The class-share profile along ``a`` must therefore show a good share of
+    100 % in every interval below one half and 0 % in every interval above it.
+
+    Regression: a diagonal profile that mixes the samples of other variables, counts samples
+    outside the box, or stacks the shares in the wrong order.
+    """
+
+    class LowA:
+        """Accept designs whose first coordinate is at most one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the normalized deficit ``a - 0.5`` and no physical columns.
+
+            Parameters
+            ----------
+            samples : np.ndarray
+                Finite real design matrix with one sample per row and three columns.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance deficit column, positive (bad) at ``a > 0.5``, and zero
+                physical feasibility columns.
+            """
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    variables = tuple(DesignVariable(name, 0, 1, 0.2, 0.8) for name in ("a", "b", "c"))
+    domain = XRayDomain(
+        LowA(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=600,
+        initial_view="matrix",
+    )
+    controller = create_xray_gui(domain, show=False, rng=np.random.default_rng(5))
+    try:
+        (profile,) = [
+            axes
+            for axes in controller.figure.axes
+            if axes.get_visible() and axes.get_title().startswith("Class share along a")
+        ]
+        good = next(item for item in profile.patches if isinstance(item, StepPatch))
+        shares, edges, baseline = good.get_data()
+        assert_allclose(np.asarray(baseline), 0.0)
+        below = edges[1:] <= 0.5
+        above = edges[:-1] >= 0.5
+        assert below.any() and above.any()
+        assert_allclose(np.asarray(shares)[below], 1.0)
+        assert_allclose(np.asarray(shares)[above], 0.0)
+    finally:
+        controller.close()
+
+
+def test_matrix_upper_triangle_shows_shares_and_lower_triangle_shows_samples(
+    tmp_path: Path,
+) -> None:
+    """The matrix shows samples below the diagonal and class-share cells above it.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Pair ``(j, i)`` lies in row ``i`` and column ``j``. A tile above the diagonal (``j > i``)
+    shows share cells and hides its markers; a tile below it shows its markers. The upper
+    triangle therefore adds the regional shares instead of repeating the lower triangle with
+    the axes swapped.
+
+    Regression: an upper triangle that mirrors the lower one, or a lower triangle without
+    samples.
+    """
+    controller = _three_variable_controller(tmp_path, initial_view="matrix")
+    try:
+        for (column, row), axes in controller.axes.items():
+            shares = [item for item in axes.patches if item.get_label() == "_share"]
+            markers = [
+                item for item in axes.collections if item.get_visible() and len(item.get_offsets())
+            ]
+            if column > row:
+                assert shares and not markers
+            else:
+                assert markers and not shares
     finally:
         controller.close()

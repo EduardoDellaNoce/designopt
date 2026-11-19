@@ -27,7 +27,74 @@
     shows. When the projections fit in one row, a saved figure puts the legend beside
     them, and a saved matrix puts it in a column at the right, instead of in a row of its own.
   - The domain plot options still override each of these defaults, one property at a time: a configured color, line
-    width (also as `lw` or `linewidths`), marker, size, or `zorder` replaces only its own default.
+    width (also as `lw` or `linewidths`), marker, size, or `zorder` replaces only its own default. A configured
+    `label` of the bad classes no longer turns off the requirement shapes. The class shares keep the configured color
+    and label, and the inspection text keeps the configured color.
+  - The **Matrix view** is an aligned scatterplot matrix: row i holds variable i on the vertical axis, column j holds
+    variable j on the horizontal axis. Before, each row listed the other variables in order, so a column mixed
+    horizontal variables. The pairs and their samples do not change. Only the leftmost projection of a row repeats the
+    vertical axis name. A saved matrix shows the horizontal axis names in its bottom row only; the window, whose grid
+    scrolls, keeps them on every tile.
+  - In the matrix view, the upper triangle shows the **class shares** of each pair in cells (see **Show: Class shares**)
+    instead of repeating the lower triangle with the axes swapped; the lower triangle keeps the samples. One matrix
+    therefore shows the evidence and the regional shares of every pair. The legend adds the share shades.
+  - New in the matrix view: each diagonal tile shows the **class share along one variable**: for each interval of the
+    variable, the share of valid (good) samples, of each violated requirement, of physically infeasible, and of
+    rejected samples, as stacked areas from 0 to 100 %, with the box bounds. It counts the samples of the column of
+    the variable whose other plotted variable lies inside the box, so every counted sample has all other variables
+    inside the box. It shows where along a variable each requirement starts to fail. An interval with fewer than five
+    samples shows no share. The note of a saved matrix explains these tiles.
+  - Each projection title states the samples inside the box of the shown samples and how many of them are good (or
+    valid), with the whole-percent share, for example **Solid box: 57 of 256 good (22 %)**. A partial share never
+    reads 0 or 100 % (it reads <1 % or >99 %). A title shrinks to fit a narrow tile. Stored-row titles keep their row
+    count: every stored projection holds the same rows inside the box, so the saved note and a line below the window
+    legend state that count once. The note of a saved figure also states that samples are evidence, not proof, and in how many
+    projections samples that are not good remain inside a box from a box optimization.
+  - New **Show** choice in the window: **Samples** (the default, one marker per sample) or **Class shares**. Class
+    shares divide each projection into cells (5 to 24 per axis, about 100 samples per cell, at least 6 per axis inside
+    the box), with the box bounds as cell edges. Each cell has one of six shades of green by its share of good samples
+    (100 %, 75 to under 100 %, 50 to under 75 %, 25 to under 50 %, above 0 and under 25 %, 0 %); in every cell that is not all good, a hatch (pale where at least half
+    are good) shows the most frequent failure (one hatch per requirement, small
+    circles for physical infeasibility). A failure counts as the most frequent only when it leads the next one by at least 2√(a + b); otherwise one small gray cross (6 pt) at the cell center marks it as unclear (two failures nearly tied); one box grid applies to every tile of a figure (6 to 2 cells across the box, about 50 samples per cell); a cell with one failure kind shows it. A cell with fewer than five samples is plain gray. A sample that is physically
+    infeasible and also bad counts as infeasible, and the legend says so; the legend lists only what the projections
+    show. Dense data and dense physical infeasibility stay readable there. A save exports the shown
+    display. The class-share profiles of the matrix diagonal use the same fills and hatches, and the legend of the
+    matrix view shows each class with its marker and its area side by side. The window explanation describes the
+    shown display and the diagonal.
+  - When the box of the shown samples holds only a few samples that are not good (at most 10, or 5 % of its samples),
+    those samples lie above every good sample and above the box outlines, at 2.5 times the normal marker area whatever the marker size and with a thicker edge (a saved
+    figure has a legend entry for them), so a single bad sample
+    in a nearly clean box stays visible, also on a box edge. More such samples stay in the interleaved layers, so a mixed box keeps its proportions and shows no
+    false edge at its outline. A class with a configured `zorder`, or with a property per sample, stays in one piece.
+  - The one common bad class (`marker_colors_criterion=None`) is a diamond instead of the triangle of the first
+    requirement.
+  - After a bound edit, the moved sides of the dashed current box have a white halo, so they stay visible over dense
+    samples; the sides that still lie on the solid box have none. A configured `path_effects` line option replaces it.
+  - A saved figure draws the box of the shown samples as one solid line (it always equals the current box there), and
+    the window legend and the saved legend use one name for it: **Solution box of the shown samples** (or points, for
+    stored rows). Before, the window called it **Solution box at last plot update**. The note of a saved figure says
+    when the box comes from a box optimization.
+  - A saved figure puts its note (what each projection samples) in a band below the projections, at 8.5 pt and at
+    most 150 characters per line. Before, the note was the last legend entry, and a long note shrank the legend to
+    about 7 pt. The legend now uses 8 to 10 pt, and its last entry states the result of the figure: the count of
+    stored rows inside the box, the number of samples that are not good inside an optimized box, or the pooled count
+    of good samples inside the box. Titles of the narrowest tiles shorten the prefix to "Solid:", and the narrowest show the share alone ("Solid: 19 % good"). A transposed pair that reuses the samples of its pair counts once in the pooled count.
+  - **Auto** marker size chooses one factor for the whole figure: the factor of the densest projection. Before, each
+    projection chose its own, so the same class could have two marker sizes in one figure.
+  - **Auto** marker size scales the markers continuously: when the normal markers would cover more than 35 % of the
+    plot area, they shrink until they cover 35 % of it, down to 0.45 times the normal area, or down to **Tiny** (a new choice,
+    0.3 times the normal area) where they would cover the plot area 2.5 times,
+    so small window tiles and large export tiles show about the same density and dense data shows a fine texture of
+    class shares instead of dark marker edges; when they would cover less than 8 % of it, for example in the
+    single-projection view, Auto draws **Large** markers. Before, Auto had two steps (Small above half, else Normal).
+  - The physically infeasible ring is larger than the requirement shapes and a darker shade of the red, so a shape
+    inside a ring, or a red requirement shape beside a ring, stays apart.
+  - The window fills every requirement shape with its requirement color itself. Before, it kept the face of the
+    library plot, which now draws some requirement classes as open shapes.
+  - The window legend strip hides replaced entries at once. Before, a host that processed Qt events without
+    returning to the event loop showed the old entries on top of the new ones.
+  - The car-crash example workbook colors its requirements red, purple, and yellow (Paul Tol's palette). Before, the
+    sky blue of the deformation-order requirement resembled the blue current box.
 - **Breaking:** the distribution and its console command are `designoptpy-xray`, and the import namespace is
   `designoptpy.xray`. Before, they were `designopt-xray` and `designopt.xray`. No alias keeps the old names.
 - **Breaking:** plot option keys reach Matplotlib unchanged, so the window uses the exact Matplotlib keyword names of the

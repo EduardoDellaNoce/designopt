@@ -194,8 +194,9 @@ def layout_choices(
         Positive largest column count, from the domain setting
         ``maximum_number_of_plots_per_row``.
     matrix_columns : int or None, default=None
-        Projections per row of the matrix view: the number of design variables minus one.
-        None offers no matrix view, for example with fewer than two variables.
+        Projections per row of the matrix view: the number of design variables minus one,
+        the variables other than the vertical one of the row. None offers no matrix view, for
+        example with fewer than two variables.
 
     Returns
     -------
@@ -212,10 +213,10 @@ def layout_choices(
     ``maximum_columns`` columns, so a session with many projections does not get a long list
     of narrow layouts. A count above ``tiles`` would only leave empty columns.
 
-    The matrix view is the one exception. It shows every ordered pair of variables: row ``i``
-    holds variable ``i`` on the vertical axis against each other variable on the horizontal
-    axis. Each row therefore holds ``matrix_columns`` projections, whatever the configured
-    maximum.
+    The matrix view is the one exception. It is a scatterplot matrix of every ordered pair of
+    variables: row ``i`` holds variable ``i`` on the vertical axis, column ``j`` holds variable
+    ``j`` on the horizontal axis, and the diagonal tiles name the variables. Each row therefore
+    holds ``matrix_columns`` projections and one name tile, whatever the configured maximum.
     """
     limit = f"at most {maximum_columns} per row, the configured maximum"
     choices: list[tuple[str, str | int, str]] = [
@@ -243,10 +244,11 @@ def layout_choices(
             (
                 "Matrix view",
                 "matrix",
-                "Show every ordered pair of variables: row i holds variable i on the vertical "
-                f"axis against the other {matrix_columns} variables. Pairs that the shown "
-                "projections lack are evaluated first. Another layout returns to the earlier "
-                "projections.",
+                "Show a scatterplot matrix of every ordered pair of variables: row i holds "
+                "variable i on the vertical axis, column j holds variable j on the horizontal "
+                "axis, and the diagonal names the variables, so each row compares one variable "
+                f"with the other {matrix_columns}. Pairs that the shown projections lack are "
+                "evaluated first. Another layout returns to the earlier projections.",
             )
         )
     return tuple(choices)
@@ -278,6 +280,7 @@ _UPDATE_OPTIONS = (
 # None selects Auto, which the controller resolves per projection from the marker coverage.
 MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
     ("Auto", None),
+    ("Tiny", 0.3),
     ("Small", 0.6),
     ("Normal", 1.0),
     ("Large", 1.8),
@@ -285,6 +288,8 @@ MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
 # Marker shapes of the violated-requirement classes, in requirement order. Shapes separate the
 # classes also for a reader who cannot separate their colors.
 _REQUIREMENT_MARKERS = ("^", "s", "v", "D", "X", "P")
+# Marker shape of the one common bad class (marker_colors_criterion None).
+_COMMON_BAD_MARKER = "D"
 
 # Buttons share one flat style. Keyboard focus shows as the ring of FocusRing on every control,
 # so the style sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
@@ -581,8 +586,8 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
         Matplotlib marker code. A marker in ``plot_options_bad`` applies to every class. Without
         it, each requirement has its own filled shape (an upward triangle, a square, a downward
         triangle, a diamond, a cross, and a plus), so the plots and the Quantities tab show the
-        same shape for one requirement. One requirement, or one common bad class, uses the
-        upward triangle ``^``.
+        same shape for one requirement. One requirement uses the upward triangle ``^``. The one
+        common bad class of ``marker_colors_criterion=None`` uses the diamond ``D``.
 
     Notes
     -----
@@ -591,11 +596,16 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
     separate the classes for a reader who cannot separate their colors. A triangle and a square
     come first, because their corners stay visible at a few pixels, where a filled plus or
     cross rasterizes to a disc. The first two shapes differ by more than their orientation, so
-    two requirements with the same default color stay apart.
+    two requirements with the same default color stay apart. The common bad class merges every
+    requirement, so it takes a shape that no single requirement of a small domain takes; a
+    reader who compares it with a figure of separate requirements then does not read it as
+    the first requirement.
     """
     if "marker" in domain.plot_options_bad:
         return str(domain.plot_options_bad["marker"])
-    if domain.marker_colors_criterion is None or len(domain.quantities_of_interest) <= 1:
+    if domain.marker_colors_criterion is None:
+        return _COMMON_BAD_MARKER
+    if len(domain.quantities_of_interest) <= 1:
         return _REQUIREMENT_MARKERS[0]
     return _REQUIREMENT_MARKERS[index % len(_REQUIREMENT_MARKERS)]
 
@@ -1542,10 +1552,11 @@ class XRayWindow(QMainWindow):
     legend_strip : LegendStrip
         Legend above the projections: the sample classes in one row group, and the box marks in
         the next.
-    plot_size_box, marker_size_box : QComboBox
-        Layout and marker size choices. The last layout, Matrix view, shows every ordered pair
-        of variables. A change between it and another layout emits ``matrix_view_requested``;
-        the controller then calls :meth:`show_view`.
+    plot_size_box, marker_size_box, show_box : QComboBox
+        Layout, marker size, and display choices (Samples or Class shares). The last layout,
+        Matrix view, shows every ordered pair of variables as a scatterplot matrix. A change
+        between it and another layout emits ``matrix_view_requested``; the controller then
+        calls :meth:`show_view`. A display change emits ``share_view_changed``.
     hints_box : QCheckBox
         Show hints: shows or hides the explanations.
     samples_field : QLineEdit or None
@@ -1577,6 +1588,7 @@ class XRayWindow(QMainWindow):
     grid_changed = Signal(int, int, bool)
     matrix_view_requested = Signal(bool)
     marker_scale_changed = Signal(object)
+    share_view_changed = Signal(bool)
     revert_requested = Signal()
     bound_revert_requested = Signal(int, bool, int)
     row_revert_requested = Signal(int, bool)
@@ -1606,6 +1618,9 @@ class XRayWindow(QMainWindow):
         self._domain = domain
         self._stored = domain.sample_data is not None
         self._noun = "point" if self._stored else "sample"
+        # The word for an accepted design: "valid" with physical feasibility requirements, else
+        # "good"; the controller sets it from the drawn classes (set_class_word).
+        self._class_word = "good"
         metrics = QFontMetrics(self.font())
         # One row-label width for the Parameters and Quantities panels and their heading rows,
         # wide enough for the longest label and for a check box with its text. The Variables
@@ -2379,7 +2394,7 @@ class XRayWindow(QMainWindow):
         if matrix_columns is not None:
             self._layout_tooltip += (
                 f" Matrix view: every ordered pair, {matrix_columns} per row; row i holds "
-                "variable i on the vertical axis."
+                "variable i on the vertical axis, column j variable j on the horizontal axis."
             )
         self.plot_size_box.setToolTip(self._layout_tooltip)
         header.addWidget(self.plot_size_box)
@@ -2390,21 +2405,40 @@ class XRayWindow(QMainWindow):
             self.marker_size_box.addItem(text)
         self.marker_size_box.setCurrentIndex(0)
         self.marker_size_box.setToolTip(
-            "Draw the sample markers smaller or larger. Auto draws small markers in a projection "
-            "whose markers would together cover more than its plot area, and normal markers "
-            "otherwise."
+            "Draw the sample markers smaller or larger. Auto keeps the markers of the densest "
+            "projection from covering more than 35 % of its plot area (tiny only for very "
+            "dense data), "
+            "uses large markers when they would cover less than 8 % of it, and normal markers "
+            "otherwise; one size applies to every projection."
         )
         self.marker_size_box.currentIndexChanged.connect(
             lambda index: self.marker_scale_changed.emit(MARKER_SCALES[index][1])
         )
         header.addWidget(self.marker_size_box)
+        header.addSpacing(6)
+        header.addWidget(_label("Show:"))
+        self.show_box = QComboBox()
+        self.show_box.addItem("Samples")
+        self.show_box.addItem("Class shares")
+        self.show_box.setToolTip(
+            "Samples: one marker per sample. Class shares: each projection divides its design "
+            "space into cells, shades each cell by its share of good samples, and hatches the "
+            "most frequent failure where not all are good. Shares stay readable where "
+            "markers cover one another."
+        )
+        self.show_box.currentIndexChanged.connect(
+            lambda index: self.share_view_changed.emit(index == 1)
+        )
+        # The explanation above the plots says how to read the shown display.
+        self.show_box.currentIndexChanged.connect(lambda _: self._show_hint())
+        header.addWidget(self.show_box)
         self.go_to_box = QComboBox()
         self.go_to_box.addItem("All projections")
         names = [unicode_text(variable.display_name or "") for variable in domain.variables]
         for first, second in domain.desired_pairs:
             self.go_to_box.addItem(f"{names[first]} vs. {names[second]}")
         self.go_to_box.setToolTip("Show one projection large, or all projections.")
-        for box in (self.plot_size_box, self.marker_size_box, self.go_to_box):
+        for box in (self.plot_size_box, self.marker_size_box, self.show_box, self.go_to_box):
             box.setFixedHeight(_FIELD_HEIGHT)
         # A thin divider separates the display settings from the projection navigation.
         header.addSpacing(4)
@@ -2534,8 +2568,9 @@ class XRayWindow(QMainWindow):
         -----
         The Layout box selects Matrix view, or the last layout of the normal view, without
         emitting a new request. The View box lists the shown pairs, and the grid returns from a
-        single-projection view to all projections. The matrix grid has one row per variable, so
-        it uses the number of variables minus one as its fixed column count.
+        single-projection view to all projections. The matrix grid is a scatterplot matrix with
+        one row and one column per variable, so it has the square of the variable count as its
+        tiles, the diagonal tiles included, and the variable count as its fixed column count.
         """
         self._matrix_view = matrix
         target = "matrix" if matrix else self._grid_rule
@@ -2550,8 +2585,11 @@ class XRayWindow(QMainWindow):
         self.go_to_box.addItem("All projections")
         for first, second in pairs:
             self.go_to_box.addItem(f"{names[first]} vs. {names[second]}")
-        columns = max(len(self._domain.variables) - 1, 1)
-        self._projection_area.set_view(max(len(pairs), 1), columns if matrix else self._grid_rule)
+        columns = max(len(self._domain.variables), 1)
+        self._projection_area.set_view(
+            columns * columns if matrix else max(len(pairs), 1),
+            columns if matrix else self._grid_rule,
+        )
         self._show_projection_controls()
         self._show_hint()
 
@@ -3161,6 +3199,24 @@ class XRayWindow(QMainWindow):
             self.save_path_field.setText(native)
         self.save_path_field.setToolTip(f"Set the parent folder of saved results.\n{path}")
 
+    def set_class_word(self, word: str) -> None:
+        """Set the word for an accepted design in the explanation, and show it again.
+
+        Parameters
+        ----------
+        word : str
+            ``"valid"`` when the problem has physical feasibility requirements, else
+            ``"good"``, as the legend uses.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if word != self._class_word:
+            self._class_word = word
+            self._show_hint()
+
     def _show_hint(self) -> None:
         """Explain the projections and what a click on them does on the current tab.
 
@@ -3227,7 +3283,8 @@ class XRayWindow(QMainWindow):
         noun = self._noun
         guidance = not hasattr(self, "hints_box") or self.hints_box.isChecked()
         evidence = (
-            f"{noun.capitalize()}s are evidence, not proof that every design in the box is good."
+            f"{noun.capitalize()}s are evidence, not proof that every design in the box is "
+            f"{self._class_word}."
         )
         if not guidance and inspect:
             text = f"Click a point to select the nearest {noun}; Ctrl+arrow keys step."
@@ -3243,9 +3300,30 @@ class XRayWindow(QMainWindow):
                 f"while Inspect is open. {evidence}"
             )
         else:
+            shares = hasattr(self, "show_box") and self.show_box.currentIndex() == 1
+            cells = (
+                f"is shaded by the share of its {noun}s that are {self._class_word}; where not "
+                "all are, the hatch shows the most frequent failure. A cell with fewer than five "
+                f"{noun}s is gray."
+            )
+            marks = (
+                f"one {noun} per mark; its color and shape give its class, as the legend explains."
+            )
+            if self._matrix_view and not shares:
+                # The three regions of the matrix show different things.
+                reading = (
+                    f"Below the diagonal, each projection shows {marks} Above the diagonal, each "
+                    f"projection shows cells: each cell {cells} On the diagonal, each tile shows "
+                    f"the share of each class along its variable, from the {noun}s of its column "
+                    "whose other plotted variable lies inside the box; an interval with fewer "
+                    f"than five {noun}s stays empty."
+                )
+            elif shares:
+                reading = f"Each cell of a projection {cells}"
+            else:
+                reading = f"Each projection shows {marks}"
             text = (
-                f"Each projection shows one {noun} per mark; its color and shape give its class, "
-                f"as the legend explains.{self._violation_rule()} {evidence} Drag a dashed box "
+                f"{reading}{self._violation_rule()} {evidence} Drag a dashed box "
                 f"edge to move a bound; open Inspect (I) to select a {noun}; ◀ ▶ show one "
                 "projection at a time."
             )

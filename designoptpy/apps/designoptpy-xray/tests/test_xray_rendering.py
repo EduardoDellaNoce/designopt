@@ -30,7 +30,7 @@ from xray_domains import (
 from designoptpy.core import DesignEvaluation
 from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designoptpy.xray import XRayRenderPolicy, create_xray_gui
-from designoptpy.xray.gui import _axis_label, wrap_text_to_limit
+from designoptpy.xray.gui import _axis_label, _cell_edges, _cell_index, wrap_text_to_limit
 
 
 def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
@@ -106,7 +106,8 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
     -----
     ``markersize`` is a line marker diameter in points, so the solid box outline gets the
     diameter 4. ``s`` is a scatter marker area in points squared, so the sample markers get the
-    area 16, the area of a marker with diameter 4. No unit conversion takes place.
+    area 16, the area of a marker with diameter 4. No unit conversion takes place. The test
+    selects the Normal marker size, because Auto scales the markers of a sparse projection.
 
     Regression: A plot option key or value being changed between the domain and Matplotlib.
     """
@@ -114,6 +115,7 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
     domain.configure(plot_options_box={"markersize": 4}, plot_options_valid={"s": 16})
     controller = create_xray_gui(domain, show=False)
     try:
+        controller.window.marker_size_box.setCurrentText("Normal")
         axes = controller.axes[(0, 1)]
         # The solid outline is the box of the shown samples; the dashed one is the current box.
         outlines = [
@@ -154,9 +156,10 @@ def test_box_outlines_lie_above_every_sample_of_a_dense_projection() -> None:
     controller = create_xray_gui(domain, show=False)
     try:
         axes = controller.axes[(0, 1)]
-        outlines = [line for line in axes.get_lines() if len(line.get_xdata()) == 5]
-        # The solid box of the shown samples and the dashed current box.
-        assert len(outlines) == 2
+        # The solid box of the shown samples and the dashed current box. The guides at the
+        # bounds are straight lines of two points; a box outline has at least four corners.
+        outlines = [line for line in axes.get_lines() if len(line.get_xdata()) >= 5]
+        assert {line.get_linestyle() for line in outlines} == {"-", "--"}
         samples = [item for item in axes.collections if len(item.get_offsets())]
         assert sum(len(item.get_offsets()) for item in samples) == 2_000
         assert max(item.get_zorder() for item in samples) < min(
@@ -364,3 +367,166 @@ def test_axis_label_renders_scripts_only_where_they_read_as_scripts() -> None:
     assert _axis_label("a_", "") == "a_"
     assert _axis_label("_b", "") == "_b"
     assert _axis_label("a_b_c", "") == "a_b_c"
+
+
+def test_projection_title_counts_the_good_samples_inside_the_box() -> None:
+    """Each projection title states how many samples inside its box are good.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The model accepts a design when its first coordinate is below 0.5. The box covers
+    ``[0.25, 0.75]`` in both variables, so about half of the samples inside it are bad. The
+    test counts the retained samples inside the box itself and compares the title.
+
+    Regression: a title that counts samples outside the box, or counts bad samples as good.
+    """
+
+    class LeftHalf:
+        """Accept designs whose first coordinate lies below one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the normalized deficit ``x - 0.5`` and no physical columns.
+
+            Parameters
+            ----------
+            samples : np.ndarray
+                Finite real design matrix with one sample per row and two columns.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance deficit column, positive (bad) at ``x > 0.5``, and zero
+                physical feasibility columns.
+            """
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    domain = XRayDomain(
+        LeftHalf(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=400,
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller.runtime.projections[0].samples
+        inside = np.all((samples >= 0.25) & (samples <= 0.75), axis=1)
+        good = inside & (samples[:, 0] <= 0.5)
+        assert 0 < np.count_nonzero(good) < np.count_nonzero(inside)
+        count, total = np.count_nonzero(good), np.count_nonzero(inside)
+        share = round(100 * count / total)
+        expected = f"Solid box: {count:,} of {total:,} good ({share} %)"
+        assert controller.axes[(0, 1)].get_title() == expected
+    finally:
+        controller.close()
+
+
+def test_class_shares_display_shades_cells_by_their_good_share() -> None:
+    """The Class shares display shades a cell by the share of its good samples.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The model accepts a design when its first coordinate is at most one half. The box bounds
+    0.25 and 0.75 are cell edges. A cell that lies wholly left of 0.5 holds only good samples,
+    so it takes the strongest shade (all good); a cell that lies wholly right of 0.5 holds no
+    good sample, so it has no shade. The markers are hidden in this display.
+
+    Regression: shares that count samples of other cells, cells that straddle a box bound, or
+    markers drawn on top of the shares.
+    """
+
+    class LeftHalf:
+        """Accept designs whose first coordinate lies at or below one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the normalized deficit ``x - 0.5`` and no physical columns.
+
+            Parameters
+            ----------
+            samples : np.ndarray
+                Finite real design matrix with one sample per row and two columns.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance deficit column, positive (bad) at ``x > 0.5``, and zero
+                physical feasibility columns.
+            """
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    domain = XRayDomain(
+        LeftHalf(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=2_500,
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        controller.window.show_box.setCurrentText("Class shares")
+        axes = controller.axes[(0, 1)]
+        assert not any(item.get_visible() for item in axes.collections)
+        shaded = [
+            item
+            for item in axes.patches
+            if item.get_label() == "_share" and item.get_facecolor()[3] > 0
+        ]
+        # The first shade is "all good". Each cell is a closed rectangle: four corners and one
+        # closing vertex.
+        cells = [item.get_path().vertices.reshape(-1, 5, 2)[:, :4] for item in shaded]
+        left, right = cells[0][:, :, 0].min(axis=1), cells[0][:, :, 0].max(axis=1)
+        # The all-good cells start at the lower bound and end at or left of 0.5; no shaded
+        # cell lies wholly right of 0.5.
+        assert left.min() == pytest.approx(0.0)
+        assert right.max() <= 0.5 + 1e-12
+        assert all(np.all(item[:, :, 0].min(axis=1) < 0.5 - 1e-12) for item in cells)
+        # The box bounds are cell edges, so no cell straddles them.
+        edges = np.concatenate(
+            [
+                item.get_path().vertices[:, 0]
+                for item in axes.patches
+                if item.get_label() == "_share"
+            ]
+        )
+        assert np.any(np.isclose(edges, 0.25)) and np.any(np.isclose(edges, 0.75))
+    finally:
+        controller.close()
+
+
+def test_share_cells_count_a_sample_on_the_upper_box_bound_inside_the_box() -> None:
+    """A sample on the upper box bound counts in the share cell inside the box.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The box counts of the titles include the bounds, so a sample exactly on the upper bound is
+    inside the box. The share cells must agree: such a sample belongs to the last cell inside
+    the box, not to the first cell above it. A narrow box refines only the box, not the whole
+    interval.
+
+    Regression: failures on the upper bound drawn outside the box, so a supported inside cell
+    looked all good; or a narrow box that split the whole design space into thousands of cells.
+    """
+    edges = _cell_edges(0.0, 1.0, 0.25, 0.75, 4, 2)
+    np.testing.assert_allclose(edges, [0.0, 0.25, 0.5, 0.75, 1.0])
+    cells = _cell_index(edges, np.array([0.7, 0.75, 0.8, 1.0]), 0.75)
+    np.testing.assert_array_equal(cells, [2, 2, 3, 3])
+    assert len(_cell_edges(0.0, 1.0, 0.5, 0.5001, 5, 1)) - 1 <= 7

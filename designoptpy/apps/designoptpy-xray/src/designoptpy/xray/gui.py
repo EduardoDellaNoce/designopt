@@ -36,17 +36,19 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
 from matplotlib.collections import Collection, PathCollection
-from matplotlib.colors import to_hex
+from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.mathtext import MathTextParser
-from matplotlib.patches import Patch, Rectangle
+from matplotlib.patches import Patch, PathPatch, Rectangle
 from matplotlib.path import Path as MarkerPath
+from matplotlib.patheffects import Normal, Stroke
 from matplotlib.ticker import EngFormatter, FixedLocator
 from matplotlib.transforms import Bbox
-from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtCore import QSize, Qt, QThread, QTimer
 from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
@@ -110,23 +112,80 @@ from ._window import (
 type SelectionCallback = Callable[[np.ndarray], None]
 
 # Space around each square projection, in inches. The space holds the tick labels and axis labels.
-# Stored-row projections also have a title with their row count, so they need more space on top.
+# Each projection has a title line: the counts inside the box of its samples, or the row count
+# of stored rows.
 _MARGIN_LEFT = 0.62
 _MARGIN_RIGHT = 0.16
 _MARGIN_BOTTOM = 0.52
-_MARGIN_TOP = 0.14
-_MARGIN_TOP_WITH_TITLE = 0.34
+_MARGIN_TOP = 0.32
+# Font size, in points, of the title of a projection, the smallest size that a narrow tile may
+# give it, and the estimated width of one title character in font sizes; see _fit_titles.
+_TITLE_SIZE = 9.5
+_TITLE_SMALLEST = 7.0
+# Title size below which the projection titles drop their prefix, and that prefix.
+_TITLE_COMPACT = 8.5
+_TITLE_PREFIX = "Solid box: "
+_TITLE_CHARACTER_WIDTH = 0.5
+# Hatches of the requirement classes in the class-share views, in requirement order and repeated.
+# A hatch keeps the classes apart without color; valid shares have none, and physically
+# infeasible shares use the other diagonal ("////") on white.
+_SHARE_HATCHES = ("\\\\\\", "...", "|||", "---", "+++", "xxx")
+# Hatch of physically infeasible shares: small circles, the area version of the open ring.
+_INFEASIBLE_HATCH = "ooo"
+# Line width, in points, of the hatches of the share views: thin, so the hatches stay a cue
+# and do not darken a region.
+_HATCH_WIDTH = 0.6
+# Hatch and hatch color of a cell with too few samples for a share.
+# Hatch of a cell whose most frequent failure does not lead the next one by more than sampling
+# noise, and its class number in the share drawing.
+_MIXED_HATCH = "xx"
+# Hatch color of mixed failures: a light gray, so cells without a clear failure stay quiet.
+_MIXED_COLOR = "#909090"
+# Opacity of the unclear crosses on every cell: a mid-gray at this opacity stays visible on the
+# green shades and stays quieter than a failure hatch.
+_UNCLEAR_ALPHA = 0.6
+# Width, in points, of an unclear cross (at most half its cell).
+_CROSS_SIZE = 6.0
+# The result line of an export legend wraps at this many characters: wider than the class
+# labels, so it takes fewer lines.
+_RESULT_CHARACTERS = 40
+_MIXED_FAILURES = -9
+# Opacity of the light failure hatch in cells where at least half of the samples are good.
+_LIGHT_HATCH_ALPHA = 0.3
+_SPARSE_COLOR = "#d0d0d0"
+# Strength of the good color (mixed with white) of the good-share levels of the Class shares
+# display: all good, 75 to 99 %, 50 to 74 %, 25 to 49 %, 1 to 24 %, and none good.
+_SHARE_TINTS = (1.0, 0.78, 0.54, 0.34, 0.18, 0.0)
+# Samples per cell that the Class shares display aims at.
+_CELL_SAMPLES = 100.0
+# Smallest number of cells across the box in each axis of the Class shares display.
+_BOX_CELLS = 6
+# Samples per cell that a finer grid across the box must keep; see XRayController._plot_shares.
+_MIN_CELL_SAMPLES = 50.0
+# Smallest number of samples in a bin of a class-share profile of the matrix view. A bin with
+# fewer samples shows no share, because a share of very few samples varies too much.
+_PROFILE_MINIMUM = 5
 # Space between the legend and the edges of its tile, in inches.
 _LEGEND_INSET = 0.12
 # Legend labels wrap at this many characters, so the legend fits one tile.
 _LEGEND_CHARACTERS = 28
 # Smallest and largest legend font sizes, in points. The legend takes the largest size in this
 # range that fits its tile, so it fills a large tile and stays inside a small one.
-_LEGEND_FONT_RANGE = (7.0, 12.0)
+_LEGEND_FONT_RANGE = (8.0, 10.0)
+# Font size, in points, of the note below the projections of an export.
+_NOTE_SIZE = 8.5
+# Longest line of that note, in characters.
+_NOTE_CHARACTERS = 150
 # Line widths, in points, of the solution box at the last plot update and of the current box. The
 # solid box is wider, so it stays visible on both sides of the dashed box when the two match.
-_SAMPLE_BOX_WIDTH = 2.2
+_SAMPLE_BOX_WIDTH = 1.9
 _CURRENT_BOX_WIDTH = 1.6
+# Line width, in points, of a moved side of the current box: a side whose bound differs from the
+# box of the shown samples. It crosses the samples alone, so it is wider than a resting side.
+_MOVED_BOX_WIDTH = 2.2
+# Width, in points, that a white halo adds to the dashed current box where it no longer lies on
+# the box of the shown samples, so the moved outline stays visible over dense samples.
+_EDITED_HALO_WIDTH = 2.0
 # Each axis extends this fraction of its design-space length beyond the design space. A bound at
 # the edge of the design space then stays visible beside the axes frame.
 _AXIS_PADDING = 0.02
@@ -143,7 +202,7 @@ _REQUIREMENT_AREA = 20.0
 # Marker areas of the filled requirement shapes. Matplotlib sizes each shape by its bounding
 # square, and a triangle fills half of it, a cross or plus about two thirds, and a square or a
 # diamond all of it. The areas give each shape about the ink of a 16 square-point valid circle.
-_SHAPE_AREAS: dict[str, float] = {"^": 22.0, "v": 22.0, "s": 13.0, "D": 13.0, "X": 18.0, "P": 18.0}
+_SHAPE_AREAS: dict[str, float] = {"^": 25.0, "v": 25.0, "s": 13.0, "D": 13.0, "X": 18.0, "P": 18.0}
 # Drawing order of the sample classes. Valid samples lie lowest, so a bad sample in a mixed
 # region stays visible: a box that holds bad designs must not look good. Physically infeasible
 # rings follow, then the requirement classes, then the rare model-rejected rows.
@@ -151,21 +210,35 @@ _VALID_ZORDER = 1.0
 _INFEASIBLE_ZORDER = 1.1
 _REQUIREMENT_ZORDER = 1.2
 _REJECTED_ZORDER = 1.4
+# Drawing order of the few bad, infeasible, and rejected samples inside a nearly clean box: above
+# every interleaved layer (up to 1.9) and above the box outlines (2), so a failure on a box edge
+# stays visible. They are few, so they hide only a few short pieces of the outline.
+_LIFTED_ZORDER = 2.05
+# A box holds rare failures, which the drawing lifts above the good samples, when at most this
+# many, or this share, of its samples are not good.
+_RARE_FAILURES = 10
+_RARE_SHARE = 0.05
+# Factor on the marker area of a lifted failure.
+_LIFTED_SIZE = 2.5
+# Edge width, in points, of a lifted failure.
+_LIFTED_EDGE_WIDTH = 1.0
 # Edge color of a good-design dot, as a fraction of its fill color. A darker edge of the same hue
 # separates a dot from the markers around it and keeps the full fill saturation.
 _VALID_EDGE_SHADE = 0.55
 # Default look of the sample classes; the plot options of the domain override each key. Green
 # filled circles are valid designs and red open rings are physically infeasible designs, so the
 # fill (filled or open) separates the two classes also in grayscale. A ring stays open, so a
-# requirement cross drawn on the same row stays visible inside it. Model-rejected rows have no
-# model result, which is neither good nor bad, so they are dark gray open squares.
+# requirement shape drawn on the same row stays visible inside it. The ring is wider than the
+# requirement shapes, so a small gap separates it from a shape inside, and a darker shade of the
+# red separates it from a red requirement shape. Model-rejected rows have no model result,
+# which is neither good nor bad, so they are dark gray open squares.
 _VALID_STYLE: dict[str, object] = {"c": GOOD_COLOR, "marker": "o", "s": 16, "linewidths": 0.5}
 _INFEASIBLE_STYLE: dict[str, object] = {
     "facecolors": "none",
-    "edgecolors": BAD_COLOR,
+    "edgecolors": darker_color(BAD_COLOR, 0.75),
     "marker": "o",
-    "s": 22,
-    "linewidths": 0.9,
+    "s": 36,
+    "linewidths": 1.0,
     "zorder": _INFEASIBLE_ZORDER,
 }
 _REJECTED_MARKER = "s"
@@ -180,8 +253,15 @@ _LEGEND_MARKER_AREA = 30.0
 # A projection with fewer than two layers of samples draws each class in one piece.
 _DRAW_LAYERS = 16
 _LAYER_SAMPLES = 100
-# Marker coverage above which the Auto marker size chooses Small markers.
-_AUTO_COVERAGE = 0.5
+# Marker coverages of the Auto marker size: above the first, the markers shrink until they cover
+# that share of the plot area (down to the Tiny factor); below the second, Large markers. See
+# XRayController._auto_marker_scale.
+_AUTO_COVERAGE = 0.35
+_AUTO_SPARSE_COVERAGE = 0.08
+# Smallest Auto factor while shapes can still be read, and the coverage above which no shape can
+# be read and the factor may go down to Tiny.
+_AUTO_SMALLEST = 0.45
+_AUTO_DENSE_COVERAGE = 2.5
 # Plain-language meaning of each termination reason of a box optimization, and whether the stop
 # is a convergence. The reason states why the stochastic search stopped. It is not a proof that
 # every design in the box is good. Every other stop is reported as a warning, because the box is
@@ -511,9 +591,12 @@ class XRayController:
     the result. This method is called blitting.
 
     The window has two views. The normal view shows ``domain.desired_pairs``. The matrix view
-    shows every ordered pair: row ``i`` holds variable ``i`` on the vertical axis against each
-    other variable. ``domain.initial_view`` selects the first view, so a session that starts in
-    the matrix view evaluates its pairs once. A view change shows, without new samples, the
+    shows every ordered pair as a scatterplot matrix: row ``i`` holds variable ``i`` on the
+    vertical axis, column ``j`` holds variable ``j`` on the horizontal axis, and the diagonal
+    tiles show the class shares along each variable. A reader therefore compares the
+    projections of one row or one column at the same axis scale. ``domain.initial_view``
+    selects the first view, so a session that starts in the matrix view evaluates its pairs
+    once. A view change shows, without new samples, the
     last result of the target view when it is current, or else the shown result rearranged for
     the target pairs when that result is current. A rearranged result takes each missing pair
     from its transpose, with the axes swapped (``reuse_transposed_pair_samples``). Without a
@@ -545,14 +628,22 @@ class XRayController:
     _legend_entries: tuple[list[Any], list[str]] = field(
         init=False, default_factory=lambda: ([], []), repr=False
     )
-    # The sampling note of the export legend, so the export can find and quiet its text.
-    _export_note: str = field(init=False, default="", repr=False)
+    # Legend handlers of the entries that show a marker and an area side by side, keyed by the
+    # handle tuple; see _draw_legend.
+    _legend_handlers: dict[object, HandlerTuple] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    # Height, in inches, of the band at the bottom of an export that holds the sampling note; 0
+    # outside a save. See _export_layout.
+    _footer_inches: float = field(init=False, default=0.0, repr=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
     )
-    # The dashed outline of the current solution box in each projection, keyed by its pair.
-    _box_outlines: dict[Line2D, tuple[int, int]] = field(
+    # The two dashed lines of the current solution box in each projection, with their pair and
+    # part: False for the sides that lie on the box of the shown samples, True for the moved
+    # sides, which have a white halo. See _outline_parts.
+    _box_outlines: dict[Line2D, tuple[tuple[int, int], bool]] = field(
         init=False, default_factory=dict, repr=False
     )
     # The two rings (a white halo under a black ring) that mark the selected design.
@@ -573,6 +664,21 @@ class XRayController:
     # Factor on the marker areas, from the marker size choice of the window. None selects Auto;
     # see _auto_marker_scale.
     _marker_scale: float | None = field(init=False, default=None, repr=False)
+    # True while the projections show class shares in grid cells instead of sample markers,
+    # from the Show choice of the window; see _plot_shares.
+    _share_view: bool = field(init=False, default=False, repr=False)
+    # Good-share levels and dominant failures that the Class shares display drew since the last
+    # redraw began, as ("level", index) and ("failure", class number); the legend lists them.
+    _share_drawn: set[tuple[str, int]] = field(init=False, default_factory=set, repr=False)
+    # Mean samples per shaded cell of each projection of the last share drawing; the note
+    # states their mean.
+    _cell_samples: list[float] = field(init=False, default_factory=list, repr=False)
+    # Full title of each projection; a narrow tile shows it without its prefix (_fit_titles).
+    _full_titles: dict[Axes, str] = field(init=False, default_factory=dict, repr=False)
+    # Shortest title of each projection and profile, for the narrowest tiles (_fit_titles).
+    _short_titles: dict[Axes, str] = field(init=False, default_factory=dict, repr=False)
+    # True when a redraw enlarged the few failures inside a nearly clean box; the note says so.
+    _lifted_failures: bool = field(init=False, default=False, repr=False)
     # Factor that each projection's markers currently use, so a new tile size can rescale them.
     _applied_marker_scale: dict[Axes, float] = field(init=False, default_factory=dict, repr=False)
     # Reason why Save is unavailable, or the empty text while a save can succeed.
@@ -617,6 +723,9 @@ class XRayController:
     # Every projection axes that the figure holds, shown or hidden, keyed by its pair. A view
     # change hides the axes of the earlier view and reuses them when that view returns.
     _axes_pool: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict, repr=False)
+    # One axes per design variable on the diagonal of the matrix view. Each shows the class
+    # shares along the variable of its row and its column. Hidden in the normal view.
+    _diagonal_axes: list[Axes] = field(init=False, default_factory=list, repr=False)
 
     synchronous_initial: bool = True
     initial_evaluation: bool = True
@@ -924,6 +1033,9 @@ class XRayController:
         self._selection_markers.clear()
         self._overlays.clear()
         self._background = None
+        self._share_drawn.clear()
+        self._cell_samples.clear()
+        self._lifted_failures = False
         # The artists take the font of the DesignOptPy figures when they are created.
         with _plot_style():
             for pair, axes in self.axes.items():
@@ -947,6 +1059,14 @@ class XRayController:
                 self._format_axes(axes, pair)
                 self._plot_boundaries(axes, pair)
                 self._plot_selection_marker(axes, pair)
+            if self._matrix_view:
+                # The diagonal of the matrix shows the class shares along each variable.
+                for variable, axes in enumerate(self._diagonal_axes):
+                    try:
+                        self._plot_profile(axes, variable)
+                    except Exception as error:
+                        self.last_error = error
+                        rendered = False
         selected_pair = self._selected_pair
         if (
             self.runtime.selected_values is not None
@@ -958,6 +1078,9 @@ class XRayController:
             self._selected_marker = _artist_marker(self.axes[selected_pair], self._selected_key)
             self.window.show_class_marker(self._selected_marker)
         self._place_selection_markers()
+        # One Auto marker factor for the whole figure; see _rescale_auto_markers.
+        self._rescale_auto_markers()
+        self._fit_titles()
         if projection_map and set(projection_map) != set(self.axes):
             # The axes come from the pairs of the shown view. After a later desired_pairs edit,
             # the figure has no axes for some retained projections, so it cannot show them.
@@ -1056,65 +1179,76 @@ class XRayController:
         Returns
         -------
         str
-            Text such as ``Inside the box (summed over 10 projections): 982 of 1,000 samples are
-            valid (98.2 %).``
+            Text such as ``Inside the solid box, pooled over 10 projections: 982 of 1,000 samples
+            are valid (98 %).``, the same sentence as the result line of an export.
 
         Notes
         -----
         A sample lies inside the box when its two plotted coordinates lie inside the box. Its
-        other coordinates lie inside the box already, because they were sampled there, or, for
-        stored data, because the projection shows only such rows. The count adds the samples of
-        all projections, so the text names that scope. A stored point can appear in several
-        projections, so with stored data the text says that it counts once per projection. A
-        transposed pair that reuses the samples of its pair counts those samples again, and the
-        text then says so. It is
-        a sampled estimate: it is evidence, not a proof that every design in the box is valid.
-        Both modes use the phrase "summed over", so the two texts describe the count alike.
-        The class word follows the legend: valid when physical feasibility requirements exist,
-        good otherwise.
+        other coordinates lie inside the box already, because they were sampled there. For a
+        model source, the count pools the samples of all projections, and a transposed pair
+        that reuses the samples of its pair counts once (see :meth:`_pooled_text`). Stored rows
+        are the exception: every stored projection holds
+        the same rows inside the box, so the text counts those rows once, as the legend strip
+        and the saved note do (see :meth:`_stored_box_text`). It is a sampled estimate: it is
+        evidence, not a proof that every design in the box is valid. The class word follows the
+        legend: valid when physical feasibility requirements exist, good otherwise.
         """
-        total = valid = 0
-        physical = False
-        for projection in self.runtime.projections:
-            x, y = projection.dimensions
-            sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
-            box = projection.solution_box
-            points = projection.samples
-            inside = (
-                (points[:, sample_x] >= box.lower[x])
-                & (points[:, sample_x] <= box.upper[x])
-                & (points[:, sample_y] >= box.lower[y])
-                & (points[:, sample_y] <= box.upper[y])
-            )
-            rejected = (
-                np.zeros(len(points), dtype=bool)
-                if projection.model_rejected is None
-                else projection.model_rejected
-            )
-            accepted = projection.is_good & projection.is_feasible & ~rejected
-            total += int(np.count_nonzero(inside))
-            valid += int(np.count_nonzero(inside & accepted))
-            required = projection.physical_feasibility_required
-            if required is None:
-                deficit = projection.physical_feasibility_deficit
-                required = deficit is None or deficit.shape[1] > 0
-            physical = physical or bool(required)
-        noun = "points" if self._stored_source else "samples"
-        if total == 0:
-            return f"No {noun[:-1]} lies inside the box."
-        word = "valid" if physical else "good"
-        count = len(self.runtime.projections)
-        scope = f"summed over {count} projection{'' if count == 1 else 's'}"
         if self._stored_source:
-            scope += "; a point counts once per projection"
-        elif self.runtime.projection_result is not None and (
-            self.runtime.projection_result.work_plan.reused_pair_count
-        ):
-            scope += "; a transposed pair counts the samples of its pair again"
-        # Non-breaking spaces keep "N of M samples" on one line when the status wraps.
+            return self._stored_box_text() or "No stored point lies inside the box."
+        # The window and an export state the same pooled count; see _pooled_text.
+        return self._pooled_text()
+
+    def _pooled_tallies(self) -> list[tuple[int, int, bool]]:
+        """Return the box counts of the projections, each sample set once.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        list of tuple[int, int, bool]
+            :func:`_box_counts` of each projection. A transposed pair that reuses the samples of
+            its pair shows the same samples again, so then each unordered pair counts once.
+        """
+        projections = list(self.runtime.projections)
+        result = self.runtime.projection_result
+        if result is not None and result.work_plan.reused_pair_count:
+            seen: set[frozenset[int]] = set()
+            kept = []
+            for item in projections:
+                pair = frozenset(item.dimensions)
+                if pair not in seen:
+                    seen.add(pair)
+                    kept.append(item)
+            projections = kept
+        return [_box_counts(item) for item in projections]
+
+    def _pooled_text(self) -> str:
+        """Return the pooled count of the good samples inside the solid box, as one sentence.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            Text such as ``Inside the solid box, pooled over 10 projections: 1,452 of 7,483
+            samples are good (19 %).``, or that no sample lies inside the box.
+
+        Notes
+        -----
+        Every sample inside the box, in any projection, is a uniform sample of the whole box,
+        because its other variables were drawn inside the box. The pooled count therefore
+        estimates the share of good designs in the box. It is a sampled estimate, not a proof.
+        """
+        tallies = self._pooled_tallies()
+        inside = sum(count for count, _, _ in tallies)
+        accepted = sum(count for _, count, _ in tallies)
+        if not inside:
+            return "No sample lies inside the solid box."
+        word = "valid" if any(physical for _, _, physical in tallies) else "good"
         return (
-            f"Inside the box ({scope}): {valid:,}\u00a0of\u00a0{total:,}\u00a0{noun} are {word} "
-            f"({100 * valid / total:.3g}\u00a0%)."
+            f"Inside the solid box, pooled over {len(tallies)} projections: {accepted:,} of "
+            f"{inside:,} samples are {word} ({_share_text(accepted, inside)})."
         )
 
     def _optimization_outcome(
@@ -1848,6 +1982,29 @@ class XRayController:
         if not self._closed and self._active_job is None:
             self.refresh(evaluate=False)
 
+    def _on_share_view_changed(self, shares: bool) -> None:
+        """Show sample markers or class shares in grid cells, without model evaluation.
+
+        Parameters
+        ----------
+        shares : bool
+            True shows the class shares of each projection in grid cells (see
+            :meth:`_plot_shares`); False shows one marker per sample.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The choice changes the display only, so current samples stay current, and a save
+        exports the shown display. During a job, the next redraw applies the choice.
+        """
+        self._share_view = shares
+        if not self._closed and self._active_job is None:
+            self.refresh(evaluate=False)
+
     def _selected_class(self, projection: ProjectionPanel, row: int) -> tuple[str, str]:
         """Return the class text of one projection row and the legend label of its marker.
 
@@ -1861,7 +2018,8 @@ class XRayController:
         Returns
         -------
         tuple[str, str]
-            The class text, such as ``Valid design`` or the violation text of a requirement,
+            The class text, such as ``Valid design`` (the library label ``valid design`` with a
+            capital letter) or the violation text of a requirement,
             and the key of the marker on top, which gives the class color: the identifier of a
             requirement class, because violation texts can repeat, or a legend label.
 
@@ -1882,28 +2040,31 @@ class XRayController:
             quantities = self.domain.quantities_of_interest
             if self.domain.marker_colors_criterion is None:
                 parts.append("Bad design")
-                labels.append("Bad design")
+                # The merged class is requirement class 1; its id survives a configured label.
+                labels.append(f"{_REQUIREMENT_GID}1")
             elif violated <= len(quantities):
                 parts.append(quantities[violated - 1].violation_text)
                 labels.append(f"{_REQUIREMENT_GID}{violated}")
             else:
-                # plot_projection names an index without a quantity record this way.
-                parts.append(f"requirement {violated}")
-                labels.append(f"requirement {violated}")
+                # plot_projection names an index without a quantity record this way; the class
+                # keeps its id when a configured label renames it.
+                parts.append(f"violates requirement {violated}")
+                labels.append(f"{_REQUIREMENT_GID}{violated}")
         if not projection.is_feasible[row]:
             parts.append("physically infeasible")
             labels.append("physically infeasible")
         if not parts:
+            # The text starts with a capital letter, as the legend does; the key is the label.
             label = next(
                 (
                     str(artist.get_label())
                     for axes in self.axes.values()
                     for artist in axes.collections
-                    if artist.get_label() in ("Valid design", "Good design")
+                    if artist.get_label() in ("valid design", "good design")
                 ),
-                "Valid design",
+                "valid design",
             )
-            return label, label
+            return label[:1].upper() + label[1:], label
         text = "; ".join(parts)
         return text[:1].upper() + text[1:], labels[0]
 
@@ -2152,7 +2313,9 @@ class XRayController:
         more column of that row instead, so the export has no row that holds the legend alone.
         In the matrix view, the legend takes one more column at the right, as high as the matrix,
         so row ``i`` still holds variable ``i`` on every vertical axis, also when the window shows
-        one projection. At the end it
+        one projection. A band below the projections, across the whole width, holds the note of
+        :meth:`_sampling_note` at ``_NOTE_SIZE``; the figure grows by the height of the band, so
+        the tiles keep their size, and the legend keeps a readable size. At the end it
         restores the size and the layout of the window and redraws the canvas, so the kept pixels
         of the window match the window again.
         """
@@ -2180,17 +2343,52 @@ class XRayController:
             export_width = width / columns * (len(self.axes) + 1)
             columns = len(self.axes) + 1
             self._grid_shape = (rows, columns)
-        export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
-        figure.set_size_inches(export_width, height * export_rows / rows, forward=False)
+        export_rows = (
+            matrix_grid[0]
+            if self._matrix_view
+            else ceil((len(self.axes) + self._legend_tiles()) / columns)
+        )
+        # The note on what each projection samples lies in a band below the projections, across
+        # the whole width, so the legend keeps a readable size and the note is not squeezed into
+        # the narrow legend column.
+        note = self._sampling_note().replace(" %", "\x00%")
+        # Lines of at most _NOTE_CHARACTERS characters scan more easily than full-width lines.
+        characters = min(
+            max(int((export_width - 2 * _LEGEND_INSET) * 72.0 / (0.47 * _NOTE_SIZE)), 40),
+            _NOTE_CHARACTERS,
+        )
+        note = wrap_text_to_limit(note, characters).replace("\x00", " ")
+        footer = (note.count("\n") + 1) * _NOTE_SIZE * 1.3 / 72.0 + 2 * _LEGEND_INSET
+        figure.set_size_inches(export_width, height * export_rows / rows + footer, forward=False)
+        self._footer_inches = footer
+        with _plot_style():
+            note_text = figure.text(
+                _LEGEND_INSET / export_width,
+                (footer - _LEGEND_INSET) / (height * export_rows / rows + footer),
+                note,
+                ha="left",
+                va="top",
+                fontsize=_NOTE_SIZE,
+                color=NEUTRAL_COLOR,
+                linespacing=1.3,
+            )
         legend_axes.set_visible(True)
+        # A saved figure shows current evidence, so the dashed current box normally lies on the
+        # solid box of the samples. The export then draws the solid box alone, as one clean line.
+        hidden = list(self._box_outlines) if self._boxes_coincide() else []
+        for outline in hidden:
+            outline.set_visible(False)
         try:
             self._place_axes(legend_tile=True)
             with _plot_style():
                 self._fit_legend_tile()
             _even_legend_markers(legend_axes.get_legend())
-            _quiet_entry(legend_axes.get_legend(), self._export_note)
             yield
         finally:
+            note_text.remove()
+            self._footer_inches = 0.0
+            for outline in hidden:
+                outline.set_visible(True)
             legend_axes.set_visible(False)
             self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)
@@ -2509,6 +2707,7 @@ class XRayController:
         self._figure = None
         self.axes.clear()
         self._axes_pool.clear()
+        self._diagonal_axes.clear()
         self._view_results.clear()
         self._requested_view = None
         self.legend_axes = None
@@ -2862,11 +3061,11 @@ class XRayController:
         No explicit inputs.
 
         The method sizes the grid from the pairs of the first view: ``domain.desired_pairs`` and
-        the maximum plots per row, or every ordered pair in rows of the variable count minus one
-        for the matrix view. The window shows the legend in a strip above the grid, so it stays
-        visible while the grid
-        scrolls. A shown window later chooses its own column count for the panel size; see
-        ``_on_grid_changed``. The method validates the render plan before it creates the
+        the maximum plots per row, or every ordered pair on a square grid of one row and one
+        column per variable for the matrix view, with one hidden name tile per variable on its
+        diagonal. The window shows the legend in a strip above the grid, so it stays visible
+        while the grid scrolls. A shown window later chooses its own column count for the panel
+        size; see ``_on_grid_changed``. The method validates the render plan before it creates the
         figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
         state changes. A callback is a function that Matplotlib or Qt calls when an input event
         occurs.
@@ -2898,6 +3097,10 @@ class XRayController:
                 self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
                 # Only an export shows these axes; the window shows the legend strip.
                 self.legend_axes.set_visible(False)
+                self._diagonal_axes = [
+                    figure.add_axes((0.1, 0.1, 0.8, 0.8), visible=False)
+                    for _ in self.domain.variables
+                ]
             else:
                 figure.text(
                     0.5, 0.5, "At least two variables are needed for projections", ha="center"
@@ -2934,6 +3137,7 @@ class XRayController:
         window.buttons["save"].clicked.connect(self._on_save)
         window.buttons["discard_optimization"].clicked.connect(self._on_discard)
         window.marker_scale_changed.connect(self._on_marker_scale_changed)
+        window.share_view_changed.connect(self._on_share_view_changed)
         window.revert_requested.connect(self._on_revert_box)
         window.bound_revert_requested.connect(self._on_bound_revert)
         window.row_revert_requested.connect(self._on_row_revert)
@@ -2971,7 +3175,9 @@ class XRayController:
         tuple of tuple[int, int]
             ``domain.desired_pairs`` for the normal view. For the matrix view, every ordered
             pair ``(j, i)`` with ``j != i``, row by row: row ``i`` puts variable ``i`` on the
-            vertical axis and the other variables, in order, on the horizontal axes.
+            vertical axis and the other variables, in order, on the horizontal axes. The grid
+            places pair ``(j, i)`` in row ``i`` and column ``j``, so every projection of a
+            column shares its horizontal variable; see :meth:`_tile_index`.
         """
         if not (self._matrix_view if matrix is None else matrix):
             return self.domain.desired_pairs
@@ -2991,14 +3197,625 @@ class XRayController:
         Returns
         -------
         tuple[int, int]
-            Rows and columns: the configured maximum per row, at most ``tiles``, or the
-            variable count minus one in the matrix view.
+            Rows and columns: the configured maximum per row, at most ``tiles``, or one row
+            and one column per design variable in the matrix view.
         """
         if self._matrix_view:
-            columns = max(len(self.domain.variables) - 1, 1)
-        else:
-            columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
+            count = max(len(self.domain.variables), 1)
+            return count, count
+        columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
         return ceil(tiles / columns), columns
+
+    def _tile_index(self, position: int) -> int:
+        """Return the grid tile of the projection at a position of :attr:`axes`.
+
+        Parameters
+        ----------
+        position : int
+            Zero-based position of the projection in :attr:`axes`.
+
+        Returns
+        -------
+        int
+            Zero-based tile, row by row. In the normal view, the tile is the position. In the
+            matrix view, pair ``(j, i)`` takes tile ``i * n + j`` of the ``n`` by ``n`` grid,
+            so the projections skip the diagonal tiles, which name the variables.
+        """
+        if not self._matrix_view:
+            return position
+        column, row = list(self.axes)[position]
+        return row * len(self.domain.variables) + column
+
+    def _plot_profile(self, axes: Axes, variable: int) -> None:
+        """Draw the class shares along one design variable on its diagonal tile of the matrix.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Diagonal axes of the variable. The method clears them.
+        variable : int
+            Zero-based design-variable index.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The tile shows, for each interval (bin) of the variable over its design space, the
+        share of each sample class among the samples in that bin, as stacked areas from 0 to
+        100 %: valid (or good) at the bottom, then each violated requirement, then physically
+        infeasible, then model rejected. The fills take the colors of the drawn markers and
+        the hatch of the class (see :meth:`_share_styles`), so the classes stay apart without
+        color. This view is a one-variable profile: it shows directly where along the variable
+        each requirement starts to fail, and so which bound of the box it limits.
+
+        The samples come from the projections of the column of the variable, pairs
+        ``(variable, j)``: there the variable varies over its design space and every other
+        variable but ``j`` lies inside the box. Only samples with variable ``j`` inside the box
+        count, so every counted sample has all other variables inside the box. The column holds
+        each other variable once, so no sample counts twice. A bin with fewer than
+        ``_PROFILE_MINIMUM`` samples has no area, so a share from very few samples is not
+        drawn. The solid black lines mark the box of the shown samples, and the gray bands
+        lie outside the design space, as in the projections.
+        """
+        record = self.domain.variables[variable]
+        lower, upper = record.lower, record.upper
+        values: list[np.ndarray] = []
+        classes: list[np.ndarray] = []
+        box_bounds: tuple[float, float] | None = None
+        for panel in self.runtime.projections:
+            if panel.dimensions[0] != variable:
+                continue
+            projection = (
+                panel.as_projection_evaluation()
+                if isinstance(panel, StoredProjectionEvaluation)
+                else panel
+            )
+            x, y = projection.dimensions
+            sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+            box = projection.solution_box
+            box_bounds = (float(box.lower[x]), float(box.upper[x]))
+            points = projection.samples
+            inside = (points[:, sample_y] >= box.lower[y]) & (points[:, sample_y] <= box.upper[y])
+            values.append(points[inside, sample_x])
+            classes.append(self._sample_classes(projection)[inside])
+            if self._stored_source:
+                # Every stored projection of the column holds the same rows inside the box, so
+                # one projection counts each row once.
+                break
+        axes.clear()
+        axes.set_visible(self._matrix_view)
+        pad = _AXIS_PADDING * (upper - lower)
+        axes.set_xlim(lower - pad, upper + pad)
+        axes.set_ylim(0.0, 1.0)
+        axes.set_facecolor(_OUTSIDE_COLOR)
+        axes.add_patch(
+            Rectangle(
+                (lower, 0.0), upper - lower, 1.0, facecolor="white", edgecolor="none", zorder=0
+            )
+        )
+        for spine in axes.spines.values():
+            spine.set_visible(False)
+        axes.tick_params(direction="out", length=3, labelsize=9.5, pad=3, color="0.5")
+        name = _axis_label(record.display_name, record.unit)
+        axes.set_title(f"Class share along {name}", fontsize=_TITLE_SIZE, pad=4)
+        self._full_titles[axes] = f"Class share along {name}"
+        self._short_titles[axes] = "Class shares"
+        label_options = dict(self.domain.axis_labels_options)
+        if "size" not in label_options:
+            label_options.setdefault("fontsize", 12)
+        axes.set_xlabel(name, **cast(dict[str, Any], label_options))
+        self._set_profile_ticks(axes, variable)
+        if tick_formatter(lower, upper) is not None:
+            axes.xaxis.set_major_formatter(EngFormatter(sep="", useMathText=True))
+        if not values:
+            return
+        position = np.concatenate(values)
+        code = np.concatenate(classes)
+        bins = int(min(max(len(position) // 60, 8), 30))
+        edges = np.linspace(lower, upper, bins + 1)
+        place = np.clip(np.searchsorted(edges, position, side="right") - 1, 0, bins - 1)
+        counts = np.bincount(place, minlength=bins).astype(float)
+        shown = counts >= _PROFILE_MINIMUM
+        denominator = np.where(shown, counts, 1.0)
+        base = np.zeros(bins)
+        for number, style, _ in self._share_styles([*self.axes.values()]):
+            rows = code == number
+            if not np.any(rows):
+                continue
+            top = base + np.bincount(place[rows], minlength=bins) / denominator
+            axes.stairs(
+                np.where(shown, top, np.nan),
+                edges,
+                baseline=np.where(shown, base, np.nan),
+                fill=True,
+                zorder=1,
+                **style,
+            )
+            base = top
+        if box_bounds is not None:
+            for bound in box_bounds:
+                axes.axvline(bound, color="black", linewidth=_SAMPLE_BOX_WIDTH * 0.7, zorder=2)
+
+    def _plot_shares(self, axes: Axes, projection: ProjectionPanel) -> None:
+        """Shade the cells of one projection by their share of good samples, in place of markers.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes that already hold the styled class collections of the projection.
+        projection : ProjectionEvaluation
+            Projection whose samples the cells count.
+
+        Returns
+        -------
+        None
+            No return value. The class collections stay in the axes for the legend and the
+            selection, but they are hidden.
+
+        Notes
+        -----
+        The **Class shares** display divides the design space of the two plotted variables into
+        cells, about ``k`` per axis, with ``k`` about the square root of the sample count
+        divided by ``_CELL_SAMPLES`` (100), from 5 to 24, so a cell holds about 100 samples, and
+        the sampling noise of a share stays below the width of a shade level. The
+        bounds of the box of the shown samples are cell edges, and the box holds the finest of 6
+        to 2 cells per axis for which a cell of every projection keeps about
+        ``_MIN_CELL_SAMPLES`` (50) samples, one value for the whole figure (see
+        :meth:`_figure_box_cells` and :func:`_cell_edges`), so every cell lies inside or outside
+        the box, and the cells inside the box describe the box alone. The note of an export
+        states the mean count per cell, so the reader can judge the noise of a share.
+
+        Each cell has one of six shades of green by the share of its good (valid) samples: all
+        good (the full good color), 75 to 99 %, 50 to 74 %, 25 to 49 %, under 25 %, or none
+        (white). This encoding has no position inside a cell, so it cannot suggest where in the
+        cell the good samples lie. In every cell that is not all good, a hatch in a darker shade
+        of the color of the most frequent failure shows which class limits that region; in a
+        cell where at least half are good, the same hatch has a low contrast
+        (``_LIGHT_HATCH_ALPHA``), so the green shade stays the main signal. The failure is a
+        violated requirement, physical infeasibility (a sample that is infeasible and also bad
+        counts as infeasible), or a rejected row. A failure counts as the most frequent only when
+        its count ``a`` leads the next count ``b`` by at least ``2 sqrt(a + b)``, about two
+        standard deviations of the difference of two counts of a multinomial sample; otherwise
+        the cell shows one small gray cross at its center (unclear: two failures nearly tied),
+        so a near tie that a
+        new sample could flip draws no false pattern. A cell with one failure kind shows it. A
+        cell with fewer than ``_PROFILE_MINIMUM`` samples is plain gray
+        instead of a shade, so a share from very few samples is not drawn, and the cell differs
+        from a cell with no good sample. Thin white lines separate the cells. This view replaces
+        a dense texture of markers, where markers cover one another
+        and shapes cannot be read. It shows no single sample: the Samples display shows those.
+        """
+        x, y = projection.dimensions
+        sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+        points = projection.samples
+        variables = self.domain.variables
+        box = projection.solution_box
+        count = int(min(max(round(float(np.sqrt(len(points) / _CELL_SAMPLES))), 5), 24))
+        # One grid rule for every tile of the figure, so the tiles compare cell for cell; see
+        # _figure_box_cells.
+        box_cells = self._figure_box_cells()
+        x_edges = _cell_edges(
+            variables[x].lower, variables[x].upper, box.lower[x], box.upper[x], count, box_cells
+        )
+        y_edges = _cell_edges(
+            variables[y].lower, variables[y].upper, box.lower[y], box.upper[y], count, box_cells
+        )
+        columns, rows = len(x_edges) - 1, len(y_edges) - 1
+        column = _cell_index(x_edges, points[:, sample_x], float(box.upper[x]))
+        row = _cell_index(y_edges, points[:, sample_y], float(box.upper[y]))
+        cell = column * rows + row
+        size = columns * rows
+        totals = np.bincount(cell, minlength=size).astype(float)
+        shown = totals >= _PROFILE_MINIMUM
+        code = self._sample_classes(projection)
+        good = np.bincount(cell[code == 0], minlength=size) / np.where(shown, totals, 1.0)
+        column_index, row_index = np.divmod(np.arange(size), rows)
+        corners = np.stack(
+            [
+                np.column_stack([x_edges[column_index], y_edges[row_index]]),
+                np.column_stack([x_edges[column_index + 1], y_edges[row_index]]),
+                np.column_stack([x_edges[column_index + 1], y_edges[row_index + 1]]),
+                np.column_stack([x_edges[column_index], y_edges[row_index + 1]]),
+            ],
+            axis=1,
+        )
+
+        def fill(
+            selected: np.ndarray,
+            facecolor: str | tuple[float, ...],
+            zorder: float,
+            edgecolor: str | tuple[float, ...] = "none",
+            hatch: str = "",
+            alpha: float = 1.0,
+        ) -> None:
+            """Draw the selected cells as one compound path with the given patch style.
+
+            Parameters
+            ----------
+            selected : numpy.ndarray of bool
+                One flag per cell.
+            facecolor : str or tuple of float
+                Matplotlib fill color, or ``"none"``.
+            zorder : float
+                Drawing order of the path.
+            edgecolor : str or tuple of float, default="none"
+                Color of the hatch; the path has no outline.
+            hatch : str, default=""
+                Matplotlib hatch, or no hatch.
+            alpha : float, default=1.0
+                Opacity of the path, from 0 to 1.
+
+            Returns
+            -------
+            None
+                No return value. A renderer fills and hatches one path in one pass, which is
+                much faster than one patch per cell.
+            """
+            if np.any(selected):
+                path = MarkerPath.make_compound_path_from_polys(corners[selected])
+                axes.add_patch(
+                    PathPatch(
+                        path,
+                        label="_share",
+                        linewidth=0.0,
+                        facecolor=facecolor,
+                        edgecolor=edgecolor,
+                        hatch=hatch or None,
+                        hatch_linewidth=_HATCH_WIDTH,
+                        zorder=zorder,
+                        alpha=alpha,
+                    )
+                )
+
+        # All good, then four bands of the good share; a cell with no good sample stays white,
+        # so the design space shows through.
+        levels = (
+            good >= 1.0,
+            (good >= 0.75) & (good < 1.0),
+            (good >= 0.5) & (good < 0.75),
+            (good >= 0.25) & (good < 0.5),
+            (good > 0.0) & (good < 0.25),
+        )
+        for level, selected in enumerate((*levels, good <= 0.0)):
+            if np.any(shown & selected):
+                # The legend lists only the levels and the failures that a projection shows.
+                self._share_drawn.add(("level", level))
+            if level < len(levels):
+                fill(shown & selected, facecolor=self._share_shade(level), zorder=1.5)
+        # A cell with too few samples is plain gray, so it differs from a white cell with no good
+        # sample and from every hatch.
+        if np.any(~shown):
+            self._share_drawn.add(("sparse", 0))
+            fill(~shown, facecolor=_SPARSE_COLOR, zorder=1.5)
+        self._cell_samples.append(float(np.mean(totals[shown])) if np.any(shown) else 0.0)
+        # In every cell that is not all good, the most frequent failure gives the hatch.
+        failing = shown & (good < 1.0)
+        styles = self._share_styles([axes])
+        numbers = [number for number, _, _ in styles if number != 0]
+        if numbers and np.any(failing):
+            tallies = np.stack(
+                [np.bincount(cell[code == number], minlength=size) for number in numbers]
+            )
+            # The most frequent failure must lead the next one by more than sampling noise:
+            # by at least 2 sqrt(a + b) for counts a and b. Otherwise the cell shows the neutral
+            # mixed-failures hatch, so a near tie that sampling could flip draws no false pattern.
+            ordered = np.sort(tallies, axis=0)
+            first, second = ordered[-1], ordered[-2] if len(numbers) > 1 else np.zeros(size)
+            # A single observed failure kind is the only candidate, so it is shown.
+            clear = (second == 0) | ((first - second) >= 2.0 * np.sqrt(first + second))
+            dominant = np.where(
+                clear, np.asarray(numbers)[np.argmax(tallies, axis=0)], _MIXED_FAILURES
+            )
+            mixed = (
+                _MIXED_FAILURES,
+                {"edgecolor": _MIXED_COLOR, "hatch": _MIXED_HATCH, "alpha": _UNCLEAR_ALPHA},
+                "",
+            )
+            for number, style, _ in (*styles, mixed):
+                if number == 0:
+                    continue
+                # A class without a hatch, such as rejected rows, shows its fill instead.
+                hatch = str(style.get("hatch", ""))
+                if np.any(failing & (dominant == number)):
+                    self._share_drawn.add(("failure", number))
+                # Under half good: the full hatch. Half or more good: the same hatch at a low
+                # contrast, so the green shade stays the main signal of a mostly good cell.
+                # The unclear class is always pale: it is the least informative hatch.
+                strong = float(style.get("alpha", 1.0))
+                # The unclear crosses keep one opacity on every cell, so they stay visible on a
+                # green cell too; the failure hatches are pale where at least half are good.
+                unclear = number == _MIXED_FAILURES
+                for selected, strength, pale in (
+                    (good <= 0.0, strong, False),
+                    ((good > 0.0) & (good < 0.5), strong, False),
+                    (good >= 0.5, strong if unclear else min(strong, _LIGHT_HATCH_ALPHA), True),
+                ):
+                    # The legend keys the pale hatch only where cells at least half good show it.
+                    # A class without a hatch (rejected rows) shows a plain fill, with no key.
+                    if (
+                        pale
+                        and hatch
+                        and not unclear
+                        and np.any(failing & selected & (dominant == number))
+                    ):
+                        self._share_drawn.add(("light", 0))
+                    chosen = failing & selected & (dominant == number)
+                    if unclear:
+                        # One small cross at the center of the cell: a cross over the whole
+                        # cell would read as crossed out.
+                        _draw_cell_crosses(axes, corners[chosen], strength)
+                        continue
+                    fill(
+                        chosen,
+                        facecolor="none" if hatch else style.get("facecolor", "none"),
+                        edgecolor=style["edgecolor"],
+                        hatch=hatch,
+                        zorder=1.55,
+                        alpha=strength,
+                    )
+        # Thin white lines separate the cells; many cells get thinner lines, so the lines do not
+        # dominate the shades.
+        separator = 0.8 if max(columns, rows) <= 12 else 0.4
+        for position in x_edges[1:-1]:
+            axes.axvline(position, color="white", linewidth=separator, zorder=1.6)
+        for position in y_edges[1:-1]:
+            axes.axhline(position, color="white", linewidth=separator, zorder=1.6)
+        for collection in list(axes.collections):
+            if isinstance(collection, PathCollection):
+                collection.set_visible(False)
+
+    def _figure_box_cells(self) -> int:
+        """Return the number of share cells across the box, one value for the whole figure.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        int
+            The finest of ``_BOX_CELLS`` (6), 5, 4, 3, and 2 cells across the box for which a
+            cell of every projection keeps about ``_MIN_CELL_SAMPLES`` samples, or 1 (no
+            minimum) when none does.
+
+        Notes
+        -----
+        A finer grid shows more spatial detail, and a coarser one gives each share more
+        support. The smallest value over the projections applies to every tile, so the tiles
+        of one figure compare cell for cell.
+        """
+        best = _BOX_CELLS
+        variables = self.domain.variables
+        for projection in self.runtime.projections:
+            box = projection.solution_box
+            fractions = [
+                float(box.upper[index] - box.lower[index])
+                / float(variables[index].upper - variables[index].lower)
+                for index in projection.dimensions
+            ]
+            samples = len(projection.samples)
+            cells = next(
+                (
+                    candidate
+                    for candidate in range(best, 1, -1)
+                    if samples
+                    / (
+                        (candidate / max(fractions[0], 1e-12))
+                        * (candidate / max(fractions[1], 1e-12))
+                    )
+                    >= _MIN_CELL_SAMPLES
+                ),
+                1,
+            )
+            best = min(best, cells)
+        return best
+
+    def _typical_cell_samples(self) -> str:
+        """Return the mean number of samples per shaded cell of the last share drawing, as text.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            The mean over the projections of the mean count of the cells with a share, rounded
+            to whole samples with a thousands separator, such as ``104``.
+        """
+        counts = [count for count in self._cell_samples if count > 0]
+        return f"{round(float(np.mean(counts))) if counts else 0:,}"
+
+    def _share_shade(self, level: int) -> tuple[float, float, float]:
+        """Return the fill color of one good-share level of the Class shares display.
+
+        Parameters
+        ----------
+        level : int
+            Index into ``_SHARE_TINTS``: 0 all good, then 75 to 99 %, 50 to 74 %, 25 to 49 %,
+            and 1 to 24 % good, and 5 none good.
+
+        Returns
+        -------
+        tuple of float
+            Red, green, and blue in ``[0, 1]``: the good color mixed with white by
+            ``_SHARE_TINTS``, so a larger share of good samples is a stronger green.
+        """
+        tint = _SHARE_TINTS[level]
+        green = np.asarray(to_rgba(GOOD_COLOR)[:3])
+        mixed = tint * green + (1.0 - tint) * np.ones(3)
+        return (float(mixed[0]), float(mixed[1]), float(mixed[2]))
+
+    def _sample_classes(self, projection: ProjectionPanel) -> np.ndarray:
+        """Return one exclusive class number per sample of a projection.
+
+        Parameters
+        ----------
+        projection : ProjectionEvaluation
+            Projection with its sample classes.
+
+        Returns
+        -------
+        numpy.ndarray of int
+            0 for a valid (good) sample, ``k >= 1`` for a feasible sample whose shown violated
+            requirement is ``k`` (1 for every bad sample with ``marker_colors_criterion``
+            None), -1 for a physically infeasible sample, and -2 for a model-rejected row.
+
+        Notes
+        -----
+        The projections draw an infeasible and bad sample as a ring around a shape. A share
+        needs one class per sample, so such a sample counts as physically infeasible, the
+        class that no box can repair by a performance requirement. A feasible bad sample
+        without a requirement index counts with the first requirement.
+        """
+        rows = len(projection.samples)
+        refused = (
+            np.zeros(rows, dtype=bool)
+            if projection.model_rejected is None
+            else np.asarray(projection.model_rejected, dtype=bool)
+        )
+        feasible = np.asarray(projection.is_feasible, dtype=bool) & ~refused
+        accepted = feasible & np.asarray(projection.is_good, dtype=bool)
+        index = np.asarray(projection.requirement_violated, dtype=int)
+        if self.domain.marker_colors_criterion is None:
+            index = np.minimum(index, 1)
+        code = np.where(feasible & ~accepted, np.maximum(index, 1), 0)
+        code = np.where(~feasible & ~refused, -1, code)
+        return np.where(refused, -2, code)
+
+    def _share_styles(self, axes_list: Sequence[Axes]) -> list[tuple[int, dict[str, Any], str]]:
+        """Return the class numbers, the fill styles, and the legend texts of the share views.
+
+        Parameters
+        ----------
+        axes_list : Sequence[matplotlib.axes.Axes]
+            Projection axes whose drawn class collections give the colors and the texts.
+
+        Returns
+        -------
+        list of tuple[int, dict[str, Any], str]
+            In stacking order, from the bottom: valid (class 0), each requirement (``k``),
+            physically infeasible (-1), and model rejected (-2). Each entry holds the class
+            number of :meth:`_sample_classes`, Matplotlib fill keywords, and the legend text.
+
+        Notes
+        -----
+        A fill takes the face color of the class markers, with an opacity of 0.8 and no
+        outline, so the shares stay lighter than markers. Each requirement has its own hatch in
+        a darker shade of its color (``_SHARE_HATCHES``), so the classes stay apart without
+        color, as the marker shapes keep them apart in the Samples display.
+        Physically infeasible shares are white with a dense hatch in the ring color, the fill
+        version of the open ring. Rejected rows are light gray.
+        """
+        collected: dict[str, tuple[Any, Any, str]] = {}
+        for axes in axes_list:
+            for collection in axes.collections:
+                if not isinstance(collection, PathCollection):
+                    continue
+                label = str(collection.get_label())
+                key = str(collection.get_gid() or "")
+                if label in ("valid design", "good design"):
+                    key = "valid"
+                elif label == "physically infeasible":
+                    key = "infeasible"
+                elif label in ("model rejected", "rejected row"):
+                    key = "rejected"
+                if not key or key in collected:
+                    continue
+                faces = [c for c in np.atleast_2d(collection.get_facecolor()) if c[3] > 0]
+                edges = [c for c in np.atleast_2d(collection.get_edgecolor()) if c[3] > 0]
+                face = tuple(faces[0]) if faces else tuple(edges[0]) if edges else BAD_COLOR
+                edge = tuple(edges[0]) if edges else face
+                collected[key] = (face, edge, label[:1].upper() + label[1:])
+        styles: list[tuple[int, dict[str, Any], str]] = []
+        face, _, text = collected.get("valid", (GOOD_COLOR, GOOD_COLOR, "Good design"))
+        styles.append((0, {"facecolor": face, "edgecolor": "none", "alpha": 0.8}, text))
+        numbers = sorted(
+            int(key[len(_REQUIREMENT_GID) :])
+            for key in collected
+            if key.startswith(_REQUIREMENT_GID)
+        )
+        # A requirement without a drawn class of its own (no quantity record, or a configured
+        # label) still gets a style, so its cells never show another class.
+        observed = max(
+            (
+                int(np.max(item.requirement_violated, initial=0))
+                for item in self.runtime.projections
+            ),
+            default=0,
+        )
+        if self.domain.marker_colors_criterion is None:
+            observed = min(observed, 1)
+        for number in range(1, observed + 1):
+            key = f"{_REQUIREMENT_GID}{number}"
+            if key not in collected:
+                text = (
+                    "Bad design"
+                    if self.domain.marker_colors_criterion is None
+                    else f"Violates requirement {number}"
+                )
+                collected[key] = (BAD_COLOR, darker_color(BAD_COLOR), text)
+                numbers.append(number)
+        numbers.sort()
+        for number in numbers:
+            face, edge, text = collected[f"{_REQUIREMENT_GID}{number}"]
+            hatch = _SHARE_HATCHES[(number - 1) % len(_SHARE_HATCHES)]
+            styles.append(
+                (
+                    number,
+                    {
+                        "facecolor": face,
+                        "edgecolor": darker_color(to_hex(face), 0.6),
+                        "hatch": hatch,
+                        "hatch_linewidth": _HATCH_WIDTH,
+                        "linewidth": 0.0,
+                        "alpha": 0.8,
+                    },
+                    text,
+                )
+            )
+        _, ring, text = collected.get(
+            "infeasible", (BAD_COLOR, darker_color(BAD_COLOR, 0.75), "Physically infeasible")
+        )
+        styles.append(
+            (
+                -1,
+                {
+                    "facecolor": "white",
+                    "edgecolor": ring,
+                    "hatch": _INFEASIBLE_HATCH,
+                    "hatch_linewidth": _HATCH_WIDTH,
+                    "linewidth": 0.0,
+                },
+                text,
+            )
+        )
+        _, _, text = collected.get("rejected", (NEUTRAL_COLOR, NEUTRAL_COLOR, "Model rejected"))
+        styles.append((-2, {"facecolor": "#bbbbbb", "edgecolor": "none", "alpha": 0.8}, text))
+        return styles
+
+    def _set_profile_ticks(self, axes: Axes, variable: int) -> None:
+        """Set the ticks of a class-share profile: the column ticks and three share ticks.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Diagonal axes of the matrix view, at their current size.
+        variable : int
+            Zero-based design-variable index of the diagonal tile.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The horizontal ticks follow the rule of the projections for the tile size, so the
+        profile and the projections of its column show the same ticks. The vertical axis is a
+        share, with ticks at 0, 50, and 100 %.
+        """
+        self._set_ticks(axes, (variable, variable))
+        axes.set_yticks([0.0, 0.5, 1.0], ["0 %", "50 %", "100 %"])
 
     def _pooled_axes(self, pair: tuple[int, int]) -> Axes:
         """Return the axes of a pair, and create them at the first use.
@@ -3047,6 +3864,8 @@ class XRayController:
             self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
         for axes in self.axes.values():
             axes.set_visible(True)
+        for axes in self._diagonal_axes:
+            axes.set_visible(matrix)
         rows, columns = self._default_grid(max(len(pairs), 1))
         self._grid_shape = (rows, columns)
         if not cast(Any, self.figure.canvas).isVisible():
@@ -3210,16 +4029,23 @@ class XRayController:
         whole tile, with a small inset, instead of the square plot area. The grid then has one
         more tile; see :meth:`_export_layout`. In the matrix view, the legend takes one more
         column at the right instead, as high as the whole matrix.
+
+        The matrix view is a scatterplot matrix: pair ``(j, i)`` takes row ``i`` and column
+        ``j`` (:meth:`_tile_index`), and the diagonal tiles name the variables. The diagonal
+        tiles take the whole tile, as the legend does.
         """
         rows, columns = self._grid_shape
         lead = self._legend_tiles() if legend_tile else 0
-        if legend_tile:
+        if lead:
             rows = ceil((len(self.axes) + lead) / columns)
         # The matrix export holds the legend in one more column at the right.
         side_legend = legend_tile and self._matrix_view and self.legend_axes is not None
         width, height = self.figure.get_size_inches()
-        top = _MARGIN_TOP_WITH_TITLE if self._stored_source else _MARGIN_TOP
-        tile_width, tile_height = width / (columns + int(side_legend)), height / rows
+        top = _MARGIN_TOP
+        # An export reserves a band at the bottom for its note; see _export_layout.
+        footer = self._footer_inches
+        tile_width = width / (columns + int(side_legend))
+        tile_height = (height - footer) / rows
         horizontal = tile_width - _MARGIN_LEFT - _MARGIN_RIGHT
         vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
@@ -3236,15 +4062,32 @@ class XRayController:
             self.legend_axes.set_position(
                 (
                     (columns * tile_width + _LEGEND_INSET) / width,
-                    _LEGEND_INSET / height,
+                    (footer + _LEGEND_INSET) / height,
                     max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
-                    max(height - top - _LEGEND_INSET, 0.1) / height,
+                    max(height - footer - top - _LEGEND_INSET, 0.1) / height,
+                )
+            )
+        count = len(self.domain.variables)
+        pairs = {id(axes): pair for pair, axes in self.axes.items()}
+        for variable, cell in enumerate(self._diagonal_axes):
+            cell.set_visible(self._matrix_view and not wide)
+            # A saved matrix labels its columns in the bottom row only; see _show_outer_labels.
+            cell.xaxis.label.set_visible(not legend_tile or variable == count - 1)
+            row, column = divmod(variable * count + variable, columns)
+            cell.set_position(
+                (
+                    (column * tile_width + _MARGIN_LEFT + (horizontal - side) / 2.0) / width,
+                    (height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - side) / 2.0)
+                    / height,
+                    side / width,
+                    side / height,
                 )
             )
         for index, axes in enumerate(tiles):
             if axes is not None and axes is not self.legend_axes:
                 axes.set_visible(focus is None or index == focus)
-            row, column = divmod(0 if wide else index, columns)
+            tile = index if lead or wide else self._tile_index(index)
+            row, column = divmod(0 if wide else tile, columns)
             if axes is None:
                 continue
             if axes is self.legend_axes:
@@ -3267,6 +4110,108 @@ class XRayController:
             axes.set_position(
                 (left / width, bottom / height, plot_width / width, plot_height / height)
             )
+            self._show_outer_labels(axes, pairs[id(axes)], wide, export=legend_tile)
+        self._fit_titles()
+
+    def _fit_titles(self) -> None:
+        """Shrink the title of a narrow projection or profile so it stays inside its tile.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A title is centered on its plot. It may use the plot width and the right margin on each
+        side, so it stays inside its tile and does not reach the next tile. The width of a text
+        grows in proportion to its font size, so the method estimates the width of the longest
+        title line from its characters (``_TITLE_CHARACTER_WIDTH`` font sizes per character) and
+        reduces the size below ``_TITLE_SIZE`` when needed, down to ``_TITLE_SMALLEST``. When
+        the full titles would shrink below ``_TITLE_COMPACT``, every projection title shortens
+        its prefix ``Solid box:`` to ``Solid:`` first, so a four-digit count stays readable and
+        the title still names the counted box. When that is still too long, as in the matrix
+        window, every title takes its short form: the share alone (``Solid: 19 % good``), the
+        shown-row count of stored
+        rows, or ``Class shares`` on the diagonal. Every title of the figure takes the size of
+        the narrowest fit, so the titles look alike. An
+        estimate needs no text layout, so a resize stays fast.
+        """
+        width = float(self.figure.get_size_inches()[0])
+        titled = [
+            axes
+            for axes in (*self.axes.values(), *self._diagonal_axes)
+            if axes.get_visible() and axes.get_title()
+        ]
+
+        def form(axes: Axes, level: int) -> str:
+            """Return the title of one axes in form 0 (full), 1 (compact), or 2 (short)."""
+            full = self._full_titles.get(axes, axes.get_title())
+            if level == 2:
+                return self._short_titles.get(axes, _compact_title(full))
+            return _compact_title(full) if level == 1 else full
+
+        def fitting(level: int) -> float:
+            """Return the largest common title size for one title form."""
+            size = _TITLE_SIZE
+            for axes in titled:
+                room = (axes.get_position().width * width + 2.0 * _MARGIN_RIGHT) * 72.0
+                longest = max(len(line) for line in form(axes, level).split("\n"))
+                size = min(size, room / (_TITLE_CHARACTER_WIDTH * max(longest, 1)))
+            return size
+
+        # Narrow tiles first drop the "Solid box: " prefix, then use the short form (the share
+        # alone, such as "19 % good"), before the text shrinks below _TITLE_COMPACT; the legend
+        # entry names the solid box, and a wider tile shows the counts again.
+        level = 0
+        size = fitting(level)
+        while size < _TITLE_COMPACT and level < 2:
+            level += 1
+            size = fitting(level)
+        # One size and one form for every title of the figure, so no title looks more important.
+        for axes in titled:
+            if axes in self._full_titles:
+                axes.set_title(form(axes, level))
+            axes.title.set_fontsize(max(size, _TITLE_SMALLEST))
+
+    def _show_outer_labels(
+        self, axes: Axes, pair: tuple[int, int], wide: bool, export: bool = False
+    ) -> None:
+        """Show the axis labels of a projection, in the matrix view only on the outer tiles.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes.
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical design-variable indices of the axes.
+        wide : bool
+            True in the single-projection view, which always shows both labels.
+        export : bool, default=False
+            True while a save lays out the figure, False in the window.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        In the matrix view, every tile of a row shares its vertical variable, so only the
+        leftmost projection of a row shows the vertical label. A saved matrix shows the
+        horizontal labels only in its bottom row, where the last diagonal tile carries the label
+        of the last column. The window grid scrolls vertically, so its bottom row can lie out of
+        view; every tile of the window therefore keeps its horizontal label. The tick labels
+        stay on every tile, because each tile has its own bounds to read. The other views show
+        both labels on every tile.
+        """
+        x, y = pair
+        last = len(self.domain.variables) - 1
+        matrix = self._matrix_view and not wide
+        axes.xaxis.label.set_visible(not matrix or not export or y == last)
+        axes.yaxis.label.set_visible(not matrix or x == (0 if y != 0 else 1))
 
     def _legend_tiles(self) -> int:
         """Return the number of export tiles before the first projection.
@@ -3346,17 +4291,27 @@ class XRayController:
         Returns
         -------
         float
-            The Small factor when the normal markers would together cover more than half of
-            the plot area (``_AUTO_COVERAGE``), else 1.0 (Normal).
+            The marker factor from the coverage ``c``, the summed normal marker area divided by
+            the plot area: ``_AUTO_COVERAGE / c`` (0.35 / c) above 0.35, at least
+            ``_AUTO_SMALLEST`` (0.45), or at least the Tiny factor above
+            ``_AUTO_DENSE_COVERAGE`` (2.5); the Large factor below
+            ``_AUTO_SPARSE_COVERAGE`` (0.08); and else 1.0 (Normal).
 
         Notes
         -----
         The coverage is the sum of the normal marker areas, in square points, divided by the
-        plot area in square points. Above one half, the markers of random samples overlap so much
-        that most shapes touch another shape, so small markers show more single shapes; below
-        it, normal markers stay readable. The rule depends on the
-        tile size and on the number of samples, so a large tile or a small sample keeps normal
-        markers. Only the display changes: every sample stays drawn.
+        plot area in square points. Above about 0.35, the markers of random samples overlap so much
+        that most shapes touch another shape. Auto then scales the marker areas down until the
+        markers cover 35 % of the plot area again, so a small window tile and a large export
+        tile show about the same density. The factor stays at least 0.45, where the shapes can
+        still be read, unless the coverage is above 2.5, where no shape can be read anyway; then
+        the smallest factor is the Tiny factor, below which a marker would shrink to a dot. Tiny
+        markers, with edges thinned in proportion, show the share of each class as a fine
+        texture, and the dark edges no longer dominate it. Below
+        0.08, for example on the large tile of the single-projection view, normal markers look
+        sparse and their shapes are hard to see, so Large markers show the shapes. The rule
+        depends on the tile size and on the number of samples. Only the display changes: every
+        sample stays drawn.
         """
         points = 72.0 / self.figure.dpi
         area = axes.bbox.width * axes.bbox.height * points * points
@@ -3367,16 +4322,22 @@ class XRayController:
             for collection in axes.collections
             if isinstance(collection, PathCollection) and np.size(collection.get_sizes())
         )
-        small = cast(float, dict(MARKER_SCALES)["Small"])
-        return small if area <= 0 or covered > _AUTO_COVERAGE * area else 1.0
+        scales = cast(dict[str, float], dict(MARKER_SCALES))
+        if area <= 0:
+            return scales["Small"]
+        if covered > _AUTO_COVERAGE * area:
+            # Shapes stay readable down to _AUTO_SMALLEST; only where no shape can be read
+            # anyway (coverage above _AUTO_DENSE_COVERAGE) do the markers shrink to Tiny.
+            smallest = scales["Tiny"] if covered > _AUTO_DENSE_COVERAGE * area else _AUTO_SMALLEST
+            return max(_AUTO_COVERAGE * area / covered, smallest)
+        if covered < _AUTO_SPARSE_COVERAGE * area:
+            return scales["Large"]
+        return 1.0
 
-    def _rescale_auto_markers(self, axes: Axes) -> None:
-        """Resize the markers of one projection after its tile size changed, for Auto.
+    def _rescale_auto_markers(self) -> None:
+        """Give every projection the one marker factor that Auto chooses for the figure.
 
-        Parameters
-        ----------
-        axes : matplotlib.axes.Axes
-            Projection axes at its new size.
+        No explicit inputs.
 
         Returns
         -------
@@ -3385,20 +4346,36 @@ class XRayController:
 
         Notes
         -----
-        A new tile size changes the coverage, so Auto can choose another factor. The method
-        multiplies the marker areas by the ratio of the new factor to the applied one, so the
-        projection needs no new plot. A fixed size choice keeps its factor.
+        Auto finds the factor of each projection from its coverage (see
+        :meth:`_auto_marker_scale`) and applies the smallest of them to every projection. One
+        factor per figure keeps one marker size across the projections, so a reader cannot take
+        a size difference for a density difference; the densest projection decides, so no
+        projection gets markers too large for its samples. The method multiplies the marker
+        areas by the ratio of the new factor to the applied one, so no projection needs a new
+        plot. It runs after a redraw and after a tile size change. A fixed size choice keeps its
+        factor.
         """
-        applied = self._applied_marker_scale.get(axes)
-        if self._marker_scale is not None or applied is None:
+        if self._marker_scale is not None:
             return
-        scale = self._auto_marker_scale(axes, applied)
-        if scale == applied:
+        applied = {
+            axes: self._applied_marker_scale[axes]
+            for axes in self.axes.values()
+            if axes in self._applied_marker_scale
+        }
+        if not applied:
             return
-        for collection in axes.collections:
-            if isinstance(collection, PathCollection):
-                _scale_markers(collection, scale / applied)
-        self._applied_marker_scale[axes] = scale
+        scale = min(self._auto_marker_scale(axes, factor) for axes, factor in applied.items())
+        for axes, factor in applied.items():
+            if scale == factor:
+                continue
+            for collection in axes.collections:
+                # The few lifted failures keep their own size; see _lift_inside_box.
+                if (
+                    isinstance(collection, PathCollection)
+                    and collection.get_zorder() != _LIFTED_ZORDER
+                ):
+                    _scale_markers(collection, scale / factor)
+            self._applied_marker_scale[axes] = scale
 
     def _plot_projection(self, axes: Axes, panel: ProjectionPanel) -> None:
         """Draw one projection with the sample categories of ``plot_projection``.
@@ -3431,7 +4408,11 @@ class XRayController:
 
         The solid black box shows the box of these samples, and thin gray dotted guides extend its
         bounds across the plot. They stay when the user moves a draggable line. A difference
-        between the two shows that the samples do not describe the current box.
+        between the two shows that the samples do not describe the current box. The title counts
+        the samples inside this box and how many of them are good (valid, with physical
+        feasibility requirements); see ``_box_counts``. A stored-row title counts the shown
+        rows instead: every stored projection holds the same rows inside the box, so the
+        legend note and the status state that count once.
 
         The window changes these defaults of the library plot, and the domain plot options still
         override each of them. The colors follow :mod:`designoptpy.core.plotting.style`: green
@@ -3439,9 +4420,10 @@ class XRayController:
 
         - Valid samples are green filled circles with a thin edge in a darker shade of their
           fill color, so they keep their full color and stay visible among the crosses.
-        - Physically infeasible samples are red open rings. The open shape separates them from
-          the filled valid circles also in grayscale. A row that also violates a requirement
-          shows its requirement cross inside the ring.
+        - Physically infeasible samples are open rings in a darker shade of the red. The open
+          shape separates them from the filled valid circles also in grayscale. A row that also
+          violates a requirement shows its requirement shape inside the ring; the ring is larger
+          than the shapes, so a small gap separates the two.
         - Each violated requirement has its own filled marker shape as well as its own color, so
           a reader who cannot separate the colors can still separate the classes; see
           ``requirement_marker``. A darker edge of the fill color outlines each shape. A
@@ -3457,7 +4439,12 @@ class XRayController:
         top of them, so a region that holds bad designs never looks good. Among the requirement
         classes, the most frequent one lies lowest, so a rare class stays visible. A dense class
         is drawn in up to 16 interleaved layers, so in a crowded region each class shows about in
-        proportion to its sample count; see ``_interleave_layers``. The marker size choice of
+        proportion to its sample count; see ``_interleave_layers``. When a box holds only a few
+        samples that are not good (at most ``_RARE_FAILURES``, or ``_RARE_SHARE`` of its
+        samples), those samples lie above every layer, so the title count of a nearly clean box
+        can be checked by eye; see ``_lift_inside_box``. Many such samples stay interleaved,
+        because lifting them would hide the good samples inside the box and draw a false edge
+        at the box outline. The marker size choice of
         the window then scales every marker area and every edge width.
         """
 
@@ -3519,14 +4506,18 @@ class XRayController:
                 valid_artist.set_edgecolor([shade])
         configured = set(self.domain.plot_options_bad)
         # The collections after the physically infeasible one hold the requirement classes, in
-        # requirement order, so each requirement keeps its shape in every projection.
+        # requirement order: one per requirement up to the largest violated index of this
+        # projection. The position, not the label, identifies a class, because a configured
+        # label renames every requirement class.
+        requirement_count = int(np.max(projection.requirement_violated, initial=0))
         requirement_artists: list[PathCollection] = []
-        for index, artist in enumerate(artists[1 : 1 + len(labels)]):
-            if artist.get_label() != labels[index]:
-                continue
-            requirement_artists.append(artist)
+        for index, artist in enumerate(artists[1 : 1 + requirement_count]):
             # Violation texts need not be unique, so the selection finds a class by this id.
             artist.set_gid(f"{_REQUIREMENT_GID}{index + 1}")
+            if index >= len(labels):
+                # A requirement without a quantity record keeps the library mark.
+                continue
+            requirement_artists.append(artist)
             # A configured marker keeps its own value, which can be a number or a path.
             code: Any = (
                 self.domain.plot_options_bad["marker"]
@@ -3538,6 +4529,11 @@ class XRayController:
                 artist.set_paths([marker.get_path().transformed(marker.get_transform())])
             if "s" not in configured:
                 artist.set_sizes([_SHAPE_AREAS.get(str(code), _REQUIREMENT_AREA)])
+            if MarkerStyle(code).is_filled() and not configured & _FACE_COLOR_KEYS:
+                # The window fills each requirement shape with the requirement color, whatever
+                # mark the library plot gives the class (it draws some classes as open shapes).
+                palette = colors or (BAD_COLOR,)
+                artist.set_facecolor([to_rgba(cast(Any, palette[min(index, len(palette) - 1)]))])
             shown = [color for color in np.atleast_2d(artist.get_facecolor()) if color[3] > 0]
             if MarkerStyle(code).is_filled() and shown:
                 # A filled shape keeps its outline at a small size, where the strokes of a
@@ -3584,7 +4580,20 @@ class XRayController:
                 _scale_markers(artist, scale)
         rows = sum(len(np.asarray(artist.get_offsets())) for artist in artists)
         layers = max(min(_DRAW_LAYERS, rows // _LAYER_SAMPLES), 1)
-        for artist in artists:
+        x, y = projection.dimensions
+        box = projection.solution_box
+        inside, accepted, _ = _box_counts(projection)
+        # Only a few failures inside the box are lifted above the good samples. Lifting many
+        # would hide the good samples inside the box and draw a false edge at the box outline.
+        rare_failures = 0 < inside - accepted <= max(_RARE_FAILURES, _RARE_SHARE * inside)
+        # The Class shares display, and the upper triangle of the matrix view, draw cells in
+        # place of the markers; see _plot_shares. The upper triangle would otherwise repeat the
+        # lower one with the axes swapped.
+        shares = self._share_view or (self._matrix_view and x > y)
+        self._lifted_failures |= rare_failures and not shares
+        if shares:
+            self._plot_shares(axes, projection)
+        for artist in [] if shares else artists:
             if artist is valid_artist:
                 options = self.domain.plot_options_valid
             elif artist is infeasible_artist:
@@ -3592,9 +4601,17 @@ class XRayController:
             else:
                 options = self.domain.plot_options_bad
             if "zorder" not in options:
+                if artist is not valid_artist and rare_failures:
+                    # In a nearly clean box, a bad, infeasible, or rejected sample inside the box
+                    # lies above every good one, so the title count can be checked by eye.
+                    _lift_inside_box(
+                        axes,
+                        artist,
+                        (float(box.lower[x]), float(box.upper[x])),
+                        (float(box.lower[y]), float(box.upper[y])),
+                        scale,
+                    )
                 _interleave_layers(axes, artist, layers)
-        x, y = projection.dimensions
-        box = projection.solution_box
         cast(Any, axes).plot(
             [box.lower[x], box.upper[x], box.upper[x], box.lower[x], box.lower[x]],
             [box.lower[y], box.lower[y], box.upper[y], box.upper[y], box.lower[y]],
@@ -3604,15 +4621,32 @@ class XRayController:
                 **dict(self.domain.plot_options_box),
             },
         )
+        inside, accepted, physical = _box_counts(projection)
+        noun = "point" if self._stored_source else "sample"
+        title = (
+            f"Solid box: {accepted:,} of {inside:,} {'valid' if physical else 'good'}"
+            f" ({_share_text(accepted, inside)})"
+            if inside
+            else f"Solid box: no {noun}"
+        )
         if self.domain.sample_data is not None:
+            # Every stored projection holds the same rows inside the box, so the box count is
+            # stated once, in the legend note and the status, and the title counts the rows.
             count = projection.samples.shape[0]
             total = self.domain.sample_data.number_rows
-            axes.set_title(
-                f"{count:,} of {total:,} {'point' if total == 1 else 'points'} shown", fontsize=10
-            )
+            title = f"{count:,} of {total:,} {'point' if total == 1 else 'points'} shown"
             for collection in axes.collections:
                 if collection.get_label() == "model rejected":
                     collection.set_label("rejected row")
+        axes.set_title(title, fontsize=_TITLE_SIZE, linespacing=1.25, pad=4)
+        self._full_titles[axes] = title
+        self._short_titles[axes] = (
+            f"Solid: {_share_text(accepted, inside)} {'valid' if physical else 'good'}"
+            if inside and self.domain.sample_data is None
+            else title.split(" of ")[0] + " shown"
+            if self.domain.sample_data is not None
+            else f"no {noun}"
+        )
 
     def _draw_legend(self) -> None:
         """Draw one legend with the first drawn entry of each sample class, in the strip.
@@ -3630,8 +4664,9 @@ class XRayController:
         classes over all projections. A class without any sample has no legend entry. The order is
         the valid class, then the other classes in drawing order, then the combined mark of an
         infeasible and bad sample (see :meth:`_compound_entry`), then the two box outlines, the
-        selection ring, and the gray band. The solid black line is the solution box at the last
-        plot update, which the shown samples describe. The dashed line is the current solution
+        selection ring, and the gray band. The solid black line is the solution box of the shown
+        samples (points, for stored rows): the box at the last plot update. The window and an
+        export use this one name. The dashed line is the current solution
         box. Both entries are needed, because the two boxes separate after an edit, and the reader
         must know which one the samples describe. The texts name what a mark means, not what a
         click does, because a click on a projection has another meaning on each tab.
@@ -3652,21 +4687,162 @@ class XRayController:
         for axes in self.axes.values():
             for artist in axes.collections:
                 label = str(artist.get_label())
-                if np.shape(artist.get_offsets())[0] and not label.startswith("_"):
-                    entries.setdefault(label, artist)
+                # A drawn marker is preferred: the share tiles of the matrix hide theirs, and a
+                # legend copies the visibility of its handle.
+                if (
+                    np.shape(artist.get_offsets())[0]
+                    and not label.startswith("_")
+                    and (
+                        label not in entries
+                        or (artist.get_visible() and not entries[label].get_visible())
+                    )
+                ):
+                    entries[label] = artist
         if not entries:
             self.window.legend_strip.set_entries([])
             return
-        valid_labels = ("Valid design", "Good design")
+        valid_labels = ("valid design", "good design")
         keys = sorted(entries, key=lambda label: label not in valid_labels)
         handles = [entries[key] for key in keys]
         # Every legend text starts with a capital letter, also the class names of the library
         # plot, such as "physically infeasible".
         labels = [key[:1].upper() + key[1:] for key in keys]
-        compound = self._compound_entry(handles, labels)
+        compound = None if self._share_view else self._compound_entry(handles, labels)
         if compound is not None:
             handles.append(compound[0])
             labels.append(compound[1])
+        self._legend_handlers = {}
+        styles = self._share_styles(list(self.axes.values()))
+        if self._share_view or self._matrix_view:
+            # The Class shares display and the upper triangle of the matrix shade each cell by
+            # its good share and hatch the most frequent failure where not all are good; see
+            # _plot_shares.
+            word = next(
+                (text.split()[0].lower() for _, _, text in styles[:1] if text in labels), "good"
+            )
+            # Exact, non-overlapping intervals of the good share.
+            names = (
+                "100 %",
+                "75 to under 100 %",
+                "50 to under 75 %",
+                "25 to under 50 %",
+                "Above 0, under 25 %",
+                "0 %",
+            )
+            noun = "points" if self._stored_source else "samples"
+            # Groups under headings without a mark: the shades, then the failures.
+            heading = Line2D([], [], linestyle="none", marker="none")
+            title = f"Share of {word} {noun}:"
+            if not self._share_view:
+                title = f"Upper triangle, share of {word} {noun}:"
+            shades: list[tuple[Any, str]] = [
+                (
+                    Patch(
+                        facecolor=self._share_shade(level),
+                        edgecolor="#bbbbbb" if level == len(names) - 1 else "none",
+                    ),
+                    name,
+                )
+                # Every level is listed, so the scale reads the same in every figure.
+                for level, name in enumerate(names)
+            ]
+            if ("sparse", 0) in self._share_drawn:
+                shades.append(
+                    (
+                        Patch(facecolor=_SPARSE_COLOR, edgecolor="none"),
+                        f"Fewer than {_PROFILE_MINIMUM} {noun}",
+                    )
+                )
+            failures = [item for item in styles[1:] if ("failure", item[0]) in self._share_drawn]
+            if ("failure", _MIXED_FAILURES) in self._share_drawn:
+                failures.append(
+                    (
+                        _MIXED_FAILURES,
+                        {
+                            "edgecolor": _MIXED_COLOR,
+                            "hatch": "x",
+                            "alpha": _UNCLEAR_ALPHA,
+                        },
+                        "Unclear: two failures nearly tied",
+                    )
+                )
+            if ("light", 0) in self._share_drawn:
+                failures.append(
+                    (
+                        0,
+                        {
+                            "edgecolor": NEUTRAL_COLOR,
+                            "hatch": _SHARE_HATCHES[0],
+                            "alpha": _LIGHT_HATCH_ALPHA,
+                        },
+                        f"Pale hatch: half or more {word}",
+                    )
+                )
+            if not self._share_view:
+                # In the matrix, the class keys already show each failure hatch beside its
+                # marker; the shade group adds only the unclear and the pale hatches.
+                failures = [item for item in failures if item[0] in (_MIXED_FAILURES, 0)]
+            hatch_keys: list[tuple[Any, str]] = []
+            for number, style, text in failures:
+                if number == -1:
+                    # An infeasible sample that is also bad counts as infeasible.
+                    text = f"{text} (bad or not)"
+                key: Any
+                if number == _MIXED_FAILURES:
+                    # One whole cross: a hatched swatch would show an arbitrary piece of the
+                    # pattern, because a hatch is aligned with the figure, not with the swatch.
+                    key = Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        marker="x",
+                        markersize=8,
+                        markeredgewidth=1.2,
+                        color=_blend_with_white(_MIXED_COLOR, _UNCLEAR_ALPHA),
+                    )
+                elif number == 0:
+                    # The pale hatch as the cells show it: a low-contrast hatch on a green shade.
+                    key = Patch(
+                        facecolor=self._share_shade(2),
+                        edgecolor=_blend_over(
+                            NEUTRAL_COLOR, self._share_shade(2), _LIGHT_HATCH_ALPHA
+                        ),
+                        hatch=str(style.get("hatch", "")),
+                        hatch_linewidth=_HATCH_WIDTH,
+                        linewidth=0.0,
+                    )
+                else:
+                    key = Patch(
+                        facecolor="white" if style.get("hatch") else style["facecolor"],
+                        edgecolor=style["edgecolor"],
+                        hatch=str(style.get("hatch", "")),
+                        hatch_linewidth=_HATCH_WIDTH,
+                        linewidth=0.0,
+                        alpha=float(style.get("alpha", 1.0)),
+                    )
+                hatch_keys.append(
+                    (key, wrap_text_to_limit(text.replace("\n", " "), _LEGEND_CHARACTERS))
+                )
+            if self._share_view:
+                shares = [(heading, title), *shades]
+                if hatch_keys:
+                    shares += [(heading, "Most frequent failure:"), *hatch_keys]
+                handles, labels = [area for area, _ in shares], [text for _, text in shares]
+            else:
+                # The diagonal of the matrix draws the classes as areas, so each class entry
+                # shows its marker and its area side by side.
+                areas_by_text = {text: Patch(**style) for _, style, text in styles}
+                for index, text in enumerate(labels):
+                    area = areas_by_text.get(text)
+                    if area is not None and not isinstance(handles[index], tuple):
+                        pair = (handles[index], area)
+                        handles[index] = pair
+                        self._legend_handlers[pair] = HandlerTuple(ndivide=None, pad=0.4)
+                if shades:
+                    extra = [(heading, wrap_text_to_limit(title, _LEGEND_CHARACTERS)), *shades]
+                    extra += hatch_keys
+                    handles += [area for area, _ in extra]
+                    labels += [text for _, text in extra]
         handles.append(
             Line2D(
                 [],
@@ -3681,7 +4857,10 @@ class XRayController:
                 ),
             )
         )
-        labels.append("Solution box at last plot update")
+        # One name for the box of the samples in the window and in an export.
+        labels.append(
+            f"Solution box of the shown {'points' if self._stored_source else 'samples'} (solid)"
+        )
         handles.append(Line2D([], [], **self._draggable_style(_CURRENT_BOX_WIDTH)))
         labels.append("Current solution box")
         handles.append(
@@ -3707,11 +4886,23 @@ class XRayController:
         # The sample classes form the first group; the box outlines, the ring, and the band the
         # second. The marks entries are the last four.
         classes = len(handles) - 4
-        self.window.legend_strip.set_entries(
-            [
-                (_legend_icon(handle), label.replace("\n", " "), int(index >= classes))
-                for index, (handle, label) in enumerate(zip(handles, labels, strict=True))
-            ]
+        # A heading of the Class shares legend starts a group of its own, so the shades and the
+        # failures take separate rows; the box marks follow in the next group.
+        group = 0
+        strip: list[tuple[QPixmap, str, int]] = []
+        for index, (handle, label) in enumerate(zip(handles, labels, strict=True)):
+            if index and (index == classes or label.endswith(":")):
+                group += 1
+            strip.append((_legend_icon(handle), label.replace("\n", " "), group))
+        result = self._result_text()
+        if result:
+            # The result of the shown projections (the stored-row count, or the pooled count of
+            # a model source) stays in a row of its own, so a status message cannot hide it.
+            strip.append((QPixmap(0, 16), result, group + 1))
+        self.window.legend_strip.set_entries(strip)
+        tallies = self._pooled_tallies()
+        self.window.set_class_word(
+            "valid" if any(physical for _, _, physical in tallies) else "good"
         )
 
     def _legend_options(self) -> dict[str, Any]:
@@ -3728,6 +4919,8 @@ class XRayController:
             "loc": "upper left",
             "borderaxespad": 0.0,
             "frameon": False,
+            # Entries that show a marker and an area side by side; see _draw_legend.
+            "handler_map": self._legend_handlers,
             **dict(self.domain.legend_options),
         }
 
@@ -3748,12 +4941,12 @@ class XRayController:
         labels of the next projection. The legend size grows in proportion to its font size,
         because its spacing is defined in font units. One measurement at a reference size
         therefore gives the fitting size, and a second measurement confirms it. Saved images omit
-        the selection ring, so the export legend omits its entry. A saved figure has no status
-        line, so the last entry, without a marker, states what each projection samples; see
-        :meth:`_sampling_note`. An export needs current evidence, so its current solution box
-        normally lies on the box of the shown samples. The two outlines then draw one black line
-        with blue dashes, and the legend shows that line once, as the solution box of the shown
-        samples.
+        the selection ring, so the export legend omits its entry. The note on what each
+        projection samples lies in a band below the projections; see :meth:`_export_layout`. An
+        export needs current evidence, so its current solution box
+        normally lies on the box of the shown samples. The export then draws only the solid box
+        (see :meth:`_export_layout`), and the legend shows that line once, as the solution box of
+        the shown samples.
         """
         legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
         if legend_axes is None or not all_handles:
@@ -3764,18 +4957,45 @@ class XRayController:
         handles, labels = list(all_handles[:-4]), list(all_labels[:-4])
         sampled, current, _, band = all_handles[-4:]
         if self._boxes_coincide():
-            # The two outlines lie on each other, so the legend shows them as they are drawn.
-            handles.append((sampled, current))
-            labels.append("Solution box of the shown samples")
+            # The two outlines lie on each other, so the export draws the solid box alone.
+            handles.append(sampled)
+            labels.append(all_labels[-4])
         else:
             handles += [sampled, current]
             labels += list(all_labels[-4:-2])
         handles.append(band)
         labels.append(all_labels[-1])
-        # A saved figure has no status line, so the legend states what each projection samples.
-        handles.append(Line2D([], [], linestyle="none"))
-        labels.append(wrap_text_to_limit(self._sampling_note(), _LEGEND_CHARACTERS))
-        self._export_note = labels[-1]
+        if self._lifted_failures:
+            # The few failures inside a nearly clean box are drawn larger; the key shows a large
+            # neutral mark with the thick edge of these marks.
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    linestyle="none",
+                    marker="o",
+                    markersize=8.0,
+                    markerfacecolor="white",
+                    markeredgecolor=NEUTRAL_COLOR,
+                    markeredgewidth=_LIFTED_EDGE_WIDTH,
+                )
+            )
+            noun = "point" if self._stored_source else "sample"
+            labels.append(
+                wrap_text_to_limit(
+                    f"Enlarged: a {noun} that is not good, inside a nearly clean box",
+                    _LEGEND_CHARACTERS,
+                )
+            )
+        result = self._result_text()
+        if result:
+            # The result of the figure, without a mark, as the last legend entry.
+            handles.append(Line2D([], [], linestyle="none", marker="none"))
+            labels.append(
+                wrap_text_to_limit(result.replace(" %", "\x00%"), _RESULT_CHARACTERS).replace(
+                    "\x00", " "
+                )
+            )
         options = self._legend_options()
         if "fontsize" in options or "prop" in options:
             cast(Any, legend_axes).legend(handles, labels, **options)
@@ -3872,6 +5092,77 @@ class XRayController:
         text = "Physically infeasible and bad (ring around the mark)"
         return (ring, shapes[0]), wrap_text_to_limit(text, _LEGEND_CHARACTERS)
 
+    def _result_text(self) -> str:
+        """Return the result sentence of an export: the stored-row count or optimization outcome.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            For stored rows, the count of the rows inside the box in every variable (see
+            :meth:`_stored_box_text`). After a current box optimization, how many samples
+            inside the box are not good, and in how many projections. Otherwise the pooled count
+            of the good samples inside the box over all projections. The empty text without
+            projections.
+
+        Notes
+        -----
+        A saved figure states its result as the last legend entry, next to the marks it
+        explains, and the method in the note below the projections; see
+        :meth:`_fit_legend_tile` and :meth:`_export_layout`.
+        """
+        if self._stored_source:
+            return self._stored_box_text()
+        # Each sample set counts once; see _pooled_tallies.
+        tallies = self._pooled_tallies()
+        if not tallies:
+            return ""
+        word = "valid" if any(physical for _, _, physical in tallies) else "good"
+        inside = sum(count for count, _, _ in tallies)
+        accepted = sum(count for _, count, _ in tallies)
+        if self.runtime.optimization_result is None or not self._freshness().optimization_current:
+            return self._pooled_text()
+        failing = sum(1 for count, good, _ in tallies if good < count)
+        if failing:
+            return (
+                f"Box from an optimization: {inside - accepted:,} of {inside:,} samples inside "
+                f"it are not {word}, in {failing} of {len(tallies)} projections."
+            )
+        return (
+            f"Box from an optimization: all {inside:,} samples inside it are {word}, in all "
+            f"{len(tallies)} projections."
+        )
+
+    def _stored_box_text(self) -> str:
+        """Return the count of the stored rows inside the box in every variable, or nothing.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            For stored rows, a sentence such as ``Inside the box in every variable: 11 of 59
+            stored points are good (19 %).``, or that no stored point lies there. The empty
+            text for a model source or without projections.
+
+        Notes
+        -----
+        A stored projection shows the rows whose other variables lie inside the box, so the
+        rows inside the box in its two plotted variables are the rows inside the box in every
+        variable. Every projection therefore holds the same such rows, and the window and the
+        saved note state their count once instead of on every tile.
+        """
+        if not self._stored_source or not self.runtime.projections:
+            return ""
+        inside, accepted, physical = _box_counts(self.runtime.projections[0])
+        if not inside:
+            return "No stored point lies inside the box in every variable."
+        return (
+            f"Inside the box in every variable: {accepted:,} of {inside:,} stored points are "
+            f"{'valid' if physical else 'good'} ({_share_text(accepted, inside)})."
+        )
+
     def _sampling_note(self) -> str:
         """Return the sentence that states what the samples of each projection are.
 
@@ -3882,11 +5173,23 @@ class XRayController:
         str
             For a model source, the number of samples of each projection, or their range, and
             the box of the other variables, if any. For stored rows, the rule that selects the
-            rows. Then the requirement that a bad sample shows when it violates several.
+            rows. Then the enlarged marks, when shown, that samples are evidence and not proof,
+            how the class-share cells and the matrix diagonal count, when shown, and the
+            requirement that a bad sample shows when it violates several. The result of the
+            figure stands in the legend instead; see :meth:`_result_text`.
         """
         others = len(self.domain.variables) > 2
+        noun = "point" if self._stored_source else "sample"
+        tallies = [_box_counts(item) for item in self.runtime.projections]
+        if not tallies and not self._stored_source:
+            return "No samples."
+        word = "valid" if any(physical for _, _, physical in tallies) else "good"
+        # The result comes first: the box count of stored rows, or the outcome of an optimization.
+        # The result (the stored-row count or the outcome of an optimization) stands in the
+        # legend of an export; see _result_text. The note states the method.
+        note = ""
         if self._stored_source:
-            note = (
+            note += (
                 "Each projection shows the stored points inside the solution box in the other "
                 "variables."
                 if others
@@ -3894,13 +5197,32 @@ class XRayController:
             )
         else:
             counts = sorted({len(item.samples) for item in self.runtime.projections})
-            if not counts:
-                return "No samples."
             amount = f"{counts[0]:,}" if len(counts) == 1 else f"{counts[0]:,} to {counts[-1]:,}"
-            note = f"Each projection: {amount} random samples"
+            note += f"Each projection: {amount} random samples"
             note += "; the other variables vary inside the solution box." if others else "."
+        if self._lifted_failures:
+            note += (
+                f" Enlarged marks: the few {noun}s inside a nearly clean box that are not {word}."
+            )
+        note += f" The {noun}s are evidence, not proof that every design in the box is {word}."
+        if self._share_view or self._matrix_view:
+            # The upper triangle of the matrix shows class shares in cells as well.
+            note += " Upper triangle: class shares." if not self._share_view else ""
+            note += (
+                f" Cell shade: share of {word} {noun}s, about {self._typical_cell_samples()} "
+                f"{noun}s per cell; hatch: most frequent failure where not all are {word} (pale "
+                "where at least half are), shown only when it leads the next failure by more "
+                "than two standard deviations of sampling noise, else gray crosses (unclear). "
+                "Box bounds are cell edges."
+            )
+            if ("sparse", 0) in self._share_drawn:
+                note += f" Gray cells: fewer than {_PROFILE_MINIMUM} {noun}s, no share."
+        if self._matrix_view:
+            note += (
+                " A diagonal tile shows the share of each class along its variable, from the "
+                f"{noun}s of its column whose other plotted variable lies inside the box."
+            )
         criterion = self.domain.marker_colors_criterion
-        noun = "point" if self._stored_source else "sample"
         if len(self.domain.quantities_of_interest) > 1 and criterion == "worst":
             note += f" A bad {noun} shows its worst violated requirement."
         elif len(self.domain.quantities_of_interest) > 1 and criterion == "random":
@@ -3968,6 +5290,7 @@ class XRayController:
             **cast(dict[str, Any], label_options),
         )
         axes.set_box_aspect(None if self._focused_tile() is not None else 1)
+        self._show_outer_labels(axes, pair, self._focused_tile() is not None)
         for spine in axes.spines.values():
             spine.set_visible(False)
         axes.grid(False)
@@ -4100,14 +5423,72 @@ class XRayController:
             line.set_animated(True)
             line.set_visible(boundary == self._active_drag)
             self._boundary_lines[line] = boundary
-        (outline,) = cast(Any, axes).plot(
-            *_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]),
-            **self._draggable_style(_CURRENT_BOX_WIDTH),
+        resting, moved = self._outline_parts(pair)
+        outlines = []
+        for part, data in ((False, resting), (True, moved)):
+            # A moved side crosses the samples alone, so it is wider than a resting side.
+            width = _MOVED_BOX_WIDTH if part else _CURRENT_BOX_WIDTH
+            (outline,) = cast(Any, axes).plot(*data, **self._draggable_style(width))
+            outline.set_label("_nolegend_")
+            outline.set_animated(True)
+            if part and "path_effects" not in self.domain.draggable_line_options:
+                width = float(outline.get_linewidth()) + _EDITED_HALO_WIDTH
+                outline.set_path_effects([Stroke(linewidth=width, foreground="white"), Normal()])
+            self._box_outlines[outline] = (pair, part)
+            outlines.append(outline)
+        self._overlays.setdefault(axes, []).extend((*lines, *outlines))
+
+    def _outline_parts(
+        self, pair: tuple[int, int]
+    ) -> tuple[tuple[list[float], list[float]], tuple[list[float], list[float]]]:
+        """Split the current box outline of one projection into resting and moved sides.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based design-variable pair of the projection.
+
+        Returns
+        -------
+        tuple of two (list[float], list[float])
+            Horizontal and vertical coordinates of the sides whose bound equals the bound of
+            the shown samples, and of the sides whose bound moved. NaN separates two sides, so
+            one line draws several sides without joining them.
+
+        Notes
+        -----
+        While a side lies on the solid box of the shown samples, the two outlines read as one
+        black line with blue dashes, and a halo would only add white edges. After an edit, a
+        moved side crosses the samples alone, where it can vanish between markers of a similar
+        darkness. The moved sides therefore form their own line with a white stroke under each
+        dash; this drawing method is called a halo. The halo follows the dashes, so the samples
+        stay visible in the gaps. A configured ``path_effects`` option of
+        ``draggable_line_options`` replaces the halo. Each side keeps its own dash pattern from
+        its first corner, so the dashes of the two lines never overlap.
+        """
+        x, y = pair
+        box = self.domain.solution_box
+        sampled = next(
+            (item.solution_box for item in self.runtime.projections if item.dimensions == pair),
+            box,
         )
-        outline.set_label("_nolegend_")
-        outline.set_animated(True)
-        self._box_outlines[outline] = pair
-        self._overlays.setdefault(axes, []).extend((*lines, outline))
+        x_lower, x_upper = float(box.lower[x]), float(box.upper[x])
+        y_lower, y_upper = float(box.lower[y]), float(box.upper[y])
+        sides = (
+            (box.lower[y] != sampled.lower[y], [x_lower, x_upper], [y_lower, y_lower]),
+            (box.upper[x] != sampled.upper[x], [x_upper, x_upper], [y_lower, y_upper]),
+            (box.upper[y] != sampled.upper[y], [x_upper, x_lower], [y_upper, y_upper]),
+            (box.lower[x] != sampled.lower[x], [x_lower, x_lower], [y_upper, y_lower]),
+        )
+        parts: tuple[tuple[list[float], list[float]], ...] = (([], []), ([], []))
+        for moved, xs, ys in sides:
+            target = parts[int(bool(moved))]
+            if target[0]:
+                target[0].append(np.nan)
+                target[1].append(np.nan)
+            target[0].extend(xs)
+            target[1].extend(ys)
+        return parts[0], parts[1]
 
     def _draggable_style(self, linewidth: float) -> dict[str, Any]:
         """Return the line style of the current solution box.
@@ -4396,7 +5777,10 @@ class XRayController:
         self._place_axes()
         for pair, axes in self.axes.items():
             self._set_ticks(axes, pair)
-            self._rescale_auto_markers(axes)
+        self._rescale_auto_markers()
+        if self._matrix_view:
+            for variable, cell in enumerate(self._diagonal_axes):
+                self._set_profile_ticks(cell, variable)
 
     def _move_boundaries(self, freshness: _Freshness | None = None) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
@@ -4441,9 +5825,8 @@ class XRayController:
                 patch.set_x(value - patch.get_width() / 2.0)
             else:
                 patch.set_y(value - patch.get_height() / 2.0)
-        box = self.domain.solution_box
-        for outline, (x, y) in self._box_outlines.items():
-            outline.set_data(*_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]))
+        for outline, (pair, part) in self._box_outlines.items():
+            outline.set_data(*self._outline_parts(pair)[int(part)])
         self._update_freshness_notice(freshness)
         if changed:
             self._blit_overlays(changed)
@@ -5788,6 +7171,343 @@ def _class_style(
     return {**style, **configured}
 
 
+def _cell_index(edges: np.ndarray, values: np.ndarray, box_upper: float) -> np.ndarray:
+    """Return the cell of each value, with a value on the upper box bound inside the box.
+
+    Parameters
+    ----------
+    edges : numpy.ndarray
+        Increasing cell edges, with the box bounds among them (see :func:`_cell_edges`).
+    values : numpy.ndarray
+        Coordinates inside ``[edges[0], edges[-1]]``.
+    box_upper : float
+        Upper bound of the box on this axis, one of the edges.
+
+    Returns
+    -------
+    numpy.ndarray of int
+        Zero-based cell index of each value. A cell holds its lower edge. A value on the upper
+        box bound counts in the cell below it, inside the box, as the box counts of the titles
+        do (bounds included); a value on the upper end of the interval counts in the last cell.
+    """
+    cells = len(edges) - 1
+    index = np.clip(np.searchsorted(edges, values, side="right") - 1, 0, cells - 1)
+    bound = int(np.searchsorted(edges, box_upper, side="left"))
+    return np.where((values == box_upper) & (bound > 0), bound - 1, index)
+
+
+def _cell_edges(
+    lower: float,
+    upper: float,
+    box_lower: float,
+    box_upper: float,
+    count: int,
+    box_cells: int = _BOX_CELLS,
+) -> np.ndarray:
+    """Return cell edges over a design-space interval with the box bounds among the edges.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite design-space bounds with ``lower < upper``.
+    box_lower, box_upper : float
+        Box bounds inside ``[lower, upper]``.
+    count : int
+        Positive number of cells that the whole interval should have, about.
+    box_cells : int, default=_BOX_CELLS
+        Smallest number of cells across the box; 1 sets no minimum.
+
+    Returns
+    -------
+    numpy.ndarray
+        Increasing edges from ``lower`` to ``upper``. The three parts below, inside, and above
+        the box each get equal cells, at least one for a part of positive length, so no cell
+        straddles a box bound. The cells outside the box have about the width of the interval
+        divided by ``count``. The cells inside the box have that width, or a smaller one, so the
+        box holds at least ``box_cells`` cells; a narrow box therefore does not refine the whole
+        interval.
+    """
+    width = (float(upper) - float(lower)) / count
+    box_length = float(box_upper) - float(box_lower)
+    # At least box_cells cells across the box; the cells outside keep the plain width.
+    inner = min(width, box_length / max(box_cells, 1)) if box_length > 0.0 else width
+    edges = [float(lower)]
+    for start, stop, step in (
+        (lower, box_lower, width),
+        (box_lower, box_upper, inner),
+        (box_upper, upper, width),
+    ):
+        length = float(stop) - float(start)
+        if length <= 0.0:
+            continue
+        cells = max(round(length / step), 1)
+        edges.extend(np.linspace(float(start), float(stop), cells + 1)[1:].tolist())
+    return np.asarray(edges)
+
+
+def _compact_title(title: str) -> str:
+    """Return a projection title with the short prefix ``Solid:`` for a narrow tile.
+
+    Parameters
+    ----------
+    title : str
+        Full title, such as ``Solid box: 57 of 256 good (22 %)``.
+
+    Returns
+    -------
+    str
+        The title with ``Solid:`` in place of ``Solid box:``, so it keeps its scope; another
+        title unchanged.
+    """
+    if title.startswith(_TITLE_PREFIX):
+        return "Solid: " + title.removeprefix(_TITLE_PREFIX)
+    return title
+
+
+def _draw_cell_crosses(axes: Axes, corners: np.ndarray, alpha: float) -> None:
+    """Draw one small cross of a fixed size at the center of each given cell.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Projection axes.
+    corners : numpy.ndarray
+        Corners of the cells, shape ``(cells, 4, 2)``, in data coordinates.
+    alpha : float
+        Opacity of the crosses, from 0 to 1.
+
+    Returns
+    -------
+    None
+        No return value. Each cross is ``_CROSS_SIZE`` points wide, or half its cell when the
+        cell is smaller, so a large cell does not get a large cross that reads as crossed out.
+    """
+    if not len(corners):
+        return
+    middle = (corners.min(axis=1) + corners.max(axis=1)) / 2.0
+    # The width of one cell in points, from the data width and the axes width.
+    span = float(corners[0, :, 0].max() - corners[0, :, 0].min())
+    x_low, x_high = axes.get_xlim()
+    width_points = axes.get_window_extent().width * 72.0 / float(axes.figure.dpi)
+    cell_points = span / max(x_high - x_low, 1e-12) * width_points
+    axes.plot(
+        middle[:, 0],
+        middle[:, 1],
+        linestyle="none",
+        marker="x",
+        markersize=min(_CROSS_SIZE, 0.5 * cell_points),
+        markeredgewidth=0.8,
+        color=_MIXED_COLOR,
+        alpha=alpha,
+        zorder=1.55,
+        label="_share",
+    )
+
+
+def _blend_over(
+    color: str, background: tuple[float, float, float], opacity: float
+) -> tuple[float, float, float]:
+    """Return a color mixed with a background color, as a translucent mark on it looks.
+
+    Parameters
+    ----------
+    color : str
+        Matplotlib color of the mark.
+    background : tuple of float
+        Red, green, and blue of the background in ``[0, 1]``.
+    opacity : float
+        Opacity of the mark in ``[0, 1]``.
+
+    Returns
+    -------
+    tuple of float
+        Red, green, and blue in ``[0, 1]``.
+    """
+    mixed = opacity * np.asarray(to_rgba(color)[:3]) + (1.0 - opacity) * np.asarray(background)
+    return (float(mixed[0]), float(mixed[1]), float(mixed[2]))
+
+
+def _blend_with_white(color: str, opacity: float) -> tuple[float, float, float]:
+    """Return a color mixed with white, as a translucent mark on a white background looks.
+
+    Parameters
+    ----------
+    color : str
+        Matplotlib color.
+    opacity : float
+        Opacity in ``[0, 1]``; 1 keeps the color, 0 gives white.
+
+    Returns
+    -------
+    tuple of float
+        Red, green, and blue in ``[0, 1]``.
+    """
+    mixed = opacity * np.asarray(to_rgba(color)[:3]) + (1.0 - opacity)
+    return (float(mixed[0]), float(mixed[1]), float(mixed[2]))
+
+
+def _share_text(part: int, whole: int) -> str:
+    """Return a percent share that never rounds a partial share to 0 or 100 %.
+
+    Parameters
+    ----------
+    part, whole : int
+        Counts with ``0 <= part <= whole`` and ``whole > 0``.
+
+    Returns
+    -------
+    str
+        Text such as ``25 %``: whole percents from 1 to 99 %, rounded to the nearest. Up to
+        0.5 %, one decimal rounded up, such as ``0.4 %``; from 99.5 %, one decimal rounded
+        down, such as ``99.6 %``. Only an empty or a complete count reads 0 or 100 %.
+
+    Notes
+    -----
+    A title that reads 100 % for 243 of 245 good samples would hide the bad ones. Near the two
+    ends the text therefore keeps one decimal and rounds away from the end. The text uses no
+    ``<`` or ``>`` sign: the Computer Modern text font draws other glyphs in their places.
+    """
+    if part == whole:
+        return "100 %"
+    if part == 0:
+        return "0 %"
+    share = 100.0 * part / whole
+    if share <= 0.5:
+        return f"{ceil(share * 10.0) / 10.0:.1f} %"
+    if share >= 99.5:
+        return f"{min(floor(share * 10.0) / 10.0, 99.9):.1f} %"
+    return f"{share:.0f} %"
+
+
+def _box_counts(projection: ProjectionPanel) -> tuple[int, int, bool]:
+    """Count the samples of one projection inside its solution box, and the accepted ones.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
+        Retained projection with its samples, classes, and the box that drew them.
+
+    Returns
+    -------
+    tuple[int, int, bool]
+        The number of samples inside the box, the number of those that are good, physically
+        feasible, and not model rejected, and whether the projection has physical feasibility
+        requirements. The last value selects the class word: valid with such requirements,
+        good without them.
+
+    Notes
+    -----
+    A sample lies inside the box when its two plotted coordinates lie inside the box, bounds
+    included. Its other coordinates lie inside the box already, because they were sampled
+    there, or, for stored data, because the projection shows only such rows. The count is a
+    sampled estimate: it is evidence, not a proof that every design in the box is good.
+    """
+    x, y = projection.dimensions
+    sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+    box = projection.solution_box
+    points = projection.samples
+    inside = (
+        (points[:, sample_x] >= box.lower[x])
+        & (points[:, sample_x] <= box.upper[x])
+        & (points[:, sample_y] >= box.lower[y])
+        & (points[:, sample_y] <= box.upper[y])
+    )
+    rejected = (
+        np.zeros(len(points), dtype=bool)
+        if projection.model_rejected is None
+        else projection.model_rejected
+    )
+    accepted = projection.is_good & projection.is_feasible & ~rejected
+    required = projection.physical_feasibility_required
+    if required is None:
+        deficit = projection.physical_feasibility_deficit
+        required = deficit is None or deficit.shape[1] > 0
+    return (
+        int(np.count_nonzero(inside)),
+        int(np.count_nonzero(inside & accepted)),
+        bool(required),
+    )
+
+
+def _lift_inside_box(
+    axes: Axes,
+    collection: PathCollection,
+    x_bounds: tuple[float, float],
+    y_bounds: tuple[float, float],
+    scale: float = 1.0,
+) -> None:
+    """Move the markers of one class that lie inside the box into a collection on top.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Projection axes that hold the collection.
+    collection : matplotlib.collections.PathCollection
+        Scatter collection of one class that is not valid (good), with its final style.
+    x_bounds, y_bounds : tuple[float, float]
+        Lower and upper bounds of the box of the shown samples on the two plotted axes.
+    scale : float, default=1.0
+        Marker factor that the collection uses now; the lifted markers take the normal area
+        times ``_LIFTED_SIZE`` whatever this factor.
+
+    Returns
+    -------
+    None
+        No return value. The collection keeps the markers outside the box, and the axes
+        receive one new collection, with the same style, label, and identifier, that holds the
+        markers inside the box at ``_LIFTED_ZORDER``. Nothing changes without such markers.
+
+    Notes
+    -----
+    Interleaved layers show each class about in proportion to its count, so a single bad
+    sample inside a box of good samples can lie under a later layer of good markers. The title
+    then counts a bad sample that a reader cannot find. Inside the box, bad markers therefore
+    lie above all good markers and above the box outlines, so a failure on a box edge stays
+    visible; the caller lifts only a few markers. Inside the box a bad class can then
+    look more frequent than it is; this is the safe side, because a box that holds bad designs
+    must not look good. A class with a property per sample, such as configured sizes or mapped
+    colors, or with a configured drawing order (``zorder``), stays in one piece.
+    """
+    offsets = np.asarray(collection.get_offsets())
+    if not len(offsets) or collection.get_array() is not None:
+        return
+    if any(
+        len(np.atleast_1d(values)) > 1
+        for values in (
+            collection.get_sizes(),
+            np.atleast_2d(collection.get_facecolor()),
+            np.atleast_2d(collection.get_edgecolor()),
+            np.atleast_1d(collection.get_linewidth()),
+        )
+    ):
+        return
+    inside = (
+        (offsets[:, 0] >= x_bounds[0])
+        & (offsets[:, 0] <= x_bounds[1])
+        & (offsets[:, 1] >= y_bounds[0])
+        & (offsets[:, 1] <= y_bounds[1])
+    )
+    if not inside.any():
+        return
+    collection.set_offsets(offsets[~inside])
+    lifted = PathCollection(
+        collection.get_paths(),
+        # A lifted marker is larger, so a single failure in a clean box is easy to find.
+        # The normal area times _LIFTED_SIZE, whatever the marker size choice, so a single
+        # failure stays easy to find among smaller markers.
+        sizes=np.asarray(collection.get_sizes()) / max(scale, 1e-12) * _LIFTED_SIZE,
+        offsets=offsets[inside],
+        offset_transform=collection.get_offset_transform(),
+    )
+    lifted.update_from(collection)
+    # A thicker dark edge separates the lifted mark from the markers and the box line around it.
+    lifted.set_linewidth(_LIFTED_EDGE_WIDTH)
+    lifted.set_rasterized(collection.get_rasterized())
+    lifted.set_zorder(_LIFTED_ZORDER)
+    lifted.set_gid(collection.get_gid())
+    axes.add_collection(lifted, autolim=False)
+
+
 def _scale_markers(collection: PathCollection, factor: float) -> None:
     """Scale the marker areas and the edge widths of one scatter collection.
 
@@ -5888,36 +7608,6 @@ def _interleave_layers(axes: Axes, collection: PathCollection, layers: int) -> N
         axes.add_collection(copy, autolim=False)
 
 
-def _quiet_entry(legend: Legend | None, note: str) -> None:
-    """Draw the legend text of the sampling note smaller and in gray.
-
-    Parameters
-    ----------
-    legend : matplotlib.legend.Legend or None
-        Export legend, or None when the figure has no legend.
-    note : str
-        Text of the sampling note, as the legend shows it.
-
-    Returns
-    -------
-    None
-        No return value. The legend text equal to ``note`` changes in place; the legend can
-        list its entries in any order, for example with ``reverse=True``.
-
-    Notes
-    -----
-    The note explains the samples; the entries above it identify the marks. A smaller gray
-    note keeps the marks first in the reading order. The legend was fitted with the larger
-    note, so the smaller note still fits its tile.
-    """
-    if legend is None:
-        return
-    for text in legend.get_texts():
-        if text.get_text() == note:
-            text.set_fontsize(0.85 * float(text.get_fontsize()))
-            text.set_color(NEUTRAL_COLOR)
-
-
 def _even_legend_markers(legend: Legend | None) -> None:
     """Give every sample-class marker of a legend one readable area.
 
@@ -5967,28 +7657,6 @@ def _plot_style() -> AbstractContextManager[None]:
     return cast(AbstractContextManager[None], mpl.rc_context(cast(Any, figure_style())))
 
 
-def _outline(
-    x_lower: float, x_upper: float, y_lower: float, y_upper: float
-) -> tuple[list[float], list[float]]:
-    """Return the corner coordinates of a closed rectangle outline.
-
-    Parameters
-    ----------
-    x_lower, x_upper, y_lower, y_upper : float
-        Rectangle bounds in data coordinates.
-
-    Returns
-    -------
-    tuple[list[float], list[float]]
-        Horizontal and vertical coordinates of five corners. The last corner repeats the first,
-        so a line through them closes the rectangle.
-    """
-    return (
-        [x_lower, x_upper, x_upper, x_lower, x_lower],
-        [y_lower, y_lower, y_upper, y_upper, y_lower],
-    )
-
-
 def _legend_icon(handle: object) -> QPixmap:
     """Draw the icon of one legend entry from its Matplotlib handle.
 
@@ -6003,7 +7671,8 @@ def _legend_icon(handle: object) -> QPixmap:
     QPixmap
         Marker icon for a sample class or a ring, line icon for a box outline, rectangle icon
         for an area, and the icons of its parts on top of each other for a tuple, with a later
-        marker drawn smaller, so it shows inside the first. Other
+        marker drawn smaller, so it shows inside the first. A tuple of a marker and an area
+        shows the two icons side by side. Other
         handles give an empty icon.
 
     Notes
@@ -6011,6 +7680,15 @@ def _legend_icon(handle: object) -> QPixmap:
     The icons use the renderer of the Quantities and Inspect pages, so a class marker has one
     look everywhere in the window.
     """
+    if isinstance(handle, tuple) and any(isinstance(part, Patch) for part in handle):
+        # A marker and an area side by side: the class in the projections and on the diagonal.
+        icon = QPixmap(44, 16)
+        icon.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(icon)
+        for index, part in enumerate(handle):
+            painter.drawPixmap(22 * index, 0, _legend_icon(part))
+        painter.end()
+        return icon
     if isinstance(handle, tuple):
         # A combined mark: the icons of its parts, drawn on top of each other. A marker after the
         # first is drawn at 9 of 16 pixels, so the ring of the first shows around it.
@@ -6030,6 +7708,11 @@ def _legend_icon(handle: object) -> QPixmap:
         if marker is not None:
             return marker_icon(*marker, size=16, width=22)
     if isinstance(handle, Line2D):
+        if str(handle.get_linestyle()) in ("None", "none", "", " ") and str(
+            handle.get_marker()
+        ) in ("None", "none", "", " "):
+            # A heading or a note: text without a mark.
+            return QPixmap(0, 16)
         if str(handle.get_linestyle()) in ("None", "none", "", " "):
             style = MarkerStyle(cast(Any, handle.get_marker()))
             path = style.get_path().transformed(style.get_transform())
@@ -6043,7 +7726,27 @@ def _legend_icon(handle: object) -> QPixmap:
             gap=None if gap is None else to_hex(gap),
         )
     if isinstance(handle, Patch):
-        return patch_icon(to_hex(handle.get_facecolor()), to_hex(handle.get_edgecolor()))
+        hatch = handle.get_hatch() or ""
+        # A hatched share draws no outline; its hatch takes the edge color. An area without a
+        # visible edge, such as a share shade, takes its own fill color as the border.
+        edge = handle.get_edgecolor()
+        if to_rgba(edge)[3] == 0:
+            edge = handle.get_facecolor()
+        elif not (handle.get_linewidth() > 0 or hatch):
+            edge = "#bbbbbb"
+        # A translucent area, such as a pale hatch, is mixed with the white legend background,
+        # so the icon shows the contrast that the figure shows.
+        opacity = handle.get_alpha()
+        if opacity is not None and opacity < 1.0:
+            mixed = opacity * np.asarray(to_rgba(edge)[:3]) + (1.0 - opacity)
+            edge = (float(mixed[0]), float(mixed[1]), float(mixed[2]))
+        # A hatched area takes a wider icon, so it shows several repeats of its pattern.
+        return patch_icon(
+            to_hex(handle.get_facecolor()),
+            to_hex(edge),
+            QSize(34, 16) if hatch else None,
+            hatch=hatch,
+        )
     return QPixmap(22, 16)
 
 
