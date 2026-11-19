@@ -39,12 +39,31 @@ Retain optional diagnostics and distinguish ordinary termination from configurat
 
 ## Local toolchain
 
-Rust executables are in `C:\Users\del\.cargo\bin`; prepend this folder to the process PATH.
-Set `CARGO_HOME` to the repository root's ignored `.cargo-home` while fetching and building here.
-Set `CARGO_TARGET_DIR` to the repository's `.artifacts/2026-10-22_rust-port/build` folder.
-The installed stable compiler is Rust 1.99.1 for `x86_64-pc-windows-msvc`.
-Visual C++ Build Tools are installed. Do not install or modify system toolchains.
-Store test output in your own subfolder of `.artifacts/2026-10-22_rust-port`.
+DesignOptRs requires a current stable Rust toolchain and a platform linker.
+On Windows, use the `x86_64-pc-windows-msvc` toolchain with the Microsoft C++ build tools, which supply the linker.
+Local qualification uses Rust 1.99.1 on Windows with the Microsoft C++ linker.
+The commands in the DesignOptRs guides use the installed toolchain. They do not install or change a toolchain.
+
+Make sure that `cargo` is on `PATH`.
+The rustup installer puts `cargo` in `%USERPROFILE%\.cargo\bin` (PowerShell: `Join-Path $env:USERPROFILE '.cargo\bin'`).
+This PowerShell command adds that folder to `PATH` for the current process only:
+
+```powershell
+$env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
+```
+
+If `cargo` is installed in another folder, put that folder on `PATH` instead.
+
+`CARGO_HOME` is optional. Set it to the ignored `.cargo-home` folder of the repository root to keep a repository-local registry cache.
+Without it, Cargo keeps downloaded crates in its default folder `%USERPROFILE%\.cargo`.
+`xtask` gives `.cargo-home` to every Cargo command that it starts (see [qualification.md](qualification.md)).
+Without `CARGO_TARGET_DIR`, Cargo builds into `designoptrs/target`, which Git ignores.
+
+Store test output in a new folder below the ignored `.artifacts` folder of the repository root.
+Name the folder `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`. The time part is optional.
+`.artifacts` is disposable scratch space. Anything in it can be deleted at any time.
+Do not make a task depend on a folder that an earlier task created there.
+
 Create complete new modules before exporting them from `lib.rs`.
 Prepare new crates outside the workspace glob before moving their complete source into `crates`.
 The workspace forbids unsafe code outside the `ffi` module of `designopt-capi`. The ndarray `s!` macro conflicts with that lint.

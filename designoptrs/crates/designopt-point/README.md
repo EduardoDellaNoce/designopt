@@ -418,7 +418,8 @@ Their existing individual benchmark functions keep their current contracts.
 Use the installed Rust compiler and the environment in `../../PORTING.md`.
 Run `cargo test --manifest-path designoptrs/Cargo.toml -p designopt-point` from the repository root.
 Run the native workflow with `cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bounded_quadratic`.
-Store behavior output separately from static-check and package output under `.artifacts/2026-10-22_rust-port/point`.
+Store behavior output separately from static-check and package output.
+Put each kind in a new folder below the ignored `.artifacts` directory, named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.
 
