@@ -147,6 +147,10 @@ This distribution provides point optimization: the search for one best design. I
 - `plot_constraint_boundaries_2d` draws sampled zero-level inequality and equality boundaries in given axes.
   It returns separate contour-handle tuples and labels each constraint by kind and number.
   Result dashboards and constraint-progress plots share this public helper and retain their style controls.
+- Add `CoefficientProbeOptions.max_evaluations` (default `None`, no change). A recovery whose probe rows, or a program validation whose
+  four rows, exceed the cap raises `ValueError` before any callback runs. Rows count once per operation; batching, output columns, and fixed coordinates do not add rows.
+  Add `ProbeGeometry` and the field `geometry` of `AffineCoefficients` and `QuadraticCoefficients`: the resolved center, steps, free coordinates,
+  and declared bounds of the probes (infinite for absent bounds). Before, the geometry stayed private and no cap existed.
 
 - Problem records: `OptimizationProblem` holds a scalar or multi-column objective, bounds, `LinearConstraints`,
   `NonlinearConstraints`, integer variables, and an optional `EvaluationBudget`.
