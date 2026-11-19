@@ -66,10 +66,14 @@ Each component distribution and the X-Ray application has its own changelog:
     `inspect_optimization_decisions.run` saves and shows all eight figures: the differential-evolution stage view and seven Bayesian frames.
   - The figures of tutorials 02 and 09 use the shared figure style (`designoptpy.core.plotting.style.figure_style`:
     Computer Modern text and Paul Tol colors with fixed roles: green good, red bad, blue a computed result, grey a
-    reference). Tutorial 02 states the purity of the returned box on 10,000 new uniform samples in the box. It draws the
-    box area outside the circle in red and magnifies one corner in an inset, because the samples of the search did not
-    reveal those bad designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of
-    the exact interval at the bar ends.
+    reference). Tutorial 02 states the purity of the returned box on 10,000 new uniform samples in the box, also in a
+    note in its measure view. It draws the box area outside the circle in red with a hatch, which stays distinct in
+    grayscale print, and magnifies one corner in an inset, because the samples of the search did not reveal those bad
+    designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of the exact interval
+    at the bar ends.
+  - The figure of tutorial 03 has two panels. The upper panel shows the training data, the true response, both
+    predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each prediction minus
+    the true response, with the band about zero, so the small differences between the curves become visible.
   - `continuous_area_stiffness.run` gains `show_figures`. `keep_figures` now keeps the summary figures open and returns them in
     `study.figures`; its default changes from `True` to `False`. `case_figures` is a `bool` with the default `True`
     (formerly `bool | None`, where `None` meant `True` with a run folder): the case figures are saved only with a run folder.
@@ -161,6 +165,8 @@ Each component distribution and the X-Ray application has its own changelog:
   and write their exports into the run folder.
 - Add `application_examples.xray_stored_data.run`: evaluate a seeded car-crash campaign once, then explore the stored responses.
   The example supports headless use, the interactive window, exports, and a full-observation run archive.
+  The car-crash workbook `XRayInputCarCrash.xlsx` colors its requirements red, purple, and yellow (Paul Tol's
+  palette). Before, the sky blue of one requirement resembled the blue current box of the X-Ray window.
 - Add `application_examples.uav_product_family.run`: the quadrotor product-family study in seven steps.
   It qualifies the seeds, grows box and component solution spaces, searches the box and component families with a
   linear-program commonality test that includes the catalogue hull facets, optionally develops solution-compensation spaces,

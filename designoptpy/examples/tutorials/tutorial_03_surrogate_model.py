@@ -57,9 +57,11 @@ def run(
     It checks them on withheld interval midpoints, so validation uses points absent from
     training.
     The function prints the errors and the fitted Gaussian-process settings. It then draws
-    one figure: the Gaussian-process prediction with its band of two standard deviations and
-    the training points (the library view ``plot_surrogate_sections``), the polynomial
-    prediction, and the true response.
+    one figure with two panels. The upper panel shows the Gaussian-process prediction with its
+    band of two standard deviations and the training points (the library view
+    ``plot_surrogate_sections``), the polynomial prediction, and the true response. The lower
+    panel shows each prediction minus the true response, so the small Gaussian-process errors
+    are visible, with the band of two predicted standard deviations around zero.
 
     Parameters
     ----------
@@ -182,6 +184,8 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
+            from matplotlib.colors import to_rgba
+            from matplotlib.ticker import FuncFormatter
 
             from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_style, item_color
             from designoptpy.surrogate.plotting import plot_surrogate_sections
@@ -191,9 +195,7 @@ def run(
             # show_figures=False. plt.ioff() turns it off here and restores it on exit.
             with plt.ioff():
                 # The library view draws on a pyplot figure, so plt.show() can display it.
-                figure = plot_surrogate_sections(
-                    gaussian, design_variable_names=["$x$"], measure_names=["response"]
-                )
+                figure = plot_surrogate_sections(gaussian)
                 try:
                     # The library view draws one prediction line, its uncertainty band and the
                     # training points (in this order), and a legend above the axes.
@@ -213,8 +215,9 @@ def run(
                             grid[:, 0],
                             true_response(grid)[:, 0],
                             color=NEUTRAL_COLOR,
-                            linestyle="--",
-                            linewidth=1.4,
+                            # Short dashes with equal gaps let the prediction show through.
+                            linestyle=(0, (3.0, 3.0)),
+                            linewidth=1.2,
                             zorder=4,
                             label="true response",
                         )
@@ -225,6 +228,60 @@ def run(
                             linestyle="-.",
                             label="polynomial prediction",
                         )
+                        # A second panel shows each prediction minus the true response. The
+                        # Gaussian-process errors are too small to see as a gap between two
+                        # curves, but they are visible next to the polynomial errors here.
+                        layout = figure.add_gridspec(2, 1, height_ratios=[1.0, 0.45])
+                        axes.set_subplotspec(layout[0])
+                        error_axes = figure.add_subplot(layout[1], sharex=axes)
+                        truth_on_grid = true_response(grid)[:, 0]
+                        error_axes.axhline(0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0)
+                        # The band of two predicted standard deviations around zero shows
+                        # whether each Gaussian-process error lies within its own uncertainty.
+                        grid_prediction = gaussian.predict(grid)
+                        # The lower band lies about zero, not about the prediction: a dotted
+                        # edge sets it apart, and the panel title defines it.
+                        if grid_prediction.standard_deviation is not None:
+                            half_width = 2.0 * grid_prediction.standard_deviation[:, 0]
+                            error_axes.fill_between(
+                                grid[:, 0],
+                                -half_width,
+                                half_width,
+                                facecolor=band.get_facecolor(),
+                                # An explicit edge color: the upper band loses its edge when
+                                # it is too narrow to show, but this dotted edge must stay.
+                                edgecolor=(*to_rgba(gaussian_line.get_color())[:3], 0.6),
+                                linewidth=0.8,
+                                linestyle=":",
+                            )
+                        error_axes.plot(
+                            grid[:, 0],
+                            grid_prediction.mean[:, 0] - truth_on_grid,
+                            color=gaussian_line.get_color(),
+                        )
+                        error_axes.plot(
+                            grid[:, 0],
+                            polynomial.predict(grid).mean[:, 0] - truth_on_grid,
+                            color=item_color(3),
+                            linestyle="-.",
+                        )
+                        error_axes.set_ylabel("prediction error")
+                        # The tick labels of the library panel have no trailing zeros; the
+                        # added panel uses the same format, as mathematical text.
+                        error_axes.yaxis.set_major_formatter(
+                            FuncFormatter(lambda value, _: f"${value:g}$")
+                        )
+                        error_axes.set_title(
+                            "prediction error = prediction $-$ true response\n"
+                            r"dotted band: Gaussian process $\pm 2$ standard deviations about zero",
+                            fontsize=10.0,
+                            color=NEUTRAL_COLOR,
+                        )
+                        error_axes.set_xlabel(axes.get_xlabel())
+                        axes.set_xlabel("")
+                        axes.tick_params(labelbottom=False)
+                        figure.set_size_inches(6.4, 6.6)
+                        figure.align_ylabels()
                         # Replace the library legend with one that also names the added lines.
                         for legend in list(figure.legends):
                             legend.remove()

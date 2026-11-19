@@ -303,7 +303,7 @@ def run(
                                 horizontalalignment="center",
                                 verticalalignment="bottom" if shift > 0 else "top",
                                 color=color,
-                                fontsize=10,
+                                fontsize=11,
                             )
                     axes.set_yticks(
                         [float(count - 1 - index) for index in range(count)],

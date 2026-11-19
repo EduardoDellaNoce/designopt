@@ -99,12 +99,15 @@ Checks that the lesson provides:
 - The lesson prints the squared radius of the box corner farthest from the origin.
   A value above one proves that part of the box lies outside the circle.
 - The figure shows the circle, the reference square, the returned box, and the labeled samples of the last iteration.
+  When a corner of the box leaves the circle, the area outside the circle is red and hatched, and an inset magnifies one corner.
 
 The lesson also shows the usual SSO convergence views from `plot_box_metrics`: one figure per metric over the iterations.
 The metrics include the box measure, the interval widths and bounds, the growth rate, the sample purity,
 the evaluation count, and the elapsed time.
 They show how the exploration phase grows the box and the consolidation phase trims it.
-The measure view draws the area of the largest square as a reference, and the purity panel draws the target purity.
+The measure view draws the area of the largest square as a reference, and the purity panel draws the target purity
+that the run's options set (the view reads it from the result).
+A note in the measure view gives the independent purity of the returned box.
 No box inside the circle has a larger area.
 A final measure above the reference therefore proves that the box holds bad designs that the finite samples did not find.
 A saved run keeps these views in the `metrics` subfolder of the run folder.
@@ -137,7 +140,8 @@ Comparison of the models:
 - The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
 - The figure shows both predictions, the training points, and the true response. A band of two standard deviations
   around the Gaussian-process prediction shows where the model is uncertain: it is narrow at the training points
-  and widens between them.
+  and widens between them. A lower panel shows each prediction minus the true response, with the band about zero,
+  so the small differences between the curves become visible.
 
 **Prerequisites:** Tutorial 01.
 

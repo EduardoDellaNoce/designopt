@@ -219,6 +219,7 @@ def run(
             # Matplotlib and the plotting views load only when a figure is drawn, so a run
             # without figures does not pay their import time.
             import matplotlib.pyplot as plt
+            from matplotlib.colors import to_hex, to_rgba
             from matplotlib.patches import Circle, PathPatch
             from matplotlib.path import Path as DrawingPath
 
@@ -227,6 +228,7 @@ def run(
                 GOOD_COLOR,
                 ITEM_COLORS,
                 NEUTRAL_COLOR,
+                darker_color,
                 figure_style,
             )
             from designoptpy.sso.plotting import plot_box, plot_box_metrics
@@ -279,6 +281,7 @@ def run(
                     # full frame.
                     inset.spines[["top", "right"]].set_visible(True)
                     inset.spines[:].set_color(NEUTRAL_COLOR)
+                    inset.set_title("corner, magnified", fontsize=9, color=NEUTRAL_COLOR, pad=2)
                     for target in (axes, inset):
                         # Only the main axes adds legend entries.
                         main = target is axes
@@ -324,11 +327,14 @@ def run(
                             outline = np.array(
                                 [lower, [upper[0], lower[1]], upper, [lower[0], upper[1]], lower]
                             )
+                            # Red marks bad designs; the hatch keeps the area apart also
+                            # without color, for example in grayscale print.
                             corners = PathPatch(
                                 DrawingPath(np.vstack((outline, circle))),
-                                facecolor=BAD_COLOR,
-                                edgecolor="none",
-                                alpha=0.5,
+                                facecolor=to_rgba(BAD_COLOR, 0.5),
+                                edgecolor=to_hex(darker_color(BAD_COLOR)),
+                                hatch="////",
+                                linewidth=0.0,
                                 label="box area outside the circle" if main else "_nolegend_",
                             )
                             target.add_patch(corners)
@@ -362,26 +368,72 @@ def run(
                     if archive is not None:
                         assert archive.path is not None
                         figure.savefig(archive.path / "figure.png", dpi=150)
+
+                    def explain_measure(view: Figure) -> None:
+                        """Add the validation purity below the measure view.
+
+                        Parameters
+                        ----------
+                        view : Figure
+                            One convergence view; only the measure view gets the note.
+
+                        Returns
+                        -------
+                        None
+                            The function adds a note to ``view`` and returns nothing.
+
+                        Notes
+                        -----
+                        ``plot_box_metrics`` calls this function for each view before it
+                        saves the view, so the saved file holds the note too. The note
+                        gives the independent purity; when the final measure is above the
+                        reference, it connects that measure with the bad designs that the
+                        independent purity check finds.
+                        """
+                        measure_axes = [
+                            axis for axis in view.axes if axis.get_ylabel() == "box measure $V$"
+                        ]
+                        if not measure_axes:
+                            return
+                        # The lower middle of the axes, left of the consolidation phase, is
+                        # free: there the measure lies well above the axis.
+                        # The purity is always reported; the explanation of a measure above
+                        # the reference is added only when the measure is above it.
+                        exceeds = float(np.prod(2.0 * half_widths)) > (2.0 * reference) ** 2
+                        measure_axes[0].text(
+                            0.2,
+                            0.04,
+                            f"independent purity of the\nreturned box: {purity:.3f}"
+                            + (
+                                "; its bad\ndesigns let $V$ exceed the\nall-good reference"
+                                if exceeds
+                                else ""
+                            ),
+                            transform=measure_axes[0].transAxes,
+                            ha="left",
+                            va="bottom",
+                            fontsize=10,
+                            color=NEUTRAL_COLOR,
+                        )
+
                     # The usual SSO convergence views: one figure per metric over the
                     # iterations, such as the box measure, its growth rate, the sample
                     # purity, the evaluation count, and the elapsed time. They show how the
                     # exploration phase grows the box and the consolidation phase trims it.
                     figures.extend(
                         plot_box_metrics(
+                            # The purity panel draws the target purity of the growth adaptation;
+                            # the result holds the options of the run, so the view reads it there.
                             result,
-                            # The purity panel draws the growth adaptation's target purity, which
-                            # only matters when the growth rate adapts.
-                            target_accepted_fraction=(
-                                options.target_accepted_fraction
-                                if options.adaptive_growth
-                                else None
-                            ),
                             # The measure view draws the analytic optimum, the area of the
                             # largest square inside the circle. No box inside the circle is
                             # larger, so a final measure above this line proves that the box
                             # holds bad designs that the finite samples did not find.
                             reference_measure=(2.0 * reference) ** 2,
-                            reference_label="largest box in circle",
+                            # A box larger than this reference holds bad designs.
+                            reference_label="largest all-good box",
+                            # Runs before each view is saved: the measure view gets a note.
+                            figure_formatter=explain_measure,
                             save_folder=(
                                 None
                                 if archive is None or archive.path is None
