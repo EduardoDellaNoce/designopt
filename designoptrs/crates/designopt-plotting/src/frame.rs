@@ -1425,8 +1425,9 @@ fn draw_colorbar(
         )
         .unwrap();
         // Stops at evenly spaced key positions, each in the color of the value at that position.
-        // A diverging key also gets stops at zero and at the middle of each arm, where its ramp
-        // bends, so the gradient between stops matches the member colors exactly.
+        // A diverging key also gets a stop at every anchor of its map (zero and each bend of the
+        // ramp, placed on its own arm), so the gradient between stops matches the member colors
+        // exactly.
         // Each stop keeps its own value, so stops whose offsets coincide on an extreme range
         // keep their colors. Equal offsets are ordered by value, which gives a sharp step.
         let mut stops: Vec<(f64, f64)> = (0..=16)
@@ -1436,7 +1437,16 @@ fn draw_colorbar(
             })
             .collect();
         if matches!(colorbar.map, ColorMap::Diverging) && axis.low < 0.0 && axis.high > 0.0 {
-            stops.extend([axis.low * 0.5, 0.0, axis.high * 0.5].map(|v| (axis.fraction(v), v)));
+            // Each arm maps onto its own limit (see `key_fraction`), so the anchor at map fraction
+            // p < 0.5 is the value low * (1 - 2p), and the one at p >= 0.5 is high * (2p - 1).
+            stops.extend(crate::style::DIVERGING_ANCHORS.iter().map(|&(p, _)| {
+                let value = if p < 0.5 {
+                    axis.low * (1.0 - 2.0 * p)
+                } else {
+                    axis.high * (2.0 * p - 1.0)
+                };
+                (axis.fraction(value), value)
+            }));
             stops.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
             stops.dedup();
         }

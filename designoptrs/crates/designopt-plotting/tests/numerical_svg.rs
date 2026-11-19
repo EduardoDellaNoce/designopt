@@ -625,3 +625,76 @@ fn diverging_map_is_grey_at_zero_and_symmetric_in_lightness() {
         previous = below;
     }
 }
+
+/// The gradient of a diverging key shows the color of each value at its key position, also near
+/// zero and on asymmetric limits, where the map bends between its anchors.
+/// Regression: the gradient had stops only at even positions, at zero, and at the middle of each
+/// arm, so with limits (-1, 3) the key showed about #748CA3 where a member of -0.1 is #548EC9.
+#[test]
+fn diverging_key_gradient_matches_the_member_colors() {
+    use designopt_plotting::style::diverging_color;
+    use designopt_plotting::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
+    let nodes = array![[0., 0.], [1., 0.], [0.5, 1.]];
+    let plot = truss_diagnostic_svg(
+        &TrussData {
+            nodes: nodes.view(),
+            members: &[[0, 1], [1, 2], [2, 0]],
+            areas: None,
+            responses: Some(&[-0.1, 0.0, 1.0]),
+            displacement: None,
+        },
+        &TrussPlotOptions {
+            response_limits: Some((-1.0, 3.0)),
+            ..TrussPlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    let gradient = plot.svg.split("<linearGradient").nth(1).unwrap();
+    let gradient = gradient.split("</linearGradient>").next().unwrap();
+    let stops: Vec<(f64, [f64; 3])> = gradient
+        .split("<stop offset=\"")
+        .skip(1)
+        .map(|stop| {
+            let (offset, rest) = stop.split_once('"').unwrap();
+            let color = rest.split("stop-color=\"#").nth(1).unwrap();
+            let channel = |i: usize| f64::from(u8::from_str_radix(&color[i..i + 2], 16).unwrap());
+            (
+                offset.parse().unwrap(),
+                [channel(0), channel(2), channel(4)],
+            )
+        })
+        .collect();
+    for value in [-1.0, -0.6, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 1.0, 2.0, 3.0] {
+        let position = (value + 1.0) / 4.0;
+        let after = stops
+            .iter()
+            .position(|(offset, _)| *offset >= position)
+            .unwrap();
+        let (o1, c1) = stops[after];
+        let (o0, c0) = if after == 0 {
+            stops[0]
+        } else {
+            stops[after - 1]
+        };
+        let t = if o1 > o0 {
+            (position - o0) / (o1 - o0)
+        } else {
+            1.0
+        };
+        let fraction = if value < 0.0 {
+            0.5 - 0.5 * value / -1.0
+        } else {
+            0.5 + 0.5 * value / 3.0
+        };
+        let member = diverging_color(fraction);
+        for i in 0..3 {
+            let key = c0[i] + t * (c1[i] - c0[i]);
+            assert!(
+                (key - f64::from(member[i])).abs() <= 3.0,
+                "value {value}: key {key} vs member {} in channel {i}",
+                member[i]
+            );
+        }
+    }
+}

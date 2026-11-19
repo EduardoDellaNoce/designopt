@@ -131,24 +131,24 @@ pub const SIGNED_ZERO_COLOR: [u8; 3] = [0x94, 0x94, 0x94];
 /// forms of color-vision deficiency (protanopia CVD Delta E 15 between the ends, OKLab x100),
 /// and avoids the reserved good (green) and bad (red) colors.
 pub fn diverging_color(fraction: f64) -> [u8; 3] {
-    ramp(
-        fraction,
-        0.5,
-        &[
-            (0.0, [0x03, 0x40, 0x69]),   // L* 26.0, blue
-            (0.125, [0x04, 0x55, 0x89]), // L* 34.7
-            (0.25, [0x27, 0x6B, 0xA2]),  // L* 43.5
-            (0.375, [0x45, 0x81, 0xBA]), // L* 52.3
-            (0.45, [0x54, 0x8E, 0xC9]),  // L* 57.5
-            (0.5, SIGNED_ZERO_COLOR),    // L* 61.3, grey
-            (0.55, [0xA0, 0x88, 0x4A]),  // L* 57.5, ochre
-            (0.625, [0x91, 0x7A, 0x3E]), // L* 52.2
-            (0.75, [0x7A, 0x65, 0x29]),  // L* 43.5
-            (0.875, [0x63, 0x50, 0x14]), // L* 34.8
-            (1.0, [0x4C, 0x3C, 0x00]),   // L* 26.0
-        ],
-    )
+    ramp(fraction, 0.5, &DIVERGING_ANCHORS)
 }
+
+/// Anchors of the diverging map: (fraction, color). Between anchors the map is linear in sRGB, so
+/// a color key that has a stop at every anchor shows exactly the colors of the map.
+pub(crate) const DIVERGING_ANCHORS: [(f64, [u8; 3]); 11] = [
+    (0.0, [0x03, 0x40, 0x69]),   // L* 26.0, blue
+    (0.125, [0x04, 0x55, 0x89]), // L* 34.7
+    (0.25, [0x27, 0x6B, 0xA2]),  // L* 43.5
+    (0.375, [0x45, 0x81, 0xBA]), // L* 52.3
+    (0.45, [0x54, 0x8E, 0xC9]),  // L* 57.5
+    (0.5, SIGNED_ZERO_COLOR),    // L* 61.3, grey
+    (0.55, [0xA0, 0x88, 0x4A]),  // L* 57.5, ochre
+    (0.625, [0x91, 0x7A, 0x3E]), // L* 52.2
+    (0.75, [0x7A, 0x65, 0x29]),  // L* 43.5
+    (0.875, [0x63, 0x50, 0x14]), // L* 34.8
+    (1.0, [0x4C, 0x3C, 0x00]),   // L* 26.0
+];
 
 /// Interpolate piecewise linearly between sorted color stops in encoded sRGB.
 /// A NaN fraction takes `nan_fraction`.
