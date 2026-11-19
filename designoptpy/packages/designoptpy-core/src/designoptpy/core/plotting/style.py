@@ -14,7 +14,13 @@ green (:data:`GOOD_COLOR`) marks good, accepted, or feasible designs, and red
 told apart, such as design variables, components, stages, or methods, take
 :data:`ITEM_COLORS` (blue, cyan, yellow, and purple), so they never read as good or bad.
 Grey (:data:`NEUTRAL_COLOR` and :data:`PHASE_COLOR`) is for references, shading, and
-annotations.
+annotations. Each item color has a line style (:data:`ITEM_LINESTYLES`), the second cue that
+keeps series apart when color is lost, for example in grayscale print.
+
+Color scales follow the same roles. A signed quantity, such as an axial force, takes the
+diverging :data:`SIGNED_COLORMAP`: blue below zero, the grey :data:`SIGNED_ZERO_COLOR` at
+zero, and purple above. A quantity of one sign takes the sequential
+:data:`MAGNITUDE_COLORMAP` (light to dark blue). Neither scale contains green or red.
 
 Text that lies on data stays readable with one of two treatments: a thin white outline (a
 halo, :func:`matplotlib.patheffects.withStroke`) for a label on thin lines, and a white box
@@ -25,10 +31,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from matplotlib.colors import to_rgba
+from matplotlib.colors import LinearSegmentedColormap, to_rgba
 
 if TYPE_CHECKING:
-    from matplotlib.typing import RcKeyType
+    from matplotlib.typing import LineStyleType, RcKeyType
 
 TOL_BRIGHT: Final[dict[str, str]] = {
     "blue": "#4477AA",
@@ -60,6 +66,71 @@ NEUTRAL_COLOR: Final[str] = "#444444"
 
 PHASE_COLOR: Final[str] = TOL_BRIGHT["grey"]
 """Light grey for shaded regions such as a consolidation phase."""
+
+ITEM_LINESTYLES: Final[tuple[LineStyleType, ...]] = ("-", "--", "-.", ":")
+"""Line style of each item color, in the order of :data:`ITEM_COLORS`.
+
+Solid, dashed, dash-dotted, and dotted. The style is the second cue that tells series apart
+when color is lost, for example in grayscale print or for a color-vision deficiency: darkened
+cyan and Tol blue, for example, are close in grayscale.
+"""
+
+SIGNED_ZERO_COLOR: Final[str] = "#949494"
+"""Mid grey at the center of :data:`SIGNED_COLORMAP`, the color of a zero value.
+
+Its contrast ratio with a white background is 3:1, the smallest contrast that the Web Content
+Accessibility Guidelines (WCAG 2.1, criterion 1.4.11) ask for graphical objects. Thin marks
+with a value near zero therefore stay visible in dense drawings.
+"""
+
+# Anchor colors of the signed map: (position, color). Position 0.5 is zero; 0 and 1 are the
+# ends of the symmetric scale. Each anchor at relative magnitude t = |position - 0.5| / 0.5 has
+# the CIELAB lightness L* = 61 - 35 t and chroma 36 (less where sRGB cannot show it), with the
+# hue of Tol blue (negative) or Tol purple (positive).
+_SIGNED_ANCHORS: Final[tuple[tuple[float, str], ...]] = (
+    (0.0, "#034069"),  # t = 1:    L* 26.0, blue
+    (0.125, "#045589"),  # t = 0.75: L* 34.7
+    (0.25, "#276BA2"),  # t = 0.5:  L* 43.5
+    (0.375, "#4581BA"),  # t = 0.25: L* 52.3
+    (0.45, "#548EC9"),  # t = 0.1:  L* 57.5
+    (0.5, SIGNED_ZERO_COLOR),  # zero: L* 61.3, grey
+    (0.55, "#BF7298"),  # t = 0.1:  L* 57.5, purple
+    (0.625, "#B0658B"),  # t = 0.25: L* 52.3
+    (0.75, "#984F74"),  # t = 0.5:  L* 43.5
+    (0.875, "#80395F"),  # t = 0.75: L* 34.7
+    (1.0, "#69244A"),  # t = 1:    L* 26.0
+)
+
+# An odd lookup-table size (257 entries) puts one entry exactly at the center, so zero gets
+# exactly SIGNED_ZERO_COLOR.
+SIGNED_COLORMAP: Final[LinearSegmentedColormap] = LinearSegmentedColormap.from_list(
+    "designoptpy_signed", list(_SIGNED_ANCHORS), N=257
+)
+"""Diverging colormap for signed values: blue below zero, grey at zero, purple above.
+
+Use it with limits symmetric about zero, so zero maps to the center. Lightness shows the
+magnitude and hue shows the sign. The CIELAB lightness L* (0 black, 100 white, uniform steps
+for the eye) falls linearly from 61 at zero to 26 at both ends, so equal magnitudes of opposite
+sign have the same lightness, also in grayscale print. The hue is full (chroma 36) from one
+tenth of the range on, so a small value still shows its sign; only a value near zero is grey.
+The map interpolates linearly in sRGB between anchors at most 0.25 apart in relative
+magnitude, which keeps L* within one unit of the linear target.
+
+The center is the mid grey :data:`SIGNED_ZERO_COLOR`, not white, so marks with a value near
+zero stay visible on a white background.
+"""
+
+MAGNITUDE_COLORMAP: Final[LinearSegmentedColormap] = LinearSegmentedColormap.from_list(
+    "designoptpy_magnitude",
+    # The dark end is Tol blue with each channel halved: darker_color(TOL_BRIGHT["blue"], 0.5).
+    ["#BBCCEE", TOL_BRIGHT["blue"], "#223C55"],
+)
+"""Sequential colormap for values of one sign: light blue (low) to dark blue (high).
+
+The light end is Paul Tol's pale blue, so the lowest value stays visible on white. For values
+that are all negative, use ``MAGNITUDE_COLORMAP.reversed()``, so the largest magnitude is
+still the darkest.
+"""
 
 
 def item_color(index: int) -> str:

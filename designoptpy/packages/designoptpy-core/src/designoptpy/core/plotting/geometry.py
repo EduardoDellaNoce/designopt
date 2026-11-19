@@ -13,8 +13,9 @@ shape takes the next color of the axes color cycle, as a line from ``axes.plot``
 shape does not read as good (green) or bad (red) unless the caller chooses those colors.
 Filled regions are translucent and have an opaque outline in the same color. Data behind a
 region therefore stays visible, and the boundary stays sharp. A line or outline in an item
-color also gets the line style of that color (:data:`ITEM_LINESTYLES`: solid, dashed,
-dash-dotted, dotted), so several shapes stay apart without color.
+color also gets the line style of that color
+(:data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES`: solid, dashed, dash-dotted,
+dotted), so several shapes stay apart without color.
 """
 
 from __future__ import annotations
@@ -37,7 +38,12 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
 from designoptpy.core.geometry.ellipsoid import ellipsoid_3d
-from designoptpy.core.plotting.style import ITEM_COLORS, darker_color, is_light_color
+from designoptpy.core.plotting.style import (
+    ITEM_COLORS,
+    ITEM_LINESTYLES,
+    darker_color,
+    is_light_color,
+)
 from designoptpy.core.validation import validate_integer
 
 REGION_FACE_ALPHA = 0.25
@@ -57,14 +63,6 @@ LIGHT_EDGE_SHADE = 0.75
 """Channel factor of the darker default outline of a light color, such as Tol cyan or yellow.
 
 At 0.75 the darkened cyan stays lighter than Tol blue, so the two remain apart in grayscale.
-"""
-
-ITEM_LINESTYLES: tuple[LineStyleType, ...] = ("-", "--", "-.", ":")
-"""Line style of each item color, in the order of the item colors of the shared style.
-
-The style is the second cue that tells series apart when color is lost, for example in
-grayscale printing or for a color-vision deficiency. Darkened cyan and Tol blue, for example,
-are close in grayscale.
 """
 
 _COLOR_OPTION_NAMES = frozenset({"color", "colors"})
@@ -128,9 +126,9 @@ def _item_linestyle(color: ColorType) -> LineStyleType:
     Returns
     -------
     str
-        The entry of :data:`ITEM_LINESTYLES` at the position of ``color`` in
-        :data:`designoptpy.core.plotting.style.ITEM_COLORS`, or ``"-"`` (solid) for any other
-        color, such as a color of Matplotlib's default cycle.
+        The entry of :data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES` at the
+        position of ``color`` in :data:`designoptpy.core.plotting.style.ITEM_COLORS`, or
+        ``"-"`` (solid) for any other color, such as a color of Matplotlib's default cycle.
     """
     hex_color = to_hex(color).upper()
     for index, item in enumerate(ITEM_COLORS):
@@ -265,8 +263,9 @@ def plot_convex_hull_1d(
     interval. The caller supplies its endpoints; this function does not calculate a convex hull.
     Without ``color``, the line takes the next color of the axes color cycle; a light color
     (Tol cyan or yellow) is darkened so that it stays visible on white. Without ``linestyle``,
-    an item color also selects its line style (:data:`ITEM_LINESTYLES`). Each endpoint defaults
-    to a vertical bar marker (``"|"``, 14 points tall, edge width 2 points). The bars mark the
+    an item color also selects its line style
+    (:data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES`). Each endpoint defaults to a
+    vertical bar marker (``"|"``, 14 points tall, edge width 2 points). The bars mark the
     interval bounds also where sample markers lie on the same line.
     """
 
@@ -322,9 +321,10 @@ def plot_convex_hull_2d(
 
     Without ``color``, ``colors``, or ``edgecolor``, the edges take the next color of the axes
     color cycle; a light color (Tol cyan or yellow) is darkened so that it stays visible on
-    white, and an item color selects its line style (:data:`ITEM_LINESTYLES`) unless the
-    caller sets one. Round caps and joins (``capstyle`` and ``joinstyle``) close the corners where
-    two separate edge segments meet.
+    white, and an item color selects its line style
+    (:data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES`) unless the caller sets one.
+    Round caps and joins (``capstyle`` and ``joinstyle``) close the corners where two
+    separate edge segments meet.
     """
 
     samples = as_samples(hull_samples)
@@ -506,8 +506,9 @@ def plot_ellipse_2d(
     Without ``color``, the polygon takes the next color of the axes color cycle: a translucent
     face (opacity 0.25) and an opaque outline. A light cycle color, such as Tol cyan or yellow,
     gets a darker outline (:data:`LIGHT_EDGE_SHADE`) that stays visible on white. The
-    outline of an item color has the line style of that color (:data:`ITEM_LINESTYLES`)
-    unless the caller sets ``linestyle``. A caller ``facecolor`` or ``edgecolor`` replaces only
+    outline of an item color has the line style of that color
+    (:data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES`) unless the caller sets
+    ``linestyle``. A caller ``facecolor`` or ``edgecolor`` replaces only
     that part; ``fill=False`` draws the outline alone.
     """
 
@@ -783,8 +784,9 @@ def plot_line_with_shaded_region(
     ``lower_difference`` is omitted, the band is symmetric. Unless ``line_options`` sets a
     color, the line and the band take the next color of the axes color cycle; a light line
     color (Tol cyan or yellow) is darkened so that it stays visible on white, and an item color
-    selects the line style of the line (:data:`ITEM_LINESTYLES`) unless ``line_options`` sets
-    one. Without ``color``
+    selects the line style of the line
+    (:data:`~designoptpy.core.plotting.style.ITEM_LINESTYLES`) unless ``line_options``
+    sets one. Without ``color``
     or ``colors`` in ``region_options``, the band has that color at opacity 0.25, with no
     outline.
     The band lies behind its line. Several calls on one axes therefore give bands that match

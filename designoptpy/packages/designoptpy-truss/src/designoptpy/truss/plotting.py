@@ -30,7 +30,7 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.colors import Colormap, LinearSegmentedColormap, Normalize, to_hex
+from matplotlib.colors import Colormap, Normalize, to_hex
 from matplotlib.container import BarContainer
 from matplotlib.font_manager import FontProperties
 from matplotlib.markers import MarkerStyle
@@ -50,10 +50,11 @@ from designoptpy.core.arrays import (
     as_samples,
 )
 from designoptpy.core.plotting.style import (
+    MAGNITUDE_COLORMAP,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    SIGNED_COLORMAP,
     TOL_BRIGHT,
-    darker_color,
     is_light_color,
 )
 from designoptpy.core.validation import validate_integer
@@ -145,58 +146,6 @@ COLORBAR_WIDTH = 0.14
 COLORBAR_GAP = 0.12
 """Gap, in inches, between the axes box and the default two-dimensional response colorbar."""
 
-ZERO_RESPONSE_COLOR = "#949494"
-"""Mid grey at the center of :data:`SIGNED_RESPONSE_CMAP`, the color of a zero response.
-
-Its contrast ratio with a white background is 3:1, the smallest contrast that the Web Content
-Accessibility Guidelines (WCAG 2.1, criterion 1.4.11) ask for graphical objects. Thin elements with
-a response near zero therefore stay visible in dense drawings.
-"""
-
-# Anchor colors of the signed map: (position, color). Position 0.5 is zero; 0 and 1 are the
-# ends of the symmetric scale. Each anchor at relative magnitude t = |position - 0.5| / 0.5 has
-# the CIELAB lightness L* = 61 - 35 t and chroma 36 (less where sRGB cannot show it), with the
-# hue of Tol blue (negative) or Tol purple (positive).
-_SIGNED_RESPONSE_ANCHORS = (
-    (0.0, "#034069"),  # t = 1:    L* 26.0, blue
-    (0.125, "#045589"),  # t = 0.75: L* 34.7
-    (0.25, "#276BA2"),  # t = 0.5:  L* 43.5
-    (0.375, "#4581BA"),  # t = 0.25: L* 52.3
-    (0.45, "#548EC9"),  # t = 0.1:  L* 57.5
-    (0.5, ZERO_RESPONSE_COLOR),  # zero: L* 61.3, grey
-    (0.55, "#BF7298"),  # t = 0.1:  L* 57.5, purple
-    (0.625, "#B0658B"),  # t = 0.25: L* 52.3
-    (0.75, "#984F74"),  # t = 0.5:  L* 43.5
-    (0.875, "#80395F"),  # t = 0.75: L* 34.7
-    (1.0, "#69244A"),  # t = 1:    L* 26.0
-)
-
-# An odd lookup-table size (257 entries) puts one entry exactly at the center, so zero gets
-# exactly ZERO_RESPONSE_COLOR.
-SIGNED_RESPONSE_CMAP = LinearSegmentedColormap.from_list(
-    "designoptpy_signed_response", list(_SIGNED_RESPONSE_ANCHORS), N=257
-)
-"""Diverging colormap for responses of both signs: blue below zero, grey at zero, purple above.
-
-Lightness shows the magnitude and hue shows the sign. The CIELAB lightness L* (0 black,
-100 white, uniform steps for the eye) falls linearly from 61 at zero to 26 at both ends, so equal
-magnitudes of opposite sign have the same lightness, also in grayscale print. The hue is full
-(chroma 36) from one tenth of the range on, so a small response still shows its sign; only a
-response near zero is grey. The map interpolates linearly in sRGB between anchors at most 0.25
-apart in relative magnitude, which keeps L* within one unit of the linear target.
-
-The center is the mid grey :data:`ZERO_RESPONSE_COLOR`, not white, so elements with a response
-near zero stay visible on a white background. The map contains no green or red.
-"""
-
-SINGLE_SIGN_RESPONSE_CMAP = LinearSegmentedColormap.from_list(
-    "designoptpy_single_sign_response",
-    ["#BBCCEE", TOL_BRIGHT["blue"], to_hex(darker_color(TOL_BRIGHT["blue"], 0.5))],
-)
-"""Sequential colormap for responses of one sign: light blue (low) to dark blue (high).
-
-The light end is Paul Tol's pale blue, so the lowest response stays visible on white.
-"""
 # Colorbar keywords that place the colorbar; the inset default would ignore them.
 _COLORBAR_PLACEMENT_OPTIONS = frozenset(
     {
@@ -506,10 +455,11 @@ def plot_truss_element_response(
     -----
     Default color scale: when the responses have both signs (or ``signed_scale=True``), the
     scale is symmetric about zero, from ``-max(|response|)`` to ``+max(|response|)``, and uses
-    the diverging :data:`SIGNED_RESPONSE_CMAP`. Zero then has the same neutral grey in every
-    plot, and equal magnitudes of opposite sign have equally strong colors. Otherwise, the
+    the diverging :data:`~designoptpy.core.plotting.style.SIGNED_COLORMAP`. Zero then has the
+    same neutral grey in every plot, and equal magnitudes of opposite sign have equally strong
+    colors. Otherwise, the
     responses have one sign (or ``signed_scale=False``) and use the sequential
-    :data:`SINGLE_SIGN_RESPONSE_CMAP`. The scale runs from zero to
+    :data:`~designoptpy.core.plotting.style.MAGNITUDE_COLORMAP`. The scale runs from zero to
     the extreme response (``include_zero=True``), so a pale element carries a small response.
     For responses that are all zero or negative, the colormap is reversed, so the pale end is
     again the small magnitude next to zero. With ``include_zero=False``, the scale runs from
@@ -1062,8 +1012,9 @@ def _response_color_scale(
     Returns
     -------
     cmap : matplotlib.colors.Colormap
-        :data:`SIGNED_RESPONSE_CMAP`, or :data:`SINGLE_SIGN_RESPONSE_CMAP` (reversed for
-        responses that are all zero or negative with ``include_zero``).
+        :data:`~designoptpy.core.plotting.style.SIGNED_COLORMAP`, or
+        :data:`~designoptpy.core.plotting.style.MAGNITUDE_COLORMAP` (reversed for responses
+        that are all zero or negative with ``include_zero``).
     norm : matplotlib.colors.Normalize
         Linear color limits; a zero-width range is widened by a few rounding units.
 
@@ -1083,12 +1034,12 @@ def _response_color_scale(
         delta = np.finfo(np.float64).eps * max(1.0, abs(lower))
         lower, upper = lower - delta, upper + delta
     if signed:
-        cmap: Colormap = SIGNED_RESPONSE_CMAP
+        cmap: Colormap = SIGNED_COLORMAP
     elif include_zero and upper <= 0.0:
         # Negative magnitudes grow toward the lower limit: pale must stay next to zero.
-        cmap = SINGLE_SIGN_RESPONSE_CMAP.reversed()
+        cmap = MAGNITUDE_COLORMAP.reversed()
     else:
-        cmap = SINGLE_SIGN_RESPONSE_CMAP
+        cmap = MAGNITUDE_COLORMAP
     return cmap, Normalize(lower, upper)
 
 

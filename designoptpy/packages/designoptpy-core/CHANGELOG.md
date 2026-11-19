@@ -28,6 +28,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.
+  The module also holds the line style of each item color (`ITEM_LINESTYLES`) and the color scales: the diverging
+  `SIGNED_COLORMAP` for signed values (blue below zero, the grey `SIGNED_ZERO_COLOR` `#949494` at zero, purple above;
+  built in CIELAB, so equal magnitudes of opposite sign have equal lightness) and the sequential `MAGNITUDE_COLORMAP`
+  (pale to dark blue) for values of one sign. The truss plots use these scales.
 - Visible change: `SSO_COLORS` (and `sso_color`) use the color roles of `designoptpy.core.plotting.style`, from Paul Tol's
   colorblind-safe "bright" palette. `feasible` is `#228833` (`GOOD_COLOR`, before `#168A75`), `infeasible` is `#EE6677`
   (`BAD_COLOR`, before `#D6544D`), `candidate` is `#4477AA` (Tol blue, before `#2E6FBB`), `reference` is `#444444`
@@ -52,7 +56,7 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   unchanged). Before, they were named `alpha`, `beta`, and `gamma`, so a surface option `alpha=` (opacity) was taken as
   the rotation angle about x, also through `plot_sphere_3d`. `alpha=` now sets the surface opacity.
   A light cycle color (Tol cyan or yellow) gets a darker outline or line, so it stays visible on white.
-  A line or outline in an item color also gets the line style of that color (new constant `ITEM_LINESTYLES`: solid,
+  A line or outline in an item color also gets the line style of that color (`style.ITEM_LINESTYLES`: solid,
   dashed, dash-dotted, dotted for blue, cyan, yellow, purple), so shapes stay apart in grayscale; a `linestyle` option
   replaces it. The 3-D hull facet edges and the surfaces keep solid lines.
   A `facecolor` or `edgecolor` option replaces only that part, and `color` replaces both.

@@ -689,3 +689,42 @@ def test_sso_palette_uses_the_good_bad_and_neutral_style_roles() -> None:
     assert SSO_COLORS["reference"] == NEUTRAL_COLOR
     for name in ("candidate", "warning", "accent"):
         assert SSO_COLORS[name] in ITEM_COLORS
+
+
+def test_signed_colormap_is_grey_at_zero_and_symmetric_in_lightness() -> None:
+    """Check that the shared signed map shows zero as its grey and magnitude as lightness.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The CIELAB lightness L* of a color follows from its relative luminance Y (sRGB channels
+    linearized, then weighted 0.2126, 0.7152, 0.0722): ``L* = 116 * Y ** (1 / 3) - 16`` above
+    the dark limit. Equal magnitudes of opposite sign must have equal lightness, and lightness
+    must fall from zero to both ends.
+
+    Regression: A zero value must keep the same 3:1 grey in every signed plot, and the sign
+    must not change how strong a magnitude looks, also in grayscale print.
+    """
+    from matplotlib.colors import to_hex
+
+    from designoptpy.core.plotting.style import SIGNED_COLORMAP, SIGNED_ZERO_COLOR
+
+    def lightness(fraction: float) -> float:
+        channels = np.asarray(SIGNED_COLORMAP(fraction)[:3], dtype=float)
+        linear = np.where(
+            channels <= 0.04045, channels / 12.92, ((channels + 0.055) / 1.055) ** 2.4
+        )
+        luminance = float(np.dot([0.2126, 0.7152, 0.0722], linear))
+        return 116.0 * float(np.cbrt(luminance)) - 16.0
+
+    assert to_hex(SIGNED_COLORMAP(0.5)).upper() == SIGNED_ZERO_COLOR.upper()
+    magnitudes = np.linspace(0.05, 0.5, 10)
+    below = np.array([lightness(0.5 - step) for step in magnitudes])
+    above = np.array([lightness(0.5 + step) for step in magnitudes])
+    assert_allclose(below, above, atol=1.5)
+    assert np.all(np.diff(below) < 0.0)
+    assert lightness(0.5) > below[0]

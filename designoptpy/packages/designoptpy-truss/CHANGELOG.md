@@ -39,9 +39,9 @@ This distribution provides truss analysis, plotting, and parametric design model
   Bar numbers are small grey text on a tight, opaque white box. With displacements, they sit at
   the midpoints of the deformed bars, above all lines; before, they sat at the undeformed midpoints, where deformed
   lines crossed them.
-- Visible change: `plot_truss_element_response` colors responses of both signs with the diverging `SIGNED_RESPONSE_CMAP`
-  (blue, purple, and the mid grey `ZERO_RESPONSE_COLOR` `#949494` at zero; 257 color entries, so zero maps exactly to
-  that grey) on limits symmetric about zero. The zero grey
+- Visible change: `plot_truss_element_response` colors responses of both signs with the diverging
+  `designoptpy.core.plotting.style.SIGNED_COLORMAP` (blue, purple, and the mid grey `SIGNED_ZERO_COLOR` `#949494` at
+  zero; 257 color entries, so zero maps exactly to that grey) on limits symmetric about zero. The zero grey
   has a 3:1 contrast ratio with white (the WCAG 2.1 minimum for graphical objects), so near-zero bars stay visible in
   dense drawings. The map is built in CIELAB: lightness L* falls linearly from 61 at zero to 26 at both ends, so equal
   magnitudes of opposite sign have equal lightness, and the hue is full (chroma 36) from one tenth of the range on.
@@ -51,8 +51,8 @@ This distribution provides truss analysis, plotting, and parametric design model
   grayscale printing. A response within `1e-6` times the largest magnitude (`ZERO_RESPONSE_TOLERANCE`) counts as zero
   and stays solid, so rounding noise of a zero-force member gets no sign. New option `signed_scale` (default None: diverging
   only for both signs; True: always diverging and symmetric, for a signed quantity such as an axial force whose values
-  happen to have one sign; False: always sequential). Responses of one sign use the sequential `SINGLE_SIGN_RESPONSE_CMAP`
-  (pale to dark blue) on a scale from zero to the extreme response (new option `include_zero`, default True; False uses the
+  happen to have one sign; False: always sequential). Responses of one sign use the sequential
+  `designoptpy.core.plotting.style.MAGNITUDE_COLORMAP` (pale to dark blue) on a scale from zero to the extreme response (new option `include_zero`, default True; False uses the
   observed extremes). Before, the default was viridis between the observed extremes, so zero had no fixed color and a pale
   element could still carry a large load. A `cmap`, `norm`, or `linestyles` option still replaces the default.
 - Visible change: `plot_truss_element_response` draws its default endpoint markers as neutral dark grey joints; before, each
