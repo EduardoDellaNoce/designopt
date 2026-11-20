@@ -1,0 +1,293 @@
+{
+ "description": "Selections of DesignOptPy color_palette_ibm, color_palette_okabe_ito, and color_palette_tol(index, palette_type): index is null (every color) or a list of zero-based integers and case-insensitive color names in request order; expected holds the returned rows (byte / 255), or error names the raised exception. Tol integer indices are cyclic (remainder after division by the palette length); IBM and Okabe-Ito indices must satisfy 0 <= i < n; unnamed Tol palettes reject names. Generated with Python 3.13.5. Tolerance: exact.",
+ "cases": [
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    4,
+    0,
+    4
+   ],
+   "expected": [
+    [
+     1.0,
+     0.6901960784313725,
+     0.0
+    ],
+    [
+     0.39215686274509803,
+     0.5607843137254902,
+     1.0
+    ],
+    [
+     1.0,
+     0.6901960784313725,
+     0.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    "ORANGE",
+    "blue"
+   ],
+   "expected": [
+    [
+     0.996078431372549,
+     0.3803921568627451,
+     0.0
+    ],
+    [
+     0.39215686274509803,
+     0.5607843137254902,
+     1.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    1,
+    "pink"
+   ],
+   "expected": [
+    [
+     0.47058823529411764,
+     0.3686274509803922,
+     0.9411764705882353
+    ],
+    [
+     0.8627450980392157,
+     0.14901960784313725,
+     0.4980392156862745
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [],
+   "expected": []
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    5
+   ],
+   "error": "ValueError"
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    -1
+   ],
+   "error": "ValueError"
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": [
+    "chartreuse"
+   ],
+   "error": "ValueError"
+  },
+  {
+   "function": "color_palette_ibm",
+   "palette_type": null,
+   "index": null,
+   "expected": [
+    [
+     0.39215686274509803,
+     0.5607843137254902,
+     1.0
+    ],
+    [
+     0.47058823529411764,
+     0.3686274509803922,
+     0.9411764705882353
+    ],
+    [
+     0.8627450980392157,
+     0.14901960784313725,
+     0.4980392156862745
+    ],
+    [
+     0.996078431372549,
+     0.3803921568627451,
+     0.0
+    ],
+    [
+     1.0,
+     0.6901960784313725,
+     0.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_okabe_ito",
+   "palette_type": null,
+   "index": [
+    7,
+    0
+   ],
+   "expected": [
+    [
+     0.8,
+     0.4745098039215686,
+     0.6549019607843137
+    ],
+    [
+     0.0,
+     0.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_okabe_ito",
+   "palette_type": null,
+   "index": [
+    "Sky-Blue",
+    "vermilion"
+   ],
+   "expected": [
+    [
+     0.33725490196078434,
+     0.7058823529411765,
+     0.9137254901960784
+    ],
+    [
+     0.8352941176470589,
+     0.3686274509803922,
+     0.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "bright",
+   "index": [
+    "BLUE",
+    "red"
+   ],
+   "expected": [
+    [
+     0.26666666666666666,
+     0.4666666666666667,
+     0.6666666666666666
+    ],
+    [
+     0.9333333333333333,
+     0.4,
+     0.4666666666666667
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "bright",
+   "index": [
+    0,
+    7,
+    14,
+    -1,
+    -8
+   ],
+   "expected": [
+    [
+     0.26666666666666666,
+     0.4666666666666667,
+     0.6666666666666666
+    ],
+    [
+     0.26666666666666666,
+     0.4666666666666667,
+     0.6666666666666666
+    ],
+    [
+     0.26666666666666666,
+     0.4666666666666667,
+     0.6666666666666666
+    ],
+    [
+     0.7333333333333333,
+     0.7333333333333333,
+     0.7333333333333333
+    ],
+    [
+     0.7333333333333333,
+     0.7333333333333333,
+     0.7333333333333333
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "bright",
+   "index": [
+    "chartreuse"
+   ],
+   "error": "ValueError"
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "sunset",
+   "index": [
+    11,
+    -1
+   ],
+   "expected": [
+    [
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "sunset",
+   "index": [
+    "blue"
+   ],
+   "error": "ValueError"
+  },
+  {
+   "function": "color_palette_tol",
+   "palette_type": "discrete-rainbow-23",
+   "index": [
+    23,
+    24,
+    -25
+   ],
+   "expected": [
+    [
+     0.4666666666666667,
+     0.4666666666666667,
+     0.4666666666666667
+    ],
+    [
+     0.9098039215686274,
+     0.9254901960784314,
+     0.984313725490196
+    ],
+    [
+     0.4666666666666667,
+     0.4666666666666667,
+     0.4666666666666667
+    ]
+   ]
+  }
+ ]
+}

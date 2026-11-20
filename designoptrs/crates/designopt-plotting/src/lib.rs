@@ -19,6 +19,8 @@ mod field;
 mod frame;
 mod geometry;
 pub mod output;
+// Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
+pub mod palettes;
 mod panels;
 mod scene;
 pub mod style;

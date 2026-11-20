@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Palettes, figure text, axis scales, and rotation frames
+
+- Add the `palettes` module: the IBM, Okabe-Ito, and 18 Paul Tol palettes with zero-based, name, and
+  cyclic Tol selection, as in DesignOptPy. `color_palette_ibm`, `color_palette_okabe_ito`, and
+  `color_palette_tol` return byte rows (the DesignOptPy values times 255); `TolPalette` has `as_str`,
+  exact `from_name`, and `colors`. Unknown names and out-of-range IBM and Okabe-Ito indices are input errors.
+- Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
+  vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

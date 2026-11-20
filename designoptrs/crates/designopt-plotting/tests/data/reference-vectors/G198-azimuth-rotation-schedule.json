@@ -1,0 +1,137 @@
+{
+ "description": "Frame schedule of DesignOptPy save_gif_video_3d_azimuth_rotation(save_video=False) on a 1 by 1 inch figure whose 3D axes start at the view (current_elevation, current_azimuth), in degrees: frame_count = round(duration * frames_per_second) with ties to even, frame k at azimuth start + 360 * k / frame_count (as passed to the axes, not wrapped) and the constant elevation; camera_position [x, y, z] sets azimuth atan2(y, x) and elevation atan2(z, hypot(x, y)). Null inputs are absent. error names the raised exception. Recorded by wrapping view_init; the restoring call is not a frame. Generated with Python 3.13.5 and Matplotlib 3.11.1. Tolerance: frame count exact; elevation 1e-12 degrees; azimuth 1e-9 degrees as an angle difference reduced to [-180, 180).",
+ "cases": [
+  {
+   "current_elevation": 30.0,
+   "current_azimuth": -60.0,
+   "initial_azimuth": 45.0,
+   "elevation": 30.0,
+   "camera_position": null,
+   "duration": 1.0,
+   "frames_per_second": 4.0,
+   "frame_count": 4,
+   "elevations": [
+    30.0,
+    30.0,
+    30.0,
+    30.0
+   ],
+   "azimuths": [
+    45.0,
+    135.0,
+    225.0,
+    315.0
+   ]
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": null,
+   "elevation": null,
+   "camera_position": null,
+   "duration": 0.35,
+   "frames_per_second": 10.0,
+   "frame_count": 4,
+   "elevations": [
+    25.0,
+    25.0,
+    25.0,
+    25.0
+   ],
+   "azimuths": [
+    35.0,
+    125.0,
+    215.0,
+    305.0
+   ]
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": null,
+   "elevation": null,
+   "camera_position": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "duration": 0.25,
+   "frames_per_second": 10.0,
+   "frame_count": 2,
+   "elevations": [
+    35.264389682754654,
+    35.264389682754654
+   ],
+   "azimuths": [
+    45.0,
+    225.0
+   ]
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": -60.0,
+   "elevation": -15.0,
+   "camera_position": null,
+   "duration": 1.0,
+   "frames_per_second": 3.0,
+   "frame_count": 3,
+   "elevations": [
+    -15.0,
+    -15.0,
+    -15.0
+   ],
+   "azimuths": [
+    -60.0,
+    60.0,
+    180.0
+   ]
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": null,
+   "elevation": null,
+   "camera_position": [
+    -2.0,
+    0.0,
+    -1.0
+   ],
+   "duration": 0.5,
+   "frames_per_second": 5.0,
+   "frame_count": 2,
+   "elevations": [
+    -26.56505117707799,
+    -26.56505117707799
+   ],
+   "azimuths": [
+    180.0,
+    360.0
+   ]
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": null,
+   "elevation": null,
+   "camera_position": null,
+   "duration": 0.04,
+   "frames_per_second": 10.0,
+   "error": "ValueError"
+  },
+  {
+   "current_elevation": 25.0,
+   "current_azimuth": 35.0,
+   "initial_azimuth": null,
+   "elevation": null,
+   "camera_position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "duration": 1.0,
+   "frames_per_second": 4.0,
+   "error": "ValueError"
+  }
+ ]
+}

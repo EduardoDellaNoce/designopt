@@ -1,0 +1,25 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions and of the Matplotlib scales that DesignOptPy uses. A short
+script computed them from the DesignOptPy sources of the same repository:
+
+- G190-palette-tables.json: color_palette_ibm, color_palette_okabe_ito, and
+  color_palette_tol of designoptpy.core.plotting.colors, with the color names of
+  their tables. Read by tests/palettes.rs; tolerance exact.
+- G190-palette-selection.json: color_palette_ibm, color_palette_okabe_ito, and
+  color_palette_tol of designoptpy.core.plotting.colors with index and name
+  requests. Read by tests/palettes.rs; tolerance exact.
+- G198-azimuth-rotation-schedule.json: save_gif_video_3d_azimuth_rotation of
+  designoptpy.core.plotting.figures (Matplotlib 3.11.1), recorded at the view_init
+  calls of the axes. Read by tests/azimuth_rotation.rs; the tolerance is stated
+  in the description field and in that test.
+- G347-axis-scales.json: the Matplotlib 3.11.1 "log" and "symlog" (linscale 0.6)
+  axis transforms that designoptpy.point.plotting sets, and _log_if_wide of
+  designoptpy.point.plotting.base, checked against _is_wide of
+  designoptpy.sso.batch_plotting. Read by tests/axis_scales.rs; the tolerance is
+  stated in the description field and in that test.
+
+Each file states its tolerance in its description field or in the test that
+reads it. The native tests read these files, so DesignOptRs keeps the
+DesignOptPy behavior without a Python runtime.
+
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

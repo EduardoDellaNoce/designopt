@@ -63,6 +63,61 @@ Layout rules:
   "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
 
+## Color palettes
+
+The public `palettes` module holds colorblind-safe categorical palettes for figures that need
+more colors than the color roles above. The palettes carry no good or bad meaning: use
+`GOOD_COLOR` and `BAD_COLOR` for good and bad designs, and `item_color` for plain series.
+Three functions return `[red, green, blue]` byte rows, the DesignOptPy values times 255:
+
+- `color_palette_ibm(selection)`: the five IBM colors.
+- `color_palette_okabe_ito(selection)`: the eight Okabe-Ito colors.
+- `color_palette_tol(selection, palette)`: one of the 18 Paul Tol palettes of `TolPalette`.
+
+| Palette | Colors | Named colors |
+| --- | --- | --- |
+| IBM (`IBM`) | 5 | yes: blue, purple, pink, orange, yellow |
+| Okabe-Ito (`OKABE_ITO`) | 8 | yes: black, orange, sky-blue, bluish-green, yellow, blue, vermilion, reddish-purple |
+| Tol `bright` (the default `TolPalette`) | 7 | yes: the color roles of `style` |
+| Tol `high-contrast` | 5 | yes |
+| Tol `vibrant` | 7 | yes |
+| Tol `muted` | 10 | yes |
+| Tol `medium-contrast` | 8 | yes |
+| Tol `pale` | 6 | yes |
+| Tol `dark` | 6 | yes |
+| Tol `light` | 9 | yes |
+| Tol `sunset` | 12 | no |
+| Tol `nightfall` | 18 | no |
+| Tol `burd` | 10 | no |
+| Tol `prgn` | 10 | no |
+| Tol `ylorbr` | 10 | no |
+| Tol `iridescent` | 24 | no |
+| Tol `incandescent` | 12 | no |
+| Tol `discrete-rainbow` | 15 | no |
+| Tol `discrete-rainbow-23` | 24 | no |
+| Tol `smooth-rainbow` | 35 | no |
+
+Selection rules, as in DesignOptPy:
+
+- `None` selects every color in palette order. A slice of `ColorChoice` requests keeps their order
+  and repetitions; an empty slice selects no color.
+- `ColorChoice::Index(i)` is zero-based. IBM and Okabe-Ito need `0 <= i < n`. Tol indices are cyclic:
+  `i` selects row `i mod n` with a nonnegative remainder, so `n` selects the first color and `-1` the last.
+- `ColorChoice::Name(name)` matches a stored name such as `sky-blue` in any ASCII letter case. The ten
+  unnamed Tol palettes reject every name request.
+- An unknown name or an index outside the palette is an input error before any output.
+- The last row of `muted`, of every unnamed Tol palette, is the author's color for missing data. The
+  functions return it as an ordinary row and never resample a palette.
+- `TolPalette::from_name` takes the exact lowercase names of the table; DesignOptPy also folds letter case.
+
+```rust
+use designopt_plotting::palettes::{ColorChoice, TolPalette, color_palette_tol};
+
+let grey = color_palette_tol(Some(&[ColorChoice::Index(-1)]), TolPalette::Bright)?;
+assert_eq!(grey, vec![[0xBB, 0xBB, 0xBB]]);
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Run folders, figure index, and default viewer
 
 The `output` module serves programs that save their figures and show them to a person.
