@@ -322,6 +322,18 @@ Other poorly conditioned combinations return unavailable geometry.
 `convex_hull(policy)` builds a real hull from those vertices.
 Empty or lower-dimensional intersections cannot produce a full-dimensional hull.
 
+`convex_hull_evidence(&PlanarHullOptions)` reconstructs the region, or one slice of it, with the rules of
+DesignOptPy `PlanarRegion.convex_hull_evidence`. `fixed_variables` holds one value per coordinate (NaN for a free
+coordinate, default all free), `tolerance` (default `1e-9`) is the plane tolerance in unit-envelope coordinates,
+and `maximum_candidates` (default one million, `None` for no cap) caps the plane choices before any solve.
+`PlanarHullEvidence` holds the vertices in the free physical coordinates, the facets as rows of vertex indices,
+the measure in the free coordinates, `complete`, and `status`. An empty slice is complete with measure 0.
+A lower-dimensional slice returns its vertices, no facet, and measure 0. A feasible slice with every coordinate
+fixed is one point with measure 1, the counting measure of a point. A region without evidence or envelope reports
+`PlanarHullStatus::Undefined`; a cap reports `WorkLimit` and unavailable arithmetic `ArithmeticUnavailable`, both
+without arrays. The native incremental hull gives the facets and the volume, so facet triangulations can differ
+from the Qhull facets of DesignOptPy; the vertex set and the measure agree.
+
 General planar `exact_measure` returns `None`; `estimate_measure` supplies a Monte Carlo estimate.
 Call `convex_hull` explicitly when exact vertex-based volume is needed and the geometry is available.
 This avoids treating an empty estimate as an empty-set proof.
