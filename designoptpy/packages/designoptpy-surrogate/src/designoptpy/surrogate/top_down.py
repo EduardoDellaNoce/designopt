@@ -74,8 +74,6 @@ from designoptpy.surrogate.learning_snapshots import (
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designoptpy.surrogate.logging_options import ProgressLog
-from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import (
     MeasureSelection,
     Prediction,
@@ -96,6 +94,8 @@ from designoptpy.surrogate.sampling import (
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 type MeasureFunction = Callable[[FloatArray], FloatArray]
 type ModelFactory = Callable[[], SurrogateModel]
@@ -1608,7 +1608,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
         None after a resumed model.
     initial_response_metadata : object
         Initial response metadata, from :func:`train_top_down_mapping`.
-    measure_choice, model_type, logging_level : str, int, or None
+    measure_choice, model_type : str, int, or None
         Mapping-route settings. None in a :func:`train_top_down` result.
     snapshot_policy : ActiveLearningSnapshotPolicy
         Effective retention policy.
@@ -1645,7 +1645,6 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     initial_response_metadata: object = None
     measure_choice: str | int | None = None
     model_type: str | None = None
-    logging_level: int | str | None = None
     snapshot_policy: ActiveLearningSnapshotPolicy = field(
         default_factory=ActiveLearningSnapshotPolicy
     )
@@ -1680,8 +1679,6 @@ def train_top_down(
     stop_without_progress: bool = False,
     retain_trace: bool = True,
     trace_sink: Callable[[TopDownIteration], None] | None = None,
-    logging_level: int | str | None = "info",
-    logger: logging.Logger | None = None,
     _record_enricher: Callable[[TopDownIteration], TopDownIteration] | None = None,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
@@ -1757,15 +1754,6 @@ def train_top_down(
     trace_sink : callable, optional
         The run passes each TopDownIteration to this callable as its round ends. Set
         ``retain_trace=False`` to stream records without storing them.
-    logging_level : int, str, or None, default="info"
-        Standard logging level of the progress records, ``"off"``, or ``None``. The run
-        reports:
-
-        - the start and the end of each round that requests proposals;
-        - a warning for each round that schedules no request or finds no novel design;
-        - the completed round count with the stop reason, at the end.
-    logger : logging.Logger, optional
-        Destination logger; defaults to the module logger.
     _record_enricher : callable, optional
         Internal callback that adds performance and physical feasibility measures before
         retention and live streaming. Direct callers normally omit it.
@@ -1812,6 +1800,29 @@ def train_top_down(
     out through its complete-row filter, so one rejected design does not end the run. A
     batch without a finite row still raises.
 
+    Progress records. The run writes live records to the logger
+    ``designoptpy.surrogate.top_down`` while it works:
+
+    - INFO ``Initial model fitted: new evaluations N; evaluation T s, fitting T s`` after
+      the initial evaluation and fit. A resumed ``initial_model`` writes no such record.
+    - INFO ``Starting iteration N...`` when a round that requests proposals starts.
+    - WARNING ``No candidate request scheduled. Skipping iteration N.`` for a skipped round.
+    - WARNING ``No new points to evaluate found in iteration N. Stopping.`` for a
+      requesting round without a novel design, or ``Continuing.`` when the run goes on.
+    - INFO ``Done with iteration N: new evaluations N; proposal T s, evaluation T s,
+      fitting T s`` at the end of each requesting round, also of an empty one.
+    - INFO ``Completed N rounds; <stop reason>`` once at the end.
+
+    An empty initial matrix returns before the first record. Each ``T`` is a stage time
+    in wall-clock seconds (:func:`time.perf_counter`). The proposal stage covers the
+    candidate strategies, the novelty filter, and the budget truncation, but not the
+    snapshot copy. The evaluation stage covers the measure call and its output checks,
+    and the fitting stage covers the model fit or update. A skipped stage reports 0. The
+    library adds no log handler, so the application decides what is displayed.
+    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    INFO progress. The records change no result, count, or random draw.
+
     A factory creates a new model. A callable is a function or object supporting a
     function call.
     Cadence is the interval between the indicated kinds of training rounds. Acquisition
@@ -1828,9 +1839,6 @@ def train_top_down(
     if not isinstance(stop_without_progress, bool):
         raise TypeError("stop_without_progress must be bool")
     resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
-    progress = ProgressLog(
-        logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
-    )
     generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     effective = _learning_run_options(
@@ -1896,10 +1904,18 @@ def train_top_down(
                 evaluation_ledger=designs,
                 elapsed_seconds=time.perf_counter() - started,
             )
+        evaluation_started = time.perf_counter()
         measures = _evaluate_measure(measure_function, designs)
+        fitting_started = time.perf_counter()
         # The fit leaves out a row whose response is infinite (a rejected design).
         model = model_factory().fit(designs, measures)
         evaluated_rows, fits = designs.shape[0], 1
+        _LOGGER.info(
+            "Initial model fitted: new evaluations %d; evaluation %.3g s, fitting %.3g s",
+            evaluated_rows,
+            fitting_started - evaluation_started,
+            time.perf_counter() - fitting_started,
+        )
     else:
         designs, measures = _model_training_data(initial_model)
         if designs.shape[1] != design_space.dimension:
@@ -1961,9 +1977,10 @@ def train_top_down(
         # A round without a scheduled request is skipped with a warning:
         # no strategy was asked for a design, so the round makes no record.
         if not requests_proposals(iteration):
-            progress.warning("No candidate request scheduled. Skipping iteration %d.", iteration)
+            _LOGGER.warning("No candidate request scheduled. Skipping iteration %d.", iteration)
             continue
-        progress.report("Starting iteration %d...", iteration)
+        _LOGGER.info("Starting iteration %d...", iteration)
+        proposal_started = time.perf_counter()
         # Every request of this round shares the model and the ledger.
         request = functools.partial(
             CandidateRequest,
@@ -2084,6 +2101,7 @@ def train_top_down(
             _remaining_evaluations(effective, evaluated_rows),
         )
         proposed, acquisition = proposed[rows], acquisition[rows]
+        proposal_seconds = time.perf_counter() - proposal_started
         is_final = (
             _is_final_round(
                 effective,
@@ -2096,6 +2114,7 @@ def train_top_down(
         )
         parameters_before: object | None = None
         model_before: SurrogateModel | None = None
+        evaluation_seconds = fitting_seconds = 0.0
         if proposed.shape[0]:
             # Only an update keeps a snapshot: the cadence counts completed updates.
             # With retain_final, the history also holds the state of an update that the
@@ -2105,16 +2124,20 @@ def train_top_down(
             )
             # A row with an infinite response stays in the record; the update leaves it
             # out of the fit and raises only when no new row is finite.
+            evaluation_started = time.perf_counter()
             selected_measures = _evaluate_measure(measure_function, proposed, measures.shape[1])
+            evaluation_seconds = time.perf_counter() - evaluation_started
             known = _stable_unique_rows(np.vstack((known, proposed)))
+            fitting_started = time.perf_counter()
             model = model.update(proposed, selected_measures)
+            fitting_seconds = time.perf_counter() - fitting_started
             designs, measures = _model_training_data(model, "model")
             evaluated_rows += proposed.shape[0]
             fits += 1
         else:
             # Keep the record. By default the run continues, because a later round can use
             # another sampler; stop_without_progress stops after this record instead.
-            progress.warning(
+            _LOGGER.warning(
                 "No new points to evaluate found in iteration %d. %s.",
                 iteration,
                 "Stopping" if stop_without_progress else "Continuing",
@@ -2139,11 +2162,19 @@ def train_top_down(
             evaluated=bool(proposed.shape[0]),
             has_snapshot=model_before is not None or parameters_before is not None,
         )
-        progress.report("Done with iteration %d!", iteration)
+        _LOGGER.info(
+            "Done with iteration %d: new evaluations %d; proposal %.3g s, evaluation %.3g s, "
+            "fitting %.3g s",
+            iteration,
+            proposed.shape[0],
+            proposal_seconds,
+            evaluation_seconds,
+            fitting_seconds,
+        )
         if stop_without_progress and not proposed.shape[0]:
             stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
-    progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
+    _LOGGER.info("Completed %d rounds; %s", history.completed_rounds, stop_reason.value)
     return TopDownActiveLearningResult(
         model,
         designs,
@@ -2289,8 +2320,6 @@ def train_top_down_mapping(
     limit_strategy: CandidateStrategy | None = None,
     exploration_strategy: CandidateStrategy | None = None,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
-    logging_level: int | str | None = "info",
-    logger: logging.Logger | None = None,
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
@@ -2402,15 +2431,6 @@ def train_top_down_mapping(
         ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
-    logging_level : int, str, or None, default="info"
-        Standard logging level, ``"off"``, or ``None``. The run reports:
-
-        - initial sampling;
-        - the start and end of each round that requests proposals;
-        - a warning for each round that schedules no request or finds no novel design;
-        - the completed round count with the stop reason.
-    logger : logging.Logger, optional
-        Destination logger.
     rng : numpy.random.Generator | int | None
         Generator controlling every stochastic stage.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
@@ -2492,6 +2512,15 @@ def train_top_down_mapping(
     Supplied regional samplers or candidate strategies override their corresponding default routes.
     ``model_type`` still selects the remaining default routes.
     Choose overrides that support those remaining model and sampler contracts.
+
+    Progress records. The run writes the INFO record ``Performing initial sampling...``
+    to the logger ``designoptpy.surrogate.top_down`` before it draws the initial designs.
+    A resumed ``initial_model`` writes no such record. :func:`train_top_down` then writes
+    the initial-fit, round, and completion records to the same logger, and its Notes
+    list them with their severities and stage times. The library adds no log handler.
+    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    INFO progress. The records change no result, count, or random draw.
 
     A mapping stores option names as keys and their settings as values. A factory
     creates a new model.
@@ -2583,9 +2612,6 @@ def train_top_down_mapping(
     ]
     effective_candidate_count = route_counts[0] if route_counts else 0
 
-    progress = ProgressLog(
-        logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
-    )
     generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     options = {} if model_options is None else dict(model_options)
@@ -2663,7 +2689,7 @@ def train_top_down_mapping(
             design_space, new_model_initial_region_growth
         )
         initial_options = {} if initial_sampling_options is None else dict(initial_sampling_options)
-        progress.report("Performing initial top-down sampling")
+        _LOGGER.info("Performing initial sampling...")
         initial_designs = _initial_sample(
             initial_sampling_function,
             region,
@@ -2709,8 +2735,6 @@ def train_top_down_mapping(
         initial_model=initial_model,
         snapshot_policy=snapshot_policy,
         rng=generator,
-        logging_level=logging_level,
-        logger=logger,
     )
 
     initial_evaluation = initial_evaluation_data if initial_model is None else None
@@ -2749,7 +2773,6 @@ def train_top_down_mapping(
         ),
         measure_choice=measure_choice,
         model_type=normalized_model_type,
-        logging_level=logging_level,
         # Time the whole facade call: initial sampling runs before train_top_down starts.
         elapsed_seconds=time.perf_counter() - started,
     )

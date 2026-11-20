@@ -491,7 +491,6 @@ def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -
             "number_initial_evaluations": 3,
             "iterations": 0,
             "initial_sampling_function": lambda box, count, rng: np.array([[0.25], [0.5], [0.75]]),
-            "logging_level": "off",
         }
         if workflow == "topdown":
             return train_top_down_mapping(mapping, [0.0], [1.0], **options)  # type: ignore[arg-type]
@@ -602,7 +601,6 @@ def test_bayesian_ledger_remembers_rows_discarded_by_model_updates() -> None:
         batch_size=1,
         optimizer=keep_starts,
         iterations=2,
-        logging_level="off",
     )
     assert_allclose(np.vstack(mapping.observed), [[0], [1], [0.5]], atol=1e-12)
     assert result.stop_reason == "no-novel-designs"
@@ -679,7 +677,6 @@ def test_narrowed_proposal_box_retains_broader_observations(workflow: str, itera
             0,
             4,
             limit_strategy=select,
-            logging_level="off",
             **common,  # type: ignore[arg-type]
         )
     else:
@@ -689,7 +686,6 @@ def test_narrowed_proposal_box_retains_broader_observations(workflow: str, itera
             batch_size=1,
             sampling_function=lambda box, count, rng: np.array([[0.6]]),
             optimizer=keep_starts,
-            logging_level="off",
             **common,  # type: ignore[arg-type]
         )
     expected_designs = [[0.0], [1.0]] if iterations == 0 else [[0.0], [1.0], [0.6]]
@@ -751,7 +747,6 @@ def test_narrowed_proposal_box_rejects_new_exterior_candidates(workflow: str) ->
                 sampling_function=lambda box, count, rng: np.array([[0.5]]),
                 optimizer=lambda *args: np.array([[0.9]]),
                 iterations=1,
-                logging_level="off",
             )
     assert not mapping.observed
 
@@ -793,7 +788,6 @@ def test_expensive_evaluation_budget_caps_initialization_at_three(route: str) ->
             model_factory=LinearSurrogate,
             iterations=3,
             max_evaluations=3,
-            logging_level="off",
         )
     else:
         result = train_bayesian_uncertainty(
@@ -802,7 +796,6 @@ def test_expensive_evaluation_budget_caps_initialization_at_three(route: str) ->
             model_factory=lambda: GaussianProcessSurrogate(optimize_hyperparameters=False),
             iterations=3,
             max_evaluations=3,
-            logging_level="off",
         )
     assert sum(batch.shape[0] for batch in evaluated) == 3
     assert result.evaluated_rows == 3
@@ -841,7 +834,6 @@ def test_bayesian_resume_charges_only_actual_new_or_opted_in_noisy_rows(repeat: 
         sampling_function=lambda box, count, rng: np.zeros((count, 1)),
         optimizer=keep_starts,
         allow_repeated_evaluations=repeat,
-        logging_level="off",
     )
     assert sum(batch.shape[0] for batch in evaluated) == (3 if repeat else 0)
     assert result.evaluated_rows == (3 if repeat else 0)
@@ -879,7 +871,6 @@ def test_noisy_initialization_explicitly_preserves_repeated_observations(
         initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
         allow_repeated_evaluations=repeat,
         max_evaluations=3,
-        logging_level="off",
     )
     if route == "bayesian":
         result = train_bayesian_uncertainty(
@@ -977,7 +968,6 @@ def test_empty_round_stops_bayesian_and_svm_learning(route: str) -> None:
             batch_size=1,
             sampling_function=lambda box, count, rng: known.copy(),
             optimizer=keep_starts,
-            logging_level=None,
         )
     else:
         result = train_svm_active(
@@ -991,7 +981,6 @@ def test_empty_round_stops_bayesian_and_svm_learning(route: str) -> None:
             iterations=2,
             candidate_count=1,
             sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
-            logging_level=None,
         )
     assert result.stop_reason is LearningStopReason.NO_NOVEL_DESIGNS
     assert result.completed_rounds == 0
@@ -1031,7 +1020,6 @@ def test_top_down_continues_after_a_round_without_novel_designs() -> None:
         iterations=2,
         individual_limit_cadence=np.inf,
         limit_strategy=lambda request: CandidateSelection(next(proposals)),
-        logging_level=None,
     )
     assert result.stop_reason == "iterations-completed"
     assert [record.selected_designs.shape[0] for record in result.iterations] == [0, 1]
@@ -1113,7 +1101,6 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
         limit_strategy=lambda _: CandidateSelection(np.array([[0.75]]), np.ones(1)),
         retain_trace=False,
         trace_sink=records.append,
-        logging_level=None,
     )
     assert result.iterations == ()
     assert result.completed_rounds == 1
@@ -1169,7 +1156,6 @@ def test_streamed_learning_matches_retained_learning_outcomes() -> None:
             optimizer=keep_starts,
             retain_trace=retain_trace,
             trace_sink=sink,
-            logging_level="off",
         )
 
     retained = run(True)

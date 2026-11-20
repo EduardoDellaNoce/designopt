@@ -96,11 +96,10 @@ def _resolve_logging_level(value: int | str | None) -> int | None:
     Notes
     -----
     The names come from :func:`logging.getLevelNamesMapping`, so a name registered with
-    :func:`logging.addLevelName` is also accepted. ``designoptpy.surrogate`` converts its
-    ``logging_level`` with the same value rule, so one value means one severity in both
-    packages. An integer is always a standard severity, so ``1`` is a threshold below
-    ``logging.DEBUG``, not a position in a list of levels. The names ``all`` and ``trace``
-    are not standard level names, so they raise ``ValueError`` unless a program registers them.
+    :func:`logging.addLevelName` is also accepted. An integer is always a standard severity, so
+    ``1`` is a threshold below ``logging.DEBUG``, not a position in a list of levels. The names
+    ``all`` and ``trace`` are not standard level names, so they raise ``ValueError`` unless a
+    program registers them.
     """
     if value is None:
         return None
@@ -2065,9 +2064,8 @@ class CommonSsoOptions:
 
     ``logging_level`` is a severity threshold: the run writes a record only when the record
     severity is at least the threshold. A severity is the importance number of a record in
-    :mod:`logging`, so this option uses the standard integers and names, as
-    ``designoptpy.surrogate`` does. The threshold only selects records. It does not change any
-    search decision or result.
+    :mod:`logging`, so this option uses the standard integers and names. The threshold only
+    selects records. It does not change any search decision or result.
 
     The library adds no log handlers, which follows the :mod:`logging` convention for
     libraries. The application therefore decides what is displayed: the logger level and the

@@ -1146,7 +1146,8 @@ WARNING records report three conditions:
 
 A severity is the importance number of a record, such as `logging.INFO` (20).
 `logging_level` is a severity threshold: the run writes a record only when its severity is at least this value.
-The option accepts a standard integer severity, a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`, with the value rule of `designoptpy.surrogate`.
+The option accepts a standard integer severity (used as given), a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`.
+A Boolean raises `TypeError`, and an unknown name raises `ValueError`.
 `None` and `"off"` disable every record, including warnings. The default is `"info"`.
 `batch_sso_stochastic_analysis`, `iter_batch_sso_stochastic_analysis`, and `sso_stochastic_options` treat a `None` option value as blank: it keeps the inherited or default value, as for every option there.
 The generic `run_batch` and `iter_batch` pass fixed options to the runner unchanged and treat only a `None` case value as blank.

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 from collections.abc import Callable, Mapping
 from typing import Never
 
@@ -561,7 +562,6 @@ def test_top_down_stops_after_an_empty_requested_round_only_on_request(
         pure_exploration_cadence=2,
         exploration_strategy=explore,
         stop_without_progress=stop_without_progress,
-        logging_level=None,
     )
     if stop_without_progress:
         assert [record.iteration for record in result.iterations] == [2, 4]
@@ -637,10 +637,15 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     assert (result.evaluated_rows, result.completed_rounds) == (4, 1)
 
 
-def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
-    """Round 1 warns that it schedules no request; round 2 reports its start and end.
+def test_top_down_records_skipped_rounds_and_round_stage_times(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The run records its initial fit, a skipped round, and one timed requesting round.
 
-    No inputs.
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        Pytest fixture that captures emitted logging records and restores its logging changes.
 
     Returns
     -------
@@ -649,34 +654,14 @@ def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
 
     Notes
     -----
-    With limit sampling off and exploration every second round, only round 2 requests designs. It
-    evaluates the novel design 0.25, so one round completes. Round 1 is skipped with a warning.
+    The run evaluates the one initial design and fits. With limit sampling off and exploration
+    every second round, round 1 requests nothing and is skipped with a WARNING record. Round 2
+    evaluates the novel design 0.25, so one round completes. A stage time depends on the
+    machine, so the pattern ``seconds`` checks only its number form.
 
-    Regression: Prevent skipped or requesting rounds from losing their required progress messages
-    and final count.
+    Regression: Prevent lost round progress, lost stage times, or a lost skip warning.
     """
-    messages: list[str] = []
-
-    class Handler(logging.Handler):
-        """Keep the formatted message of every record."""
-
-        def emit(self, record: logging.LogRecord) -> None:
-            """Append each emitted progress message to the test's captured message list.
-
-            Parameters
-            ----------
-            record : logging.LogRecord
-                Iteration or logging record whose saved data or message is inspected.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
-            messages.append(record.getMessage())
-
-    logger = logging.Logger("top-down-progress", level=logging.DEBUG)
-    logger.addHandler(Handler())
+    caplog.set_level(logging.INFO, logger="designoptpy.surrogate.top_down")
     train_top_down(
         CoordinateSurrogate,
         response,
@@ -687,14 +672,28 @@ def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
         individual_limit_cadence=None,
         pure_exploration_cadence=2,
         exploration_strategy=lambda request: CandidateSelection(np.array([[0.25]])),
-        logger=logger,
     )
-    assert messages == [
-        "No candidate request scheduled. Skipping iteration 1.",
-        "Starting iteration 2...",
-        "Done with iteration 2!",
-        "Completed 1 rounds; iterations-completed",
+    records = [r for r in caplog.records if r.name == "designoptpy.surrogate.top_down"]
+    seconds = r"[0-9.e+-]+"
+    expected = [
+        (
+            logging.INFO,
+            rf"Initial model fitted: new evaluations 1; evaluation {seconds} s, "
+            rf"fitting {seconds} s",
+        ),
+        (logging.WARNING, r"No candidate request scheduled\. Skipping iteration 1\."),
+        (logging.INFO, r"Starting iteration 2\.\.\."),
+        (
+            logging.INFO,
+            rf"Done with iteration 2: new evaluations 1; proposal {seconds} s, "
+            rf"evaluation {seconds} s, fitting {seconds} s",
+        ),
+        (logging.INFO, r"Completed 1 rounds; iterations-completed"),
     ]
+    assert len(records) == len(expected)
+    for record, (level, pattern) in zip(records, expected, strict=True):
+        assert record.levelno == level
+        assert re.fullmatch(pattern, record.getMessage()), record.getMessage()
 
 
 def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
@@ -1313,7 +1312,6 @@ def test_top_down_iterations_are_rejected_before_initial_sampling(
             np.array([1]),
             iterations=value,  # type: ignore[arg-type]
             initial_sampling_function=forbidden,
-            logging_level=None,
         )
 
 
@@ -1343,7 +1341,6 @@ def test_point_mapping_retains_default_count_and_paired_initial_evidence() -> No
         number_initial_evaluations=3,
         iterations=0,
         initial_sampling_function=lambda box, count, rng: np.array([[0.25], [0.25], [0.75]]),
-        logging_level="off",
     )
     assert result.effective_options.candidate_count == 1_000_000
     assert_allclose(result.initial_designs, [[0.25], [0.75]], atol=1e-12)
@@ -1374,7 +1371,6 @@ def test_point_mapping_route_option_overrides_the_point_candidate_count() -> Non
         iterations=0,
         point_candidate_count=5,
         sampling_limits_options={"acquisition_parameters": {"NumberOfCandidates": 7}},
-        logging_level="off",
     )
     assert result.effective_options.candidate_count == 7
 
@@ -1439,7 +1435,6 @@ def test_top_down_mapping_reads_output_groups_by_design_row(
         number_initial_evaluations=len(designs),
         iterations=0,
         initial_sampling_function=lambda box, count, rng: np.array(designs),
-        logging_level="off",
         rng=np.random.default_rng(0),
     )
     assert result.initial_performance is not None
@@ -1581,7 +1576,6 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         sampling_limits_function=limit_sampler,
         sampling_common_options={"common_token": 7},
         sampling_limits_options={"limit_token": 11},
-        logging_level="off",
         rng=np.random.default_rng(6),
     )
     for marker, count, box in initial_requests:
@@ -1651,7 +1645,6 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
         0.5,
         model_type="point-prediction",
         point_candidate_count=1000,
-        logging_level="off",
         rng=np.random.default_rng(0),
     )
     angles = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
@@ -1684,7 +1677,6 @@ def test_top_down_mapping_resumes_an_initial_model_without_evaluation() -> None:
         model_type="point-prediction",
         initial_model=CoordinateSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])),
         iterations=0,
-        logging_level="off",
     )
     assert_allclose(resumed.model.design_samples, [[0.0], [1.0]], rtol=1e-12, atol=1e-12)
     assert_allclose(resumed.model.measures, [[0.0], [1.0]], rtol=1e-12, atol=1e-12)
@@ -1727,7 +1719,6 @@ def test_top_down_mapping_rejects_sampling_options_that_repeat_workflow_keywords
             number_initial_evaluations=1,
             iterations=1,
             sampling_common_options={keyword: None},
-            logging_level="off",
         )
 
 
@@ -1760,7 +1751,6 @@ def test_top_down_mapping_records_an_empty_sampling_round() -> None:
         number_initial_evaluations=1,
         iterations=1,
         sampling_limits_function=lambda *args, **kwargs: np.empty((0, 1)),
-        logging_level="off",
     )
     assert_allclose(np.concatenate(mapping.calls), [[0.4]], atol=1e-12)
     assert_allclose(empty.design_samples, [[0.4]], atol=1e-12)
@@ -1887,7 +1877,6 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         pure_exploration_cadence=1,
         sampling_limits_function=limit_sampler,
         sampling_exploration_function=exploration_sampler,
-        logging_level="off",
     )
     record = result.iterations[0]
     assert_allclose(
@@ -1938,7 +1927,6 @@ def test_top_down_mapping_records_regional_fallback_without_acquisition() -> Non
         pure_exploration_cadence=1,
         point_candidate_count=20,
         initial_sampling_function=lambda box, count, rng: np.array([[0.2], [0.6]]),
-        logging_level="off",
         rng=np.random.default_rng(0),
     )
     record = result.iterations[0]
@@ -1993,7 +1981,6 @@ def test_top_down_mapping_passes_the_ledger_to_a_wrapped_maintained_sampler() ->
             sampling_function=lambda box, count, rng: np.array([[0.4], [0.6]]),
             region_growth_rate=1.0,
         ),
-        logging_level="off",
     )
     assert_allclose(result.iterations[0].selected_designs, [[0.6]], atol=1e-12)
     assert_allclose(np.concatenate(mapping.calls), [[0.4], [0.6]], atol=1e-12)

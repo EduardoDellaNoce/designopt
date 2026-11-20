@@ -64,12 +64,12 @@ from designoptpy.surrogate.learning_snapshots import (
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designoptpy.surrogate.logging_options import ProgressLog
-from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 if TYPE_CHECKING:
     from sklearn.svm import SVC
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _binary_labels(value: ArrayLike) -> BoolArray:
@@ -1811,8 +1811,6 @@ def train_svm_active(
     initial_sampling_options: Mapping[str, object] | None = None,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
-    logging_level: int | str | None = "info",
-    logger: logging.Logger | None = None,
     rng: np.random.Generator | int | None = None,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     retain_candidates: bool = True,
@@ -1875,10 +1873,6 @@ def train_svm_active(
         Initial-design and per-round candidate generators, respectively.
     initial_sampling_options, sampling_options : mapping, optional
         Keyword arguments forwarded to the corresponding sampling function.
-    logging_level : int, str, or None, default="info"
-        Standard logging level, ``"off"``, or ``None``.
-    logger : logging.Logger, optional
-        Destination logger; defaults to a module-level logger.
     rng : numpy.random.Generator | int | None
         Random source whose initial state is saved in the result. An integer seed creates a
         new generator through ``numpy.random.default_rng``; None draws fresh operating-system
@@ -1940,6 +1934,31 @@ def train_svm_active(
     ``no-novel-designs``. The run drops duplicate initial rows before physical
     evaluation. Dropped coordinates consume no evaluation budget.
 
+    Progress records. The run writes live records to the logger
+    ``designoptpy.surrogate.classification`` while it works:
+
+    - INFO ``Performing initial sampling...`` before it draws the initial designs, and
+      INFO ``Initial model fitted: new evaluations N; evaluation T s, fitting T s`` after
+      the initial fit. A resumed ``initial_model`` writes neither record.
+    - INFO ``Starting iteration N...`` when a round starts.
+    - INFO ``No new unique samples to evaluate in iteration N. Trying a candidate pool of
+      R rows...`` before the retry pool, where ``R`` is the retry pool size.
+    - WARNING ``No new points to evaluate found in iteration N. Stopping.`` when the retry
+      pool also holds no novel design.
+    - INFO ``Done with iteration N: new evaluations N; proposal T s, evaluation T s,
+      fitting T s`` at the end of each round, also of the empty last round.
+    - INFO ``Completed N rounds; <stop reason>`` once at the end.
+
+    Each ``T`` is a stage time in wall-clock seconds (:func:`time.perf_counter`). The
+    proposal stage covers the candidate pools, the decision scores, the novelty filter,
+    the retry, and the budget truncation. The evaluation stage covers the bottom-up
+    mapping call and its output checks, and the fitting stage covers the classifier
+    training. No stage includes the snapshot copy. A skipped stage reports 0. The
+    library adds no log handler, so the application decides what is displayed.
+    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    INFO progress. The records change no result, count, or random draw.
+
     Labels from one feasibility rule mixed with labels from another would make the
     classifier answer neither question. The resume check therefore requires the
     predicate of the earlier labels before it evaluates anything.
@@ -1997,9 +2016,6 @@ def train_svm_active(
             "retry_candidate_count": retry_count,
         },
     )
-    progress = ProgressLog(
-        logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
-    )
     use_performance = _use_performance(measure_choice)
 
     # Omitted limits leave their side unrestricted. The limits take the supplied width now
@@ -2026,7 +2042,7 @@ def train_svm_active(
     evaluated_rows, fits = 0, 0
     if initial_model is None:
         initial_count = _initial_evaluation_count(effective, number_initial_evaluations)
-        progress.report("Performing initial random sampling...")
+        _LOGGER.info("Performing initial sampling...")
         region = (
             design_space
             if initial_region is None
@@ -2040,17 +2056,26 @@ def train_svm_active(
             initial_sampling_options,
             allow_repeated_evaluations,
         )
+        evaluation_started = time.perf_counter()
         initial_evaluation = _evaluate_bottom_up(
             bottom_up_mapping, initial_designs, allow_infinite=True
         )
         selected_measures = _chosen_measure(initial_evaluation, use_performance)
+        evaluation_seconds = time.perf_counter() - evaluation_started
         lower, upper = _limits_for_width(lower, upper, selected_measures.shape[1])
         labels = classify_designs(selected_measures, lower, upper)
         designs = initial_designs.copy()
+        fitting_started = time.perf_counter()
         model = classifier_trainer(designs, labels, two_class_options, one_class_options)
         all_performance = initial_evaluation.performance
         all_physical = initial_evaluation.physical_feasibility
         evaluated_rows, fits = initial_designs.shape[0], 1
+        _LOGGER.info(
+            "Initial model fitted: new evaluations %d; evaluation %.3g s, fitting %.3g s",
+            evaluated_rows,
+            evaluation_seconds,
+            time.perf_counter() - fitting_started,
+        )
     else:
         model = initial_model
         designs = _real_numeric_array(model.design_samples, "design_samples")
@@ -2075,7 +2100,8 @@ def train_svm_active(
         if budget_stop is not None:
             stop_reason = budget_stop
             break
-        progress.report("Starting iteration %d...", iteration)
+        _LOGGER.info("Starting iteration %d...", iteration)
+        proposal_started = time.perf_counter()
 
         # Select the novel candidates nearest the decision boundary. If the pool has none,
         # retry once with a larger pool.
@@ -2087,8 +2113,11 @@ def train_svm_active(
         )
         used_retry = selected.shape[0] == 0
         if used_retry:
-            progress.report(
-                "  No new unique samples to evaluate. Trying with larger candidate pool..."
+            _LOGGER.info(
+                "No new unique samples to evaluate in iteration %d. "
+                "Trying a candidate pool of %d rows...",
+                iteration,
+                retry_count,
             )
             candidates = _draw_box_sample(
                 sampling_function, design_space, retry_count, generator, sampling_options
@@ -2100,11 +2129,12 @@ def train_svm_active(
                 allow_repeated_evaluations,
                 number_new_samples_per_iteration,
             )
-            if selected.shape[0] == 0:
-                progress.warning("No distinct replacement candidate in iteration %d", iteration)
 
         # Evaluate the selection within the budget; decide finality before the refit.
+        # A round starts only with budget left, so the truncation keeps at least one row
+        # of a nonempty selection: an empty selection means that the retry found nothing.
         selected = selected[: _remaining_evaluations(effective, evaluated_rows)]
+        proposal_seconds = time.perf_counter() - proposal_started
         is_final = _is_final_round(
             effective, iteration, evaluated_rows, selected.shape[0], stop_without_progress=True
         )
@@ -2112,6 +2142,7 @@ def train_svm_active(
         new_labels = np.empty(0, dtype=bool)
         parameters_before: object | None = None
         model_before: ClassificationModel | None = None
+        evaluation_seconds = fitting_seconds = 0.0
         if selected.shape[0]:
             # Only a refit keeps a snapshot: the cadence counts completed updates.
             # With retain_final, the history also holds the state of a refit that the
@@ -2119,8 +2150,10 @@ def train_svm_active(
             parameters_before, model_before = history.snapshot_before_update(
                 policy, model, iterations, actual_final=is_final
             )
+            evaluation_started = time.perf_counter()
             evaluation = _evaluate_bottom_up(bottom_up_mapping, selected, allow_infinite=True)
             selected_measures = _chosen_measure(evaluation, use_performance)
+            evaluation_seconds = time.perf_counter() - evaluation_started
             lower, upper = _limits_for_width(lower, upper, selected_measures.shape[1])
             new_labels = classify_designs(selected_measures, lower, upper)
             designs = np.vstack((designs, selected))
@@ -2128,9 +2161,16 @@ def train_svm_active(
             all_performance = _append_optional(all_performance, evaluation.performance)
             all_physical = _append_optional(all_physical, evaluation.physical_feasibility)
             known = _stable_unique_rows(np.vstack((known, selected)))
+            fitting_started = time.perf_counter()
             model = classifier_trainer(designs, labels, two_class_options, one_class_options)
+            fitting_seconds = time.perf_counter() - fitting_started
             evaluated_rows += selected.shape[0]
             fits += 1
+        else:
+            # The round keeps its record, and the run stops after it (see below).
+            _LOGGER.warning(
+                "No new points to evaluate found in iteration %d. %s.", iteration, "Stopping"
+            )
         history.add(
             SvmActiveLearningIteration(
                 iteration,
@@ -2148,13 +2188,21 @@ def train_svm_active(
             evaluated=bool(selected.shape[0]),
             has_snapshot=model_before is not None or parameters_before is not None,
         )
-        progress.report("Done with iteration %d!", iteration)
+        _LOGGER.info(
+            "Done with iteration %d: new evaluations %d; proposal %.3g s, evaluation %.3g s, "
+            "fitting %.3g s",
+            iteration,
+            selected.shape[0],
+            proposal_seconds,
+            evaluation_seconds,
+            fitting_seconds,
+        )
         # A round without a novel design after the retry stops the run.
         if not selected.shape[0]:
             stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
-    progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
+    _LOGGER.info("Completed %d rounds; %s", history.completed_rounds, stop_reason.value)
     return SvmActiveLearningResult(
         model,
         designs,

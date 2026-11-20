@@ -476,7 +476,6 @@ def uneven_budget_run(
             snapshot_policy=policy,
             retain_trace=retain_trace,
             trace_sink=events.append,
-            logging_level=None,
         )
     classifier_type = BoundaryClassifier if copyable else NoCopyBoundaryClassifier
     return train_svm_active(
@@ -497,7 +496,6 @@ def uneven_budget_run(
         snapshot_policy=policy,
         retain_trace=retain_trace,
         trace_sink=events.append,
-        logging_level=None,
     )
 
 
@@ -609,7 +607,6 @@ def test_default_snapshot_policy_keeps_every_preupdate_model() -> None:
         batch_size=2,
         sampling_function=lambda box, count, rng: np.linspace(0.25, 0.75, count)[:, None],
         optimizer=keep_starts,
-        logging_level="off",
     )
     snapshot = result.iterations[0].model_before_update
     assert snapshot is not None
@@ -645,7 +642,6 @@ def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_update() -> Non
         sampling_function=lambda box, count, rng: np.linspace(0.0, 1.0, count)[:, None],
         optimizer=keep_starts,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=2),
-        logging_level="off",
     )
     assert [record.model_before_update is not None for record in result.iterations] == [
         True,
@@ -695,7 +691,6 @@ def test_off_cadence_budget_stop_retains_actual_preupdate_state(
         optimizer=keep_starts,
         max_evaluations=2,
         snapshot_policy=snapshot_policy(mode, retain_final=retain_final),
-        logging_level="off",
     )
     assert result.stop_reason == "evaluation-budget"
     assert_allclose(snapshot_designs(result.iterations[0], mode), [[0.25]], atol=1e-12)
@@ -744,7 +739,6 @@ def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMod
             sampling_function=lambda box, count, rng: np.full((count, 1), 0.25),
             optimizer=keep_starts,
             snapshot_policy=snapshot_policy(mode),
-            logging_level="off",
         )
         expected_stop, expected_rounds = "no-novel-designs", 1
     else:
@@ -759,7 +753,6 @@ def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMod
             individual_limit_cadence=np.inf,
             limit_strategy=lambda request: CandidateSelection([[0.25]], [1.0]),
             snapshot_policy=snapshot_policy(mode),
-            logging_level=None,
         )
         expected_stop, expected_rounds = "iterations-completed", 4
     assert result.stop_reason == expected_stop
@@ -810,7 +803,6 @@ def test_classifier_sparse_final_snapshot_follows_the_last_refit(
         sampling_function=paired_sampler,
         max_evaluations=1 if stop == "evaluation-budget" else None,
         snapshot_policy=snapshot_policy(mode),
-        logging_level="off",
     )
     assert result.stop_reason == stop
     assert len(result.iterations) == (1 if stop == "evaluation-budget" else 2)
@@ -865,7 +857,6 @@ def test_final_update_before_a_round_without_a_novel_design_keeps_its_checkpoint
             individual_limit_cadence=np.inf,
             limit_strategy=lambda request: CandidateSelection(next(proposals), [1.0]),
             snapshot_policy=policy,
-            logging_level=None,
         )
     elif route == "bayesian":
         result = train_bayesian_uncertainty(
@@ -877,7 +868,6 @@ def test_final_update_before_a_round_without_a_novel_design_keeps_its_checkpoint
             sampling_function=lambda box, count, rng: next(proposals),
             optimizer=keep_starts,
             snapshot_policy=policy,
-            logging_level="off",
         )
     else:
         # The empty round draws its pool and its larger retry pool from the last entry.
@@ -893,7 +883,6 @@ def test_final_update_before_a_round_without_a_novel_design_keeps_its_checkpoint
             candidate_count=1,
             sampling_function=lambda box, count, rng: np.resize(next(proposals), (count, 1)),
             snapshot_policy=policy,
-            logging_level="off",
         )
     assert result.completed_rounds == 2
     assert [snapshot_designs(record, mode) is not None for record in result.iterations] == [

@@ -578,11 +578,43 @@ Random generators:
 - A Generator is used directly and advances. An integer seed creates a new seeded generator. `None` draws fresh operating-system entropy.
 - The strategy callbacks that a trainer calls with its own generator require a Generator: `uniform_box_sampler`, `uniform_design_box_sampler`, `random_initial_point_selector`, `uniform_direction_sampler`, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer`.
 
-Progress logging:
+### Progress records
 
-- The Bayesian, classifier, and top-down trainers report the start and the end of each round and, at the end, the completed rounds and the stop reason.
-- They log a warning for a round without a novel design. The top-down trainer also logs a warning for a round that schedules no request.
-- `logging_level=None` or `"off"` disables progress logging.
+Each trainer writes live progress records while it works. A record is one `logging.LogRecord`.
+Its severity, INFO or WARNING, states its importance. The records go to the module logger of the trainer:
+
+| Trainer | Logger |
+| --- | --- |
+| `train_top_down`, `train_top_down_mapping` | `designoptpy.surrogate.top_down` |
+| `train_active`, `train_bayesian_uncertainty` | `designoptpy.surrogate.active_learning` |
+| `train_svm_active` | `designoptpy.surrogate.classification` |
+
+A run writes these records in this order. `N` is a count, `R` a pool size, and `T` a stage time in seconds:
+
+| Severity | Message | When |
+| --- | --- | --- |
+| INFO | `Performing initial sampling...` | before the run draws its initial designs: `train_top_down_mapping`, `train_bayesian_uncertainty`, and `train_svm_active` only |
+| INFO | `Initial model fitted: new evaluations N; evaluation T s, fitting T s` | after the initial fit; not when the run resumes a fitted model |
+| INFO | `Starting iteration N...` | at the start of each round that requests proposals, after the budget check |
+| WARNING | `No candidate request scheduled. Skipping iteration N.` | a top-down round whose cadences request nothing |
+| INFO | `No new unique samples to evaluate in iteration N. Trying a candidate pool of R rows...` | `train_svm_active`, before its one retry with the larger pool |
+| WARNING | `No new points to evaluate found in iteration N. Stopping.` | a requesting round without a novel design; the top-down trainers write `Continuing.` instead of `Stopping.` when the run goes on |
+| INFO | `Done with iteration N: new evaluations N; proposal T s, evaluation T s, fitting T s` | at the end of every requesting round, also of a round without a novel design |
+| INFO | `Completed N rounds; <stop reason>` | once at the end, with `completed_rounds` and the `stop_reason` value |
+
+Stage times are wall-clock seconds, measured with `time.perf_counter` and written with three significant digits (`%.3g`):
+
+- The proposal stage runs from the round start until the designs to evaluate are known.
+  It includes the candidate strategies, the scoring, the classifier retry, the novelty filter, and the budget truncation. It excludes the snapshot copy.
+- The evaluation stage is the expensive response call of the round or of the initialization, including its output checks.
+- The fitting stage is the model fit, refit, or update call of the round or of the initialization.
+- A skipped stage reports 0. A round that finds no novel design therefore reports `evaluation 0 s, fitting 0 s`.
+
+The library adds no log handler, so the application decides what is displayed.
+By default, Python displays only WARNING and higher records. Without a configured handler, it writes them to standard error through `logging.lastResort`.
+Call `logging.basicConfig(level=logging.INFO)` to display the progress.
+Call `logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)` to hide the INFO records of every surrogate logger.
+The records change no result, count, or random draw, and no trainer has a logging option.
 
 ### Retained history and snapshots
 
@@ -793,7 +825,10 @@ By default, the result model is refitted to all observations, the largest of the
 The aggregate adjusted R-squared then uses the predictor count of the fold models; it is unavailable when the fold counts differ.
 `executor` (default None, sequential) runs the fold fits and the all-rows fit concurrently; results are collected in fold order.
 Use a process pool for Python-heavy fits, such as the Gaussian process; its `model_factory` and `fit_adapter` must be picklable.
-`logging_level` reports one progress record per fold. `None`, the default, or `"off"` reports none.
+Every call writes INFO progress records to the logger `designoptpy.surrogate.validation`:
+`Training cross-validation fold K/F` before fold `K` of `F` (one-based), and `Training the final model on all N rows` before the all-rows fit, only when `refit_all_rows` is true.
+With `executor`, a record marks the collection of its model, not the start of its fit.
+[Progress records](#progress-records) states how to display or hide them.
 
 `ModelSelectionPolicy` configures GP validation partitions and scoring.
 Defaults preserve deterministic folds and raw unweighted mean squared error (MSE).
