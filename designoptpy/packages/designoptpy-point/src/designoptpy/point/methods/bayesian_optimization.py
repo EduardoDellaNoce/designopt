@@ -598,13 +598,15 @@ class AcquisitionOptimizerOutput(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            ``design`` or ``negative_acquisition`` cannot be converted to real values;
-            ``converged`` is not a boolean or None; ``termination`` is not a string or None;
-            or ``iterations`` or ``acquisition_evaluations`` is not an integer or None (a
-            boolean is not an integer).
+            ``converged`` is not a boolean or None, ``termination`` is not a string or None, or
+            ``iterations`` or ``acquisition_evaluations`` is not an integer or None (a boolean
+            is not an integer).
         ValueError
             ``design`` is not a finite one-dimensional vector, ``negative_acquisition`` is not
-            finite, or a count is negative.
+            one finite real value, or a count is negative.
+        TypeError, ValueError
+            ``design`` or ``negative_acquisition`` cannot be converted to real numbers, for
+            example a ``dict`` or a complex value; the conversion error passes through.
         """
         design = as_float_array(self.design, name="design")
         if design.ndim != 1 or not np.all(np.isfinite(design)):
@@ -1313,9 +1315,9 @@ class GaussianProcess(ImmutableArrayRecord):
     covariance. Isotropic means one distance scale is shared by all standardized coordinates.
     Standardized inputs make that length scale independent of the design units. The ``sqrt(eps)``
     threshold keeps the rounding noise of a constant coordinate from becoming a
-    unit spread. The center has no effect on predictions: every kernel depends only on
-    coordinate differences, and every basis with an intercept contains each shift of its own
-    columns. Standardized responses make ``signal_variance`` and ``noise``
+    unit spread. The input center has no effect on the predictions of an identified model: every
+    kernel depends only on coordinate differences, and every basis with an intercept contains
+    each shift of its own columns. Standardized responses make ``signal_variance`` and ``noise``
     multiples of the response variance, so the uncertainty scale follows the data. Response
     standardization adds no hidden intercept: a basis with an intercept absorbs any constant shift
     exactly, so ``center_y + std_y * beta_0`` is the GLS constant of the raw responses. The zero
@@ -1582,7 +1584,7 @@ class GaussianProcess(ImmutableArrayRecord):
         ):
             raise ValueError("points must be finite with the training_points width.")
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * self._correlation(standardized_query)
+        cross = self.signal_variance * self._query_correlation(standardized_query)
         standardized_mean = (
             _basis_matrix(standardized_query, self.basis) @ self._beta + cross.T @ self._alpha
         )
@@ -1633,7 +1635,7 @@ class GaussianProcess(ImmutableArrayRecord):
         ):
             raise ValueError("points must be one finite design with the training_points width.")
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * self._correlation(standardized_query)
+        cross = self.signal_variance * self._query_correlation(standardized_query)
         standardized_mean = (
             _basis_matrix(standardized_query, self.basis) @ self._beta + cross.T @ self._alpha
         )
@@ -1688,7 +1690,7 @@ class GaussianProcess(ImmutableArrayRecord):
         """
         query = np.asarray(point, dtype=np.float64).reshape(1, -1)
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * self._correlation(standardized_query)
+        cross = self.signal_variance * self._query_correlation(standardized_query)
         # The constant basis has the single coefficient beta_0.
         standardized_mean = self._beta[0] + cross.T @ self._alpha
         # The whitened form of predict, then the backward solve that gives K^-1 k.
@@ -1718,7 +1720,7 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         return mean, deviation, mean_gradient, deviation_gradient
 
-    def _correlation(self, standardized_query: FloatArray) -> FloatArray:
+    def _query_correlation(self, standardized_query: FloatArray) -> FloatArray:
         """Return the kernel correlations between the training designs and standardized queries.
 
         Parameters
@@ -2078,9 +2080,9 @@ def _input_standardization(points: FloatArray) -> tuple[FloatArray, FloatArray]:
     distance information, so it stays unchanged. The absolute threshold keeps the
     rounding noise of a constant column from becoming a unit spread. The exact-constant test
     keeps that promise also for large constant values, whose rounded mean can give a computed
-    deviation above ``sqrt(eps)``. The center does not change predictions: every kernel depends
-    only on coordinate differences, and every basis with an intercept contains each shift of its
-    own columns. Limits: the threshold
+    deviation above ``sqrt(eps)``. The center does not change predictions of an identified model:
+    every kernel depends only on coordinate differences, and every basis with an intercept
+    contains each shift of its own columns. Limits: the threshold
     is in design units, so a coordinate whose genuine spread is below about 1.5e-8 is not
     rescaled; rescale such a coordinate before fitting. The plain formulas apply (no rescue
     arithmetic). The ``GaussianProcessSurrogate`` of designoptpy-surrogate applies the same rule;
