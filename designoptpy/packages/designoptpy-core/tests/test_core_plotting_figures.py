@@ -25,6 +25,7 @@ from matplotlib.artist import Artist
 from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.text import Text
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
@@ -289,6 +290,42 @@ def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figur
     )
     assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
     assert not axes.title.get_parse_math()
+
+
+def test_latex_interpreter_switches_on_tex_typesetting(figure: Figure) -> None:
+    """Check that ``"latex"`` switches on TeX typesetting and the default switches it off.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``"latex"`` sets the TeX switch of every existing text object. The default ``"tex"`` sets
+    it off again and keeps Matplotlib math text on. The test never draws the figure, so it
+    needs no LaTeX installation, and it changes no ``rcParams``.
+
+    Regression: ``"latex"`` and ``"tex"`` giving the same result (a value without effect), or a
+    default that needs an external LaTeX installation.
+    """
+    axes = figure.subplots()
+    axes.set_title("$x^2$")
+    axes.set_xlabel("length")
+    axes.plot([0, 1], [0, 1], label="sample")
+    axes.legend()
+    figure.suptitle("summary")
+    format_figure_text(figure, interpreter="latex")
+    texts = figure.findobj(match=Text)
+    assert texts
+    assert all(text.get_usetex() for text in texts)
+    format_figure_text(figure)
+    assert all(not text.get_usetex() and text.get_parse_math() for text in texts)
 
 
 def test_figure_text_formatting_changes_only_the_selected_figure(figure: Figure) -> None:

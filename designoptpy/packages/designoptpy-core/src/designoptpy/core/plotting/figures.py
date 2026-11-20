@@ -140,7 +140,7 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
 def format_figure_text(
     figure: Figure,
     *,
-    interpreter: str = "latex",
+    interpreter: str = "tex",
     text_font_size: float = 12.0,
     axes_font_size: float = 12.0,
     label_font_size: float = 13.5,
@@ -148,7 +148,7 @@ def format_figure_text(
     legend_font_size: float = 11.04,
     use_minimum_font_size: bool = True,
 ) -> Figure:
-    """Apply text sizes and math parsing to text objects within one figure.
+    """Apply text sizes and the text markup rule to text objects within one figure.
 
     The changes affect that figure alone and can preserve larger existing text sizes.
 
@@ -156,8 +156,14 @@ def format_figure_text(
     ----------
     figure : matplotlib.figure.Figure
         Figure whose existing text objects are modified.
-    interpreter : {"latex", "tex", "none"}, default="latex"
-        Enable or disable Matplotlib math parsing for text.
+    interpreter : {"tex", "latex", "none"}, default="tex"
+        How the markup of each text is processed, in any letter case:
+
+        - ``"tex"``: Matplotlib math text draws text between ``$`` signs; other characters
+          are literal.
+        - ``"latex"``: an external LaTeX installation typesets the whole text (Matplotlib
+          ``usetex``).
+        - ``"none"``: every character is literal; ``$`` signs are shown.
     text_font_size : float, default=12.0
         Positive size in points applied to general text objects.
     axes_font_size : float, default=12.0
@@ -180,6 +186,10 @@ def format_figure_text(
     ------
     ValueError
         If a font size is not positive and finite, or interpreter is unsupported.
+    RuntimeError
+        Raised later by Matplotlib, not by this function: after ``interpreter="latex"``,
+        drawing or saving the figure raises it when a LaTeX program is missing or rejects a
+        string.
 
     Notes
     -----
@@ -189,11 +199,40 @@ def format_figure_text(
     Left and right axes titles, legend titles, and figure or subfigure titles
     (``suptitle``) are other text objects, so they get ``text_font_size``.
     With use_minimum_font_size=True, take the larger of the stored and requested sizes.
-    The latex and tex settings enable Matplotlib's math parsing; none disables it.
 
     The default sizes are those of :func:`designoptpy.core.plotting.style.figure_style` with its
     default base size of 12 points: axis labels and titles are 1.125 times and legends 0.92
     times the base size. The function keeps the font family of each text object.
+
+    Each interpreter sets two switches of every existing text object: the TeX switch
+    (``Text.set_usetex``) and the math switch (``Text.set_parse_math``). ``"tex"`` sets
+    ``usetex`` off and math on, ``"latex"`` sets both on, and ``"none"`` sets both off. The
+    function sets the TeX switch explicitly, so ``"tex"`` and ``"none"`` also switch off TeX
+    typesetting that the Matplotlib setting ``text.usetex`` or an earlier ``"latex"`` call
+    switched on for these objects. It changes no global Matplotlib setting (``rcParams``) and
+    no other figure. Text created after the call keeps its own settings, except that a tick
+    label that Matplotlib creates later for a new tick position copies the TeX switch of an
+    existing tick label.
+
+    ``"latex"`` needs the ``latex`` program. Raster output (PNG, JPEG, TIFF, and the frames of
+    a GIF or a video) also needs ``dvipng`` 1.6 or later, and PostScript and EPS output also
+    need ``dvips`` and Ghostscript 9 or later. The function does not check for them, because
+    the programs needed depend on the later output format. Matplotlib runs LaTeX when it draws
+    the figure and raises ``RuntimeError`` with the name of a missing program or with the
+    LaTeX log of a rejected string. With ``"latex"``, every text must be valid LaTeX: outside
+    math mode the characters ``#``, ``$``, ``%``, ``&``, ``_``, ``^``, ``{``, ``}``, ``~``, and
+    ``\\`` have their LaTeX meaning, so a label such as ``x_1`` must be written ``$x_1$`` or
+    ``x\\_1``.
+
+    Matplotlib math text is a parser and layout engine inside Matplotlib for a subset of TeX
+    math. It needs no external program and draws glyphs from fonts that Matplotlib ships; with
+    the Computer Modern font of :func:`designoptpy.core.plotting.style.figure_style`, default
+    figures already have the LaTeX look. Matplotlib ``usetex`` writes each text into a small
+    LaTeX document and runs the external ``latex`` program, which produces a
+    device-independent (DVI) file. Matplotlib reads that file for vector output, or converts it
+    to a raster image with ``dvipng``. So ``"latex"`` supports full LaTeX, inside and outside
+    ``$`` signs, at the cost of an external installation and a slower first draw. Matplotlib
+    caches the results in its ``tex.cache`` folder.
     """
 
     sizes = np.asarray(
@@ -206,7 +245,7 @@ def format_figure_text(
         raise ValueError("interpreter must be 'latex', 'tex', or 'none'")
 
     def apply(text: Text, size: float) -> None:
-        """Apply the selected text-category size and math-parsing preference.
+        """Apply the selected text-category size and the switches of the interpreter.
 
         Parameters
         ----------
@@ -223,6 +262,7 @@ def format_figure_text(
             minimum-size policy from the enclosing formatting call.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
+        text.set_usetex(normalized_interpreter == "latex")
         text.set_parse_math(normalized_interpreter != "none")
 
     # Each text gets exactly one category size. Applying the general size first would let a

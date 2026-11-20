@@ -83,6 +83,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   tick labels, axis labels, titles, and legend texts get only their category size. Before, the general text size was
   applied first, so under `use_minimum_font_size=True` a larger general size won over the category size.
   On three-dimensional axes, `style_axes` also sets the z-label size and only switches the 3-D grid on or off.
+- **Breaking:** `format_figure_text` gives each interpreter its own behavior. `interpreter="latex"` typesets all text of the
+  figure with an external LaTeX installation (Matplotlib `usetex`); before, it behaved as `"tex"`. The default becomes `"tex"`
+  (Matplotlib math text), so default figures look the same. Each interpreter now sets the TeX switch of every existing text
+  object, so `"tex"` and `"none"` also switch off TeX typesetting that `text.usetex` or an earlier call switched on.
 - `set_figure_size` accepts `size=None`, which keeps the current size, and points (`"pt"`, `"points"`; 72 per inch), also
   through `save_print_figure` and its `position`. Before, `size` was required and points raised `ValueError`. The units
   `"normalized"` and `"characters"` still raise, now with a message that names the reason. `set_figure_size` checks the units,
