@@ -88,7 +88,8 @@ pub struct PlotOptions {
     /// two-coordinate convex hull, surrogate parity, 3D scenes) always use one scale, and spatial
     /// views (scatter, boxes, heatmaps, contours, candidate slices) use one scale when both axis
     /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
-    /// sets it for the spatial views and for the surrogate parity plot. Truss, ellipse,
+    /// sets it for the spatial views, for the surrogate parity plot, and for [`diagnostic_svg`];
+    /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,
     /// two-coordinate convex hull, and 3D views keep one scale.
     /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
     /// centered instead; limits that would leave a data area under one pixel are an input error.

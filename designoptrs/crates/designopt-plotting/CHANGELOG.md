@@ -13,6 +13,9 @@
   and the DesignOptPy frame schedule (no repeated end frame; frame count rounded half to even). `camera_position`
   together with `initial_azimuth` or `elevation` is an input error, because the angles would have no effect.
   `scene3d_svg` is unchanged.
+- `diagnostic_svg` honors `PlotOptions::equal_aspect`: `Some(true)` draws one screen scale on both axes. `None`,
+  the default, keeps independent scales, so no current figure changes. Before, the option had no effect on
+  `diagnostic_svg`.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
   vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
 

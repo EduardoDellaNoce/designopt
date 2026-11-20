@@ -105,6 +105,55 @@ fn layered_diagnostics_keep_coordinates_gaps_bands_and_legends() {
     );
 }
 
+/// Return the data clip rectangle `(x, y, width, height)` of an SVG figure.
+fn data_clip(svg: &str) -> (f64, f64, f64, f64) {
+    let start = svg.find("<clipPath id=\"data\"><rect ").expect("data clip");
+    let rect = &svg[start..svg[start..].find("/>").expect("rect end") + start];
+    let value = |key: &str| {
+        let at = rect.find(&format!(" {key}=\"")).expect("attribute") + key.len() + 3;
+        rect[at..at + rect[at..].find('"').unwrap()]
+            .parse::<f64>()
+            .unwrap()
+    };
+    (value("x"), value("y"), value("width"), value("height"))
+}
+
+/// `equal_aspect: Some(true)` gives `diagnostic_svg` one screen scale on both axes, and `None`
+/// keeps the figure of `Some(false)`.
+///
+/// Fixture: one line from (0, 0) to (16, 14) with explicit limits `[0, 16]` and `[0, 14]`. With
+/// one scale, the data clip rectangle has the ratio 16 / 14 within 1 % (the margins settle over the
+/// layout passes, so a few pixels may differ). With `None`, the SVG text equals that of `Some(false)`.
+/// Regression: the option ignored by `diagnostic_svg` (an input without effect, which stretches
+/// ellipses), or `None` changing current figures.
+#[test]
+fn diagnostic_equal_aspect_option_sets_one_screen_scale() {
+    let series = [Series2d {
+        label: String::new(),
+        points: vec![[0.0, 0.0], [16.0, 14.0]],
+        color: style::BLUE,
+        style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
+        dashed: false,
+    }];
+    let options = |equal_aspect: Option<bool>| PlotOptions {
+        x_limits: Some((0.0, 16.0)),
+        y_limits: Some((0.0, 14.0)),
+        equal_aspect,
+        ..PlotOptions::default()
+    };
+    let one_scale = diagnostic_svg(&series, &[], &[], &options(Some(true))).unwrap();
+    let (_, _, width, height) = data_clip(&one_scale.svg);
+    assert!(
+        ((width / height) / (16.0 / 14.0) - 1.0).abs() <= 0.01,
+        "{width} by {height}"
+    );
+    let independent = diagnostic_svg(&series, &[], &[], &options(Some(false))).unwrap();
+    let default = diagnostic_svg(&series, &[], &[], &options(None)).unwrap();
+    assert_eq!(default.svg, independent.svg);
+    let (_, _, width, height) = data_clip(&independent.svg);
+    assert!(((width / height) / (16.0 / 14.0) - 1.0).abs() > 0.01);
+}
+
 /// Known linear fields yield the correct contour plane and avoid missing-cell interpolation.
 #[test]
 fn sampled_boundaries_retain_plane_positions_and_missing_cells() {

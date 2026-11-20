@@ -60,7 +60,7 @@ Layout rules:
   legend. Curves with `CoordinateOrder::AsProvided` and scatters can use such records as line breaks.
 - Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `convex_hull_svg` with two
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
-  "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
+  "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
 
 ## Color palettes
@@ -205,7 +205,8 @@ Automatic axes include these rectangles.
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, `max_points`,
 `color_label`, and `equal_aspect`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
 `equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
-the one-scale default of `surrogate_svg`; `None` keeps the rule of each function.
+the one-scale default of `surrogate_svg`, and sets the scales of `diagnostic_svg`; `None` keeps the rule of
+each function, which is independent scales for `diagnostic_svg`.
 Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
 The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
 For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
@@ -293,6 +294,9 @@ A legend that leaves no room for the data returns an error. Increase figure heig
 `Series2d::dashed` draws a line dashed, for a "before" or alternative state; solid lines show the main state.
 Series `i` uses marker shape `i mod 4` (circle, square, diamond, triangle).
 Reference lines are dotted, behind the data, and labeled directly at the line instead of in the legend.
+`PlotOptions::equal_aspect` set to `Some(true)` draws one screen scale on both axes, so geometry in one
+physical unit, such as an ellipse or a boundary in millimeters, keeps its true shape. `None`, the default,
+and `Some(false)` keep independent scales, so each axis fills the data area.
 
 This route covers retained SSO metrics, batch comparisons, surrogate sections, and uncertainty envelopes.
 The caller selects actual record coordinates and supplies missing evidence explicitly.

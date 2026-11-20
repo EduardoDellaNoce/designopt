@@ -95,18 +95,25 @@ pub enum ReferenceLine {
 /// This route supports metric comparisons and surrogate sections without depending on solver types.
 /// Legend labels longer than 60 characters are abbreviated, with their complete text in SVG titles.
 /// A legend that leaves no room for the data returns an error: increase the figure height or use a grid.
+/// `options.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
+/// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
 pub fn diagnostic_svg(
     series: &[Series2d],
     bands: &[Band2d],
     references: &[ReferenceLine],
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
+    // `None` keeps independent scales, so no current figure changes. The shared-unit rule of the
+    // spatial views would switch on one scale for figures whose axis labels share a unit.
     diagnostic_layout(
         series,
         bands,
         references,
         options,
-        &DiagnosticExtras::default(),
+        &DiagnosticExtras {
+            equal_aspect: options.equal_aspect.unwrap_or(false),
+            ..DiagnosticExtras::default()
+        },
     )
 }
 
