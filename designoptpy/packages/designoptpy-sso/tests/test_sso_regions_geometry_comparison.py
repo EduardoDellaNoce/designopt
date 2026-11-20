@@ -997,3 +997,42 @@ def test_describe_geometry_returns_the_normalized_comparison_description(
     assert geometry_change(_CENTER_BOX, _TRIANGLE) == pytest.approx(0.25, abs=1e-9)
     with pytest.raises(ValueError, match="unsupported candidate geometry description"):
         describe_geometry(AnalyticalRegion(Box([0.0], [1.0])))
+
+
+def test_linear_program_tolerance_sets_the_containment_allowance() -> None:
+    """Contain a vertex just outside the container only within the configured tolerance.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The container is the triangle ``x + y <= 1`` of the unit square. The proposed box
+    ``[0, 0.5 + 5e-7] x [0, 0.5]`` has the corner ``(0.5000005, 0.5)``, whose infinity-norm
+    distance to the triangle is ``5e-7 / 2 = 2.5e-7``. The default tolerance ``1e-9`` therefore
+    refuses the containment, and ``1e-6`` accepts it. The tolerance must lie in
+    ``[1e-10, 1e-3]`` and must not be a Boolean.
+
+    Regression: Prevents a containment allowance that ignores the configured tolerance, and a
+    default that moves.
+    """
+    container = PlanarRegion(
+        _UNIT_SQUARE,
+        cuts=(PlanarCut([0.5, 0.5], [-1.0, -1.0], [1.0, 1.0]),),
+        sampling_bounds=_UNIT_SQUARE,
+    )
+    proposed = BoundingBoxRegion(_UNIT_SQUARE, Box([0.0, 0.0], [0.5 + 5e-7, 0.5]))
+    assert GeometryWorkPolicy().linear_program_tolerance == 1e-9
+    assert not geometry_is_subset(proposed, container)
+    assert geometry_is_subset(
+        proposed, container, policy=GeometryWorkPolicy(linear_program_tolerance=1e-6)
+    )
+    for value in (1e-11, 0.01, float("nan"), True):
+        with pytest.raises(
+            ValueError, match=r"linear_program_tolerance must lie in \[1e-10, 1e-3\]"
+        ):
+            GeometryWorkPolicy(linear_program_tolerance=value)

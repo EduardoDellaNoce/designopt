@@ -906,6 +906,9 @@ Work limits and unavailable comparisons:
   - `maximum_combinations`, default 1000000, caps planar intersection candidates. `PlanarRegion.convex_hull` and `convex_hull_evidence` have the same default `maximum_candidates`.
   - `maximum_linear_programs` limits convex comparisons. It defaults to `None`, which preserves the full comparison.
     It counts one planned program per vertex of each compared description.
+  - `linear_program_tolerance`, default 1e-9 normalized domain units, a real number in `[1e-10, 1e-3]`, sets the feasibility and optimality tolerances of every convex-distance linear program of `geometry_change`, `geometry_change_evidence`, and `geometry_is_subset`.
+    It is also the convex containment allowance of `geometry_is_subset`: a proposed vertex is contained when its infinity-norm distance to the container is at most this value, because a solve at tolerance `t` can report a boundary vertex at a distance of order `t`.
+    It does not change the metric, box-to-box or corner comparisons, or the planar redundancy proofs. The lower end is the smallest feasibility tolerance that the HiGHS solver accepts; above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside.
 - A convex comparison solves no program for a vertex that both descriptions share, because its distance is exactly zero.
   Two equal descriptions, for example a region compared with itself, therefore change by exactly zero without a program.
   The budget test runs first and counts these vertices, so the `work-limit` status does not depend on the skip.
@@ -1177,7 +1180,7 @@ Every shape sampler reports its proposals and batches in its `SamplingResult`. I
 A custom evaluated sampler must return the requested number of finite real rows inside the active candidate.
 A custom function receives documented inputs and must return results with the documented shapes and values.
 A custom trimmer must return a finite nonnegative measure and contained, supported geometry.
-Convex containment checks use linear programming with normalized feasibility tolerance 1e-9.
+Convex containment checks use linear programming with the normalized tolerance `GeometryWorkPolicy.linear_program_tolerance`, default 1e-9, which is also their containment allowance.
 Corner containment checks use an exact bounded cell-and-face partition.
 A returned region that is the input region object itself is contained without a check, so an unchanged component needs no proof.
 Containment checks between corner and convex results from custom functions are unsupported. Contained component subdomains are supported.

@@ -3,12 +3,15 @@
 
 """Limit geometry enumeration and optional convex comparison solve work.
 
-Read-only policies carry a positive integer limit for each comparison and its rounding precision.
+Read-only policies carry a positive integer limit for each comparison, its rounding precision,
+and the solver tolerance of its convex comparisons.
 Comparisons check cell and combination limits before enumeration. The optional solve limit
 applies before linear-program construction. None leaves that limit disabled.
 """
 
+import math
 from dataclasses import dataclass
+from numbers import Real
 
 
 class GeometryUnavailableError(ValueError):
@@ -85,13 +88,22 @@ class GeometryWorkPolicy:
         normalized domain coordinates: box endpoints, convex vertices, and corner faces.
     maximum_combinations : int, default=1000000
         Positive hard cap on the plane-intersection candidates of one planar reconstruction.
+    linear_program_tolerance : float, default=1e-9
+        Real tolerance in ``[1e-10, 1e-3]``, in normalized domain units. It sets the
+        feasibility and optimality (dual feasibility) tolerances of every convex-distance
+        linear program of :func:`~designoptpy.sso.regions.geometry_change`,
+        :func:`~designoptpy.sso.regions.geometry_change_evidence`, and
+        :func:`~designoptpy.sso.regions.geometry_is_subset`. It is also the containment
+        allowance of ``geometry_is_subset`` for convex geometry: a proposed vertex is contained
+        when its infinity-norm distance to the container is at most this value.
 
     Raises
     ------
     ValueError
-        A required limit is not positive, an optional limit is neither positive nor None, or
-        ``precision_digits`` is not an integer from 0 to 15. Boolean values are not accepted as
-        integer limits.
+        A required limit is not positive, an optional limit is neither positive nor None,
+        ``precision_digits`` is not an integer from 0 to 15, or ``linear_program_tolerance`` is
+        not a real number in ``[1e-10, 1e-3]``. Boolean values are not accepted as integer
+        limits or as the tolerance.
 
     Notes
     -----
@@ -99,12 +111,22 @@ class GeometryWorkPolicy:
     floating-point error then become one row, so equal sets compare as zero change. A
     movement smaller than about ``0.5 * 10**-precision_digits`` of a domain width can round to
     zero. Fifteen digits is the largest count that a float64 value in ``[0, 1]`` resolves.
+
+    ``linear_program_tolerance`` does not change the metric, the box-to-box comparisons (rounded
+    endpoints without a tolerance), the corner comparisons, or the planar redundancy proofs,
+    which use their own ``redundancy_margin``. The default keeps every earlier result. The
+    containment allowance follows the solver tolerance, because the allowance exists to absorb
+    solver error: a solve at tolerance ``t`` can report a boundary vertex at a distance of order
+    ``t``. The lower end of the domain is the smallest feasibility tolerance that the HiGHS
+    solver of SciPy accepts. Above ``1e-3`` a containment claim would admit vertices a
+    thousandth of a domain width outside the container.
     """
 
     maximum_cells: int = 100_000
     maximum_linear_programs: int | None = None
     precision_digits: int = 12
     maximum_combinations: int = 1_000_000
+    linear_program_tolerance: float = 1e-9
 
     def __post_init__(self) -> None:
         """Require positive non-Boolean limits, or None for optional controls.
@@ -112,15 +134,22 @@ class GeometryWorkPolicy:
         No call-time inputs.
 
         The method reads ``maximum_cells``, ``maximum_combinations``,
-        ``maximum_linear_programs``, and ``precision_digits``. Required caps are positive
-        non-Boolean integers. The solve cap may be None. Precision is a non-Boolean integer
-        from 0 through 15. These controls limit certification work without turning unavailable
-        geometry into zero change.
+        ``maximum_linear_programs``, ``precision_digits``, and ``linear_program_tolerance``.
+        Required caps are positive non-Boolean integers. The solve cap may be None. Precision
+        is a non-Boolean integer from 0 through 15. The tolerance is a non-Boolean real number
+        in ``[1e-10, 1e-3]``, stored as a built-in float. These controls limit certification work
+        without turning unavailable geometry into zero change.
 
         Returns
         -------
         None
             No return value.
+
+        Raises
+        ------
+        ValueError
+            A limit, the precision, or the tolerance is outside its domain; see the class
+            documentation.
         """
         for name in ("maximum_cells", "maximum_combinations"):
             limit = getattr(self, name)
@@ -134,3 +163,12 @@ class GeometryWorkPolicy:
         digits = self.precision_digits
         if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 15:
             raise ValueError("precision_digits must be an integer from 0 to 15")
+        tolerance = self.linear_program_tolerance
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, Real)
+            or not math.isfinite(tolerance)
+            or not 1e-10 <= tolerance <= 1e-3
+        ):
+            raise ValueError("linear_program_tolerance must lie in [1e-10, 1e-3]")
+        object.__setattr__(self, "linear_program_tolerance", float(tolerance))

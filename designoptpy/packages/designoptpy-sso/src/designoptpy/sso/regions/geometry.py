@@ -634,13 +634,16 @@ def _description_bounds(boundary: FloatArray, *, corner: bool) -> FloatArray | N
     return np.vstack((lower, upper))
 
 
-def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
+def _directed_convex_distance(source: FloatArray, target: FloatArray, tolerance: float) -> float:
     """Compute the largest source-vertex distance to a target convex set.
 
     Parameters
     ----------
     source, target : FloatArray
         Finite normalized vertex matrices with equal coordinate counts.
+    tolerance : float
+        Primal and dual feasibility tolerance of every linear program, in normalized domain
+        units: ``GeometryWorkPolicy.linear_program_tolerance``, in ``[1e-10, 1e-3]``.
 
     Returns
     -------
@@ -679,7 +682,10 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
     # Only the right-hand side of the inequalities depends on the source vertex.
     weights_sum = np.r_[np.ones(n), 0.0][None, :]
     variable_bounds = [(0.0, None)] * (n + 1)
-    solver_options = {"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9}
+    solver_options = {
+        "primal_feasibility_tolerance": tolerance,
+        "dual_feasibility_tolerance": tolerance,
+    }
     # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
     from scipy.optimize import linprog
 
@@ -779,7 +785,9 @@ def geometry_change(
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
     The optional linear-program budget applies to the whole comparison. It counts one program
-    per vertex of both descriptions.
+    per vertex of both descriptions. Each convex-distance program solves with the feasibility
+    and optimality tolerances ``policy.linear_program_tolerance``, default 1e-9 in normalized
+    domain units.
 
     Two equal convex descriptions return exactly zero without a linear program, for example
     a region compared with itself. A vertex that both descriptions share also needs no
@@ -793,8 +801,9 @@ def geometry_change(
         Candidates with identical declared domains. Custom prior geometry can provide
         a ``geometry_change`` hook receiving the current region and policy.
     policy : GeometryWorkPolicy
-        Reconstruction-cell, planar-combination, and linear-program count budgets, and the
-        rounding precision. The optional linear-program budget defaults to unrestricted.
+        Reconstruction-cell, planar-combination, and linear-program count budgets, the
+        rounding precision, and the linear-program tolerance. The optional linear-program
+        budget defaults to unrestricted.
     maximum_cells : int or None
         Optional positive override of ``policy.maximum_cells``, the cap on corner cells and
         on the corners of a box compared with convex geometry. Two boxes need no corners.
@@ -850,7 +859,11 @@ def geometry_change(
     if first.shape == second.shape and np.array_equal(first, second):
         # Equal vertex sets describe one convex set, so the Hausdorff distance is exactly zero.
         return 0.0
-    return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
+    tolerance = policy.linear_program_tolerance
+    return max(
+        _directed_convex_distance(first, second, tolerance),
+        _directed_convex_distance(second, first, tolerance),
+    )
 
 
 def geometry_change_evidence(
@@ -900,8 +913,11 @@ def geometry_is_subset(
     """Prove containment for convex or same-kind corner candidates.
 
     Two boxes (see :func:`geometry_change`) compare their endpoints after rounding to
-    ``policy.precision_digits``, without a tolerance. Other convex
-    comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
+    ``policy.precision_digits``, without a tolerance. Other convex comparisons solve linear
+    programming (LP) distance problems with the normalized tolerance
+    ``policy.linear_program_tolerance``, default 1e-9. A proposed vertex is contained when its
+    infinity-norm distance to the container is at most that tolerance; the allowance absorbs
+    the solver error of a boundary vertex.
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
     making an unproved containment claim.
@@ -919,8 +935,9 @@ def geometry_is_subset(
         Proposed geometry and its containing candidate. Different declared domains return false.
         A custom proposal can supply ``is_geometry_subset_of(container, policy=policy)``.
     policy : GeometryWorkPolicy
-        Reconstruction-cell, planar-combination, and linear-program count budgets, and the
-        rounding precision of the convex vertices.
+        Reconstruction-cell, planar-combination, and linear-program count budgets, the
+        rounding precision of the convex vertices, and the linear-program tolerance and
+        containment allowance.
     maximum_cells : int or None
         Optional positive override of ``policy.maximum_cells``, the cap on partition cells and
         on the corners of a box tested against convex geometry. Planar reconstructions keep
@@ -984,4 +1001,7 @@ def geometry_is_subset(
     if not target.shape[0]:
         return False
     _preflight_convex_distance(source, target, policy, symmetric=False)
-    return _directed_convex_distance(source, target) <= 1e-9
+    # The containment allowance is the solver tolerance: a solve at tolerance t can report a
+    # boundary vertex at a distance of order t.
+    tolerance = policy.linear_program_tolerance
+    return _directed_convex_distance(source, target, tolerance) <= tolerance

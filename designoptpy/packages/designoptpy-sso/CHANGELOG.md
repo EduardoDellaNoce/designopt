@@ -370,6 +370,11 @@
   `MeasureEstimate.evaluation_batch_size`. A positive batch size draws and classifies the Monte Carlo rows in batches of at most
   that many rows, which bounds temporary memory. The batches continue one row-major stream, so the estimate, its counts, and its
   intervals are the same for every batch size, bit for bit. The record echoes the request on every return path.
+- New `GeometryWorkPolicy.linear_program_tolerance`, default 1e-9 in normalized domain units, a real number in `[1e-10, 1e-3]`.
+  It sets the feasibility and optimality tolerances of the convex-distance linear programs of `geometry_change`,
+  `geometry_change_evidence`, and `geometry_is_subset`, and the convex containment allowance of `geometry_is_subset`, which was a
+  fixed 1e-9. The default keeps every result. Tradeoff: a larger tolerance accepts a containment whose vertices lie up to that
+  distance outside the container.
 - New `describe_geometry(region, *, policy)` and `GeometryDescription` in `designoptpy.sso.regions`. The function returns the
   normalized description that `geometry_change` and `geometry_is_subset` compare (kind `"box"`, `"convex"`, or `"corner"`, with
   `bounds`, `boundary`, `complete`, and `status`), built with the same steps. An unavailable-geometry error gives an incomplete
