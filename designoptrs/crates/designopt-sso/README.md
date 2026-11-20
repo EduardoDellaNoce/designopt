@@ -304,6 +304,8 @@ Returned checks retain raw evidence and its source; solver success alone does no
 Declared product domains bound each solve. Starts and final proposals receive independent qualification.
 Intermediate query observations do not implicitly replace the final selected design.
 Restricted enumeration shares its state budget; results retain requested/processed entry counts and incomplete coverage.
+The assignment utilities follow DesignOptPy: relabeling with companion column blocks, multi-input value packing, the Bell number with its Stirling table, and both commonality-pattern orders.
+A caller outer search (`FamilyAssignmentSearch::Custom` with `FamilyExecution::metaheuristic`) can replace the genetic heuristic; the nested common-design and cost solves stay.
 Call-local conclusive memo answers retain insertion-order summaries. Search misses remain unresolved.
 Random grouping filters actual physical coverage and exposes its chosen search policy.
 The removed family solve-cache and score-grouping interfaces have no compatibility aliases.

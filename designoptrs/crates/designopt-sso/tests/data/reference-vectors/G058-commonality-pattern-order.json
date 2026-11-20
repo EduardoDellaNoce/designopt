@@ -1,0 +1,602 @@
+{
+  "description": "all_commonality_patterns and its lazy iterator for n = 0..4, with and without singletons, in the sorted order (decreasing selected count, stable) and in Boolean-product order (last position changes fastest). The all-false row is always omitted.",
+  "cases": [
+    {
+      "n_variants": 0,
+      "exclude_singletons": false,
+      "sort_by_shared_count": true,
+      "patterns": []
+    },
+    {
+      "n_variants": 0,
+      "exclude_singletons": false,
+      "sort_by_shared_count": false,
+      "patterns": []
+    },
+    {
+      "n_variants": 0,
+      "exclude_singletons": true,
+      "sort_by_shared_count": true,
+      "patterns": []
+    },
+    {
+      "n_variants": 0,
+      "exclude_singletons": true,
+      "sort_by_shared_count": false,
+      "patterns": []
+    },
+    {
+      "n_variants": 1,
+      "exclude_singletons": false,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 1,
+      "exclude_singletons": false,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 1,
+      "exclude_singletons": true,
+      "sort_by_shared_count": true,
+      "patterns": []
+    },
+    {
+      "n_variants": 1,
+      "exclude_singletons": true,
+      "sort_by_shared_count": false,
+      "patterns": []
+    },
+    {
+      "n_variants": 2,
+      "exclude_singletons": false,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true
+        ],
+        [
+          false,
+          true
+        ],
+        [
+          true,
+          false
+        ]
+      ]
+    },
+    {
+      "n_variants": 2,
+      "exclude_singletons": false,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          false,
+          true
+        ],
+        [
+          true,
+          false
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 2,
+      "exclude_singletons": true,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 2,
+      "exclude_singletons": true,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 3,
+      "exclude_singletons": false,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          false
+        ]
+      ]
+    },
+    {
+      "n_variants": 3,
+      "exclude_singletons": false,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          false,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          false
+        ],
+        [
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 3,
+      "exclude_singletons": true,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          false
+        ]
+      ]
+    },
+    {
+      "n_variants": 3,
+      "exclude_singletons": true,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 4,
+      "exclude_singletons": false,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          false,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          false,
+          false,
+          true
+        ],
+        [
+          false,
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          true,
+          false,
+          false
+        ],
+        [
+          true,
+          false,
+          false,
+          false
+        ]
+      ]
+    },
+    {
+      "n_variants": 4,
+      "exclude_singletons": false,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          false,
+          false,
+          false,
+          true
+        ],
+        [
+          false,
+          false,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          false,
+          false
+        ],
+        [
+          false,
+          true,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          false
+        ],
+        [
+          false,
+          true,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          false,
+          false
+        ],
+        [
+          true,
+          false,
+          false,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          true,
+          false,
+          false
+        ],
+        [
+          true,
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "n_variants": 4,
+      "exclude_singletons": true,
+      "sort_by_shared_count": true,
+      "patterns": [
+        [
+          true,
+          true,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          true,
+          false
+        ],
+        [
+          false,
+          false,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          false,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          false,
+          false
+        ]
+      ]
+    },
+    {
+      "n_variants": 4,
+      "exclude_singletons": true,
+      "sort_by_shared_count": false,
+      "patterns": [
+        [
+          false,
+          false,
+          true,
+          true
+        ],
+        [
+          false,
+          true,
+          false,
+          true
+        ],
+        [
+          false,
+          true,
+          true,
+          false
+        ],
+        [
+          false,
+          true,
+          true,
+          true
+        ],
+        [
+          true,
+          false,
+          false,
+          true
+        ],
+        [
+          true,
+          false,
+          true,
+          false
+        ],
+        [
+          true,
+          false,
+          true,
+          true
+        ],
+        [
+          true,
+          true,
+          false,
+          false
+        ],
+        [
+          true,
+          true,
+          false,
+          true
+        ],
+        [
+          true,
+          true,
+          true,
+          false
+        ],
+        [
+          true,
+          true,
+          true,
+          true
+        ]
+      ]
+    }
+  ],
+  "tolerances": {
+    "values": "exact"
+  }
+}

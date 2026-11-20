@@ -1503,15 +1503,7 @@ pub fn component_family_design(
             let upper = stack(&commonality.upper_bounds)?;
             for assignment in &assignments {
                 let pack = |values: &Array2<f64>| -> Result<Array1<f64>> {
-                    Ok(Array1::from_iter(
-                        vectors_for_assignment_scheme(
-                            assignment,
-                            &commonality.patterns,
-                            values.view(),
-                        )?
-                        .iter()
-                        .copied(),
-                    ))
+                    vectors_for_assignment_scheme(assignment, &commonality.patterns, values.view())
                 };
                 prepared_assignments.insert(
                     assignment.clone(),

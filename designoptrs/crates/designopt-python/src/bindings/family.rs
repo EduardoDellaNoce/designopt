@@ -1551,6 +1551,7 @@ fn family_search<'py>(
                 .as_ref()
                 .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
+        metaheuristic: None,
     };
     let family_options = family_options(options)?;
     let variant_constraint = constraint

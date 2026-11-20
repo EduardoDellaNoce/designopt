@@ -54,7 +54,7 @@ fn canonical_partitions_are_lazy_complete_and_restricted_by_whole_group_patterns
     );
     assert_eq!(bell_number(0)?, 1);
     assert_eq!(bell_number(3)?, 5);
-    assert_eq!(stirling_numbers(3)?, vec![0, 1, 3, 1]);
+    assert_eq!(stirling_numbers(3)?, vec![1, 3, 1]);
     assert_eq!(
         all_assignment_schemes(3, AssignmentOrder::ByGroups)?.len(),
         5
@@ -116,7 +116,7 @@ fn commonality_patterns_and_packed_group_values_preserve_member_order() -> Resul
     let values = array![[30.0], [21.0], [22.0], [23.0], [10.0], [11.0], [12.0]];
     assert_eq!(
         vectors_for_assignment_scheme(&assignment, &patterns, values.view())?,
-        array![[23.0], [10.0]]
+        array![23.0, 10.0]
     );
     Ok(())
 }

@@ -10,12 +10,33 @@ Equal labels identify variants that share one component design.
 `AssignmentScheme` requires canonical restricted-growth labels.
 The first label is zero. Each later label introduces at most one new group.
 `canonicalize` relabels arbitrary nonnegative labels by first appearance.
+`canonicalize_assignment_with_arrays` also moves the column blocks of companion matrices with their groups.
+Each companion holds one equal-width block per distinct label, and block `j` belongs to label `j`.
+After relabeling, block `g` holds the values of canonical group `g`, and every row is kept.
+With a companion, each label must index a block from zero.
+
+`vectors_for_assignment_scheme` packs values for one assignment.
+For each group in label order, it takes the value row of the pattern row that equals the group membership.
+It returns the concatenated rows as one flat vector. Pattern rows must be unique.
+An all-false row is valid and matches no group.
+`vectors_for_assignment_schemes` packs several value inputs for several component types at once.
+A component without supplied assignments gets every assignment whose groups are pattern rows.
+That complete restricted enumeration has no work budget.
+To bound it, pass the assignments of a budgeted `restricted_assignment_schemes` call.
 
 `AssignmentIter` visits assignments lazily.
 `ByGroups` increases group count first. `RestrictedGrowth` uses restricted-growth order.
 `all_assignment_schemes` and `all_commonality_patterns` collect complete traversals without item caps.
 Use lazy iterators when complete results would be too large.
 The number of assignments grows as the Bell numbers.
+`compute_bell_number` returns the Bell number, the Stirling row `S(n, 1), ..., S(n, n)`, and the complete Stirling table.
+Each table row is one level of the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)`.
+The counts are exact `u128` integers. Above `n = 42`, the Bell number is a numerical error.
+
+Commonality patterns come by decreasing selected count by default.
+`CommonalityPatternIter::with_order` and `all_commonality_patterns_with_order` take `sort_by_shared_count`.
+`false` gives Boolean-product order: the last position changes fastest, and the first row selects only the last variant.
+For three variants, that order is `001, 010, 011, 100, 101, 110, 111`. DesignOptPy uses the same orders.
 
 `restricted_assignment_schemes` accepts allowed complete group patterns for each component.
 A partial group survives only if an allowed complete pattern can extend it.
@@ -274,6 +295,22 @@ The genetic tournament, crossover, canonical-label mutation, and elite policy re
 Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, crossover fraction 0.8, and mutation `1 / variants`, as DesignOptPy `AssignmentGeneticOptions`. Each parent pair gives two children.
 A mutation rate of `1 / variants` keeps one expected change per assignment at every family size.
 An optional stall stop ends a search after `stall_generations` generations whose best cost improves on the best known cost by no more than `function_tolerance`.
+
+`FamilyAssignmentSearch::Custom` replaces the outer search with the caller's `FamilyExecution::metaheuristic`.
+It implements `AssignmentMetaheuristic` and owns its settings and its randomness. The nested common-design and cost solves stay.
+For `n` products, the bounds are `n - 1` zeros and `[1, 2, ..., n - 1]`, because product `p` of a canonical assignment has a label of at most `p`.
+The objective accepts reduced labels (`n - 1` entries inside the bounds, with a leading zero added) or full labels (`n` entries).
+It relabels them by first appearance, so equivalent labelings share one memo answer.
+Each objective call is one requested entry, with the budget, cancellation, memo, and candidate rules of the genetic search.
+It returns the verified finite cost, or `+inf` for an assignment without a verified design.
+A group without a witness gives `+inf` without a cost solve, as in the genetic search.
+After a budget or cancellation stop, the objective returns `+inf` without work.
+Invalid labels and model failures are errors. The first one is the result of the call, also when the metaheuristic ignores it.
+After the search returns, the call decodes the selected labels and requests that assignment once more.
+`selected_assignment` and `metaheuristic_output` report the selection and the output text; both are `None` for the built-in searches.
+`best` keeps its meaning: the cheapest verified candidate of all requests.
+A metaheuristic with another search, or the custom search without one, is an input error before model work.
+Explicit assignment lists and `optimize_product_family_runs` do not take the custom search.
 
 `FamilyOptimizationOptions::reuse_search_misses` (default false) reuses missed group searches and missed
 assignment solves inside one call, with the same thoroughness tradeoff as in grouping.

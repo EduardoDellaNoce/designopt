@@ -1,0 +1,222 @@
+{
+  "description": "compute_bell_number(n): the Bell number B(n), the row S(n,1), ..., S(n,n), and the n-by-n table with entry (i, j) = S(i+1, j+1) below and on the diagonal and zero above it. n = 0 gives 1, [1], and [[1]].",
+  "cases": [
+    {
+      "n_elements": 0,
+      "number": 1,
+      "stirling_row": [
+        1
+      ],
+      "stirling_table": [
+        [
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 1,
+      "number": 1,
+      "stirling_row": [
+        1
+      ],
+      "stirling_table": [
+        [
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 2,
+      "number": 2,
+      "stirling_row": [
+        1,
+        1
+      ],
+      "stirling_table": [
+        [
+          1,
+          0
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 3,
+      "number": 5,
+      "stirling_row": [
+        1,
+        3,
+        1
+      ],
+      "stirling_table": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          1,
+          3,
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 4,
+      "number": 15,
+      "stirling_row": [
+        1,
+        7,
+        6,
+        1
+      ],
+      "stirling_table": [
+        [
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          3,
+          1,
+          0
+        ],
+        [
+          1,
+          7,
+          6,
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 5,
+      "number": 52,
+      "stirling_row": [
+        1,
+        15,
+        25,
+        10,
+        1
+      ],
+      "stirling_table": [
+        [
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          3,
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          7,
+          6,
+          1,
+          0
+        ],
+        [
+          1,
+          15,
+          25,
+          10,
+          1
+        ]
+      ]
+    },
+    {
+      "n_elements": 6,
+      "number": 203,
+      "stirling_row": [
+        1,
+        31,
+        90,
+        65,
+        15,
+        1
+      ],
+      "stirling_table": [
+        [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          3,
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          7,
+          6,
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          15,
+          25,
+          10,
+          1,
+          0
+        ],
+        [
+          1,
+          31,
+          90,
+          65,
+          15,
+          1
+        ]
+      ]
+    }
+  ],
+  "tolerances": {
+    "values": "exact"
+  }
+}

@@ -102,13 +102,142 @@ impl AssignmentGeneticOptions {
     }
 }
 
-/// Select exhaustive discrete traversal or an explicit genetic heuristic.
+/// Select exhaustive discrete traversal, the built-in genetic heuristic, or a caller outer search.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum FamilyAssignmentSearch {
+    /// Request every canonical assignment, or the explicit list, in order. This is the default.
     #[default]
     Exhaustive,
+    /// Search canonical assignments with the built-in genetic heuristic.
     Genetic(AssignmentGeneticOptions),
+    /// Search the assignment labels with the caller's `FamilyExecution::metaheuristic` (`"custom"`).
+    ///
+    /// The metaheuristic proposes label vectors. The family call decodes each proposal to a canonical
+    /// assignment and requests it through the same path as the genetic search: the evaluation budget,
+    /// cancellation, the call-local memo, and `retain_candidates` apply. The nested common-design and cost
+    /// solves stay. See [`AssignmentMetaheuristic`] for the objective, the bounds, and the label rules.
+    Custom,
+}
+
+/// Selected labels and optional output of a caller outer assignment search.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AssignmentMetaheuristicResult {
+    /// Selected labels: `n - 1` reduced labels inside the bounds, or `n` full labels (`n` products).
+    /// The family call decodes them with the rules of the objective.
+    pub assignment_values: Vec<usize>,
+    /// Optional caller text about the search, for example its iteration count. It controls nothing.
+    pub output: Option<String>,
+}
+
+/// Caller outer search over the integer assignment labels of a family optimization.
+///
+/// Behavior: with `FamilyAssignmentSearch::Custom`, the family call runs `search` once. For `n` products,
+/// `lower_bounds` holds `n - 1` zeros and `upper_bounds` holds `[1, 2, ..., n - 1]`. Entry `p - 1` bounds
+/// the label of product `p` (zero-based); product 0 has the fixed label 0. The objective accepts reduced
+/// labels (`n - 1` entries inside the bounds; the call adds the leading zero) or full labels (`n`
+/// nonnegative entries). It relabels them by first appearance, so equivalent labelings name one
+/// assignment and share one memo answer: reduced `[0, 2]` and full `[5, 5, 9]` both give `[0, 0, 1]`.
+/// The objective returns the verified finite cost of the assignment, or `+inf` when the assignment has
+/// no verified design (certified infeasible or a search miss). After a budget or cancellation stop, it
+/// returns `+inf` at once and does no work. Invalid labels and model failures return an error. The
+/// first such error is the result of the family call, also when `search` ignores it, and every later
+/// objective call returns that error again without work.
+///
+/// After `search` returns, the call decodes `assignment_values` with the same rules and requests the
+/// selected assignment once more (a memo answer when the search solved it conclusively). It reports the
+/// assignment in `FamilyOptimizationResult::selected_assignment` and the output text in
+/// `metaheuristic_output`. `FamilyOptimizationResult::best` keeps its meaning: the cheapest verified
+/// candidate of every request, which can differ from the selection.
+///
+/// The implementer owns its settings and its randomness (struct fields or closure captures). It receives
+/// no generator, because the assignment solves use the caller generator of the family call. A closure
+/// with the signature of `search` implements the trait.
+///
+/// Theory: a canonical assignment (restricted-growth string) gives product `p` a label of at most `p`,
+/// because each new group takes the next label. The integer box of the bounds therefore holds every
+/// canonical assignment. It also holds other labelings of the same partitions; first-appearance
+/// relabeling maps each of them to its canonical assignment, so the box loses no partition and the memo
+/// solves each partition once.
+pub trait AssignmentMetaheuristic {
+    /// Search the bounded labels with `objective` and return the selected labels.
+    fn search(
+        &mut self,
+        objective: &mut dyn FnMut(&[usize]) -> Result<f64>,
+        lower_bounds: &[usize],
+        upper_bounds: &[usize],
+    ) -> Result<AssignmentMetaheuristicResult>;
+}
+
+impl<F> AssignmentMetaheuristic for F
+where
+    F: FnMut(
+        &mut dyn FnMut(&[usize]) -> Result<f64>,
+        &[usize],
+        &[usize],
+    ) -> Result<AssignmentMetaheuristicResult>,
+{
+    /// Call the closure with the objective and the bounds.
+    fn search(
+        &mut self,
+        objective: &mut dyn FnMut(&[usize]) -> Result<f64>,
+        lower_bounds: &[usize],
+        upper_bounds: &[usize],
+    ) -> Result<AssignmentMetaheuristicResult> {
+        self(objective, lower_bounds, upper_bounds)
+    }
+}
+
+/// Return the canonical assignment of reduced or full outer-search labels for `variants` products.
+///
+/// Reduced labels have `variants - 1` entries, each at most its entry of `upper_bounds` (the lower bounds
+/// are zero); a leading zero is added. Full labels have `variants` entries of any value. Both are relabeled
+/// by first appearance. Errors (`InvalidInput`): `"metaheuristic assignment is outside its integer bounds"`
+/// and `"metaheuristic assignment has the wrong number of entries"`.
+fn assignment_from_labels(
+    labels: &[usize],
+    variants: usize,
+    upper_bounds: &[usize],
+) -> Result<AssignmentScheme> {
+    if labels.len() + 1 == variants {
+        if labels
+            .iter()
+            .zip(upper_bounds)
+            .any(|(label, upper)| label > upper)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "metaheuristic assignment is outside its integer bounds".into(),
+            ));
+        }
+        let full: Vec<usize> = std::iter::once(0).chain(labels.iter().copied()).collect();
+        Ok(AssignmentScheme::canonicalize(&full))
+    } else if labels.len() == variants {
+        Ok(AssignmentScheme::canonicalize(labels))
+    } else {
+        Err(DesignOptError::InvalidInput(
+            "metaheuristic assignment has the wrong number of entries".into(),
+        ))
+    }
+}
+
+/// Return an input error unless `execution.metaheuristic` and the `Custom` search come together.
+///
+/// A metaheuristic with another search would be an unused input, and the `Custom` search has no
+/// proposals without one. Both are rejected before any model work.
+fn validate_metaheuristic_pairing(
+    options: &FamilyOptimizationOptions,
+    execution: &FamilyExecution<'_>,
+) -> Result<()> {
+    let custom = matches!(options.assignment_search, FamilyAssignmentSearch::Custom);
+    match (custom, execution.metaheuristic.is_some()) {
+        (true, false) => Err(DesignOptError::InvalidInput(
+            "assignment_search custom needs FamilyExecution::metaheuristic".into(),
+        )),
+        (false, true) => Err(DesignOptError::InvalidInput(
+            "FamilyExecution::metaheuristic needs assignment_search custom".into(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// High-level family controls. One tolerance governs every physical residual check.
@@ -312,6 +441,9 @@ pub struct FamilyExecution<'a> {
     pub common: GroupingExecution<'a>,
     /// Whole-family residuals on the packed vector and assignment, after group coverage/physical inequalities.
     pub family_constraint: Option<&'a mut CompleteFamilyConstraint<'a>>,
+    /// Caller outer assignment search. Required with `FamilyAssignmentSearch::Custom` and an input error
+    /// with every other search. Default `None`.
+    pub metaheuristic: Option<&'a mut dyn AssignmentMetaheuristic>,
 }
 
 /// Conclusive assignment cost in first-insertion order.
@@ -337,6 +469,12 @@ pub struct FamilyOptimizationResult {
     pub diagnostics: FamilyDiagnostics,
     pub subset_results: Vec<SubsetResult>,
     pub assignment_results: Vec<AssignmentResult>,
+    /// Assignment that the `Custom` outer search selected, decoded from its `assignment_values`.
+    /// It is set also when the call stopped before its last request. `None` for the built-in searches.
+    pub selected_assignment: Option<AssignmentScheme>,
+    /// Output text of the `Custom` outer search. `None` for the built-in searches, and when the
+    /// metaheuristic returned no text.
+    pub metaheuristic_output: Option<String>,
 }
 
 /// Build a truthful unavailable assignment record before any continuous work.
@@ -907,6 +1045,8 @@ fn new_family_result(options: &FamilyOptimizationOptions) -> FamilyOptimizationR
         diagnostics: FamilyDiagnostics::default(),
         subset_results: Vec::new(),
         assignment_results: Vec::new(),
+        selected_assignment: None,
+        metaheuristic_output: None,
     }
 }
 
@@ -997,6 +1137,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     execution: &mut FamilyExecution<'_>,
 ) -> Result<FamilyOptimizationResult> {
     options.validate()?;
+    validate_metaheuristic_pairing(options, execution)?;
     if !options.workers.is_serial() {
         return Err(DesignOptError::InvalidInput(
             "workers above one need optimize_box_product_family_parallel, because these family callbacks are mutable and run on the calling thread only".into(),
@@ -1017,11 +1158,12 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     )?;
     // The lazy exhaustive stream yields each assignment once, so its solves never repeat. It keeps only
     // the summary of each conclusive answer, and the candidate list takes each solved candidate itself.
-    // Explicit lists and the genetic search can repeat an assignment, so they keep complete answers.
+    // Explicit lists, the genetic search, and a custom outer search can repeat an assignment, so they
+    // keep complete answers.
     let repeats_possible = assignments.is_some()
         || matches!(
             options.assignment_search,
-            FamilyAssignmentSearch::Genetic(_)
+            FamilyAssignmentSearch::Genetic(_) | FamilyAssignmentSearch::Custom
         );
     let mut answers = AssignmentAnswers::new(repeats_possible, options.reuse_search_misses);
     run_family_search(
@@ -1115,6 +1257,7 @@ pub fn optimize_product_family_runs<R: Rng>(
             "shared family runs need the genetic assignment search".into(),
         ));
     }
+    validate_metaheuristic_pairing(options, execution)?;
     validate_repeatable_solves(&geometry, options, execution)?;
     let (variants, width) = geometry.dimensions()?;
     if execution.common.common.constraint.is_some() {
@@ -1233,6 +1376,9 @@ fn run_family_search<R: Rng>(
     let mut result = new_family_result(options);
     let mut memo = SearchMemo::default();
     let mut candidates = options.retain_candidates.then(Vec::new);
+    // The request closure below borrows `execution` for the solves, so the outer search leaves it first.
+    // It returns to `execution` before this function returns.
+    let mut metaheuristic = execution.metaheuristic.take();
     let mut evaluate = |assignment: &AssignmentScheme,
                         rng: &mut R|
      -> Result<Option<FamilyOptimizationCandidate>> {
@@ -1282,7 +1428,10 @@ fn run_family_search<R: Rng>(
         account_entry(&mut result, &candidate)?;
         Ok(Some(candidate))
     };
-    match &options.assignment_search {
+    // Each arm returns the selection of the custom outer search: its decoded assignment and output text.
+    let selection: Result<Option<(AssignmentScheme, Option<String>)>> = match &options
+        .assignment_search
+    {
         FamilyAssignmentSearch::Exhaustive => {
             let stream: Box<dyn Iterator<Item = AssignmentScheme> + '_> = assignments.map_or_else(
                 || {
@@ -1300,6 +1449,7 @@ fn run_family_search<R: Rng>(
                 }
             }
             result.traversal_complete = result.termination == FamilyTermination::Complete;
+            Ok(None)
         }
         FamilyAssignmentSearch::Genetic(genetic) => {
             let mut population = Vec::new();
@@ -1402,7 +1552,66 @@ fn run_family_search<R: Rng>(
                     }
                 }
             }
+            Ok(None)
         }
+        FamilyAssignmentSearch::Custom => {
+            // Product 0 has the fixed label 0; product p (zero-based) has the labels 0..=p.
+            let lower = vec![0; variants.saturating_sub(1)];
+            let upper: Vec<usize> = (1..variants).collect();
+            let mut first_error: Option<DesignOptError> = None;
+            let searched = match metaheuristic.as_mut() {
+                None => Err(DesignOptError::InvalidInput(
+                    "assignment_search custom needs FamilyExecution::metaheuristic".into(),
+                )),
+                Some(search) => {
+                    let mut objective = |labels: &[usize]| -> Result<f64> {
+                        if let Some(error) = &first_error {
+                            return Err(error.clone());
+                        }
+                        let requested = assignment_from_labels(labels, variants, &upper)
+                            .and_then(|assignment| evaluate(&assignment, &mut *rng));
+                        match requested {
+                            Ok(Some(candidate)) => {
+                                let value = candidate_cost(&candidate);
+                                if let Some(records) = candidates.as_mut() {
+                                    records.push(candidate);
+                                }
+                                Ok(value)
+                            }
+                            // A budget or cancellation stop: no work, and no cost.
+                            Ok(None) => Ok(f64::INFINITY),
+                            Err(error) => {
+                                first_error = Some(error.clone());
+                                Err(error)
+                            }
+                        }
+                    };
+                    search.search(&mut objective, &lower, &upper)
+                }
+            };
+            // The first objective error is the result of the call, also when the search ignored it.
+            match (first_error, searched) {
+                (Some(error), _) | (None, Err(error)) => Err(error),
+                (None, Ok(outer)) => {
+                    assignment_from_labels(&outer.assignment_values, variants, &upper).and_then(
+                        |assignment| {
+                            // The selected assignment is requested once more; a stopped call does no work here.
+                            if let Some(candidate) = evaluate(&assignment, &mut *rng)?
+                                && let Some(records) = candidates.as_mut()
+                            {
+                                records.push(candidate);
+                            }
+                            Ok(Some((assignment, outer.output)))
+                        },
+                    )
+                }
+            }
+        }
+    };
+    execution.metaheuristic = metaheuristic;
+    if let Some((assignment, output)) = selection? {
+        result.selected_assignment = Some(assignment);
+        result.metaheuristic_output = output;
     }
     result.stop_reason = stop_reason(result.termination);
     result.candidates = candidates;
@@ -1450,6 +1659,11 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
             "box exhaustive component inputs must align and use exhaustive traversal".into(),
         ));
     }
+    // A later component is solved only after the earlier ones, or not at all after a stop, so every
+    // execution is checked here, before any model work.
+    for execution in executions.iter() {
+        validate_metaheuristic_pairing(options, execution)?;
+    }
     let mut completed = Vec::new();
     let mut processed = 0;
     let mut objective_evaluations = 0;
@@ -1487,6 +1701,8 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
                 diagnostics: FamilyDiagnostics::default(),
                 subset_results: Vec::new(),
                 assignment_results: Vec::new(),
+                selected_assignment: None,
+                metaheuristic_output: None,
             }
         };
         add_count(&mut processed, result.processed_assignments)?;
