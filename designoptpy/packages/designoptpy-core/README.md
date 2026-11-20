@@ -35,6 +35,23 @@ See the [workspace documentation](../../README.md) for development and release p
   A function that needs SciPy, such as a hull, a distance, or the default interpolator, imports it on its first call.
   SciPy is a required dependency, so this changes only when its import cost is paid.
 
+### Masked subsets
+
+A Boolean mask over a full list selects a subset: its true entries, in their order.
+`designoptpy.core.arrays.convert_index_base(is_in_subset, index_query, direction)` translates zero-based positions between the two lists.
+
+- `"subset-to-full"` maps subset positions to full positions with the lookup table `numpy.flatnonzero(is_in_subset)`.
+- `"full-to-subset"` maps full positions to subset positions with the running count of true entries, a prefix sum.
+  A full position outside the subset has no subset position and returns `NaN`.
+- On the selected entries the two maps are inverse, so a round trip returns the original positions.
+- `index_query` holds positions (shape, order, and repetitions stay) or a Boolean mask over the source list.
+  Each column of a two-dimensional query is one query. Boolean columns of different true counts end with `NaN` padding.
+- The function also returns a Boolean destination mask per query column. A mask cannot show order or repetition.
+- `IndexBaseDirection` names the two directions. Their text is exact, without letter-case folding.
+
+For the mask `[True, False, True, False, True]`, the subset positions `[0, 2]` map to the full positions `[0, 4]`,
+and the full positions `[0, 1, 4]` map to the subset positions `[0, NaN, 2]`.
+
 ## Requirements, deficits, and scores
 
 A requirement limits a measured response, such as a stress or a distance.

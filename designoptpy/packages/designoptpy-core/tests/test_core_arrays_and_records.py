@@ -21,10 +21,12 @@ from numpy.typing import ArrayLike
 from designoptpy.core import MappingResult, snapshot_value
 from designoptpy.core.arrays import (
     ImmutableArrayRecord,
+    IndexBaseDirection,
     as_float_array,
     as_integer_array,
     as_samples,
     as_vector,
+    convert_index_base,
 )
 from designoptpy.core.geometry import Box
 
@@ -284,3 +286,189 @@ def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> 
     structured[0]["payload"].append(6.0)
     assert isinstance(frozen_structured, np.ndarray)
     assert_allclose(frozen_structured[0]["payload"], [5.0], atol=1e-12)
+
+
+_U = np.nan  # an unavailable destination position
+_FIVE = [True, False, True, False, True]
+_NEGATIVE = np.array([-4, 1, -2, 6, -5, 2, 8, -9, -1, 2, 3]) < 0
+
+
+@pytest.mark.parametrize(
+    ("is_in_subset", "index_query", "direction", "positions", "mask"),
+    [
+        (_FIVE, [[0], [2]], "subset-to-full", [[0], [4]], [[1], [0], [0], [0], [1]]),
+        (_FIVE, [[0], [1], [4]], "full-to-subset", [[0], [_U], [2]], [[1], [0], [1]]),
+        (
+            _NEGATIVE,
+            [[3], [2], [0], [1], [4]],
+            "subset-to-full",
+            [[7], [4], [0], [2], [8]],
+            [[1], [0], [1], [0], [1], [0], [0], [1], [1], [0], [0]],
+        ),
+        (_NEGATIVE, [[2]], "full-to-subset", [[1]], [[0], [1], [0], [0], [0]]),
+        (_FIVE, [[0, 2]], "subset-to-full", [[0, 4]], [[1, 0], [0, 0], [0, 0], [0, 0], [0, 1]]),
+        ([False, False], [[0], [1]], "full-to-subset", [[_U], [_U]], np.zeros((0, 1))),
+        (
+            _FIVE,
+            [[True], [True], [False], [False], [True]],
+            "full-to-subset",
+            [[0], [_U], [2]],
+            [[1], [0], [1]],
+        ),
+        (_FIVE, [0, 2], "subset-to-full", [0, 4], [1, 0, 0, 0, 1]),
+        (
+            _NEGATIVE,
+            [3, 2, 0, 1, 4],
+            "subset-to-full",
+            [7, 4, 0, 2, 8],
+            [1, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0],
+        ),
+    ],
+    ids=[
+        "subset-to-full",
+        "full-to-subset-outside",
+        "sorted-subset-order",
+        "full-position-of-a-negative-value",
+        "one-row-of-two-queries",
+        "empty-subset",
+        "boolean-full-query",
+        "one-dimensional",
+        "one-dimensional-sorted-subset-order",
+    ],
+)
+def test_index_conversion_maps_both_directions_and_marks_outside_positions(
+    is_in_subset: ArrayLike,
+    index_query: ArrayLike,
+    direction: str,
+    positions: ArrayLike,
+    mask: ArrayLike,
+) -> None:
+    """Check position conversions between a full list and its masked subset.
+
+    Parameters
+    ----------
+    is_in_subset : ArrayLike
+        Boolean mask over the full list.
+    index_query : ArrayLike
+        Source positions or a Boolean source mask, one query per column.
+    direction : str
+        ``"subset-to-full"`` or ``"full-to-subset"``.
+    positions : ArrayLike
+        Expected destination positions, NaN where unavailable.
+    mask : ArrayLike
+        Expected destination mask, written with 0 and 1.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The mask ``[T, F, T, F, T]`` selects the full positions 0, 2, and 4, so the subset
+    positions 0 and 2 map to 0 and 4, and the full position 1 has no subset position. The mask
+    of the negative values of ``[-4, 1, -2, 6, -5, 2, 8, -9, -1, 2, 3]`` selects the full
+    positions 0, 2, 4, 7, and 8. The subset positions ``[3, 2, 0, 1, 4]`` sort the negative
+    values ascending, so they map to ``[7, 4, 0, 2, 8]`` in the same order. The full position 2
+    holds the second negative value, subset position 1. A mask with no true entry has no
+    subset, so every full position is unavailable and the destination mask has no row.
+
+    Regression: Reversed order, lost repetitions, or a full position outside the subset
+    reported as a position.
+    """
+    converted, destination_mask = convert_index_base(is_in_subset, index_query, direction)
+    assert converted.dtype == np.float64
+    assert_array_equal(converted, positions)
+    assert destination_mask.dtype == np.bool_
+    assert_array_equal(destination_mask, np.asarray(mask, dtype=np.bool_))
+
+
+def test_boolean_index_queries_pad_shorter_columns() -> None:
+    """Check that the Boolean columns of a query are padded to the longest column.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The mask ``[T, F, T, T]`` selects the full positions 0, 2, and 3. The three query columns
+    select the subset positions ``{0, 1}``, ``{0}``, and none. The longest column has two
+    positions, so the other columns end with unavailable entries. The destination mask marks
+    the converted full positions of each column.
+
+    Regression: Padding replaced by invented positions.
+    """
+    positions, mask = convert_index_base(
+        [True, False, True, True],
+        [[True, True, False], [True, False, False], [False, False, False]],
+        IndexBaseDirection.SUBSET_TO_FULL,
+    )
+    assert_array_equal(positions, [[0, 0, _U], [2, _U, _U]])
+    assert_array_equal(
+        mask,
+        [[True, True, False], [False, False, False], [True, False, False], [False, False, False]],
+    )
+
+
+@pytest.mark.parametrize(
+    ("is_in_subset", "index_query", "direction", "error", "token"),
+    [
+        ([[True, False], [False, True]], [[0]], "subset-to-full", ValueError, "is_in_subset"),
+        ([1, 0, 1], [[0]], "subset-to-full", ValueError, "is_in_subset"),
+        (np.zeros(0, dtype=bool), [[0]], "subset-to-full", ValueError, "is_in_subset"),
+        (_FIVE, [[3]], "subset-to-full", ValueError, "outside the source list"),
+        (_FIVE, [[True], [False]], "subset-to-full", ValueError, "3 rows"),
+        (_FIVE, [[0]], "Subset-To-Full", ValueError, "direction"),
+        (_FIVE, [[0]], 1.0, TypeError, "direction"),
+    ],
+    ids=[
+        "matrix-mask",
+        "numeric-mask",
+        "empty-mask",
+        "position-outside",
+        "boolean-row-count",
+        "direction-letter-case",
+        "float-direction",
+    ],
+)
+def test_index_conversion_rejects_invalid_masks_queries_and_directions(
+    is_in_subset: ArrayLike,
+    index_query: ArrayLike,
+    direction: str | float,
+    error: type[Exception],
+    token: str,
+) -> None:
+    """Check that ambiguous or inconsistent conversion inputs raise.
+
+    Parameters
+    ----------
+    is_in_subset : ArrayLike
+        Candidate subset mask.
+    index_query : ArrayLike
+        Candidate query.
+    direction : str | float
+        Candidate direction; one case passes a float on purpose.
+    error : type[Exception]
+        Expected exception type.
+    token : str
+        Expected regular-expression fragment of the message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A matrix mask has no unique reading order, and a numeric mask is not a selection. The
+    subset of ``[T, F, T, F, T]`` has three entries, so the subset position 3 and a Boolean
+    query of two rows do not fit it. Directions are exact names without letter-case folding.
+
+    Regression: Ambiguous inputs accepted.
+    """
+    with pytest.raises(error, match=token):
+        convert_index_base(is_in_subset, index_query, direction)  # type: ignore[arg-type]

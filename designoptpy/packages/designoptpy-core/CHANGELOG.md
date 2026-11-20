@@ -120,6 +120,12 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   entry raises `DistanceMetricError`. With a distance function, `distance_options` may hold only `V` and `VI`, which it
   ignores; another key raises `ValueError`. Named metrics and their results do not change. A distance function also covers
   metrics without a SciPy name, such as a rank correlation distance. Hit-and-run thinning keeps metric names.
+- New function `convert_index_base(is_in_subset, index_query, direction)` and enumeration `IndexBaseDirection` in
+  `designoptpy.core.arrays`. They translate zero-based positions between a full list and the subset that a Boolean mask
+  selects: `"subset-to-full"` through the list of true positions, `"full-to-subset"` through the running count of true
+  entries. A full position outside the subset returns NaN. A query holds positions (shape, order, and repetitions stay) or
+  a Boolean mask over the source list, one query per column; shorter Boolean columns end with NaN padding. A second output
+  marks the converted positions in a Boolean destination mask. Directions are exact names without letter-case folding.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.

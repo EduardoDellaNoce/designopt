@@ -9,28 +9,33 @@ Sample-major arrays store one sample per row. The aliases are ``FloatArray``, ``
 objects receive data. Finite values exclude not-a-number (NaN) and infinity. The aliases use the
 Python Enhancement Proposal (PEP) 695 ``type`` syntax. Integer arrays use ``numpy.int64`` on
 every platform. Independent copies prevent later input changes from changing stored records.
+:func:`convert_index_base` translates positions between a full list and the subset that a
+Boolean mask selects from it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
+from enum import StrEnum
 from types import NotImplementedType
 from typing import Any, SupportsIndex, cast
 
 import numpy as np
-from numpy.typing import DTypeLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 __all__ = [
     "BoolArray",
     "FloatArray",
     "ImmutableArrayRecord",
+    "IndexBaseDirection",
     "IntArray",
     "as_float_array",
     "as_integer_array",
     "as_output_group",
     "as_samples",
     "as_vector",
+    "convert_index_base",
     "expand_row",
     "read_only_array",
     "snapshot_value",
@@ -793,3 +798,151 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
     if array.ndim > 2 or flattened.size != size:
         raise ValueError(f"{name} must be scalar or contain {size} entries")
     return flattened.astype(np.float64, copy=False)
+
+
+class IndexBaseDirection(StrEnum):
+    """Direction of a position conversion between a full list and its masked subset.
+
+    ``SUBSET_TO_FULL`` (``"subset-to-full"``) reads subset positions and returns full-list
+    positions. ``FULL_TO_SUBSET`` (``"full-to-subset"``) reads full-list positions and returns
+    subset positions. :func:`convert_index_base` uses it.
+    """
+
+    SUBSET_TO_FULL = "subset-to-full"
+    FULL_TO_SUBSET = "full-to-subset"
+
+
+def convert_index_base(
+    is_in_subset: ArrayLike,
+    index_query: ArrayLike,
+    direction: IndexBaseDirection | str,
+) -> tuple[FloatArray, BoolArray]:
+    """Translate zero-based positions between a full list and the subset that a mask selects.
+
+    A Boolean mask over a full list selects a subset: its true entries, in their order. Each
+    selected entry has a position in the full list and a position in the subset. The function
+    translates positions from one list, the source, to the other, the destination.
+
+    For the mask ``[True, False, True, False, True]``, the subset holds the full positions
+    ``0``, ``2``, and ``4``:
+
+    - ``"subset-to-full"`` maps the subset positions ``[0, 1, 2]`` to ``[0, 2, 4]``.
+    - ``"full-to-subset"`` maps the full positions ``[0, 1, 2, 3, 4]`` to
+      ``[0, NaN, 1, NaN, 2]``. A full position outside the subset has no subset position.
+
+    Parameters
+    ----------
+    is_in_subset : array_like of bool
+        Nonempty one-dimensional Boolean mask over the full list, of length ``n_full``.
+        Its ``n_subset`` true entries form the subset.
+    index_query : array_like
+        The positions to convert, in one of two forms. Each column of a two-dimensional query
+        is one query; a one-dimensional query is one query.
+
+        - Positions: integer values in ``[0, n_source)``, in any order and with repetitions.
+          Each entry is converted on its own, so the shape, order, and repetitions stay.
+        - A Boolean mask over the source list, with ``n_source`` rows. Each column selects
+          the source positions of its true entries, in increasing order.
+    direction : IndexBaseDirection or str
+        ``"subset-to-full"`` or ``"full-to-subset"``, exact text. The source length
+        ``n_source`` is ``n_subset`` for ``"subset-to-full"`` and ``n_full`` for
+        ``"full-to-subset"``. The destination length ``n_destination`` is the other length.
+
+    Returns
+    -------
+    positions : numpy.ndarray
+        Float64 destination positions with exact integer values. NaN marks an unavailable
+        position: a full position outside the subset, or padding. A position query of shape
+        ``(m,)`` or ``(m, p)`` keeps its shape. A Boolean query gives ``(k,)`` or ``(k, p)``,
+        with ``k`` the largest true count of one column; shorter columns end with NaN padding.
+        Convert to integers with ``positions.astype(numpy.int64)`` after a NaN check.
+    mask : numpy.ndarray
+        Boolean destination mask of shape ``(n_destination,)`` or ``(n_destination, p)``,
+        true at every available converted position of each query column. A mask cannot show
+        order or repetition.
+
+    Raises
+    ------
+    TypeError
+        If ``direction`` is not text.
+    ValueError
+        If ``is_in_subset`` is not a nonempty one-dimensional Boolean array, ``direction`` is
+        not one of the two exact names, or ``index_query`` does not have one or two axes. Also
+        if a Boolean query does not have ``n_source`` rows, a position query holds a value
+        that is not a nonnegative integer, or a position is at or above ``n_source``.
+
+    Notes
+    -----
+    ``"subset-to-full"`` uses the lookup table ``numpy.flatnonzero(is_in_subset)``: entry
+    ``k`` is the full position of the ``k``-th true entry. ``"full-to-subset"`` uses the running
+    count of true entries, a prefix sum: ``numpy.cumsum(is_in_subset) - 1`` is the subset
+    position of every true entry, and NaN marks the false entries. On the selected entries the
+    two tables are inverse maps, so a round trip returns the original positions. Each
+    converted position is one table entry, so the conversion is exact.
+
+    A matrix mask is rejected, because its reading order (by rows or by columns) would be
+    ambiguous.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> mask = np.array([True, False, True, False, True])
+    >>> positions, selected = convert_index_base(mask, [0, 2], "subset-to-full")
+    >>> positions.astype(np.int64).tolist(), selected.tolist()
+    ([0, 4], [True, False, False, False, True])
+    >>> positions, _ = convert_index_base(mask, [0, 1, 4], "full-to-subset")
+    >>> positions.tolist()
+    [0.0, nan, 2.0]
+    """
+
+    mask = np.asarray(is_in_subset)
+    if mask.dtype != np.bool_ or mask.ndim != 1 or mask.size == 0:
+        raise ValueError("is_in_subset must be a nonempty one-dimensional Boolean mask")
+    if not isinstance(direction, str):
+        raise TypeError(
+            "direction must be an IndexBaseDirection or its text; "
+            f"received {type(direction).__name__}"
+        )
+    try:
+        conversion = IndexBaseDirection(direction)
+    except ValueError:
+        raise ValueError("direction must be 'subset-to-full' or 'full-to-subset'") from None
+    if conversion is IndexBaseDirection.SUBSET_TO_FULL:
+        # Lookup table: entry k is the full position of the k-th selected entry.
+        table = np.flatnonzero(mask).astype(np.float64)
+        destination_length = mask.size
+    else:
+        # Prefix sum: the running count of selected entries, minus one, is the subset position
+        # of each selected entry. An entry outside the subset has no subset position.
+        table = np.where(mask, np.cumsum(mask) - 1.0, np.nan).astype(np.float64)
+        destination_length = int(np.count_nonzero(mask))
+    source_length = table.size
+    query = np.asarray(index_query)
+    if query.ndim not in (1, 2):
+        raise ValueError("index_query must have one or two axes")
+    one_query = query.ndim == 1
+    columns = query[:, np.newaxis] if one_query else query
+    positions: FloatArray
+    if query.dtype == np.bool_:
+        if columns.shape[0] != source_length:
+            raise ValueError(
+                f"a Boolean index_query must have {source_length} rows for this direction"
+            )
+        # The longest column sets the row count; shorter columns end with NaN padding.
+        rows = int(np.max(np.count_nonzero(columns, axis=0), initial=0))
+        positions = np.full((rows, columns.shape[1]), np.nan, dtype=np.float64)
+        for column in range(columns.shape[1]):
+            converted = table[np.flatnonzero(columns[:, column])]
+            positions[: converted.size, column] = converted
+    else:
+        source = as_integer_array(columns, name="index_query", minimum=0)
+        if np.any(source >= source_length):
+            raise ValueError("index_query contains a position outside the source list")
+        positions = table[source]
+    destination_mask = np.zeros((destination_length, columns.shape[1]), dtype=np.bool_)
+    available = ~np.isnan(positions)
+    query_columns = np.broadcast_to(np.arange(columns.shape[1]), positions.shape)
+    destination_mask[positions[available].astype(np.int64), query_columns[available]] = True
+    if one_query:
+        return positions[:, 0], destination_mask[:, 0]
+    return positions, destination_mask
