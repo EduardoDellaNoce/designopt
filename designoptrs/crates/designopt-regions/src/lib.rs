@@ -13,6 +13,8 @@ mod cuts;
 mod dynamic;
 mod geometry;
 mod hull;
+// Convex hulls of point matrices without a design domain.
+mod point_hull;
 mod sampling;
 mod trimming;
 
@@ -27,5 +29,12 @@ pub use cuts::{
 pub use dynamic::*;
 pub use geometry::*;
 pub use hull::{ConvexHullRegion, HullFacet, HullRegionOptions};
+pub use point_hull::{
+    ConvexHullFacets, FacePointPreference, FacetMembershipOptions, FacetReferences,
+    InwardHullFacets, LinearProgrammingMembership, LinearProgrammingMembershipOptions,
+    compute_convex_hull, find_convex_hull_facet_normal_inside, find_facet_reference_point_normal,
+    is_in_convex_hull_linear_programming, is_in_convex_hull_with_facet_normal,
+    is_in_convex_hull_with_facet_normal_with_callbacks,
+};
 pub use sampling::*;
 pub use trimming::*;

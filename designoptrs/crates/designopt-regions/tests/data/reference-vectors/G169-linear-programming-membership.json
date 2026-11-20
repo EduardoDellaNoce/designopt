@@ -1,0 +1,145 @@
+{
+ "description": "is_in_convex_hull_linear_programming(hull_points, query_points) of DesignOptPy with the default tolerance 1e-9: one feasibility linear program over convex-combination weights per query. Score -1 for a feasible program, 1 for certified infeasibility, NaN for an inconclusive solver end. Segments and single points are supported. Tolerance: labels and scores exact. query_points has zero rows in the zero-queries case; dimension gives its width.",
+ "cases": [
+  {
+   "name": "triangle",
+   "hull_points": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "query_points": [
+    [
+     0.2,
+     0.3
+    ],
+    [
+     0.6,
+     0.4
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.8
+    ]
+   ],
+   "dimension": 2,
+   "inside": [
+    true,
+    true,
+    true,
+    false
+   ],
+   "score": [
+    -1.0,
+    -1.0,
+    -1.0,
+    1.0
+   ]
+  },
+  {
+   "name": "segment",
+   "hull_points": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   "query_points": [
+    [
+     0.5,
+     0.5,
+     0.5
+    ],
+    [
+     0.5,
+     0.6,
+     0.5
+    ],
+    [
+     2.0,
+     2.0,
+     2.0
+    ]
+   ],
+   "dimension": 3,
+   "inside": [
+    true,
+    false,
+    false
+   ],
+   "score": [
+    -1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "name": "single-point",
+   "hull_points": [
+    [
+     1.0,
+     2.0
+    ]
+   ],
+   "query_points": [
+    [
+     1.0,
+     2.0
+    ],
+    [
+     1.0,
+     2.5
+    ]
+   ],
+   "dimension": 2,
+   "inside": [
+    true,
+    false
+   ],
+   "score": [
+    -1.0,
+    1.0
+   ]
+  },
+  {
+   "name": "zero-queries",
+   "hull_points": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "query_points": [],
+   "dimension": 2,
+   "inside": [],
+   "score": []
+  }
+ ]
+}
