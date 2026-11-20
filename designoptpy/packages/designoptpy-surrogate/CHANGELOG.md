@@ -585,3 +585,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   panels one symmetric range. `"pooled"` draws the same figure as before. An unknown layout raises `ValueError`;
   with `"per-fold"` and `show_metrics`, a `fold_metrics` length other than the largest fold index plus one raises
   `ValueError`, and a result without held-out rows raises `ValueError`.
+- Result-signal change: `plot_classifier_training_data_2d` and `plot_classifier_training_data_3d` take
+  `positive_class` (new, default None). Before, the labels went through NumPy truth conversion, so every nonzero number
+  and every nonempty text was accepted: the labels `[-1, 1]` or `["bad", "good"]` drew every design as accepted, which
+  is false. Now the rows equal to the positive class form the accepted group and all other rows the rejected group.
+  None selects True for Boolean labels, the largest numeric label, or the last distinct text label in code-point
+  order (the class that a positive scikit-learn decision score predicts). The legend names the classes:
+  `accepted (label: <p>)`, and `rejected (label: <o>)`, `rejected (other labels)`, or `rejected (no other label)`.
+  Boolean labels keep their groups and texts; numeric `0`/`1` labels keep their groups, and the texts now read
+  `1` and `0`. Numeric or text labels without rows give `accepted (no label)`. Other label kinds and a class of
+  another kind raise `TypeError`; a NaN label or a class that equals no label raises `ValueError`.
+  `plot_classifier_slices` uses the default class and the texts of the whole data set in every slice, so a slab
+  without the positive class does not select another one.

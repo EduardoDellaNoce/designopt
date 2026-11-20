@@ -1479,6 +1479,138 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
     assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
 
 
+# Cases of G152-positive-class.json: labels, positive class, accepted rows, rejected rows,
+# and the legend texts of both groups. The samples are the rows of _GROUP_SAMPLES.
+_GROUP_SAMPLES = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+_POSITIVE_CLASS_CASES = [
+    (
+        np.array([False, True, True]),
+        None,
+        [1, 2],
+        "accepted (label: true)",
+        "rejected (label: false)",
+    ),
+    (np.array([-1, 1, 1]), None, [1, 2], "accepted (label: 1)", "rejected (label: -1)"),
+    (
+        np.array(["bad", "good", "good"]),
+        None,
+        [1, 2],
+        "accepted (label: good)",
+        "rejected (label: bad)",
+    ),
+    (
+        np.array(["bad", "good", "good"]),
+        "bad",
+        [0],
+        "accepted (label: bad)",
+        "rejected (label: good)",
+    ),
+    (np.array([0, 1, 2]), 1, [1], "accepted (label: 1)", "rejected (other labels)"),
+    (
+        np.array([False, True, True]),
+        False,
+        [0],
+        "accepted (label: false)",
+        "rejected (label: true)",
+    ),
+    (np.empty(0), None, [], "accepted (no label)", "rejected (no other label)"),
+]
+
+
+@pytest.mark.parametrize(
+    "labels,positive_class,accepted_rows,accepted_label,rejected_label", _POSITIVE_CLASS_CASES
+)
+def test_positive_class_selects_the_accepted_group(
+    labels: np.ndarray,
+    positive_class: bool | int | str | None,
+    accepted_rows: list[int],
+    accepted_label: str,
+    rejected_label: str,
+) -> None:
+    """The rows equal to the positive class form the accepted group, all others the rejected.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Boolean, numeric, or text labels, one per row of ``_GROUP_SAMPLES``; the empty
+        case uses no row.
+    positive_class : bool | int | str | None
+        Explicit positive class, or None for the default of the label kind.
+    accepted_rows : list[int]
+        Rows of ``_GROUP_SAMPLES`` expected in the accepted group.
+    accepted_label, rejected_label : str
+        Expected legend texts of the two groups.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default selects True, the largest number (1 of -1 and 1), or the last text in
+    code-point order (``"good"`` after ``"bad"``). Boolean labels name the complementary
+    value; two other labels read "other labels". Numeric labels without rows select no
+    class. These are the cases of ``G152-positive-class.json``.
+
+    Regression: Prevent nonzero or nonempty labels from all being drawn as accepted, and
+    prevent an empty training set from failing in the default-class step.
+    """
+    samples = _GROUP_SAMPLES[: labels.size]
+    _, axes = plt.subplots()
+    accepted, rejected, _ = plot_classifier_training_data_2d(
+        axes,
+        PlanarClassifier(),
+        samples,
+        labels,
+        positive_class=positive_class,
+        support_vectors=np.empty((0, 2)),
+    )
+    others = [row for row in range(labels.size) if row not in accepted_rows]
+    for artist, rows, label in (
+        (accepted, accepted_rows, accepted_label),
+        (rejected, others, rejected_label),
+    ):
+        assert_allclose(
+            np.column_stack(artist.get_data()).reshape(-1, 2), samples[rows], atol=1e-12
+        )
+        assert artist.get_label() == label
+
+
+def test_positive_class_errors() -> None:
+    """An absent class, a class of another kind, and a NaN label raise before drawing.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A text class must equal one of the text labels, a numeric label set needs a numeric
+    class, and NaN equals no class, so a NaN label cannot be grouped.
+
+    Regression: Prevent a mistyped or absent positive class from silently drawing empty
+    groups.
+    """
+    _, axes = plt.subplots()
+    text = np.array(["bad", "good", "good"])
+    with pytest.raises(ValueError, match="positive_class must equal one of the training labels"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, text, positive_class="ugly"
+        )
+    with pytest.raises(TypeError, match="positive_class must have the type of the labels"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, [-1, 1, 1], positive_class="1"
+        )
+    with pytest.raises(ValueError, match="labels must not contain NaN"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, [0.0, np.nan, 1.0]
+        )
+
+
 @pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
 def test_scatter_matrix_holds_one_axes_per_plotted_pair(
     skip_lower_triangle: bool, pairs: int

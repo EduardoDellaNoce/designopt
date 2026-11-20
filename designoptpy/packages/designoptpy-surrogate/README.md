@@ -411,6 +411,7 @@ This one-class bootstrap lets active learning start before both labels have been
 The returned `SklearnSvmClassifier` provides `predict` and a positive-for-`True` `decision_function`.
 Its `support_vectors_` are in original design coordinates, including for a model fitted through a standardizing pipeline.
 The classifier boundary and training-data plots accept this adapter directly.
+For a classifier trained with other labels, such as `-1` and `1` or `"bad"` and `"good"`, `plot_classifier_training_data_2d` and `_3d` take `positive_class`: the rows with that label form the accepted group, and the default is the largest number or the last text in code-point order, the class that a positive decision score predicts in scikit-learn.
 
 ### Preprocessing and kernel
 

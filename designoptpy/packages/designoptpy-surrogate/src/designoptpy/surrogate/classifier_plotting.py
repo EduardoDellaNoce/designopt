@@ -455,42 +455,149 @@ def plot_classifier_decision_boundary_3d(
     return collection
 
 
-def _training_data(
+def _label_text(value: bool | int | float | str) -> str:
+    """Return the legend text of one class label.
+
+    Parameters
+    ----------
+    value : bool, int, float, or str
+        Class label as a Python value (a NumPy scalar converted with ``.item()``).
+
+    Returns
+    -------
+    str
+        ``"true"`` or ``"false"`` for a Boolean; the integer digits for an integer, or for
+        an integral float of magnitude below 1e15 (``-1``, ``2``); the shortest text that
+        reads back to the same float for any other float (``repr``, such as ``0.5``); the
+        text itself for a string.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() and abs(value) < 1e15 else repr(value)
+    return value
+
+
+def _python_value(value: object) -> object:
+    """Return a NumPy scalar as the equal Python value; other values unchanged.
+
+    Parameters
+    ----------
+    value : object
+        Any value, for example ``numpy.int64(1)``, ``numpy.True_``, or ``"good"``.
+
+    Returns
+    -------
+    object
+        ``value.item()`` for a NumPy scalar, else ``value``.
+    """
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def _training_groups(
     training_samples: ArrayLike,
     labels: ArrayLike,
     dimension: int,
-) -> tuple[FloatArray, NDArray[np.bool_]]:
-    """Extract finite sample-major classifier data and Boolean labels for plotting.
+    positive_class: object,
+) -> tuple[FloatArray, NDArray[np.bool_], tuple[str, str]]:
+    """Split classifier training data into the accepted and the rejected group.
 
     Parameters
     ----------
     training_samples : array_like
         Finite training designs, one row per sample (sample-major).
     labels : array_like
-        One label per training row. NumPy truth conversion applies: any nonzero value
-        becomes True.
+        One class label per training row: Boolean, numeric (integer, unsigned, or float),
+        or text (a ``str`` array, or an object array whose elements are all ``str``).
     dimension : int
         Required number of design columns.
+    positive_class : bool, int, float, str, or None
+        Label of the accepted group, of the kind of ``labels``; a NumPy scalar is
+        converted with ``.item()``. None selects True for Boolean labels, the largest
+        label for numeric labels, and the last distinct label in code-point order for
+        text labels.
 
     Returns
     -------
     samples : ndarray of shape (n_samples, dimension)
         Validated designs.
-    labels : ndarray of bool, shape (n_samples,)
-        Boolean labels.
+    accepted : ndarray of bool, shape (n_samples,)
+        True for a row whose label equals the positive class (``==``).
+    texts : tuple of two str
+        Legend texts of the accepted and the rejected group: ``"accepted (label: <p>)"``,
+        and ``"rejected (label: <o>)"`` with exactly one other label (Boolean labels
+        always name the complementary value), ``"rejected (other labels)"`` with two or
+        more, or ``"rejected (no other label)"`` with none. Numeric or text labels without
+        rows select no class and give ``"accepted (no label)"`` and
+        ``"rejected (no other label)"``.
 
     Raises
     ------
     ValueError
-        If the designs are invalid, have another width, or the label count differs.
+        If the designs are invalid or have another width, if the label count differs
+        from the row count, if a numeric label is NaN, or if a numeric or text
+        ``positive_class`` equals no label.
+    TypeError
+        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
+        another kind than the labels (a ``bool`` is not numeric).
     """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[1] != dimension:
         raise ValueError(f"training_samples must have {dimension} columns")
-    binary = np.asarray(labels, dtype=bool).reshape(-1)
-    if binary.shape[0] != samples.shape[0]:
+    values = np.asarray(labels).reshape(-1)
+    if values.shape[0] != samples.shape[0]:
         raise ValueError("labels must contain one entry per training sample")
-    return samples, binary
+    if values.dtype == np.bool_:
+        kind = "Boolean"
+    elif values.dtype.kind in "iuf":
+        kind = "numeric"
+    elif values.dtype.kind == "U" or (
+        values.dtype == np.object_ and all(isinstance(value, str) for value in values)
+    ):
+        kind = "text"
+    else:
+        raise TypeError("labels must be Boolean, numeric, or text")
+    if kind == "numeric" and np.any(np.isnan(values)):
+        raise ValueError("labels must not contain NaN")
+    chosen = _python_value(positive_class)
+    if chosen is not None:
+        matches_kind = {
+            "Boolean": isinstance(chosen, bool),
+            "numeric": isinstance(chosen, (int, float)) and not isinstance(chosen, bool),
+            "text": isinstance(chosen, str),
+        }[kind]
+        if not matches_kind:
+            raise TypeError("positive_class must have the type of the labels")
+        # Both Boolean values are classes, also when one is absent from the labels.
+        if kind != "Boolean" and not np.any(values == chosen):
+            raise ValueError("positive_class must equal one of the training labels")
+    elif kind == "Boolean":
+        chosen = True
+    elif values.size:
+        # Code-point order of text labels is the order of numpy.unique.
+        chosen = _python_value(np.max(values) if kind == "numeric" else np.unique(values)[-1])
+    if chosen is None:
+        # Numeric or text labels without rows: no class exists to select.
+        return (
+            samples,
+            np.zeros(0, dtype=bool),
+            ("accepted (no label)", "rejected (no other label)"),
+        )
+    accepted = np.asarray(values == chosen, dtype=bool)
+    others = np.unique(values[~accepted])
+    if kind == "Boolean":
+        rejected = f"rejected (label: {_label_text(not chosen)})"
+    elif others.size == 0:
+        rejected = "rejected (no other label)"
+    elif others.size == 1:
+        other = cast(int | float | str, _python_value(others[0]))
+        rejected = f"rejected (label: {_label_text(other)})"
+    else:
+        rejected = "rejected (other labels)"
+    positive = cast(bool | int | float | str, chosen)
+    return samples, accepted, (f"accepted (label: {_label_text(positive)})", rejected)
 
 
 def _support_vectors(
@@ -546,6 +653,7 @@ def _training_styles(
     true_options: Mapping[str, Any] | None,
     false_options: Mapping[str, Any] | None,
     support_options: Mapping[str, Any] | None,
+    texts: tuple[str, str] = ("accepted (label: true)", "rejected (label: false)"),
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Return the line properties of the true, false, and support-vector groups.
 
@@ -558,6 +666,9 @@ def _training_styles(
         the support-vector marker, and its open face.
     true_options, false_options, support_options : mapping or None
         Caller properties of one group. They replace every default of that group.
+    texts : tuple of two str, default=("accepted (label: true)", "rejected (label: false)")
+        Default legend labels of the accepted (true) and the rejected (false) group, as
+        :func:`_training_groups` returns them.
 
     Returns
     -------
@@ -566,9 +677,9 @@ def _training_styles(
 
     Notes
     -----
-    True labels (accepted designs) are green filled circles and false labels (rejected
-    designs) are red crosses, so the two groups differ by color and by marker shape, also
-    in grayscale. Support vectors are larger dark grey rings around their training points.
+    The accepted group (true) is green filled circles and the rejected group (false) is
+    red crosses, so the two groups differ by color and by marker shape, also in
+    grayscale. Support vectors are larger dark grey rings around their training points.
     Each group has a legend label, so ``axes.legend()`` names the groups.
     Above 40 samples, smaller and slightly transparent markers keep dense regions readable.
     """
@@ -586,7 +697,7 @@ def _training_styles(
     support_options = normalize_kwargs(dict(support_options or {}), Line2D)
     true_style = {
         "marker": "o",
-        "label": "accepted (label: true)",
+        "label": texts[0],
         **base,
         **overall,
         "color": GOOD_COLOR,
@@ -594,7 +705,7 @@ def _training_styles(
     }
     false_style = {
         "marker": "x",
-        "label": "rejected (label: false)",
+        "label": texts[1],
         "markeredgewidth": 1.2 if dense else 1.5,
         **base,
         **overall,
@@ -623,13 +734,14 @@ def plot_classifier_training_data_2d(
     training_samples: ArrayLike,
     labels: ArrayLike,
     *,
+    positive_class: bool | int | float | str | None = None,
     support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot binary training labels and highlighted support vectors in 2-D.
+    """Plot classifier training labels as two groups and highlighted support vectors in 2-D.
 
     Parameters
     ----------
@@ -641,43 +753,72 @@ def plot_classifier_training_data_2d(
     training_samples : array_like
         Finite sample-major (one row per sample) matrix with two columns.
     labels : array_like
-        One value converted to Boolean for each training row.
+        One class label per training row: Boolean, numeric (integer, unsigned, or
+        float, without NaN), or text (``str``). The rows whose label equals
+        ``positive_class`` form the accepted group; all other rows form the rejected
+        group.
+    positive_class : bool, int, float, str, or None, default=None
+        Class drawn as the accepted group, of the kind of ``labels`` (a NumPy scalar is
+        converted with ``.item()``). None selects True for Boolean labels, the largest
+        label for numeric labels, and the last distinct label in code-point order for
+        text labels. True or False is valid also when absent from Boolean labels; a
+        numeric or text class must equal one of the labels.
     support_vectors : array_like, optional
         Explicit finite two-column support-vector matrix. An absent classifier
         attribute is treated as an empty matrix.
     overall_options : mapping, optional
         Base :meth:`Axes.plot` properties shared by all three groups.
     true_options, false_options, support_options : mapping, optional
-        Group-specific properties overriding the base style. By default, true labels
-        (accepted designs) are green circles, false labels (rejected designs) are red
-        crosses, and support vectors are dark grey rings; each group carries a legend
-        label.
+        Group-specific properties overriding the base style. By default, the accepted
+        group is green circles, the rejected group red crosses, and support vectors are
+        dark grey rings; each group carries a legend label (see the notes). A ``label``
+        here replaces the default text.
 
     Returns
     -------
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
-        Line artists for true labels, false labels, and support vectors,
-        respectively. Empty groups still produce an artist.
+        Line artists for the accepted group, the rejected group, and the support
+        vectors, respectively. Empty groups still produce an artist.
 
     Raises
     ------
     ValueError
         If ``training_samples`` is not a finite real matrix with two columns. If the
-        label count differs from the row count. If the support vectors are not real, are
-        not finite, or cannot form rows of two columns.
+        label count differs from the row count. If a numeric label is NaN
+        (``"labels must not contain NaN"``) or a numeric or text ``positive_class``
+        equals no label (``"positive_class must equal one of the training labels"``). If
+        the support vectors are not real, are not finite, or cannot form rows of two
+        columns.
+    TypeError
+        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
+        another kind than the labels (``"positive_class must have the type of the
+        labels"``; a ``bool`` is not numeric).
 
     Notes
     -----
+    The legend labels name the classes: ``"accepted (label: <p>)"`` for the positive
+    class ``p``, and for the rejected group ``"rejected (label: <o>)"`` when exactly one
+    other label ``o`` exists (Boolean labels always name the complementary value),
+    ``"rejected (other labels)"`` for two or more, and ``"rejected (no other label)"``
+    for none. A label reads ``true`` or ``false``, an integer or an integral float as an
+    integer (``-1``), another float as its shortest exact text (``0.5``), and text as
+    itself. Numeric or text labels without rows select no class: ``"accepted (no
+    label)"`` and ``"rejected (no other label)"``.
+
+    A positive decision score of :func:`plot_classifier_decision_boundary_2d` predicts
+    the accepted group, as in scikit-learn, where the positive class is the larger of
+    the two sorted classes; the default positive class follows the same rule. The
+    display does not evaluate the accuracy of the classifier.
     Support vectors are selected observations that define the fitted support-vector
     machine boundary.
     An artist is a Matplotlib plot object. Each option mapping stores property names and
     values.
     """
 
-    samples, binary = _training_data(training_samples, labels, 2)
+    samples, binary, texts = _training_groups(training_samples, labels, 2, positive_class)
     support = _support_vectors(classifier, support_vectors, 2)
     true_style, false_style, support_style = _training_styles(
-        samples.shape[0], overall_options, true_options, false_options, support_options
+        samples.shape[0], overall_options, true_options, false_options, support_options, texts
     )
     return (
         axes.plot(*samples[binary].T, **true_style)[0],
@@ -692,13 +833,14 @@ def plot_classifier_training_data_3d(
     training_samples: ArrayLike,
     labels: ArrayLike,
     *,
+    positive_class: bool | int | float | str | None = None,
     support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot binary training labels and highlighted support vectors in 3-D.
+    """Plot classifier training labels as two groups and highlighted support vectors in 3-D.
 
     Parameters
     ----------
@@ -710,33 +852,47 @@ def plot_classifier_training_data_3d(
     training_samples : array_like
         Finite sample-major (one row per sample) matrix with three columns.
     labels : array_like
-        One value converted to Boolean for each training row.
+        One class label per training row: Boolean, numeric (integer, unsigned, or
+        float, without NaN), or text (``str``). The rows whose label equals
+        ``positive_class`` form the accepted group; all other rows form the rejected
+        group.
+    positive_class : bool, int, float, str, or None, default=None
+        Class drawn as the accepted group, with the rules of
+        :func:`plot_classifier_training_data_2d`: None selects True, the largest
+        numeric label, or the last distinct text label in code-point order.
     support_vectors : array_like, optional
         Explicit finite three-column support-vector matrix. An absent classifier
         attribute is treated as an empty matrix.
     overall_options : mapping, optional
         Base three-dimensional plot properties shared by all groups.
     true_options, false_options, support_options : mapping, optional
-        Group-specific properties overriding the base style. By default, true labels
-        (accepted designs) are green circles, false labels (rejected designs) are red
-        crosses, and support vectors are dark grey rings; each group carries a legend
-        label.
+        Group-specific properties overriding the base style. By default, the accepted
+        group is green circles, the rejected group red crosses, and support vectors are
+        dark grey rings; each group carries a legend label, named as in
+        :func:`plot_classifier_training_data_2d`. A ``label`` here replaces the default
+        text.
 
     Returns
     -------
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
-        Line artists for true labels, false labels, and support vectors,
-        respectively. Empty groups still produce an artist.
+        Line artists for the accepted group, the rejected group, and the support
+        vectors, respectively. Empty groups still produce an artist.
 
     Raises
     ------
     ValueError
         If ``training_samples`` is not a finite real matrix with three columns. If the
-        label count differs from the row count. If the support vectors are not real, are
-        not finite, or cannot form rows of three columns.
+        label count differs from the row count. If a numeric label is NaN or a numeric
+        or text ``positive_class`` equals no label. If the support vectors are not real,
+        are not finite, or cannot form rows of three columns.
+    TypeError
+        If the labels are not Boolean, numeric, or text, or if ``positive_class`` has
+        another kind than the labels.
 
     Notes
     -----
+    A positive decision score of :func:`plot_classifier_decision_boundary_3d` predicts
+    the accepted group. The display does not evaluate the accuracy of the classifier.
     Support vectors are selected observations that define the fitted support-vector
     machine boundary.
     An artist is a Matplotlib plot object. Each option mapping stores property names and
@@ -747,10 +903,10 @@ def plot_classifier_training_data_3d(
     legend key shows a dimmed accepted and a dimmed rejected marker side by side.
     """
 
-    samples, binary = _training_data(training_samples, labels, 3)
+    samples, binary, texts = _training_groups(training_samples, labels, 3, positive_class)
     support = _support_vectors(classifier, support_vectors, 3)
     true_style, false_style, support_style = _training_styles(
-        samples.shape[0], overall_options, true_options, false_options, support_options
+        samples.shape[0], overall_options, true_options, false_options, support_options, texts
     )
     artists = []
     surface_color = None
@@ -1050,7 +1206,12 @@ def plot_classifier_slices(
         Nonempty finite matrix with three nonconstant columns; its extrema define the
         plotted box.
     labels : array_like
-        One value per training row, converted to Boolean (true: accepted).
+        One class label per training row: Boolean, numeric, or text, as in
+        :func:`plot_classifier_training_data_2d`. The accepted group is the default
+        positive class of the whole data set (True, the largest numeric label, or the
+        last distinct text label in code-point order); every slice uses these groups
+        and the legend texts of the whole data set, so a slab without the positive class
+        does not select another one.
     slices : int, default=3
         Number of slices, at least one. The slices lie at the centers of equal slabs of
         the training range of the third coordinate.
@@ -1089,7 +1250,8 @@ def plot_classifier_slices(
         If the training samples, labels, resolution, level, score index, support
         vectors, or names are invalid, or if ``slices`` or ``max_columns`` is below one.
     TypeError
-        If ``slices`` or ``max_columns`` is not an integer.
+        If ``slices`` or ``max_columns`` is not an integer, or if the labels are not
+        Boolean, numeric, or text.
 
     Notes
     -----
@@ -1119,7 +1281,11 @@ def plot_classifier_slices(
     count = validate_integer(slices, "slices", minimum=1)
     level_text = _number(float(level)).strip("$")
     column_limit = validate_integer(max_columns, "max_columns", minimum=1)
-    samples, binary = _training_data(training_samples, labels, 3)
+    # The groups and texts of the whole data set: a per-slab default could select another
+    # class in a slab without the positive class, and per-slab texts would differ.
+    samples, binary, (accepted_text, rejected_text) = _training_groups(
+        training_samples, labels, 3, None
+    )
     _grid_intervals(samples, 3, resolution)
     support = _support_vectors(classifier, support_vectors, 3)
     names = (
@@ -1240,16 +1406,17 @@ def plot_classifier_slices(
                 upper_edge = edges[index + 1] if index < count - 1 else np.inf
                 in_slab = (samples[:, 2] >= edges[index]) & (samples[:, 2] < upper_edge)
                 support_in_slab = (support[:, 2] >= edges[index]) & (support[:, 2] < upper_edge)
-                # The marker sizes follow the whole data set, not the slab, so every slice
-                # and every slice count draws the same marks.
+                # The marker sizes and the legend texts follow the whole data set, not the
+                # slab, so every slice and every slice count draws the same marks. The
+                # slab passes its accepted-group mask as Boolean labels.
                 plot_classifier_training_data_2d(
                     axis,
                     view,
                     samples[in_slab, :2],
                     binary[in_slab],
                     support_vectors=support[support_in_slab, :2],
-                    true_options=marks_true,
-                    false_options=marks_false,
+                    true_options={**marks_true, "label": accepted_text},
+                    false_options={**marks_false, "label": rejected_text},
                     support_options=marks_support,
                 )
                 axis.set_aspect("equal", adjustable="box")
@@ -1297,7 +1464,7 @@ def plot_classifier_slices(
                 for handle, label in zip(*axis.get_legend_handles_labels(), strict=True):
                     seen.setdefault(label, handle)
             handles, legend_labels = list(seen.values()), list(seen)
-            marks = ("accepted (label", "rejected (label", "support vector")
+            marks = ("accepted (", "rejected (", "support vector")
             left = [
                 h for h, t in zip(handles, legend_labels, strict=True) if not t.startswith(marks)
             ]
