@@ -412,13 +412,16 @@ fn contour_polylines(grid: &ObjectiveGrid) -> Result<Vec<[[f64; 2]; 2]>> {
             .collect();
         levels.dedup();
     }
-    let data = contours_2d(
-        &grid.x,
-        &grid.y,
-        grid.values.view(),
-        &levels,
-        &FieldLimits::default(),
-    )?;
+    // The caller already holds the whole grid, so the work bounds follow its size: every cell
+    // holds two triangles, and each triangle gives at most one segment per level.
+    let cell_levels = (grid.x.len() - 1) * (grid.y.len() - 1) * levels.len();
+    let defaults = FieldLimits::default();
+    let limits = FieldLimits {
+        max_nodes: defaults.max_nodes.max(grid.values.len()),
+        max_cell_levels: defaults.max_cell_levels.max(cell_levels),
+        max_primitives: defaults.max_primitives.max(2 * cell_levels),
+    };
+    let data = contours_2d(&grid.x, &grid.y, grid.values.view(), &levels, &limits)?;
     Ok(data.segments.into_iter().map(|s| s.points).collect())
 }
 

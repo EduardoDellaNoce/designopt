@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Population stage views and Bayesian progress frames
+
+- Add the module `population_stages`: `population_stage_history` borrows the retained differential-evolution,
+  genetic-algorithm, and particle-swarm records of a `designopt-point` result for the stage views of
+  `designopt-plotting`; `objective_grid` evaluates the contour background once (one `evaluate_rows` call, outside the
+  solver counts); `population_stage_view` with `PopulationStageFigureOptions` (`show_contour` true,
+  `contour_resolution` 100) returns a `PopulationStageView` whose `svg(frame, plot)` draws the static view and every
+  animation frame. Missing details, covariance matrix adaptation records, particle-swarm records without populations, a
+  contour request without the objective, and an objective without a contour are input errors. Result signal: none;
+  runs and their counts do not change.
+
 ### Generators of the product-family helpers own their state (breaking)
 
 - The `rng` parameters of `uav_product_family::box_solution_space`, `component_solution_space`, and
