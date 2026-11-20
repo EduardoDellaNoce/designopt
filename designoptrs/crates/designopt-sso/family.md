@@ -29,6 +29,14 @@ To bound it, pass the assignments of a budgeted `restricted_assignment_schemes` 
 `all_assignment_schemes` and `all_commonality_patterns` collect complete traversals without item caps.
 Use lazy iterators when complete results would be too large.
 The number of assignments grows as the Bell numbers.
+`compute_bell_number` returns the Bell number, the Stirling row `S(n, 1), ..., S(n, n)`, and the complete Stirling table.
+Each table row is one level of the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)`.
+The counts are exact `u128` integers. Above `n = 42`, the Bell number is a numerical error.
+
+Commonality patterns come by decreasing selected count by default.
+`CommonalityPatternIter::with_order` and `all_commonality_patterns_with_order` take `sort_by_shared_count`.
+`false` gives Boolean-product order: the last position changes fastest, and the first row selects only the last variant.
+For three variants, that order is `001, 010, 011, 100, 101, 110, 111`. DesignOptPy uses the same orders.
 
 `restricted_assignment_schemes` accepts allowed complete group patterns for each component.
 A partial group survives only if an allowed complete pattern can extend it.

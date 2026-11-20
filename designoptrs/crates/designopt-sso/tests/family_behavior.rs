@@ -54,7 +54,7 @@ fn canonical_partitions_are_lazy_complete_and_restricted_by_whole_group_patterns
     );
     assert_eq!(bell_number(0)?, 1);
     assert_eq!(bell_number(3)?, 5);
-    assert_eq!(stirling_numbers(3)?, vec![0, 1, 3, 1]);
+    assert_eq!(stirling_numbers(3)?, vec![1, 3, 1]);
     assert_eq!(
         all_assignment_schemes(3, AssignmentOrder::ByGroups)?.len(),
         5

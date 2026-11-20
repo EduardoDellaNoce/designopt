@@ -329,11 +329,73 @@ impl Iterator for AssignmentIter {
     }
 }
 
-/// Count partitions of `n_elements` into each possible group count using checked `u128` arithmetic.
-/// Entry `k` is the Stirling number S(n,k). The empty set has S(0,0)=1.
-/// The recurrence S(n,k)=k*S(n-1,k)+S(n-1,k-1) inserts the last element into an old or new group.
-pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
+/// Bell number of one set size, with its final Stirling row and the complete Stirling table.
+///
+/// A Bell number `B(n)` counts every set partition of `n` labeled elements. A Stirling number of the
+/// second kind `S(n, k)` counts the partitions into exactly `k` nonempty groups, so `B(n)` is the sum of
+/// the final row. Every count is an exact integer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BellNumberResult {
+    /// `B(n)`, the number of set partitions of `n` elements. `B(0) = 1`.
+    pub number: u128,
+    /// `S(n, 1), ..., S(n, n)`. For `n = 0`, the single entry `S(0, 0) = 1`.
+    pub stirling_row: Vec<u128>,
+    /// `n` rows of `n` entries: entry `(i, j)` is `S(i + 1, j + 1)` for `j <= i` and zero above the
+    /// diagonal (zero-based `i` and `j`). For `n = 0`, the one-entry table `[[1]]`.
+    pub stirling_table: Vec<Vec<u128>>,
+}
+
+/// Return the Bell number of `n_elements`, its final Stirling row, and the complete Stirling table.
+///
+/// Inputs: `n_elements`, the number of labeled elements; zero is valid.
+/// Output: a [`BellNumberResult`]. For four elements, the row is `[1, 7, 6, 1]`, the number is 15, and
+/// the table rows are `[1, 0, 0, 0]`, `[1, 1, 0, 0]`, `[1, 3, 1, 0]`, and `[1, 7, 6, 1]`. Zero elements
+/// give the number 1, the row `[1]`, and the table `[[1]]`.
+/// Errors: `Numerical` when an exact count does not fit `u128`. The Bell number fits up to
+/// `n_elements = 42`. The function never rounds a count.
+///
+/// Theory: the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)` adds element `m` to a partition of
+/// the first `m - 1` elements. The element joins one of the `k` existing groups, or it opens a new group.
+/// `S(0, 0) = 1` starts the recurrence. Each table row is one level of this dynamic program, so a reader
+/// can inspect every level. The table holds `n^2` integers.
+pub fn compute_bell_number(n_elements: usize) -> Result<BellNumberResult> {
+    if n_elements == 0 {
+        return Ok(BellNumberResult {
+            number: 1,
+            stirling_row: vec![1],
+            stirling_table: vec![vec![1]],
+        });
+    }
+    let rows = stirling_rows(n_elements)?;
+    let stirling_row = rows.last().expect("one row per element").clone();
+    let number = stirling_row.iter().try_fold(0_u128, |sum, &value| {
+        sum.checked_add(value)
+            .ok_or_else(|| DesignOptError::Numerical("Bell count exceeds u128".into()))
+    })?;
+    // The rows are built only after every count fits, so a too-large request allocates no padded table.
+    let stirling_table = rows
+        .into_iter()
+        .map(|mut row| {
+            row.resize(n_elements, 0);
+            row
+        })
+        .collect();
+    Ok(BellNumberResult {
+        number,
+        stirling_row,
+        stirling_table,
+    })
+}
+
+/// Return `S(m, 1), ..., S(m, m)` for `m = 1, ..., n_elements`, with checked `u128` arithmetic.
+/// Row `m` has `m` entries. Zero elements give no row. An entry that does not fit `u128` is a
+/// `Numerical` error.
+fn stirling_rows(n_elements: usize) -> Result<Vec<Vec<u128>>> {
+    // `row` holds S(m, 0), ..., S(m, m) of the current size m; S(0, 0) = 1 starts the recurrence.
     let mut row = vec![1_u128];
+    // No capacity from `n_elements`: a count overflows within a few dozen rows, so a huge request
+    // returns its error before it allocates more.
+    let mut rows = Vec::new();
     for size in 1..=n_elements {
         let mut next = vec![0_u128; size + 1];
         for groups in 1..=size {
@@ -345,20 +407,33 @@ pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
                 .and_then(|value| value.checked_add(row[groups - 1]))
                 .ok_or_else(|| DesignOptError::Numerical("Stirling count exceeds u128".into()))?;
         }
+        rows.push(next[1..].to_vec());
         row = next;
     }
-    Ok(row)
+    Ok(rows)
+}
+
+/// Return `S(n, 1), ..., S(n, n)`, the number of partitions of `n_elements` into each group count.
+///
+/// This is the `stirling_row` of [`compute_bell_number`]. Zero elements give the single entry
+/// `S(0, 0) = 1`. Three elements give `[1, 3, 1]`.
+/// Errors: `Numerical` when an entry does not fit `u128`. The row needs no Bell number, so it stays
+/// available for a set size whose Bell number exceeds `u128`.
+pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
+    if n_elements == 0 {
+        return Ok(vec![1]);
+    }
+    Ok(stirling_rows(n_elements)?
+        .pop()
+        .expect("one row per element"))
 }
 
 /// Return the Bell number, the count of all set partitions of `n_elements`.
-/// Checked `u128` arithmetic returns an error when the exact integer is not representable.
+///
+/// This is the `number` of [`compute_bell_number`]. Checked `u128` arithmetic returns a `Numerical` error
+/// when the exact integer is not representable (above `n_elements = 42`).
 pub fn bell_number(n_elements: usize) -> Result<u128> {
-    stirling_numbers(n_elements)?
-        .into_iter()
-        .try_fold(0_u128, |sum, value| {
-            sum.checked_add(value)
-                .ok_or_else(|| DesignOptError::Numerical("Bell count exceeds u128".into()))
-        })
+    Ok(compute_bell_number(n_elements)?.number)
 }
 
 /// Collect every canonical partition without an item-count cap.
@@ -440,25 +515,70 @@ impl Iterator for BinaryVectorIter {
     }
 }
 
-/// Lazy nonempty sharing patterns, ordered by decreasing selected-member count.
+/// Lazy nonempty sharing patterns, by default ordered by decreasing selected-member count.
 /// Within a count, false entries increase lexicographically as in Boolean-product order.
+/// [`CommonalityPatternIter::with_order`] also offers the unsorted Boolean-product order.
 #[derive(Debug, Clone)]
 pub struct CommonalityPatternIter {
     n_variants: usize,
     minimum_members: usize,
-    inactive_count: usize,
-    combinations: Combinations,
+    order: PatternTraversal,
+}
+
+/// Traversal state of one pattern order.
+#[derive(Debug, Clone)]
+enum PatternTraversal {
+    /// Decreasing selected count: the current number of inactive entries and their combinations.
+    SharedCount {
+        inactive_count: usize,
+        combinations: Combinations,
+    },
+    /// Boolean-product order: the next odometer row (last position fastest), or `None` after the last row.
+    BooleanProduct { next: Option<Vec<bool>> },
 }
 
 impl CommonalityPatternIter {
-    /// Enumerate every nonempty subset. Optionally omit one-variant subsets.
+    /// Enumerate every nonempty subset by decreasing selected count. Optionally omit one-variant subsets.
     /// Memory grows with n_variants. No power-of-two allocation or bit-width limit is required.
+    /// This is `with_order(n_variants, exclude_singletons, true)`.
     pub fn new(n_variants: usize, exclude_singletons: bool) -> Self {
+        Self::with_order(n_variants, exclude_singletons, true)
+    }
+
+    /// Enumerate every nonempty subset in the sorted or the unsorted order.
+    ///
+    /// Inputs: `n_variants`, the pattern width; `exclude_singletons`, which omits the rows that select
+    /// one variant; `sort_by_shared_count`, which selects the order. The all-false row is always omitted.
+    ///
+    /// With `sort_by_shared_count = true` (the order of [`CommonalityPatternIter::new`]), rows come by
+    /// decreasing number of selected variants. Within one count, false entries increase lexicographically,
+    /// as in Boolean-product order. With `false`, rows come in Boolean-product order: the order of
+    /// counting in binary with the first position as the most significant bit, so the last position
+    /// changes fastest and the first row selects only the last variant. For `n_variants = 3`, the
+    /// unsorted rows are `001, 010, 011, 100, 101, 110, 111` and the sorted rows are
+    /// `111, 011, 101, 110, 001, 010, 100` (`1` selects a variant). DesignOptPy uses the same two orders.
+    ///
+    /// Output: an iterator of `2^n - 1` rows (`2^n - 1 - n` without singletons). Both orders hold the
+    /// same rows. The unsorted iterator steps an odometer over one Boolean row, so neither order has a
+    /// machine-word bit limit, and each keeps memory proportional to `n_variants`.
+    pub fn with_order(
+        n_variants: usize,
+        exclude_singletons: bool,
+        sort_by_shared_count: bool,
+    ) -> Self {
         Self {
             n_variants,
             minimum_members: if exclude_singletons { 2 } else { 1 },
-            inactive_count: 0,
-            combinations: Combinations::new(n_variants, 0),
+            order: if sort_by_shared_count {
+                PatternTraversal::SharedCount {
+                    inactive_count: 0,
+                    combinations: Combinations::new(n_variants, 0),
+                }
+            } else {
+                PatternTraversal::BooleanProduct {
+                    next: Some(vec![false; n_variants]),
+                }
+            },
         }
     }
 }
@@ -466,34 +586,74 @@ impl CommonalityPatternIter {
 impl Iterator for CommonalityPatternIter {
     type Item = Vec<bool>;
 
-    /// Return the next pattern, or `None` after every requested cardinality.
+    /// Return the next pattern, or `None` after every requested row.
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.inactive_count > self.n_variants.saturating_sub(self.minimum_members)
-                || self.n_variants < self.minimum_members
-            {
-                return None;
-            }
-            if let Some(inactive) = self.combinations.next() {
-                let mut pattern = vec![true; self.n_variants];
-                for index in inactive {
-                    pattern[index] = false;
+        match &mut self.order {
+            PatternTraversal::SharedCount {
+                inactive_count,
+                combinations,
+            } => loop {
+                if *inactive_count > self.n_variants.saturating_sub(self.minimum_members)
+                    || self.n_variants < self.minimum_members
+                {
+                    return None;
                 }
-                return Some(pattern);
-            }
-            self.inactive_count += 1;
-            self.combinations = Combinations::new(self.n_variants, self.inactive_count);
+                if let Some(inactive) = combinations.next() {
+                    let mut pattern = vec![true; self.n_variants];
+                    for index in inactive {
+                        pattern[index] = false;
+                    }
+                    return Some(pattern);
+                }
+                *inactive_count += 1;
+                *combinations = Combinations::new(self.n_variants, *inactive_count);
+            },
+            PatternTraversal::BooleanProduct { next } => loop {
+                let pattern = next.take()?;
+                // Add one in binary: clear the trailing true entries, then set the last false entry.
+                // A row of only true entries has no successor.
+                let mut successor = pattern.clone();
+                if let Some(position) = successor.iter().rposition(|value| !value) {
+                    successor[position] = true;
+                    for value in &mut successor[position + 1..] {
+                        *value = false;
+                    }
+                    *next = Some(successor);
+                }
+                if pattern.iter().filter(|value| **value).count() >= self.minimum_members {
+                    return Some(pattern);
+                }
+            },
         }
     }
 }
 
-/// Collect all nonempty commonality patterns without an item-count cap.
+/// Collect all nonempty commonality patterns, sorted by decreasing selected count, without an item-count cap.
 /// Singleton exclusion removes one-member rows. The lazy iterator avoids a machine-word bit-mask limit.
+/// This is `all_commonality_patterns_with_order(n_variants, exclude_singletons, true)`.
 pub fn all_commonality_patterns(
     n_variants: usize,
     exclude_singletons: bool,
 ) -> Result<Vec<Vec<bool>>> {
-    Ok(CommonalityPatternIter::new(n_variants, exclude_singletons).collect())
+    all_commonality_patterns_with_order(n_variants, exclude_singletons, true)
+}
+
+/// Collect all nonempty commonality patterns in the sorted or the unsorted order, without an item-count cap.
+///
+/// Inputs and order: as [`CommonalityPatternIter::with_order`]. `sort_by_shared_count = false` gives
+/// Boolean-product order, in which the last position changes fastest and the first row selects only the
+/// last variant (`n_variants = 3`: `001, 010, 011, 100, 101, 110, 111`). `true` gives decreasing selected
+/// count; within one count, false entries increase lexicographically.
+/// Output: `2^n - 1` rows, or `2^n - 1 - n` without singletons. Allocation failure is not a work-budget result.
+pub fn all_commonality_patterns_with_order(
+    n_variants: usize,
+    exclude_singletons: bool,
+    sort_by_shared_count: bool,
+) -> Result<Vec<Vec<bool>>> {
+    Ok(
+        CommonalityPatternIter::with_order(n_variants, exclude_singletons, sort_by_shared_count)
+            .collect(),
+    )
 }
 
 /// Add one selected member to each Boolean row, then remove duplicate rows.
