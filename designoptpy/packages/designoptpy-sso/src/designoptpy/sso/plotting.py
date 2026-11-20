@@ -40,7 +40,7 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import offset_copy
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core import (
     BottomUpMapping,
@@ -69,7 +69,9 @@ from designoptpy.core.plotting.style import (
     figure_style,
 )
 from designoptpy.core.validation import validate_integer
+from designoptpy.sso.box_plotting import _component_targets
 from designoptpy.sso.box_plotting import plot_box as plot_box
+from designoptpy.sso.box_plotting import plot_component_boxes as plot_component_boxes
 from designoptpy.sso.box_plotting import plot_intervals as plot_intervals
 
 from ._component_orchestration import postprocess_components
@@ -1418,6 +1420,92 @@ def plot_region(
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
+
+
+def plot_component_regions(
+    axes: Axes | Sequence[Axes] | NDArray[np.object_],
+    regions: Sequence[CandidateRegion],
+    *,
+    step_size: float | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
+    **kwargs: object,
+) -> tuple[object, ...]:
+    """Plot the candidate region of each component in that component's own coordinates.
+
+    A component is a group of design variables, such as the thickness and the modulus of one
+    truss element, or the coordinates of one movable node. Component optimization returns one
+    candidate region per component, in the component's own coordinates
+    (``ComponentOptimizationResult.candidate_regions``). The function draws each region whole
+    with :func:`plot_region`: one panel per component (tiles), or all regions on one axes
+    (overlay).
+
+    Parameters
+    ----------
+    axes : Axes, sequence of Axes, or ndarray of Axes
+        One ``Axes`` overlays every region on it. A sequence or NumPy array holds one ``Axes``
+        per region, in region order; an array is read in row-major order. A three-coordinate
+        region needs ``Axes3D``; a one- or two-coordinate region needs two-dimensional axes.
+    regions : sequence of CandidateRegion
+        One region per component, each with ``region.bounds.dimension`` of one to three. An
+        empty sequence draws nothing.
+    step_size, maximum_grid_points, membership_batch_size, coarse_factor
+        Grid controls of :func:`plot_region`, with its defaults and tradeoffs, applied to every
+        region.
+    **kwargs : object
+        Artist properties forwarded to :func:`plot_region` for every region.
+
+    Returns
+    -------
+    tuple of object
+        The artists that :func:`plot_region` returns for each region, in region order. An empty
+        tuple for no regions.
+
+    Raises
+    ------
+    TypeError
+        If ``kwargs`` holds ``dimensions`` or ``fixed_variables`` (each region is drawn whole),
+        ``axes`` holds an object that is not an ``Axes``, or a three-coordinate region meets
+        two-dimensional axes.
+    ValueError
+        If a region has more than three coordinates, the number of axes differs from the
+        number of regions, an overlay mixes coordinate counts or has one-coordinate regions,
+        or a one- or two-coordinate region meets ``Axes3D``. These checks run before anything
+        is drawn. :func:`plot_region` raises its own errors, for example for a grid above
+        ``maximum_grid_points``.
+
+    Notes
+    -----
+    A component solution space is a Cartesian product of component regions: each component
+    may take any value in its own region, whatever the other components take. Each region can
+    therefore be shown in its own variables without a slice through the others. The caller
+    labels the axes, sets the titles, and creates the figure.
+
+    Limit: the structure checks run before drawing, but :func:`plot_region` classifies the
+    grid of each region only when it draws that region. A failure for a later region, such as
+    a grid above ``maximum_grid_points`` for a three-coordinate region, propagates and leaves
+    the earlier regions drawn.
+    """
+    if "dimensions" in kwargs or "fixed_variables" in kwargs:
+        raise TypeError("each region is drawn whole; do not pass dimensions or fixed_variables")
+    if not regions:
+        return ()
+    targets = _component_targets(axes, [region.bounds.dimension for region in regions])
+    # Artist properties, checked by the renderer that plot_region selects.
+    style = cast(dict[str, Any], kwargs)
+    return tuple(
+        plot_region(
+            target,
+            region,
+            step_size=step_size,
+            maximum_grid_points=maximum_grid_points,
+            membership_batch_size=membership_batch_size,
+            coarse_factor=coarse_factor,
+            **style,
+        )
+        for target, region in zip(targets, regions, strict=True)
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)

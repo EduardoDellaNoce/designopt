@@ -7,6 +7,8 @@ Functions accept ``Box`` objects or two-row arrays with lower and upper bound ro
 Dimension indices are zero based. Functions update supplied axes and return the created graphics
 objects.
 They do not display or close figures. Box vertices and intervals define the displayed geometry.
+:func:`plot_component_boxes` splits a box by a component layout and draws each component box in
+its own coordinates, one panel per component or all on one axes.
 """
 
 from __future__ import annotations
@@ -22,7 +24,10 @@ from matplotlib.colors import to_hex, to_rgba
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike, NDArray
 
+from designoptpy.core.geometry import Box
 from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     NEUTRAL_COLOR,
@@ -31,6 +36,7 @@ from designoptpy.core.plotting.style import (
     is_light_color,
     item_color,
 )
+from designoptpy.sso.regions.layout import ComponentLayout
 
 
 def _box_array(box: object) -> np.ndarray:
@@ -191,6 +197,149 @@ def plot_box(
             auto_scale(values[:, 0], values[:, 1], values[:, 2])
         return (collection,)
     raise ValueError("box plotting supports one to three dimensions")
+
+
+def plot_component_boxes(
+    axes: Axes | Sequence[Axes] | NDArray[np.object_],
+    box: Box | ArrayLike,
+    layout: ComponentLayout,
+    *,
+    color: str | None = None,
+    alpha: float = 0.0,
+    line_width: float = 2.0,
+    **kwargs: object,
+) -> tuple[tuple[Artist, ...], ...]:
+    """Plot the box of each component in that component's own coordinates.
+
+    A component is a group of design variables, such as the thickness and the modulus of
+    one truss element, or the coordinates of one movable node. ``layout`` names the design
+    variables of each component. The function draws the interval product of each component
+    with :func:`plot_box`: one panel per component (tiles), or all components on one axes
+    (overlay).
+
+    Parameters
+    ----------
+    axes : Axes, sequence of Axes, or ndarray of Axes
+        One ``Axes`` overlays every component on it. A sequence or NumPy array holds one
+        ``Axes`` per component, in layout order; an array is read in row-major order, as
+        ``plt.subplots`` returns it. A three-coordinate component needs ``Axes3D``; a one- or
+        two-coordinate component needs two-dimensional axes.
+    box : Box or array_like of shape (2, n_variables)
+        Finite ordered bounds of the full design, the lower row first.
+    layout : ComponentLayout
+        Zero-based design-variable indices of each component, one to three per component,
+        with ``layout.dimension`` equal to ``n_variables``. The layout need not cover every
+        variable (``require_complete=False``), so a subset of components can be plotted.
+    color : str or None, default=None
+        Edge and fill color of every box. None selects the Tol blue of :func:`plot_box`.
+    alpha : float, default=0.0
+        Fill opacity in ``[0, 1]``; zero draws outlines only.
+    line_width : float, default=2.0
+        Positive finite edge width in points.
+    **kwargs : object
+        Matplotlib properties forwarded to :func:`plot_box` for every component, such as
+        ``linestyle`` or ``label``.
+
+    Returns
+    -------
+    tuple of tuple of Artist
+        One artist tuple per component, in layout order.
+
+    Raises
+    ------
+    TypeError
+        If ``layout`` is not a :class:`~designoptpy.sso.regions.ComponentLayout`, ``axes``
+        holds an object that is not an ``Axes``, ``kwargs`` holds ``dimensions`` (the layout
+        selects the coordinates), or a three-coordinate component meets two-dimensional axes.
+    ValueError
+        If the box is not finite and ordered, the box and the layout have different
+        dimensions, a component has more than three coordinates, the number of axes differs
+        from the number of components, an overlay mixes coordinate counts or has one-coordinate
+        components, or a one- or two-coordinate component meets ``Axes3D``. These checks run
+        before anything is drawn. :func:`plot_box` checks ``alpha``, ``line_width``, and the
+        Matplotlib properties before it draws its first component.
+
+    Notes
+    -----
+    A component solution space is a Cartesian product of component regions: each component
+    may take any value in its own region, whatever the other components take. Its box is
+    therefore the product of the component boxes, and each component can be shown in its own
+    variables without a slice through the others. The caller labels the axes, sets the
+    titles, and creates the figure; the function draws only the boxes.
+
+    An overlay needs components of one count, two or three, because the boxes share the
+    axes; one-coordinate boxes would all lie on one line.
+    """
+    values = _box_array(box)
+    if not isinstance(layout, ComponentLayout):
+        raise TypeError("layout must be a ComponentLayout")
+    if values.shape[1] != layout.dimension:
+        raise ValueError("box and layout must have the same dimension")
+    if "dimensions" in kwargs:
+        raise TypeError("the layout selects the coordinates; do not pass dimensions")
+    targets = _component_targets(axes, [len(indices) for indices in layout.indices])
+    # Matplotlib properties, checked by the artists that plot_box creates.
+    style = cast(dict[str, Any], kwargs)
+    return tuple(
+        plot_box(
+            target,
+            values[:, indices],
+            color=color,
+            alpha=alpha,
+            line_width=line_width,
+            **style,
+        )
+        for target, indices in zip(targets, layout.indices, strict=True)
+    )
+
+
+def _component_targets(
+    axes: Axes | Sequence[Axes] | NDArray[np.object_], counts: Sequence[int]
+) -> list[Axes]:
+    """Return one target axes per component and check the axes kind of each component.
+
+    Parameters
+    ----------
+    axes : Axes, sequence of Axes, or ndarray of Axes
+        One ``Axes`` for an overlay, or one ``Axes`` per component (an array in row-major
+        order).
+    counts : sequence of int
+        Coordinate count of each component.
+
+    Returns
+    -------
+    list of Axes
+        The axes of each component; an overlay repeats the one axes.
+
+    Raises
+    ------
+    TypeError
+        If ``axes`` holds an object that is not an ``Axes``, or a three-coordinate component
+        meets two-dimensional axes.
+    ValueError
+        If a count lies outside one to three, the number of axes differs from the number of
+        components, an overlay has mixed counts or counts of one, or a one- or
+        two-coordinate component meets ``Axes3D``.
+    """
+    if any(count < 1 or count > 3 for count in counts):
+        raise ValueError("each component must have one to three coordinates")
+    if isinstance(axes, Axes):
+        if len(set(counts)) > 1 or any(count == 1 for count in counts):
+            raise ValueError("overlay needs components of two or three coordinates of one count")
+        targets = [axes] * len(counts)
+    else:
+        targets = list(np.asarray(axes, dtype=object).reshape(-1))
+        if not all(isinstance(target, Axes) for target in targets):
+            raise TypeError("axes must be one Axes or a sequence of Axes")
+        if len(targets) != len(counts):
+            raise ValueError("axes must be one Axes or one Axes per component")
+    for target, count in zip(targets, counts, strict=True):
+        three_d = isinstance(target, Axes3D)
+        if count == 3 and not three_d:
+            raise TypeError("three-coordinate components need 3-D axes")
+        if count < 3 and three_d:
+            raise ValueError("one- and two-coordinate components need 2-D axes")
+    return targets
 
 
 def plot_intervals(
