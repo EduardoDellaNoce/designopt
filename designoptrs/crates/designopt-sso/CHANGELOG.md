@@ -45,6 +45,18 @@
   accepted. This replaces the entry of the section "Batch tables use the option names", which accepted only false or
   blank because Rust results held no evaluator metadata. `save_sampling_box_before_trim` and
   `save_sampling_box_after_trim` still accept only false or blank.
+- Add `evaluation::MultiFidelityEvaluationMetadata` (`is_uncertain`, `low_fidelity_evaluation_metadata`,
+  `high_fidelity_evaluation_metadata`). `MultiFidelityEvaluator` attaches it to every returned evaluation, also to an
+  empty batch and a batch without a high call. Deficits, counts, and diagnostics do not change.
+- `CompensationBaseEvaluationRecord` gains `evaluation_metadata`, the metadata of the verified base evaluation. The
+  record documentation no longer states that the record holds no metadata. `selected_evaluation` keeps the base
+  metadata of the selected candidate with `retention.evaluations`.
+- **Breaking:** `CompensationCallbacks` gains `start_batch_row_metadata`, a callback that derives the metadata of each
+  batched start from the call metadata and its zero-based row. Without it, a batched start has no metadata. A struct
+  literal without `..Default::default()` needs the new field.
+- `CompensationEvaluator` and `CompensationCallbackEvaluator` attach the call's `CompensationDiagnostics` as the
+  metadata of the returned evaluation. The stored diagnostics and the metadata share one record, so no retained array
+  is copied. Deficits, counts, and `diagnostics()` do not change.
 
 ### Performance work from the audit of 2026-11-11
 

@@ -11,6 +11,8 @@ Component trimming defaults to `Reduced`, and box trimming defaults to `Full`, a
 Budgets count logical designs. No option caps model rows, and each evaluator reports its row counts as metadata.
 The [component guide](COMPONENTS.md) explains guarded replay, pooled shape sampling, and incomplete convergence evidence.
 The [evaluation guide](evaluation.md) explains optional verified compensation records and native work counts.
+Composite evaluators keep the metadata of their members: a multi-fidelity result carries a
+`MultiFidelityEvaluationMetadata` record, and a compensation result carries the `CompensationDiagnostics` of its call.
 The language adapters use these native rules. Search defaults and archive serialization stay unchanged.
 
 ## Run the box workflow

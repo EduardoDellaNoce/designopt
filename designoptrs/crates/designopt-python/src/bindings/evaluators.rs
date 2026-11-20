@@ -376,6 +376,7 @@ impl CallbackSet {
                 .distance
                 .as_mut()
                 .map(|value| &mut **value as &mut dyn CompensationDistance),
+            start_batch_row_metadata: None,
         }
     }
 }
