@@ -10,6 +10,11 @@ This distribution provides point optimization: the search for one best design. I
 - **Breaking:** `FunctionEvaluation` now lives in `designoptpy.core.numdiff`. Before, it was `designoptpy.point.coefficients.FunctionEvaluation`.
   No alias keeps the old location. Import it from the core module; coefficient recovery accepts it unchanged, and the core
   finite-difference functions now accept it too and keep its metadata per call.
+- **Breaking:** the `DerivativePolicy` steps are `gradient_step`, `jacobian_step`, and `hessian_step`. Before, they were
+  `gradient_relative_step`, `jacobian_relative_step`, and `hessian_relative_step`. No alias keeps the old names; the defaults, the domain
+  (positive finite real scalars), and the validation do not change. Reason: with the new `use_relative_step_size=False` these fields hold
+  absolute steps, and the new names match `LocalOptions` and `LeastSquaresOptions`. `DerivativePolicy` is now an immutable array record
+  with exact value comparison, so a policy with an array `typical_x` compares and copies safely.
 - Plots: every point plot that creates its own figure uses the shared DesignOptPy figure style (Computer Modern, Paul Tol colors, constrained layout).
   Caller axes keep the caller's style. Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, each with a second cue.
   Legends sit above the panels. Default variable names are math text (`$x_{1}$`).
@@ -211,19 +216,42 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff (solution quality): SciPy then updates the population once per generation, so the search path, the result, and the generation count differ from the serial run with the same seed.
   Under an evaluation budget, the budget admits or denies a whole generation batch. In a four-variable constrained Rastrigin run, the run time fell from 1.75 s to 0.15 s.
 
-- New option `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+- New option `evaluation_batch_size` (default `1`) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
   `LeastSquaresOptions`, and `DerivativePolicy`, and the new keyword `batched` (default False) of `finite_difference_gradient`,
   `finite_difference_jacobian`, `finite_difference_hessian`, and `finite_difference_gradient_and_hessian`.
-  Before, every finite-difference probe was one callback call with one design vector: `2 n` calls per gradient or Jacobian and about `2 n**2` per Hessian.
-  With the option, each sweep sends all its probe designs in one call, with the same weights and the same summation order.
+  The option is the largest number of finite-difference probe rows in one callback call.
+  The default `1` keeps one callback call with one design vector per probe: `2 n` calls per gradient or Jacobian and about `2 n**2` per Hessian.
+  `None` sends all probe designs of one sweep in one call, with the same weights and the same summation order.
+  An integer `k >= 2` cuts each sweep into consecutive calls of at most `k` rows, and the evaluation budget admits each call on its own.
   A callback that treats its rows independently gives the same derivatives and the same run; only the batch counts fall.
-  In a 20-variable gradient through `ObjectiveEvaluator`, one sweep took 1.0 ms instead of 5.2 ms.
-  Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
-  A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
+  In a 20-variable gradient through `ObjectiveEvaluator`, one sweep in one call took 1.0 ms instead of 5.2 ms.
+  Tradeoffs of large calls: an evaluation budget admits or denies a whole call, so a run near its row limit can stop before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call needs `1`.
+- New solver derivative options. `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points` (default None) select a
+  general stencil of `designoptpy.core.numdiff` with integer offsets: gradient and Hessian offsets in `LocalOptions` and `TrustRegionOptions`,
+  gradient offsets in `LimitedMemoryBFGSOptions`, Jacobian offsets in `LeastSquaresOptions`, and all three in `DerivativePolicy` (SLP, SQP, MMA).
+  The solver passes its step, step mode, `typical_x`, bounds, row cap, and known value at the design, and evaluates every row through its counted evaluator.
+  `use_relative_step_size` (default True) in the same records selects absolute steps `h_i = step_i` with False, for every finite-difference derivative of the solver.
+  `LeastSquaresOptions` and `DerivativePolicy` gain `typical_x` (default `1.0`); their steps stay scalar, and `typical_x_i >= max(|lower_i|, |upper_i|)` gives
+  the constant step `step * typical_x_i` inside finite bounds. Before, the solvers used only the nominal three-point or two-point stencils with relative steps.
+  The defaults keep every run unchanged. Offsets that meet the two-point stencil, the two-probe mixed formula, or `hessian_from_gradient` raise `ValueError`.
+  Modified Newton shares the Hessian sweep for the gradient only when the gradient and Hessian offsets are equal.
+  The final stationarity check of SLP, SQP, MMA, the penalty method, and the SciPy adapter keeps the nominal three-point stencil but uses the step mode,
+  `typical_x`, and row cap of the policy; `reuse_final_derivatives` applies only without offsets.
+  Tradeoff: a wider stencil costs more rows per derivative, and the step defaults do not depend on the stencil, so set the step to match it.
+  Limit: the public `finite_difference_*` functions keep their relative `relative_step`; use `designoptpy.core.numdiff` for absolute steps outside a solver.
+- New switch `retain_derivative_records` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`,
+  `SlpOptions`, `SqpOptions`, and `MmaOptions`, and new iteration record fields `gradient_record` (`GradientIteration`, `SlpIteration`, `SqpIteration`,
+  `MmaIteration`), `hessian_record` (`NewtonIteration`, `TrustRegionIteration`, `SqpIteration`), `jacobian_record` (`GaussNewtonIteration`,
+  `LevenbergMarquardtIteration`), and `constraint_jacobian_record` (`SlpIteration`, `SqpIteration`, `MmaIteration`), each a
+  `designoptpy.core.numdiff.DerivativeResult` or None. With the switch, each record keeps the evaluated probe designs, their outputs, the offsets,
+  the requested steps, and the row count of each finite-difference derivative that the iteration computed. Before, the iteration records kept no probe evidence.
+  A field is None for a callback derivative, `hessian_from_gradient`, BFGS curvature, and a reused derivative of an unchanged design.
+  The switch is independent of `retain_derivatives` and of history thinning. Tradeoff: about `2 n` rows per gradient record and `2 n**2` per Hessian record.
 - `finite_difference_jacobian` copies the base value and each probe output before its next callback call.
   Before, a callback that wrote every output into one reused array overwrote the earlier probe values, and the Jacobian came out zero.
   Callbacks that return a new array for each call give the same derivatives as before.
-- New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
+- New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps, step mode, `typical_x`, and row cap of the stationarity check after a SciPy success.
   Before, the check always used the default steps with one probe per call. The default keeps that behavior.
 - New option `two_probe_mixed_derivatives` (default False) in `LocalOptions` (modified Newton), `TrustRegionOptions`, and `DerivativePolicy` (SQP),
   and the new keyword `two_probe_mixed` (default False) of `finite_difference_hessian` and `finite_difference_gradient_and_hessian`.

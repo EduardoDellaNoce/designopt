@@ -794,7 +794,8 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
 | Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
-| Finite-difference work (all default off) | `batch_derivative_probes`, `first_derivative_stencil` (`"three-point"`), `two_probe_mixed_derivatives`, `hessian_from_gradient`, `adaptive_initial_step`, `inverse_update_form` (`"product"`); see [Finite-difference derivatives](#finite-difference-derivatives) |
+| Finite-difference work | `evaluation_batch_size=1` (one probe row per objective call), `first_derivative_stencil` (`"three-point"`), `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points` (None: nominal stencils), `use_relative_step_size=True`, `two_probe_mixed_derivatives=False`, `hessian_from_gradient=False`, `adaptive_initial_step=False`, `inverse_update_form` (`"product"`); see [Finite-difference derivatives](#finite-difference-derivatives) |
+| Finite-difference records | `retain_derivative_records=False`; True keeps `gradient_record`, `hessian_record`, `jacobian_record`, and `constraint_jacobian_record` in the iteration records; see [Finite-difference records](#finite-difference-records) |
 | Evaluation limit | `OptimizationProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts callback rows |
 | Gauss-Newton and Levenberg-Marquardt | `gauss_newton(LeastSquaresProblem(residual=..., initial_design=x0, bounds=Bounds(lower, upper)), options=GaussNewtonOptions(...))` and `levenberg_marquardt(...)`; `bounds=None` means no bounds |
 | Least-squares limits | `LeastSquaresProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts residual callback rows; Jacobian calls cost no row |
@@ -1232,7 +1233,8 @@ Callback cost:
   The two-probe formula adds `h_i h_j f_iijj / 4` to the truncation error, and its worst-case rounding error is about three times larger, so the default keeps the four corners.
 - `finite_difference_gradient`, `finite_difference_jacobian`, and `finite_difference_hessian` take a known value at `x` as `value_at_point` and then make no callback there.
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
-  Modified Newton uses it when no derivative callback is supplied, `gradient_step` equals `hessian_step`, and `first_derivative_stencil` is `"three-point"`.
+  Modified Newton shares one Hessian sweep in this way when no derivative callback is supplied, `gradient_step` equals `hessian_step`, `first_derivative_stencil` is `"three-point"`,
+  and `gradient_relative_points` equals `hessian_relative_points` (both None, or the same general offsets).
 
 Probe batches:
 
@@ -1241,11 +1243,32 @@ Probe batches:
 - `batched=True` sends all probe designs of one sweep to the callback in one call, as the rows of one matrix.
   The weights and the order of the sums do not change, so a callback that treats its rows independently gives the same derivative.
   A gradient or Jacobian then costs one call instead of up to `2 n + 1`, and a Hessian one call instead of about `2 n**2`.
-- The solver switch is `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+- The solver option is `evaluation_batch_size` in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
   `LeastSquaresOptions`, and `DerivativePolicy` (SLP, SQP, MMA, penalty, and the SciPy stationarity check through `ScipyMinimizeOptions.derivative_policy`).
-- Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  The default `1` evaluates one probe design per call. `None` sends all probe designs of one sweep in one call.
+  An integer `k >= 2` cuts each sweep into consecutive calls of at most `k` rows, and the evaluation budget admits each call on its own.
+- Tradeoffs of large calls: an evaluation budget admits or denies a whole call, so a run near its row limit can stop before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
   The batch counts fall, and a callback whose batch arithmetic differs at rounding level gives other last bits, which the difference quotient amplifies by `1 / h`.
-  A callback that accepts only one design per call fails.
+  A callback that accepts only one design per call needs `evaluation_batch_size=1`.
+
+General stencils and absolute steps:
+
+- `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points` (default None) select a general stencil of
+  [`designoptpy.core.numdiff`](../designoptpy-core/README.md#numerical-differentiation) instead of the nominal stencil: distinct integer offsets,
+  at least two for a first derivative and three for a Hessian. For example, `(-2, -1, 0, 1, 2)` is the five-point central stencil, exact for polynomials up to degree four.
+- `LocalOptions` and `TrustRegionOptions` take gradient and Hessian offsets, `LimitedMemoryBFGSOptions` gradient offsets, `LeastSquaresOptions` Jacobian offsets,
+  and `DerivativePolicy` all three (objective gradient, stacked constraint Jacobian, and the numerical SQP Hessian).
+- The solver passes the derivative step, `use_relative_step_size`, `typical_x`, the problem bounds, `evaluation_batch_size`, and the value it already holds at the design (`base_value`).
+  Near a bound the core stencil shifts to the open side and its step shrinks. Each row goes through the solver's counted evaluator, so a budget denial gives `MAX_EVALUATIONS` as before.
+- Offsets conflict with the two-point stencil, the two-probe mixed formula, and `hessian_from_gradient`; these combinations raise `ValueError` when the options are built.
+- Tradeoff: a wider stencil costs more rows per derivative. The step defaults do not depend on the stencil, so set the step to match it; the five-point stencil balances its errors near `eps**(1/5)`.
+- `use_relative_step_size` (default True) keeps `h_i = step_i * max(|x_i|, typical_x_i)`. False uses `h_i = step_i` at every design, for every finite-difference derivative of the solver,
+  nominal or general, including the gradient-difference Hessian of `hessian_from_gradient`; `typical_x` is then unused.
+  Tradeoff: an absolute step can round away at a large coordinate; the stencil check then raises `ValueError`.
+- `LeastSquaresOptions` and `DerivativePolicy` also take `typical_x` (default `1.0`). Their steps stay one scalar.
+  With finite bounds, relative steps, and `typical_x_i >= max(|lower_i|, |upper_i|)`, coordinate `i` uses the constant step `step * typical_x_i` at every design inside the bounds.
+- The public functions `finite_difference_gradient`, `finite_difference_jacobian`, `finite_difference_hessian`, and `finite_difference_gradient_and_hessian` keep their relative `relative_step`.
+  Use `designoptpy.core.numdiff.gradient` or `hessian` directly for absolute steps, general stencils, a row budget, or a row cap outside a solver.
 
 Constrained methods:
 
@@ -1258,7 +1281,8 @@ A smaller step reduces the truncation error but increases the rounding error fro
 
 Method options set other steps:
 
-- SLP, SQP, MMA, and penalty options take one `designoptpy.point.DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
+- SLP, SQP, MMA, and penalty options take one `designoptpy.point.DerivativePolicy` with the steps `gradient_step`, `jacobian_step`, and `hessian_step`.
+  Their mode follows `use_relative_step_size`: relative by default, absolute otherwise.
   Its defaults are the same balanced steps: `cbrt(eps)` for gradients and Jacobians and `1e-4` for Hessians.
   The policy is defined in `designoptpy.point.differentiation`, next to the bounded stencils that use its steps.
 - `LocalOptions` exposes `gradient_step`, `hessian_step`, and `typical_x` for the four line-search methods.
@@ -1311,7 +1335,8 @@ Known derivatives:
 - For a deterministic model the verdict is the same, because the function, the design, the steps, and the base values are the same.
   Under an evaluation budget, a check that a new estimate would exceed can then complete.
 - `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
-  The reuse applies only with the three-point `first_derivative_stencil` of the check.
+  The reuse applies only with the three-point `first_derivative_stencil` and without `gradient_relative_points` and `jacobian_relative_points`, the nominal stencils of the check.
+- The check keeps the nominal three-point stencil. It uses the policy steps, `use_relative_step_size`, `typical_x`, and `evaluation_batch_size`, but not the general offsets or the two-point stencil.
 
 ### Numeric domain of finite differences
 
@@ -1319,12 +1344,37 @@ The supported numeric domain is ordinary engineering magnitudes in double precis
 The formulas use their plain form. They do not rescale sums that leave the float64 range.
 No `h**2` is formed, so a very narrow box or a step whose square is subnormal stays usable.
 
-A stencil raises `ValueError` that names `relative_step` and the design variable in two cases:
+A stencil raises `ValueError` that names `relative_step` (or `absolute step` with `use_relative_step_size=False`) and the design variable in two cases:
 
 - Three distinct finite probes do not fit inside the bounds. A box one floating-point spacing wide is an example.
 - Float64 rounding moves a probe from its nominal offset by more than a relative `1e-6`, so the nominal weights do not apply. A step near the rounding scale of the coordinate is an example.
 
 A derivative that is not finite raises `ValueError` that names its entry.
+
+### Finite-difference records
+
+`retain_derivative_records=True` (default False) keeps the evidence of each finite-difference derivative in the iteration records.
+The switch exists on `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`, `SlpOptions`, `SqpOptions`, and `MmaOptions`.
+Each record is a `designoptpy.core.numdiff.DerivativeResult` with one design sample:
+
+- `values` holds the derivative: shape `(1, n_outputs, n)` for a gradient or Jacobian, `(1, 1, n, n)` for a Hessian. `gradient_values` holds the axial gradient of a Hessian sweep.
+- `evaluation_points` and `function_values` hold the probe designs that the solver evaluated, in call order, and their outputs.
+  A known value at the design adds no row. Constraint records stack the inequality residuals before the equality residuals.
+- `relative_points` holds the offsets: `(-1, 0, 1)` for the nominal three-point stencils, `(0, 1)` for the two-point stencil, or the general offsets.
+  `step_sizes` holds the requested physical steps before they shift or shrink at a bound. `evaluations` counts the rows, and `batch_metadata` is empty.
+
+| Record field | Iteration records |
+| --- | --- |
+| `gradient_record` | every gradient, trust-region, and least-squares iteration (None for least squares, whose gradient is `J.T @ r`); `SlpIteration`, `SqpIteration`, `MmaIteration` |
+| `hessian_record` | `NewtonIteration`, `TrustRegionIteration`, `SqpIteration` |
+| `jacobian_record` | `GaussNewtonIteration`, `LevenbergMarquardtIteration` |
+| `constraint_jacobian_record` | `SlpIteration`, `SqpIteration`, `MmaIteration` |
+
+A field is None when the derivative came from a callback, from `hessian_from_gradient`, or from BFGS curvature, and when the iteration reused the derivatives of an unchanged design (a rejected trust-region or Levenberg-Marquardt trial).
+When modified Newton takes the gradient from the Hessian sweep, `gradient_record` is the same object as `hessian_record`.
+The record values equal the matrices of the same iteration bit for bit when `retain_derivatives=True`.
+The switch is independent of `retain_derivatives` and of history thinning, so every record passed to `stop_callback` carries its records.
+Tradeoff: a gradient record holds about `2 n` rows and a Hessian record about `2 n**2` rows of `n` coordinates per iteration; iterates, counts, and statuses do not change.
 
 ## Read iteration records
 
@@ -1741,6 +1791,8 @@ the exception is `BayesianOptions`, which also accepts `0` (see below).
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
 `LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
+`retain_derivative_records` (default False) adds the finite-difference records of each iteration; see [Finite-difference records](#finite-difference-records).
+It is independent of `retain_derivatives` and of history thinning, and a record holds about `2 n` rows per gradient and `2 n**2` rows per Hessian.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
