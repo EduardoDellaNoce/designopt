@@ -211,6 +211,43 @@ def test_block_reordering_preserves_assignment_values() -> None:
     np.testing.assert_allclose(arrays[0], [[10.0, 20.0, 30.0, 40.0]], rtol=1e-12, atol=1e-12)
 
 
+def test_gapped_labels_move_companion_blocks_by_label_rank() -> None:
+    """Gapped group labels own the companion blocks of their ascending rank.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The blocks of a companion array follow the ascending distinct labels. For labels
+    ``[9, 5, 9]``, label 5 has rank 0 and owns columns 0-1, and label 9 has rank 1 and owns
+    columns 2-3. Relabeling by first appearance makes 9 the group 0, so its block moves first.
+    The labels ``[7, 3, 7, 4]`` have the ranks of ``[2, 0, 2, 1]``, so both give the same result.
+
+    Regression: Gapped labels raise the former label-index error, or a block moves by label value
+    instead of label rank.
+    """
+    assignment, arrays = canonicalize_assignment_with_arrays(
+        np.array([9, 5, 9]), np.array([[50, 51, 90, 91]]), np.array([5, 9])
+    )
+    assert assignment.groups == (0, 1, 0)
+    np.testing.assert_array_equal(arrays[0], [[90, 91, 50, 51]])
+    np.testing.assert_array_equal(arrays[1], [9, 5])
+    for labels in ([7, 3, 7, 4], [2, 0, 2, 1]):
+        assignment, arrays = canonicalize_assignment_with_arrays(
+            np.array(labels), np.array([[0, 1, 10, 11, 20, 21]]), np.array([[5, 6, 7]])
+        )
+        assert assignment.groups == (0, 1, 0, 2)
+        np.testing.assert_array_equal(arrays[0], [[20, 21, 0, 1, 10, 11]])
+        np.testing.assert_array_equal(arrays[1], [[7, 5, 6]])
+    with pytest.raises(ValueError, match="divide evenly"):
+        canonicalize_assignment_with_arrays(np.array([9, 5, 9]), np.array([[50, 51, 90]]))
+
+
 def test_binary_vectors_and_patterns() -> None:
     """Enumerate two-of-four choices and shared subsets of three variants.
 

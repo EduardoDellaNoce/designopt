@@ -930,26 +930,39 @@ def canonicalize_assignment_with_arrays(
 ) -> tuple[AssignmentScheme, tuple[np.ndarray, ...]]:
     """Canonicalize group labels and reorder the matching final-axis blocks of each array.
 
-    Each array holds equal-width blocks along its final axis, one block per original group label.
-    The returned blocks follow first-appearance order, so each group keeps its own values.
-    Leading array dimensions are preserved.
+    Each array holds equal-width blocks along its final axis, one block per distinct original
+    label. The blocks follow the ascending order of the distinct labels: for ``N`` distinct labels
+    and ``K`` columns per block, the label of rank ``j`` (zero-based, ascending) owns the columns
+    ``j * K`` to ``(j + 1) * K - 1``. The label values themselves need not be consecutive, so
+    gapped labels such as ``[9, 5, 9]`` need no array columns for the unused values. The function
+    relabels the groups by first appearance (see :func:`canonicalize_assignment`) and moves each
+    block to the position of its new label, so each group keeps its own values. Leading array
+    dimensions are preserved.
+
+    Example: labels ``[9, 5, 9]`` with the array ``[[50, 51, 90, 91]]`` (label 5 owns columns 0-1,
+    label 9 owns columns 2-3) give the labels ``(0, 1, 0)`` and ``[[90, 91, 50, 51]]``. For the
+    labels ``0, ..., N - 1``, the rank of a label equals its value.
 
     Parameters
     ----------
     groups : array_like
-        Nonnegative integer group labels in variant order; labels must index the blocks from zero.
+        Nonempty one-dimensional array of finite nonnegative integer group labels in variant
+        order.
     *grouped_arrays : array_like
-        Arrays whose final-axis length is a multiple of the group count.
+        Arrays with at least one dimension, whose final-axis length is a multiple of the number
+        of distinct labels. A one-dimensional array is one row of blocks.
 
     Returns
     -------
     tuple[AssignmentScheme, tuple[np.ndarray, ...]]
-        Canonical scheme and the reordered arrays.
+        Canonical scheme and the reordered arrays, with the shapes and data types of the inputs.
 
     Raises
     ------
     ValueError
-        Labels or final-axis blocks cannot represent the same groups.
+        The labels are not a nonempty one-dimensional real array, are not finite integers, or are
+        negative. An array is zero-dimensional or its final-axis length does not divide evenly by
+        the number of distinct labels.
     """
     values = np.asarray(groups)
     if values.ndim != 1 or values.size == 0 or np.iscomplexobj(values):
@@ -958,8 +971,12 @@ def canonicalize_assignment_with_arrays(
     if np.any(~np.isfinite(numeric)) or not np.array_equal(numeric, np.rint(numeric)):
         raise ValueError("groups must contain finite integer labels")
     integer = np.asarray(numeric, dtype=np.int64)
+    # Distinct labels in first-appearance order: entry ``g`` becomes canonical label ``g``.
     unique = tuple(dict.fromkeys(integer.tolist()))
     assignment = canonicalize_assignment(integer)
+    # The blocks of an array follow the ascending distinct labels, so a label owns the block of
+    # its rank, not of its value.
+    rank = {label: position for position, label in enumerate(sorted(unique))}
     reordered: list[np.ndarray] = []
     for value in grouped_arrays:
         array = np.asarray(value)
@@ -968,9 +985,8 @@ def canonicalize_assignment_with_arrays(
         width = array.shape[-1] // len(unique)
         output = np.empty_like(array)
         for new_group, old_group in enumerate(unique):
-            if old_group < 0 or old_group >= len(unique):
-                raise ValueError("group labels must index the supplied array blocks from zero")
-            old_slice = slice(old_group * width, (old_group + 1) * width)
+            old_block = rank[old_group]
+            old_slice = slice(old_block * width, (old_block + 1) * width)
             new_slice = slice(new_group * width, (new_group + 1) * width)
             output[..., new_slice] = array[..., old_slice]
         reordered.append(output)

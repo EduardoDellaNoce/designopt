@@ -394,6 +394,10 @@
   assignment, counted when entered). A budget stop returns a prefix of the complete enumeration in the same order. Before, the
   eager functions had no work bound, and a prefix of an iterator bounded only the number of returned schemes, without a
   completion status.
+- `canonicalize_assignment_with_arrays` accepts gapped group labels, such as `[9, 5, 9]`. The blocks of each companion
+  array follow the ascending distinct labels, so a label owns the block of its rank. Before, a label at or above the number of
+  distinct labels raised `ValueError` ("group labels must index the supplied array blocks from zero"). Labels `0, ..., k - 1`
+  give the same results as before, because their rank equals their value.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.
