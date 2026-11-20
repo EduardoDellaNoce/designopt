@@ -538,7 +538,11 @@ def _component_iteration_record(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedComponentTrim:
-    """Aligned sample groups and timings prepared for component trimming."""
+    """Aligned sample groups and timings prepared for component trimming.
+
+    ``shape_seconds`` is ``None`` when the phase uses no shape samples, so the shape sampler
+    did not run. ``prepare_seconds`` is always measured.
+    """
 
     samples: FloatArray
     acceptable: BoolArray
@@ -549,7 +553,7 @@ class _PreparedComponentTrim:
     shape_samples: FloatArray
     considered_samples: FloatArray
     considered_labels: DesignLabels
-    shape_seconds: float
+    shape_seconds: float | None
     prepare_seconds: float
 
 
@@ -634,7 +638,7 @@ def _prepare_component_trim(
             previous_samples, previous_labels, samples, labels, options.maximum_reused_samples
         )
     shape_samples = np.empty((0, samples.shape[1]), dtype=float)
-    shape_seconds = 0.0
+    shape_seconds: float | None = None
     use_shapes = (
         options.use_shape_samples_exploration
         if phase is OptimizationPhase.EXPLORATION
@@ -1057,8 +1061,10 @@ def optimize_components(
     )
     previous_samples = np.empty((0, design_space.dimension), dtype=float)
     previous_labels: DesignLabels | None = None
-    # Product of the accepted component measures: the previous size of the growth update.
-    current_measure = float(np.prod(_component_measures(regions)))
+    # Measures of the accepted component regions, and their product: the previous size of the
+    # growth update. A rolled-back batch keeps these regions and reuses their measures.
+    accepted_measures = _component_measures(regions)
+    current_measure = float(np.prod(accepted_measures))
     # Rows, acceptable, useful, and padding labels, and scores of the latest accepted
     # evidence: the evidence of final leanness and of the witness check.
     last_trimming_data: tuple[FloatArray, BoolArray, BoolArray, BoolArray, FloatArray] | None = None
@@ -1116,8 +1122,9 @@ def optimize_components(
                 total_cap_refused = total_cap_refused or total_refusal
                 phase_cap_refused[phase] = phase_refusal
                 break
-            adapt_time = 0.0
-            grow_time = 0.0
+            # A stage that does not run keeps None, so its time is not read as a measured zero.
+            adapt_time: float | None = None
+            grow_time: float | None = None
             if phase is OptimizationPhase.EXPLORATION:
                 start = perf_counter()
                 # A grown region can be unavailable, for example when a hull refit fails its
@@ -1132,11 +1139,11 @@ def optimize_components(
                         else SsoTerminationReason.GEOMETRY_UNAVAILABLE
                     )
                     break
-                grow_time = perf_counter() - start
             else:
                 before_regions = regions
             # Measure the grown regions before any model evaluation.
             # If their measure cannot be estimated, stop with the last accepted regions.
+            measure_start = perf_counter()
             try:
                 before_measure = _component_measures(before_regions)
             except GeometryUnavailableError as error:
@@ -1146,6 +1153,13 @@ def optimize_components(
                     else SsoTerminationReason.GEOMETRY_UNAVAILABLE
                 )
                 break
+            # Component growth includes the measurement of the grown regions. A consolidation
+            # batch does not grow, so this is its pre-trim measure.
+            pre_trim_measure_time: float | None = None
+            if phase is OptimizationPhase.EXPLORATION:
+                grow_time = perf_counter() - start
+            else:
+                pre_trim_measure_time = perf_counter() - measure_start
             start = perf_counter()
             minimum_padding, maximum_padding = config.padding_limits(iteration)
             sampler_controls = SamplingControls(
@@ -1297,15 +1311,25 @@ def optimize_components(
                 # The last evaluated consolidation batch decides consolidation-complete, also
                 # with fixed iterations, where purity does not stop the run.
                 consolidation_purity_satisfied = purity_satisfied
-            shape_time = 0.0
-            prepare_time = 0.0
-            order_time = 0.0
-            trim_time = 0.0
-            leanness_time = 0.0
-            start = perf_counter()
+            shape_time: float | None = None
+            prepare_time: float | None = None
+            order_time: float | None = None
+            trim_time: float | None = None
+            leanness_time: float | None = None
+            measure_time: float | None = None
             after_regions = regions
-            after_measure = _component_measures(regions)
-            measure_time = perf_counter() - start
+            if rollback:
+                # A rolled-back batch keeps the accepted regions, whose measures the run holds.
+                after_measure = accepted_measures
+            elif phase is OptimizationPhase.CONSOLIDATION:
+                # Consolidation samples the current regions, so their pre-trim measures are the
+                # measures of the regions that the batch keeps unless it trims them.
+                after_measure = before_measure
+                measure_time = pre_trim_measure_time
+            else:
+                start = perf_counter()
+                after_measure = _component_measures(regions)
+                measure_time = perf_counter() - start
             trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
             padding_used = np.empty((0, design_space.dimension), dtype=float)
             shape_samples = np.empty((0, design_space.dimension), dtype=float)
@@ -1374,10 +1398,12 @@ def optimize_components(
                     )
                 except GeometryUnavailableError as error:
                     # A trimmed region could not be measured. Keep the last accepted
-                    # regions and continue; the run reports the incomplete trim.
-                    trim, order_time = _unavailable_trim(regions, error.status), 0.0
+                    # regions and continue; the run reports the incomplete trim. The order
+                    # ran inside the failed call, so its seconds stay in the trim time.
+                    trim, order_time = _unavailable_trim(regions, error.status), None
                     trim_kept_regions = True
-                trim_time = max(perf_counter() - start - order_time, 0.0)
+                elapsed = perf_counter() - start
+                trim_time = elapsed if order_time is None else max(elapsed - order_time, 0.0)
                 after_regions, after_measure = trim.regions, trim.component_measure
                 trimming_diagnostics = trim.diagnostics
                 # Iteration leanness follows every trim with available regions, also a search
@@ -1517,47 +1543,52 @@ def optimize_components(
                         )
             before_box = sampling_box_before
             after_box = _combined_sampling_box(after_regions, component_layout)
-            start = perf_counter()
-            # Compare each component with its prior geometry only when the iteration can
-            # converge: a comparison can solve linear programs or build corner partitions.
-            # The save_geometry_change diagnostic compares every accepted exploration batch;
-            # the extra comparisons change no decision, because convergence also tests the
-            # conditions below. An unavailable comparison stays explicit and cannot certify
-            # convergence.
-            can_converge = (
-                not config.fixed_exploration_iterations
-                and regions_defined
-                and (trim is None or trim.search_complete is not False)
-                and purity >= config.exploration_purity
-            )
+            # A rolled-back or invalid batch cannot converge, so its convergence test does not
+            # run and its time stays None.
             geometry_evidence: tuple[GeometryEvidence, ...] = ()
-            if (
-                phase is OptimizationPhase.EXPLORATION
-                and performed_trim
-                and regions_defined
-                and (can_converge or config.save_geometry_change)
-            ):
-                geometry_evidence = (
-                    tuple(
-                        geometry_change_evidence(prior, current, policy=config.geometry_work)
-                        for prior, current in zip(regions, after_regions, strict=True)
-                    )
-                    if config.geometry_change is None
-                    else _custom_geometry_evidence(config, tuple(regions), tuple(after_regions))
+            converged = False
+            convergence_time: float | None = None
+            if accepted:
+                start = perf_counter()
+                # Compare each component with its prior geometry only when the iteration can
+                # converge: a comparison can solve linear programs or build corner partitions.
+                # The save_geometry_change diagnostic compares every accepted exploration
+                # batch; the extra comparisons change no decision, because convergence also
+                # tests the conditions below. An unavailable comparison stays explicit and
+                # cannot certify convergence.
+                can_converge = (
+                    not config.fixed_exploration_iterations
+                    and regions_defined
+                    and (trim is None or trim.search_complete is not False)
+                    and purity >= config.exploration_purity
                 )
+                if (
+                    phase is OptimizationPhase.EXPLORATION
+                    and performed_trim
+                    and regions_defined
+                    and (can_converge or config.save_geometry_change)
+                ):
+                    geometry_evidence = (
+                        tuple(
+                            geometry_change_evidence(prior, current, policy=config.geometry_work)
+                            for prior, current in zip(regions, after_regions, strict=True)
+                        )
+                        if config.geometry_change is None
+                        else _custom_geometry_evidence(config, tuple(regions), tuple(after_regions))
+                    )
+                if can_converge and geometry_evidence:
+                    geometry_incomplete = any(not item.complete for item in geometry_evidence)
+                converged = _component_converged(
+                    phase=phase,
+                    performed_trim=performed_trim
+                    and (trim is None or trim.search_complete is not False),
+                    purity=purity,
+                    purity_satisfied=purity_satisfied,
+                    options=config,
+                    geometry_evidence=geometry_evidence,
+                )
+                convergence_time = perf_counter() - start
             regions_defined = regions_defined or accepted
-            if can_converge and geometry_evidence:
-                geometry_incomplete = any(not item.complete for item in geometry_evidence)
-            converged = _component_converged(
-                phase=phase,
-                performed_trim=performed_trim
-                and (trim is None or trim.search_complete is not False),
-                purity=purity,
-                purity_satisfied=purity_satisfied,
-                options=config,
-                geometry_evidence=geometry_evidence,
-            )
-            convergence_time = perf_counter() - start
             records.append(
                 _component_iteration_record(
                     phase=phase,
@@ -1630,6 +1661,7 @@ def optimize_components(
             rate = next_rate
             if accepted:
                 regions = after_regions
+                accepted_measures = after_measure
                 current_measure = float(np.prod(after_measure))
                 if phase is OptimizationPhase.EXPLORATION:
                     previous_samples = samples
@@ -1905,6 +1937,4 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
         ratio_component_measure_change_after_trim=_change_ratio(component_after),
         time_elapsed_shape=_stage_times(records, "shape"),
         time_elapsed_prepare=_stage_times(records, "prepare"),
-        time_elapsed_trimming_order=_stage_times(records, "trimming_order"),
-        time_elapsed_leanness=_stage_times(records, "leanness"),
     )

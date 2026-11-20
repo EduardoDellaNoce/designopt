@@ -156,9 +156,12 @@ def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArra
     Returns
     -------
     FloatArray
-        Seconds with shape ``(n_iterations,)``.
+        Seconds with shape ``(n_iterations,)``. An iteration that did not run the stage
+        (``None``) gives NaN in its row, so every row keeps its iteration position. A recorded
+        ``0.0`` stays ``0.0``.
     """
-    return np.asarray([getattr(item.timings, stage) for item in records], dtype=float)
+    values = (getattr(item.timings, stage) for item in records)
+    return np.asarray([np.nan if value is None else value for value in values], dtype=float)
 
 
 def _common_metric_fields(
@@ -246,7 +249,9 @@ def _common_metric_fields(
         time_elapsed_label=_stage_times(records, "label"),
         time_elapsed_count=_stage_times(records, "count"),
         time_elapsed_measure=_stage_times(records, "measure"),
+        time_elapsed_trimming_order=_stage_times(records, "trimming_order"),
         time_elapsed_trim=_stage_times(records, "trim"),
+        time_elapsed_leanness=_stage_times(records, "leanness"),
         time_elapsed_convergence=_stage_times(records, "convergence"),
         time_elapsed_iteration=times,
     )

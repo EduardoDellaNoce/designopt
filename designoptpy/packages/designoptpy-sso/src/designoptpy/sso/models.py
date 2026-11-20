@@ -1031,55 +1031,85 @@ class DesignLabels(ImmutableArrayRecord):
 class IterationTimings:
     """Wall-clock seconds of each step of one solution space optimization (SSO) iteration.
 
+    ``None`` means that the stage did not run in this iteration. A recorded ``0.0`` is a
+    measured duration. The stages do not overlap, so the sum of the recorded stages is at most
+    ``total``.
+
+    Availability rules, for an accepted exploration batch (not rolled back), a rolled-back
+    exploration batch, a valid consolidation batch below or at its purity target, and an
+    invalid consolidation batch (no acceptable and useful row):
+
+    * ``adapt_growth_rate`` and ``grow`` run in every exploration batch and never in
+      consolidation.
+    * ``generate``, ``evaluate``, ``label``, and ``count`` run in every batch.
+    * ``measure`` runs in every box batch. A component batch measures its regions in every
+      batch except a rolled-back exploration batch, which keeps the measures of the accepted
+      regions; component growth already measures the grown regions.
+    * ``trimming_order`` and ``trim`` run when the batch is accepted and trimmed: an accepted
+      exploration batch, also when every row is acceptable, and a valid consolidation batch
+      below its purity target. A batch that meets ``consolidation_purity`` skips trimming.
+    * ``leanness`` runs under ``LeannessPolicy.ALWAYS`` for an accepted exploration batch and a
+      valid consolidation batch. A component trim that kept its regions, because a trimmed
+      region was unavailable, skips it.
+    * ``convergence`` runs for an accepted exploration batch and a valid consolidation batch.
+    * ``shape`` and ``prepare`` are component stages and always ``None`` in box runs. In
+      component runs, ``prepare`` runs with ``trim``, and ``shape`` runs with ``trim`` when
+      the phase uses shape samples.
+
     Attributes
     ----------
-    adapt_growth_rate : float
-        Seconds spent adapting the growth rate.
-    grow : float
-        Seconds spent growing the candidate region.
-    generate : float
-        Seconds spent generating candidate points.
-    evaluate : float
-        Seconds spent evaluating candidate points.
-    label : float
-        Seconds spent labeling evaluated points.
-    count : float
+    adapt_growth_rate : float or None
+        Seconds of the rollback decision and the growth-rate update of an exploration batch.
+    grow : float or None
+        Seconds spent growing the candidate region. Component growth includes the measurement
+        of the grown regions.
+    generate : float or None
+        Seconds spent generating candidate points, including padding rows and the sampler
+        output checks.
+    evaluate : float or None
+        Seconds of the evaluator call and its output checks.
+    label : float or None
+        Seconds spent converting deficits to labels and scores.
+    count : float or None
         Seconds spent counting label occurrences.
-    shape : float
-        Seconds spent generating boundary-shape samples.  Component runs only.
-    prepare : float
-        Seconds spent assembling the trimming sample set.  Component runs only.
-    trimming_order : float
-        Seconds spent computing the removal order.
-    trim : float
+    shape : float or None
+        Seconds spent generating boundary-shape samples. Component runs only.
+    prepare : float or None
+        Seconds spent assembling the trimming sample set: reused, padding, and shape rows.
+        Component runs only.
+    trimming_order : float or None
+        Seconds spent computing the removal order of the trimming search. When a component
+        trimmer raises because a trimmed region has no measure, its order time is part of
+        ``trim``, and ``trimming_order`` is ``None``.
+    trim : float or None
         Seconds spent trimming the candidate region: the check of the removal order, the
         trimming function, and the checks of its result. The removal order itself and the
         leanness pass are not included.
-    leanness : float
+    leanness : float or None
         Seconds spent applying the iteration leanness pass, with its own order. The
         measurement of the lean region counts in ``measure``.
-    measure : float
-        Seconds spent measuring the candidate region, including the lean region after
-        an iteration leanness pass.
-    convergence : float
-        Seconds spent checking convergence.
+    measure : float or None
+        Seconds spent measuring the candidate region outside growth and outside the trimming
+        search, including the lean region after an iteration leanness pass.
+    convergence : float or None
+        Seconds spent checking convergence: the geometry comparison and the purity test.
     total : float
-        Total iteration wall-clock time in seconds.
+        Total iteration wall-clock time in seconds. Always measured.
     """
 
-    adapt_growth_rate: float = 0.0
-    grow: float = 0.0
-    generate: float = 0.0
-    evaluate: float = 0.0
-    label: float = 0.0
-    count: float = 0.0
-    shape: float = 0.0
-    prepare: float = 0.0
-    trimming_order: float = 0.0
-    trim: float = 0.0
-    leanness: float = 0.0
-    measure: float = 0.0
-    convergence: float = 0.0
+    adapt_growth_rate: float | None = None
+    grow: float | None = None
+    generate: float | None = None
+    evaluate: float | None = None
+    label: float | None = None
+    count: float | None = None
+    shape: float | None = None
+    prepare: float | None = None
+    trimming_order: float | None = None
+    trim: float | None = None
+    leanness: float | None = None
+    measure: float | None = None
+    convergence: float | None = None
     total: float = 0.0
 
 
@@ -2916,13 +2946,24 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Per-iteration seconds spent counting label occurrences.
     time_elapsed_measure : FloatArray
         Per-iteration seconds spent measuring the candidate region.
+    time_elapsed_trimming_order : FloatArray
+        Per-iteration seconds spent computing the removal order.
     time_elapsed_trim : FloatArray
         Per-iteration seconds spent trimming the candidate region.
+    time_elapsed_leanness : FloatArray
+        Per-iteration seconds spent applying the leanness pass.
     time_elapsed_convergence : FloatArray
         Per-iteration seconds spent checking convergence.
     time_elapsed_iteration : FloatArray
         Total per-iteration wall-clock seconds; ``cumulative_time`` is its
         cumulative sum.
+
+    Notes
+    -----
+    Every ``time_elapsed_*`` stage series holds NaN in the rows of iterations that did not run
+    the stage (``None`` in :class:`IterationTimings`), so each row keeps its iteration
+    position. A ``0.0`` is a measured duration. The iteration total is always measured, so
+    ``time_elapsed_iteration`` and ``cumulative_time`` hold no NaN.
     """
 
     phase: tuple[OptimizationPhase, ...]
@@ -2965,6 +3006,8 @@ class BoxRunMetrics(ImmutableArrayRecord):
     time_elapsed_trim: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_convergence: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_iteration: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -2996,13 +3039,11 @@ class ComponentRunMetrics(BoxRunMetrics):
     ratio_component_measure_change_after_trim : FloatArray
         Iteration-over-iteration ratio of the post-trim component measures.
     time_elapsed_shape : FloatArray
-        Per-iteration seconds spent generating boundary-shape samples.
+        Per-iteration seconds spent generating boundary-shape samples; NaN where the
+        iteration built no shape rows.
     time_elapsed_prepare : FloatArray
-        Per-iteration seconds spent assembling the trimming sample set.
-    time_elapsed_trimming_order : FloatArray
-        Per-iteration seconds spent computing the removal order.
-    time_elapsed_leanness : FloatArray
-        Per-iteration seconds spent applying the leanness pass.
+        Per-iteration seconds spent assembling the trimming sample set; NaN where the
+        iteration did not trim.
 
     Notes
     -----
@@ -3032,5 +3073,3 @@ class ComponentRunMetrics(BoxRunMetrics):
     )
     time_elapsed_shape: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_prepare: FloatArray = field(default_factory=_empty_float_series)
-    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
-    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)

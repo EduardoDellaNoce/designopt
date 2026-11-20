@@ -1338,24 +1338,24 @@ def _record(
 
 
 class _BoxTrimTimes(NamedTuple):
-    """Seconds of the trimming stages of one box iteration.
+    """Seconds of the trimming stages of one box iteration, ``None`` for a stage that did not run.
 
     Attributes
     ----------
-    trimming_order : float
+    trimming_order : float or None
         Removal order of the trimming search.
-    trim : float
+    trim : float or None
         Check of the order, the trimming function, and the checks of its result.
-    leanness : float
+    leanness : float or None
         Iteration leanness pass with its own order.
-    measure : float
+    measure : float or None
         Measurement of the lean box.
     """
 
-    trimming_order: float = 0.0
-    trim: float = 0.0
-    leanness: float = 0.0
-    measure: float = 0.0
+    trimming_order: float | None = None
+    trim: float | None = None
+    leanness: float | None = None
+    measure: float | None = None
 
 
 def _trim_box_candidate(
@@ -1420,7 +1420,9 @@ def _trim_box_candidate(
         trimmed box. Iteration leanness changes the box but not these rows.
     _BoxTrimTimes
         Seconds of the removal order, the trimming function with the order and result checks,
-        the leanness pass, and the lean-box measurement. A rollback reports zeros.
+        the leanness pass, and the lean-box measurement. A stage that did not run is ``None``:
+        every stage after a rollback, and the leanness stages without
+        ``LeannessPolicy.ALWAYS``.
 
     Raises
     ------
@@ -1899,8 +1901,9 @@ def optimize_box(
                 total_cap_refused = total_cap_refused or total_refusal
                 phase_cap_refused[phase] = phase_refusal
                 break
-            adapt_time = 0.0
-            grow_time = 0.0
+            # A stage that does not run keeps None, so its time is not read as a measured zero.
+            adapt_time: float | None = None
+            grow_time: float | None = None
             if phase is OptimizationPhase.EXPLORATION:
                 start = perf_counter()
                 before = grow_box(current, design_space, rate)
@@ -2033,27 +2036,31 @@ def optimize_box(
                 )
                 after = trimming_result.candidate_box
                 measure_after = trimming_result.measure
-            start = perf_counter()
-            # The boundary comparison serves exploration convergence, so it runs for an
-            # accepted exploration batch when convergence stopping is enabled. The
-            # save_geometry_change diagnostic also runs it under fixed iterations; that
-            # extra comparison changes no decision.
-            geometry_change = (
-                _box_geometry_change(current, after, design_space, config)
-                if phase is OptimizationPhase.EXPLORATION
-                and not rollback
-                and (not config.fixed_exploration_iterations or config.save_geometry_change)
-                else None
-            )
-            converged = _box_iteration_converged(
-                phase,
-                geometry_change,
-                not rollback
-                and (trimming_result is None or trimming_result.search_complete is not False),
-                purity,
-                config,
-            )
-            convergence_time = perf_counter() - start
+            # A rolled-back or invalid batch cannot converge, so its convergence test does not
+            # run and its time stays None.
+            geometry_change: float | None = None
+            converged = False
+            convergence_time: float | None = None
+            if not rollback:
+                start = perf_counter()
+                # The boundary comparison serves exploration convergence, so it runs for an
+                # accepted exploration batch when convergence stopping is enabled. The
+                # save_geometry_change diagnostic also runs it under fixed iterations; that
+                # extra comparison changes no decision.
+                geometry_change = (
+                    _box_geometry_change(current, after, design_space, config)
+                    if phase is OptimizationPhase.EXPLORATION
+                    and (not config.fixed_exploration_iterations or config.save_geometry_change)
+                    else None
+                )
+                converged = _box_iteration_converged(
+                    phase,
+                    geometry_change,
+                    trimming_result is None or trimming_result.search_complete is not False,
+                    purity,
+                    config,
+                )
+                convergence_time = perf_counter() - start
             timings = IterationTimings(
                 adapt_growth_rate=adapt_time,
                 grow=grow_time,
@@ -2061,7 +2068,13 @@ def optimize_box(
                 evaluate=evaluate_time,
                 label=label_time,
                 count=count_time,
-                measure=measure_time + trim_times.measure,
+                # The pre-trim measure always runs; the lean-box measure joins it when
+                # iteration leanness ran.
+                measure=(
+                    measure_time
+                    if trim_times.measure is None
+                    else measure_time + trim_times.measure
+                ),
                 trimming_order=trim_times.trimming_order,
                 trim=trim_times.trim,
                 leanness=trim_times.leanness,

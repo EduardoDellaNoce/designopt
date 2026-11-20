@@ -1106,25 +1106,31 @@ def test_trimmed_iteration_times_order_trim_and_leanness_apart(component: bool) 
             disk, initial, domain, options=BoxSsoOptions(**common), rng=np.random.default_rng(3)
         )
     timings = result.iterations[0].timings
-    assert timings.trimming_order > 0.0
-    assert timings.trim > 0.0
-    assert timings.leanness > 0.0
-    stages = (
-        timings.adapt_growth_rate
-        + timings.grow
-        + timings.generate
-        + timings.evaluate
-        + timings.label
-        + timings.count
-        + timings.shape
-        + timings.prepare
-        + timings.trimming_order
-        + timings.trim
-        + timings.leanness
-        + timings.measure
-        + timings.convergence
-    )
-    assert stages <= timings.total
+    assert timings.trimming_order is not None and timings.trimming_order > 0.0
+    assert timings.trim is not None and timings.trim > 0.0
+    assert timings.leanness is not None and timings.leanness > 0.0
+    # A stage that did not run is None (box runs have no shape or prepare stage), so only
+    # the recorded stages enter the sum.
+    recorded = [
+        value
+        for value in (
+            timings.adapt_growth_rate,
+            timings.grow,
+            timings.generate,
+            timings.evaluate,
+            timings.label,
+            timings.count,
+            timings.shape,
+            timings.prepare,
+            timings.trimming_order,
+            timings.trim,
+            timings.leanness,
+            timings.measure,
+            timings.convergence,
+        )
+        if value is not None
+    ]
+    assert sum(recorded) <= timings.total
 
 
 @pytest.mark.parametrize("component", [False, True])

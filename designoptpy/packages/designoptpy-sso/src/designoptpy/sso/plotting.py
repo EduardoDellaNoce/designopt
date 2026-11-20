@@ -5683,20 +5683,30 @@ def _metric_views(
             # iteration time, else one line per stage.
             stages = _COMPONENT_TIME_STAGES if component else _BOX_TIME_STAGES
             iteration_time = _metric_series(metrics, "time_elapsed_iteration")
+            # A NaN stage time marks an iteration that did not run the stage. A stage without a
+            # finite time in any iteration never ran, so it is left out. A series that is None
+            # or empty was not recorded.
             stage_series = tuple(
                 (label, recorded)
                 for stage, label in stages
                 if stage != "iteration"
                 and (recorded := _metric_series(metrics, f"time_elapsed_{stage}")) is not None
+                and bool(np.any(np.isfinite(recorded[:count])))
             )
-            # Stacked bars need every stage time of every iteration: an unrecorded time is not
-            # a zero. Shares of the run time also need a positive run time.
+            # Stacked bars need a time of every stage in every iteration. A stage that did not
+            # run in an iteration (NaN) contributes zero seconds there, but a missing or
+            # infinite time is not a zero. Shares of the run time also need a positive run time.
             complete = all(
-                values.size >= count and bool(np.all(np.isfinite(values[:count])))
+                values.size >= count and not bool(np.any(np.isinf(values[:count])))
                 for _, values in stage_series
             )
             aligned = (
-                [(label, values[:count]) for label, values in stage_series] if complete else []
+                [
+                    (label, np.where(np.isnan(values[:count]), 0.0, values[:count]))
+                    for label, values in stage_series
+                ]
+                if complete
+                else []
             )
             attributed = np.sum([values for _, values in aligned], axis=0) if aligned else None
             stacked = (

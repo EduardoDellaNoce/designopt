@@ -453,6 +453,18 @@ The [README](README.md) states the method, the options, the result signals, and 
   **Breaking:** `BoxTrimResult` now inherits `ImmutableArrayRecord`, as `ComponentTrimResult` does: it stores the index
   array as a read-only copy, compares values exactly, and is unhashable. Positional construction and unpacking into the
   box and measure are unchanged.
+- Result-signal change: a stage that an iteration did not run has the time `None` in `IterationTimings` (every stage field
+  is now `float | None`, default `None`; `total` stays a measured float), and NaN in its row of the `time_elapsed_*` metric
+  series. Before, such a stage recorded `0.0`, which read as a measured duration. A recorded `0.0` is now always measured.
+  The `IterationTimings` docstring lists which stages run for an accepted or rolled-back exploration batch and for a
+  valid, pure, or invalid consolidation batch. A rolled-back or invalid batch no longer runs the convergence test, and a
+  rolled-back component exploration batch reuses the measures of the accepted regions instead of measuring them again; for a
+  custom component trimmer, these are the measures that it reported. Component `grow` now includes the measurement of the
+  grown regions, and the consolidation `measure` includes the pre-trim measure; before, both were untimed.
+  `BoxRunMetrics` gains `time_elapsed_trimming_order` and `time_elapsed_leanness`, which `ComponentRunMetrics` now inherits.
+  Plots: the timing views (`TimeElapsed`, `CumulativeTimeElapsed`, `TotalTimeElapsed`) stack a NaN stage time as zero seconds
+  and leave out a stage that ran in no iteration. Only a stage series that was not recorded (`None` or empty), or a missing or
+  infinite time, gives the line fallback. Without this rule, every box run would have lost its stacked bars.
 
 ### Evaluation records and names
 
