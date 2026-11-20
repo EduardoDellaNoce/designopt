@@ -78,7 +78,8 @@ impl Default for RegionSamplingOptions {
 pub enum RegionSamplingTermination {
     /// The requested count was returned.
     Complete,
-    /// No further membership rows fit the proposal cap.
+    /// No further membership rows fit a proposal cap: the total cap, or the per-component cap of the
+    /// independent component sampler of `designopt-sso`.
     ProposalLimit,
     /// No further proposal batches fit the batch cap.
     BatchLimit,
@@ -102,9 +103,11 @@ pub struct RegionSamplingRecord {
 /// Rows inside the region, optional rejected padding, and truthful sampler work signals.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingResult {
-    /// Accepted finite rows. A limited request can return fewer than requested.
+    /// Accepted rows. A limited request can return fewer than requested.
+    /// The rows are finite, except the uncovered columns of a partial component layout, which the independent
+    /// component sampler of `designopt-sso` (`sample_individual_feasible_with`) leaves NaN.
     pub samples: Array2<f64>,
-    /// Rejected finite rows retained up to the configured padding cap.
+    /// Rejected rows retained up to the configured padding cap. Finite, with the same NaN exception as `samples`.
     pub padding_samples: Array2<f64>,
     /// Requested output row count.
     pub requested: usize,
