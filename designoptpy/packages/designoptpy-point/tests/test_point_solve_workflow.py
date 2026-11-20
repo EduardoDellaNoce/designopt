@@ -221,6 +221,68 @@ def _known_minimum_solver(
     )
 
 
+def _two_point_refinement_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: evaluate x = 0.6 and x = 0.8, return x = 0.6.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        One-variable problem whose objective the fixture evaluates in one batch.
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Result at x = 0.6 with status CONVERGED and ``feasible`` None. The last objective batch
+        holds x = 0.8, so no matched observation of x = 0.6 exists.
+    """
+    points = np.array([[0.6], [0.8]])
+    values = problem.objective(points)
+    return OptimizationResult(
+        problem=problem,
+        point=points[0],
+        objective_value=float(values[0]),
+        status=OptimizationStatus.CONVERGED,
+        success=True,
+        message="fixture",
+        n_iterations=1,
+        counts=EvaluationCounts(),
+        initial_point=points[1],
+        initial_objective_value=float(values[1]),
+    )
+
+
+def _nested_backoff_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: a sampling solve with its own back-off of 0.02.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem that the custom solver receives, possibly tightened by an outer back-off.
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Two-phase result: sampling at x = 1.0, then a tightened sampling refinement at x = 0.8.
+    """
+    return solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.0]])),
+        refinement="sampling",
+        refinement_options=SamplingOptions(points=np.array([[0.8]])),
+        constraint_backoff=0.02,
+        log_evaluations=True,
+    )
+
+
 def _quasi_newton_pair(
     problem: OptimizationProblem, *, options: LocalOptions | None = None
 ) -> OptimizationResult:
@@ -2665,3 +2727,94 @@ def test_tightened_refinement_phase_keeps_its_tightened_problem() -> None:
     assert_allclose(shifted.inequality_tolerance, [1e-4], rtol=1e-12)
     original = result.search_result.problem.evaluate_constraints([[0.5]])
     assert_allclose(original.inequality, [[0.0]], atol=0.0)
+
+
+def test_tightened_refinement_check_qualifies_the_returned_design_once() -> None:
+    """A returned tightened refinement design keeps its original-constraint check as witness.
+
+    Regression: the workflow boundary queries the same design a second time, so a budget that
+    admitted the refinement check ends with MAX_EVALUATIONS and ``feasible=None``.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem minimizes ``x`` subject to ``0.5 - x <= 0`` on ``[0, 2]`` with a budget of five
+    rows. Sampling at ``x = 1`` costs two rows. The custom refinement evaluates the objective at
+    0.6 and 0.8 (two rows) and returns 0.6; its boundary checks 0.6 against the original
+    constraint (the fifth row). That check is the only observation of the constraint at 0.6, so
+    the workflow must reuse it.
+    """
+    problem = replace(
+        _half_bound_problem(upper=2.0),
+        initial_design=np.array([[1.0]]),
+        evaluation_budget=EvaluationBudget(total=5),
+    )
+    refinement = SolverSpec(
+        "two-point-refinement", f"{__name__}._two_point_refinement_solver", None
+    )
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.0]])),
+        refinement=refinement,
+        constraint_backoff=1e-3,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.returned_phase == "refinement"
+    assert result.refinement_result.feasible is True
+    assert result.status == OptimizationStatus.CONVERGED
+    assert result.feasible is True
+    assert result.success is True
+    assert result.constraint_violation == 0.0
+    assert (result.counts.objective, result.counts.constraints) == (3, 2)
+
+
+def test_nested_tightened_phases_keep_every_back_off_after_the_run() -> None:
+    """A back-off inside a tightened phase adds to the outer back-off in the retained problems.
+
+    Regression: the rebuild of the retained nested phases keeps only the inner back-off, so a
+    retained problem no longer describes the problem that its solver received.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The outer refinement phase solves ``0.5 - x + 0.1 <= 0``. Its custom solver runs a nested
+    sampling solve whose refinement adds the back-off 0.02. At ``x = 0.8`` the original residual
+    is -0.3, the outer tightened residual -0.2, and the nested refinement residual -0.18. The
+    nested solve logs its calls, so its logged view must keep the outer back-off too.
+    """
+    problem = replace(_half_bound_problem(upper=2.0), initial_design=np.array([[1.5]]))
+    nested = SolverSpec("nested-backoff", f"{__name__}._nested_backoff_solver", None)
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.5]])),
+        refinement=nested,
+        constraint_backoff=0.1,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    outer = result.refinement_result
+    assert isinstance(outer, SequentialOptimizationResult)
+    design = np.array([[0.8]])
+    assert_allclose(result.problem.evaluate_constraints(design).inequality, [[-0.3]], rtol=1e-12)
+    assert_allclose(outer.problem.evaluate_constraints(design).inequality, [[-0.2]], rtol=1e-12)
+    assert_allclose(
+        outer.search_result.problem.evaluate_constraints(design).inequality, [[-0.2]], rtol=1e-12
+    )
+    assert_allclose(
+        outer.refinement_result.problem.evaluate_constraints(design).inequality,
+        [[-0.18]],
+        rtol=1e-12,
+    )

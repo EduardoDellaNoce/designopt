@@ -359,20 +359,25 @@ class _ShiftedCombined:
 
 @dataclass(frozen=True, slots=True)
 class _BackedOffConstraints(NonlinearConstraints):
-    """Nonlinear constraint source of a tightened problem; it records its back-off.
+    """Nonlinear constraint source of a tightened problem; it records its back-off chain.
 
     The inequality callbacks are :class:`_ShiftedInequality` or :class:`_ShiftedCombined`
-    wrappers, the equalities are unchanged, and ``tolerance`` is the back-off tolerance. The
-    record keeps ``backoff`` so that :func:`_with_caller_callbacks` can rebuild the same
-    tightened source over the caller's callbacks.
+    wrappers, the equalities are unchanged, and ``tolerance`` is the back-off tolerance. A
+    tightened source can be tightened again, for example by a custom solver that calls ``solve``
+    with its own back-off inside a tightened phase. The record keeps every tightening, so that
+    :func:`_with_caller_callbacks` can rebuild the same tightened source over the caller's
+    callbacks.
 
     Attributes
     ----------
-    backoff : float
-        Finite positive back-off ``d`` of the inequalities.
+    backoffs : tuple[tuple[float, float], ...]
+        One ``(d, tolerance)`` pair per tightening, oldest first: the finite positive back-off
+        ``d`` of the inequalities and the acceptance tolerance of that tightened source. Two
+        pairs ``(d1, t1), (d2, t2)`` give the inequalities ``(c(x) + d1) + d2 <= 0`` with
+        tolerance ``t2``. Copies made with ``dataclasses.replace`` keep the record.
     """
 
-    backoff: float = 0.0
+    backoffs: tuple[tuple[float, float], ...] = ()
 
 
 def _backed_off_constraints(
@@ -383,7 +388,8 @@ def _backed_off_constraints(
     Parameters
     ----------
     source : NonlinearConstraints
-        Constraint source with residuals ``c(x) <= 0`` and ``h(x) = 0``.
+        Constraint source with residuals ``c(x) <= 0`` and ``h(x) = 0``. A tightened source
+        passes its back-off chain on.
     backoff : float
         Finite positive back-off ``d``.
     tolerance : float
@@ -394,7 +400,9 @@ def _backed_off_constraints(
     _BackedOffConstraints
         Source with ``c(x) + d <= 0``, the unchanged ``h(x) = 0``, and ``tolerance``. Its
         wrappers call the callbacks of ``source``, so counts and logs record the residuals ``c``.
+        Its back-off chain is that of ``source`` followed by ``(backoff, tolerance)``.
     """
+    previous = source.backoffs if isinstance(source, _BackedOffConstraints) else ()
     return _BackedOffConstraints(
         inequality=None
         if source.inequality is None
@@ -402,7 +410,7 @@ def _backed_off_constraints(
         equality=source.equality,
         combined=None if source.combined is None else _ShiftedCombined(source.combined, backoff),
         tolerance=tolerance,
-        backoff=backoff,
+        backoffs=(*previous, (backoff, tolerance)),
     )
 
 
@@ -469,12 +477,27 @@ def _caller_constraints(
     Returns
     -------
     NonlinearConstraints | None
-        ``caller`` itself, or, when ``retained`` is a tightened source, the same back-off and
-        tolerance applied to ``caller``.
+        ``caller`` itself, or, when ``retained`` tightened the caller's source further, those
+        further back-offs and tolerances applied to ``caller`` in their order.
+
+    Notes
+    -----
+    The back-off chain of ``retained`` starts with the chain of the source that its run
+    received. Inside a tightened phase that source is itself tightened, so ``caller`` can hold a
+    chain too. Only the pairs after that common start are tightenings of ``caller``; the
+    function applies them. A chain that does not start with the caller's chain describes a
+    source that its run did not derive from ``caller``; the function then applies the whole
+    chain.
     """
     if caller is None or not isinstance(retained, _BackedOffConstraints):
         return caller
-    return _backed_off_constraints(caller, retained.backoff, retained.tolerance)
+    known = caller.backoffs if isinstance(caller, _BackedOffConstraints) else ()
+    chain = retained.backoffs
+    further = chain[len(known) :] if chain[: len(known)] == known else chain
+    restored = caller
+    for backoff, tolerance in further:
+        restored = _backed_off_constraints(restored, backoff, tolerance)
+    return restored
 
 
 def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationResult)](
@@ -500,10 +523,11 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
 
     A retained problem describes the problem that its solver received. A tightened phase of a
     constraint back-off, and its recovery result, solved the tightened problem: their constraint
-    source records the back-off and the back-off tolerance (:class:`_BackedOffConstraints`).
-    The rebuild then applies the same back-off and tolerance to the caller's constraints, and
-    the phase keeps its tightened bounds and linear rows. The top-level result keeps the
-    caller's problem, because its verdict describes the original constraints.
+    source records the chain of back-offs and back-off tolerances (:class:`_BackedOffConstraints`).
+    The rebuild then applies the tightenings that the run added to the caller's constraints
+    (:func:`_caller_constraints`), and the phase keeps its tightened bounds and linear rows. The
+    top-level result keeps the caller's problem, because its verdict describes the original
+    constraints.
 
     The rebuild is recursive. A custom ``SolverSpec`` solver can itself return a workflow
     result, so a phase can hold its own phases and recovery results; they get the same callbacks.
@@ -511,8 +535,8 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     of its parent from another start, possibly tightened by a back-off. The workflows already
     assume that a solver result describes the problem that the solver received: they set its
     ``problem`` field to the workflow problem. A custom solver that calls ``solve`` with its own
-    back-off inside a tightened phase records only its own back-off, so its nested phases are
-    rebuilt without the outer one.
+    back-off inside a tightened phase adds its back-off to the chain of the tightened source that
+    it received. Its nested phases are therefore rebuilt with both back-offs, in their order.
 
     Parameters
     ----------
@@ -904,9 +928,11 @@ def _run_sequential_workflow(
         Constraint back-off of the refinement phase only; default 0.0 (no tightening). The
         refinement phase then solves the tightened problem, and its own accounting boundary
         judges its design with one counted query of the original constraints, which is its
-        verdict in the phase selection. The keyword is not named ``constraint_backoff``, because
-        the accounting decorator of this function keeps its ordinary evidence rules: the combined
-        result holds no record of the tightened problem.
+        verdict in the phase selection. The accounting decorator of this function reads the
+        keyword: under a finite budget, a returned refinement design keeps the verdict of that
+        query, so the tightened phase costs one query. The keyword is not named
+        ``constraint_backoff``, because the combined result holds no record of the tightened
+        problem, so the decorator keeps its ordinary evidence rules for every other case.
     backoff_tolerance : float | None
         Tolerance of the tightened refinement problem, or None (default) for ``s_min / 10``.
 
@@ -1192,7 +1218,9 @@ def _logged_problem(
     callback layout of the problem: a combined callback stays combined, and separate inequality
     and equality callbacks stay separate. A solver therefore runs each user callback as often as
     on the original problem. The function keeps affine (linear terms plus a constant) constraints
-    as coefficient arithmetic and preserves the nonlinear source tolerance.
+    as coefficient arithmetic and preserves the nonlinear source tolerance. The logged view of a
+    tightened source keeps its back-off chain, so a source tightened over the view records every
+    tightening of the problem.
 
     Parameters
     ----------
@@ -1220,6 +1248,14 @@ def _logged_problem(
         else ConstraintLogger(problem.constraints, history_limit=history_limit)
     )
     constraints = None if constraint_logger is None else constraint_logger.logged_constraints
+    if constraints is not None and isinstance(problem.constraints, _BackedOffConstraints):
+        # The logger builds a plain source; keep the back-off chain of the tightened source.
+        constraints = replace(
+            problem.constraints,
+            inequality=constraints.inequality,
+            equality=constraints.equality,
+            combined=constraints.combined,
+        )
     logged = replace(problem, objective=objective_logger, constraints=constraints)
     return logged, objective_logger, constraint_logger
 

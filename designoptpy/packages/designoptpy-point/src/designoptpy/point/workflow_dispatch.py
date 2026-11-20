@@ -544,7 +544,8 @@ def solve(
     selected row, and own verdict) describe the tightened problem, so its accounting boundary
     ignores them and queries the original constraints once; this costs one counted constraint
     row per nonlinear callback. A refinement workflow then makes its usual final check of the
-    returned design.
+    returned design, except that under a finite budget a returned tightened refinement design
+    keeps the verdict of that query, so no second query of the same design runs.
 
     During a workflow run the phases call counted callbacks, which enforce the evaluation
     budget. When the workflow returns, the retained ``search_result``, ``refinement_result``, and

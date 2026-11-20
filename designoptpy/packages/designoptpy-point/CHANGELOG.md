@@ -587,6 +587,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   problem: inequalities `c(x) + d <= 0` and `A x <= b - d`, bounds moved inward by `min(d, 1/2) * (ub - lb)` (two finite bounds)
   or `d` (one finite bound), the start clipped into them, and the tolerance `backoff_tolerance` or `s_min / 10`. With `refinement`,
   only the refinement phase is tightened. The returned design is judged with one counted query of the original constraints, so
-  `feasible` keeps its meaning. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
+  `feasible` keeps its meaning; under a finite budget, a returned tightened refinement design keeps that verdict, so the workflow
+  does not query the same design twice. A retained tightened phase keeps every back-off of its chain, also inside a custom solver
+  that calls `solve` with its own back-off. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
   meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
   a design on the original boundary, and the original-constraint check of each tightened phase can cost one more counted query.

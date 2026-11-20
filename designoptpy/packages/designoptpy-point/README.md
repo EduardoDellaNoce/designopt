@@ -788,6 +788,7 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Tradeoff: the design can cost more than a design on the original boundary; to first order, the extra cost is each active back-off times its Lagrange multiplier.
   Without `refinement` the solver phase is tightened; with `refinement` only the refinement phase is. Recovery and best-feasible selection of a tightened phase run on the tightened problem.
   The records of a tightened phase describe the tightened problem, so one counted query of the original constraints decides `feasible` (with `return_constraint_tolerance` when set).
+  Under a finite budget, a returned tightened refinement design keeps the verdict of that query, so the final check of the workflow does not query the same design again.
   A tightened phase reports its own status: `INFEASIBLE` there means that the run did not meet the tightened constraints, while `feasible` describes the original constraints.
   Counts and logs record the original residuals. A retained tightened phase keeps its tightened bounds, linear rows, shifted constraints, and tolerance over the caller's callbacks.
   The option applies to scalar solvers and requires a problem without integer variables.

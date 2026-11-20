@@ -40,6 +40,7 @@ from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
     SamplingResult,
+    SequentialOptimizationResult,
 )
 
 
@@ -121,6 +122,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     verified observations, because the records of the result describe the tightened problem, and
     one counted query of the original constraints decides ``feasible``. A denied query gives
     MAX_EVALUATIONS with ``feasible=None``, as above.
+
+    A two-phase workflow whose refinement phase solved a tightened problem passes the keyword
+    ``refinement_backoff`` with a positive value instead. The accounting boundary of that phase
+    has already judged the refinement design with one counted query of these original
+    constraints, with the same tolerance and domain. When the workflow returns the refinement
+    design, under a finite budget, that verdict and its raw violation (held by
+    ``refinement_result``) are the witness of the returned design. They come before rules (1)
+    and (2), so the tightened phase costs one query and a budget that admitted it is not
+    exhausted by a second query of the same design.
 
     The wrapper also reports ``constraint_violation``: the largest raw excess (tolerance zero) of
     the returned design over its bound, integer, linear, and nonlinear requirements, from the same
@@ -437,6 +447,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             # A workflow that solved a tightened problem (a constraint back-off) returns records
             # of that problem, so only a query of the original constraints can decide.
             original_query = cast(float, kwargs.get("constraint_backoff", 0.0)) > 0.0
+            # A two-phase workflow whose refinement phase solved a tightened problem passes
+            # refinement_backoff. The boundary of that phase judged its design with one counted
+            # query of these original constraints, with the same tolerance and domain.
+            tightened_refinement: OptimizationResult | None = None
+            if (
+                cast(float, kwargs.get("refinement_backoff", 0.0)) > 0.0
+                and isinstance(result, SequentialOptimizationResult)
+                and result.returned_phase == "refinement"
+                and result.refinement_result.feasible is not None
+            ):
+                tightened_refinement = result.refinement_result
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
             # Raw residual excess (tolerance zero) of the evidence that decides the verdict; it
@@ -478,6 +499,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                         result.selected_constraints.feasible(tolerance)[0]
                     ) and bool(np.isfinite(result.objective_value))
                     evidence_excess = float(result.selected_constraints.violation(0.0)[0])
+            elif (
+                tightened_refinement is not None
+                and problem.evaluation_budget is not None
+                and not evidence_unavailable
+            ):
+                # The original-constraint query of the returned tightened refinement phase is the
+                # witness of this design. A second query would describe the same design again
+                # and could exhaust a budget that admitted the first one.
+                captured_feasibility = tightened_refinement.feasible
+                evidence_excess = tightened_refinement.constraint_violation
             elif (
                 problem.evaluation_budget is not None
                 and not evidence_unavailable
