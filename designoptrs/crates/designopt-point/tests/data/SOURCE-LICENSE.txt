@@ -1,8 +1,18 @@
 The JSON files in reference-vectors/ are reference vectors. Each file holds the
 deterministic inputs and the expected outputs of one behavior, with a short
-description. A script wrote each file from the DesignOptPy implementation of
-the same behavior. The tests of this crate compare the native results with
-these values within the tolerance that each test states.
+description and the comparison tolerances. A script wrote each file from the
+DesignOptPy implementation of the same behavior (package designoptpy-point):
+
+- G077-lagrange-tolerance.json: the release decision of the multiplier-sign
+  tolerance of the active-set quadratic program solver. The tests in
+  active_set_lagrange_tolerance.rs read it.
+- G118-population-constraint-selection.json: the initial selection of
+  differential evolution under the two constraint selection modes. The tests in
+  population_constraint_selection.rs read it.
+
+The tests of this crate compare the native results with these values within the
+tolerance that each test states, so the native and the Python behavior stay in
+agreement without the Python source tree.
 
 The files are licensed under the MIT OR Apache-2.0 license, as is
 the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

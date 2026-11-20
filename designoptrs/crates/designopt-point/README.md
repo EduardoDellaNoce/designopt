@@ -207,6 +207,12 @@ Standalone local objective caps still include numerical probes and rejected tria
 Nested transformed merit rows/batches use their own inner allowance and do not double-count physical work.
 Population policies can reserve a whole initialization or generation before starting that population work.
 
+Population and Pareto results (`PopulationResult`, `FeasiblePopulationResult`, `ParetoResult`, `FeasibleParetoResult`) record `initial_rng_state`.
+It is a copy of the caller's generator before the first draw of the run, when that generator is a `ChaCha8Rng`.
+Passing a clone of it as the generator, with the same inputs, options, and deterministic callbacks, repeats the run.
+It is `None` for another generator type, and for direct sampling of explicit points, which draws nothing.
+The entry points therefore take `rng: &mut (impl Rng + 'static)`. Native seeds do not reproduce NumPy samples.
+
 Counts separate objective and constraint rows from actual callback batches.
 A scalar callback contributes one batch per row. A genuine vectorized call contributes one batch for its complete row set.
 Analytic derivative attempts use optional analytic counters and do not fabricate objective rows.
@@ -273,6 +279,15 @@ Complete initialization and generations reserve their objective and constraint r
 Results distinguish planned initial rows from evaluated rows and preserve the loop's `solver_status`.
 Denied final archive verification retains observed evidence with unavailable qualification and `success=false`.
 A small population spread or a stalled archive does not certify global optimality.
+
+`PopulationFeasibilityOptions::constraint_selection` chooses how the domain methods compare designs.
+The default `ConstraintSelection::FeasibleFirst` ranks by the largest tolerance-adjusted excess, then by the original objective.
+`ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only, in differential evolution, particle swarm, the genetic algorithm, and CMA-ES.
+Direct sampling and Pareto search reject `ScalarMerit`. Without constraints both modes give the same run.
+Under `FeasibleFirst` with the default `ContinueSearch`, no convergence test, also no custom convergence callback, stops a population with a physically infeasible member.
+The callback still runs after every generation. Under `ScalarMerit` no such gate applies.
+The constraints qualify the returned design in both modes, so a scalar-merit stop at an infeasible point reports `Infeasible`.
+See [population.md](population.md), "Feasible-first comparison".
 
 ## Constrained algorithms
 

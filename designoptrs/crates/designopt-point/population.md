@@ -46,10 +46,14 @@ CMA-ES instead accepts exactly one initial mean through `initial_mean`.
 
 All methods accept a caller-owned mutable random number generator, abbreviated RNG.
 Create a new generator with the same seed to replay a solve with the same code and options.
-Clone the generator before a solve to preserve its exact starting state.
 Reusing one mutable generator continues its stream.
 The native generator and draw order do not reproduce NumPy trajectories.
-Results do not embed generic RNG state; the caller retains that state.
+When the generator is a `ChaCha8Rng`, every population and Pareto result records `initial_rng_state`: a copy of the generator after input validation and before the first draw.
+Pass a clone of it as the generator, with the same inputs, options, and deterministic callbacks, to repeat the run, also after the caller advanced its generator.
+DesignOptPy records the NumPy bit-generator state under the same name.
+Another generator type gives `None`, because the generic `Rng` interface cannot copy its state; clone such a generator before the solve instead.
+Direct sampling of explicit points draws nothing, so it also records `None`.
+The record needs a downcast, so the entry points take `rng: &mut (impl Rng + 'static)`.
 
 ## Bounds, observations, and budgets
 
@@ -434,9 +438,22 @@ An exact violation tie then compares finite original objectives.
 This rule does not require arbitrary penalty weights or objective/constraint unit conversion.
 The violation still uses the supplied residual units after applying tolerances.
 Rescaling one residual changes infeasible ranking. Scale its tolerance consistently.
-This rule applies to every constrained population method by default, and DesignOptPy shares it.
-Rust has no scalar-merit mode and no penalty option.
+This rule is the default `ConstraintSelection::FeasibleFirst` of `PopulationFeasibilityOptions::constraint_selection`.
+It applies to every constrained population method, and DesignOptPy shares it as `constraint_selection="feasible-first"`.
 Tradeoff: a run can use more evaluations than a scalar search, because infeasible objective agreement cannot stop it.
+
+`ConstraintSelection::ScalarMerit` ranks two designs by their merit only, as DesignOptPy `constraint_selection="scalar-merit"` does.
+The merit is `FeasiblePopulationCandidate::merit`.
+Replacements, swarm memories, the incumbent, the spread and singleton tests, the genetic fitness, and the CMA-ES parents then read the merit.
+No convergence test waits for a physically feasible population, so `infeasible_spread` is not read.
+The constraints still qualify the returned design: `feasible` and `public_status()` read its physical feasibility.
+`best_merit` keeps the lowest-merit observation and selects `point` in this mode. `objective_value` stays the original objective.
+No penalty, barrier, multiplier, or merit-weight option exists yet, so under `ScalarMerit` the merit is the original objective, or positive infinity for a rejecting residual.
+Tradeoff: scalar-merit can return an infeasible design with a lower objective than every feasible observation, and agreement among infeasible designs can stop it.
+Differential evolution, particle swarm, the genetic algorithm, and CMA-ES support both modes.
+Direct sampling and Pareto search rank feasible first only, so they reject `ScalarMerit` with an input error.
+`ScalarMerit` also rejects `InfeasibleObjectiveEvaluation::Skip`, because it reads every objective.
+A problem without constraints gives the same run in both modes.
 
 For an inequality, the excess is `max(c_i - tolerance_i, 0)`.
 For an equality, the excess is `max(abs(h_i) - tolerance_i, 0)`.
@@ -489,12 +506,14 @@ An adapter can preserve a richer typed failure in its own side channel before re
 
 ### Physical feasibility and numerical stopping
 
-`population_spread_satisfied` measures only the finite original-objective range.
+`population_spread_satisfied` measures only the finite range of the ranked values: the original objectives, or the merits under `ScalarMerit`.
 `all_physical_feasible` independently checks the current designs and original residual tolerances.
-The default `InfeasibleSpreadPolicy::ContinueSearch` stops on spread only after both checks pass.
-`StopWithEvidence` permits earlier objective-spread termination with separate physical evidence.
+Under `FeasibleFirst`, one feasibility gate applies to every convergence test: the spread and singleton tests, the CMA-ES sampling-spread test, and a custom convergence callback.
+The default `InfeasibleSpreadPolicy::ContinueSearch` lets a passed test stop the run only while every current design is physically feasible.
+`StopWithEvidence` lets a passed test stop earlier, with separate physical evidence.
 That shortcut can miss feasible regions or better feasible designs.
-An infeasible-spread stop always has `success = false`, even when an earlier feasible incumbent exists.
+An infeasible stop under `StopWithEvidence` always has `success = false`, even when an earlier feasible incumbent exists.
+Under `ScalarMerit` no gate applies, and `infeasible_spread` is not read.
 
 `FixedDomain` means every coordinate has one admissible represented value and that value was evaluated.
 It does not imply that the physical constraints are satisfied.
@@ -511,12 +530,16 @@ None of these criteria proves continuous stationarity or general global optimali
 - `best_violation` minimizes the largest excess across all observations, including zero-violation feasible ones.
 - `best_infeasible` preserves the best physically infeasible observation after feasibility is found.
 - `best_objective` minimizes finite original objectives without imposing physical feasibility.
+- `best_merit` minimizes the merit across all observations. The first observation starts it, so it exists after any observation.
 
-`point` selects `best_feasible` when available, otherwise `best_violation`.
+Under `FeasibleFirst`, `point` selects `best_feasible` when available, otherwise `best_violation`.
+Under `ScalarMerit`, `point` selects `best_merit`.
 Its `objective_value` is optional because physical feasibility and objective validity are independent.
 `feasible` qualifies the selected observation against its original physical constraints and declared domain policy.
 Explicit sweeps preserve raw rows, but off-domain rows cannot qualify as physically feasible.
 `success` additionally requires a finite scalar and a qualified numerical stopping criterion.
+Under `FeasibleFirst` a convergence stop qualifies only when every final member is physically feasible.
+Under `ScalarMerit` it qualifies without that member condition, as in DesignOptPy.
 A denied initial observation can retain a planned `point`, with no objective or feasibility evidence.
 Read `qualification_available`; Python then reports `feasible = None`.
 
@@ -526,11 +549,12 @@ The result also retains the box, integer indices, tolerances, norm policy, round
 Optional populations and histories use the existing retention controls.
 `FeasiblePopulationProgressCallback` observes every completed generation or batch regardless of retention.
 Differential records retain donors after clipping and integer projection, plus final projected trials.
-Their acceptance masks describe feasible-first selection.
+Their acceptance masks describe the selection of `constraint_selection`.
 
 ### Swarm, genetic search, and covariance adaptation
 
-`particle_swarm_with_domain` compares personal and global memories by physical feasibility first.
+`particle_swarm_with_domain` compares personal and global memories by physical feasibility first by default.
+Under `ScalarMerit` it compares merits, and the global memory is `best_merit`.
 It projects moved positions before both callbacks.
 Its next velocity retains continuous momentum after integer projection.
 Singleton integer coordinates have zero velocity, like fixed continuous coordinates.
@@ -544,12 +568,13 @@ Select velocity limits that suit the integer step size when movement is required
 Its default parent fitness preserves original scalar fitness when every member is physically feasible.
 Otherwise, stable feasible-first ranks supply positive selection weights without penalty-unit mixing.
 Age replacement can accept a worse finite trial within the current physical class.
-It cannot replace a feasible member with an infeasible trial.
+Under `FeasibleFirst` it cannot replace a feasible member with an infeasible trial.
 The global original-model incumbent survives age replacement.
 These rules preserve exploration without losing an observed feasible solution.
+Under `ScalarMerit` the default fitness reads the merits, a custom fitness callback receives the merits, survival compares merits, and age replacement has no feasibility restriction.
 
 `covariance_matrix_adaptation_with_domain` keeps full covariance, both evolution paths, and positive logarithmic recombination weights.
-It ranks finite parents by physical feasibility first.
+It ranks finite parents by physical feasibility first by default, and by finite merit under `ScalarMerit`.
 It computes adaptation steps from projected, evaluated designs.
 It excludes singleton integer intervals from the adaptive coordinates.
 Gaussian sampling, boundary repair, and rounding can produce repeated lattice designs.
@@ -571,8 +596,17 @@ This immutable record contains current and preceding candidates, current and pre
 It cannot mutate the solver's population through those references.
 `population_objective_range` and `best_objective_change` provide checked reusable native predicates.
 The latter returns false when a preceding finite incumbent is unavailable.
-Custom convergence produces `CustomConvergence`, independently of progress-requested `Stopped`.
-Success still requires a physically feasible current population and a finite selected scalar.
+The callback runs after every completed generation, also while its decision cannot stop the run.
+Under `FeasibleFirst`, a true decision produces `CustomConvergence` only while every current member is physically feasible, unless `infeasible_spread` is `StopWithEvidence`.
+Otherwise the run continues to another stop: the iteration limit, a budget, or a progress request.
+The default tests use the same gate, and DesignOptPy applies it to a supplied `convergence_function` too.
+Agreement among infeasible designs, or any other verdict about them, says nothing about the constrained problem, so the gate reserves the stop for a feasible population.
+Under `ScalarMerit`, a true decision stops the run without a gate.
+Under `InfeasibleObjectiveEvaluation::Skip`, a skipped member is physically infeasible, so the gate stays closed.
+The callback still runs then, while DesignOptPy makes no call; the stop verdict agrees, and only the call count differs.
+`CustomConvergence` is independent of progress-requested `Stopped`.
+Success still requires a finite objective at a physically feasible returned point.
+Under `FeasibleFirst` it also requires a physically feasible current population, which the gate already ensures without `StopWithEvidence`.
 A callback decision never certifies global optimality.
 
 `covariance_matrix_adaptation_with_callbacks` accepts the same convergence callback.
@@ -661,6 +695,7 @@ A denied initialization can return a planned point with no objective or feasibil
 Every returned scalar comes from an invoked callback at that exact design.
 The population observation vectors distinguish finite observations from rejected nonfinite observations.
 No result assigns a successful objective to an unevaluated candidate.
+`initial_rng_state` is replay evidence, not a result signal: `None` means only that the generator state could not be copied or was not used.
 
 `PopulationSpread` requires every current observation to be finite and within the configured absolute range.
 It describes population agreement, not stationarity or global optimality.
@@ -685,6 +720,12 @@ They can still return useful finite designs or tradeoffs through `feasible`.
 Read the exact status instead of interpreting a nonempty result as convergence.
 `status()` returns the public `OptimizationStatus` with the names of DesignOptPy, such as `converged` and `evaluations_completed`. The bridge and the Python binding report it as `status`.
 `as_str` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`. The bindings report it as `solver_status`.
+
+The domain `public_status()` turns a nominal `Converged` with a physically infeasible returned point into `Infeasible`.
+Under `ScalarMerit` a convergence stop can end at an infeasible point, because no gate waits for a feasible population.
+Such a run reports `Infeasible` and `success = false`, as DesignOptPy does.
+A scalar-merit convergence stop with a physically feasible returned point reports `Converged` and `success = true`, also when another current member is infeasible.
+Under `FeasibleFirst` with the default `ContinueSearch`, no convergence test, also no custom callback, stops a population with an infeasible member.
 
 ## Retain diagnostics without changing the search
 

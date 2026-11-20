@@ -1,0 +1,100 @@
+{
+  "description": "Initial selection of differential evolution under the two constraint selection modes. One variable on [0, 4], objective f(x) = x0, inequality 2 - x0 <= 0 with tolerance 1e-6, population 4 with the initial designs [[0.5], [1.0], [2.5], [3.0]], and max_iterations 0, so the result is the incumbent of the initial population. 'objective' is the original objective f(point). 'merit' is the ranked scalar (DesignOptPy objective_value). The weight cases set inequality_merit_weight under scalar-merit; feasible-first rejects a merit term as invalid input. Compare point exactly and values with relative tolerance 1e-15.",
+  "inputs": {
+    "method": "differential_evolution",
+    "lower": [
+      0.0
+    ],
+    "upper": [
+      4.0
+    ],
+    "objective": "x0",
+    "inequality": "2 - x0",
+    "constraint_tolerance": 1e-06,
+    "population_size": 4,
+    "initial_design": [
+      [
+        0.5
+      ],
+      [
+        1.0
+      ],
+      [
+        2.5
+      ],
+      [
+        3.0
+      ]
+    ],
+    "max_iterations": 0,
+    "cases": {
+      "feasible-first": {
+        "constraint_selection": "feasible-first"
+      },
+      "scalar-merit": {
+        "constraint_selection": "scalar-merit"
+      },
+      "scalar-merit-weight-10": {
+        "constraint_selection": "scalar-merit",
+        "inequality_merit_weight": 10.0
+      },
+      "scalar-merit-weight-0.5": {
+        "constraint_selection": "scalar-merit",
+        "inequality_merit_weight": 0.5
+      },
+      "feasible-first-with-weight": {
+        "constraint_selection": "feasible-first",
+        "inequality_merit_weight": 10.0
+      }
+    }
+  },
+  "expected": {
+    "feasible-first": {
+      "point": [
+        2.5
+      ],
+      "objective": 2.5,
+      "merit": 2.5,
+      "feasible": true,
+      "status": "max_iterations"
+    },
+    "scalar-merit": {
+      "point": [
+        0.5
+      ],
+      "objective": 0.5,
+      "merit": 0.5,
+      "feasible": false,
+      "status": "max_iterations"
+    },
+    "scalar-merit-weight-10": {
+      "point": [
+        2.5
+      ],
+      "objective": 2.5,
+      "merit": 2.5,
+      "feasible": true,
+      "status": "max_iterations"
+    },
+    "scalar-merit-weight-0.5": {
+      "point": [
+        0.5
+      ],
+      "objective": 0.5,
+      "merit": 1.25,
+      "feasible": false,
+      "status": "max_iterations"
+    },
+    "feasible-first-with-weight": {
+      "error": "invalid-input",
+      "python_message": "constraint_selection='feasible-first' does not read ['inequality_merit_weight']; use constraint_selection='scalar-merit' or remove these terms."
+    }
+  },
+  "tolerances": {
+    "point": "exact",
+    "values": {
+      "rtol": 1e-15
+    },
+    "flags": "exact"
+  }
+}
