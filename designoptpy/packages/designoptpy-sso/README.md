@@ -1676,6 +1676,36 @@ Grid limits:
 - In `fixed_variables`, NaN marks a displayed coordinate. With `dimensions`, omitted coordinates default to box midpoints.
 - `dimensions` also sets the axis order. The `plot_candidate_space_*` functions accept it for the NaN coordinates of `fixed_variables`.
 
+`plot_component_boxes(axes, box, layout)` and `plot_component_regions(axes, regions)` draw each component in its own variables.
+A component is a group of design variables, such as the bar properties of one truss element or the coordinates of one movable node.
+`plot_component_boxes` splits a full design box (a `Box` or a `(2, n)` array) by a `ComponentLayout` and draws each component box with `plot_box`.
+`plot_component_regions` draws each region of a sequence, such as `ComponentOptimizationResult.candidate_regions`, whole with `plot_region`, with its grid options and tradeoffs.
+A component solution space is a Cartesian product of component regions, so each component can be shown without a slice through the others.
+
+Both functions take one `Axes` per component (a sequence, or the array of `plt.subplots` in row-major order) and draw one panel per component.
+One `Axes` overlays every component; an overlay needs components of one count, two or three.
+Each component has one to three coordinates; three coordinates need `Axes3D`, one or two need two-dimensional axes.
+A layout may leave variables uncovered (`require_complete=False`), so a subset of components can be plotted.
+The functions check the axes and the layout before drawing. A `dimensions` keyword (or `fixed_variables` for regions) raises `TypeError`, because the layout selects the coordinates.
+Limit: `plot_region` classifies each region only when it draws it, so a later region that fails, for example on its grid cap, leaves the earlier regions drawn.
+The caller creates the figure and sets the labels and titles.
+
+```python
+import matplotlib.pyplot as plt
+
+from designoptpy.sso import ComponentLayout, optimize_components
+from designoptpy.sso.plotting import plot_component_boxes, plot_component_regions
+
+# evaluator, initial_design, design_space (a Box), and layout as in "Component solution spaces".
+result = optimize_components(evaluator, initial_design, design_space, layout)
+components = ComponentLayout(result.component_indices, dimension=design_space.dimension)
+figure, axes = plt.subplots(1, len(components.indices))
+plot_component_regions(axes, result.candidate_regions, step_size=0.005)
+plot_component_boxes(axes, design_space, components, color="#444444", line_width=1.0)
+for index, panel in enumerate(axes):
+    panel.set_title(f"component {index + 1}")
+```
+
 `plot_component_evolution` needs evidence that the compact defaults do not keep.
 Set `save_candidate_regions_before_trim=True` and `save_candidate_regions_after_trim=True` before the run for geometry. Also set `save_evaluated_samples=True` and `save_is_acceptable=True` to plot sample points.
 The plot supports one to three coordinates per component. Close generated figures after use.
