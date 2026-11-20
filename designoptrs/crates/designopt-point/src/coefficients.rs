@@ -13,25 +13,10 @@ use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, Slice};
 
 use crate::programming::ProgramBounds;
 
-/// Own one callback batch, with one output matrix per group and optional textual metadata.
-#[derive(Clone, Debug)]
-pub struct FunctionEvaluation {
-    /// Output groups, each shaped `(submitted_rows, group_width)`. Recovery and validation require finite values.
-    /// Final program qualification also permits signed infinite residuals. Zero-width groups are valid.
-    pub values: Vec<Array2<f64>>,
-    /// Application-supplied evidence. Numerical code does not interpret these entries.
-    pub metadata: BTreeMap<String, String>,
-}
-
-impl FunctionEvaluation {
-    /// Wrap one output matrix as a single group, with no application metadata.
-    pub fn single(values: Array2<f64>) -> Self {
-        Self {
-            values: vec![values],
-            metadata: BTreeMap::new(),
-        }
-    }
-}
+/// One callback batch with its output groups and metadata. The type lives in `designopt-core`,
+/// which also uses it for finite-difference callbacks. Recovery and validation require finite values.
+/// Final program qualification also permits signed infinite residuals.
+pub use designopt_core::FunctionEvaluation;
 
 /// Evaluate grouped callback outputs for a nonempty batch of finite design rows.
 ///

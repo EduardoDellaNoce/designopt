@@ -1,0 +1,67 @@
+{
+  "description": "Default three-point Hessian with and without a known base value. The second-derivative weight at offset zero is -2, so the stencil lists the base row; the known value saves that row and keeps the Hessian and the gradient.",
+  "function": "f(x) = x0**2 + x1**2 + x2**2 + x0*x1",
+  "inputs": {
+    "design_sample": [
+      [
+        1.0,
+        2.0,
+        3.0
+      ]
+    ],
+    "relative_points": [
+      -1,
+      0,
+      1
+    ],
+    "step_size": 0.0001,
+    "use_relative_step_size": true,
+    "typical_x": 1.0,
+    "base_value": 16.0
+  },
+  "expected": {
+    "with_base_value": {
+      "values": [
+        [
+          [
+            [
+              2.000000165480742,
+              1.0000000161269895,
+              1.4802973661668753e-08
+            ],
+            [
+              1.0000000161269895,
+              2.000000032253979,
+              0.0
+            ],
+            [
+              1.4802973661668753e-08,
+              0.0,
+              2.000000027319654
+            ]
+          ]
+        ]
+      ],
+      "gradient_values": [
+        [
+          [
+            3.9999999999906777,
+            5.00000000000167,
+            6.00000000000674
+          ]
+        ]
+      ],
+      "evaluations": 18
+    },
+    "without_base_value": {
+      "evaluations": 19
+    }
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-10,
+      "atol": 1e-12
+    },
+    "counts": "exact"
+  }
+}

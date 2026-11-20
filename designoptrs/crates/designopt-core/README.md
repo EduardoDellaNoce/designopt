@@ -337,8 +337,11 @@ Repeated divisions avoid requiring a representable product of step sizes. Stored
 
 `differentiate_stencil` adds caller-selected integer stencils and independently differentiated output groups.
 The mutable model returns a nonempty vector of finite response matrices. A group can contain zero output columns.
-An optional mutable `StencilEvaluationAdapter` receives the original model and the complete validated evaluation matrix.
-Neither callback needs `Send`, `Sync`, or a static lifetime.
+An optional mutable `StencilEvaluationAdapter` receives the original model and the validated rows of each call.
+By default one call receives all rows. Neither callback needs `Send`, `Sync`, or a static lifetime.
+A model or adapter can override `evaluate_with_metadata` and return a `FunctionEvaluation` with application metadata.
+The result keeps one metadata map per call in `batch_metadata`, in call order, when the trace is retained.
+An empty map is a call without metadata. `FunctionEvaluation` is the same record that point coefficient recovery takes.
 
 `StencilDifferentiationOptions` defaults to relative steps and retained evaluation traces.
 `StencilStepSize::Default` infers Jacobian steps from the leading error moment and uses `1e-4` for Hessians.
@@ -348,6 +351,15 @@ Set `relative_step=false` for absolute steps. Optional lower and upper bounds ca
 Relative steps remain representable at large coordinates, but larger physical steps can increase truncation error.
 Use `typical_x` and absolute steps when local curvature does not scale with coordinate magnitude.
 Bounds permit outward infinity. Equal finite bounds fix a coordinate and produce zero derivatives without probes.
+
+Three evaluation controls change only the model work, not the derivative of a row-independent model.
+`max_evaluations` is a hard row budget. The plan compares its rows with it before any model call and returns `InvalidInput` for an excess.
+`evaluation_batch_size` cuts the rows in plan order into consecutive calls of at most that many rows; rows of different samples can share a call.
+`base_value` holds one known finite row per output group at the single design sample.
+It replaces the base row when a fitted stencil weights offset zero. For f(x) = x0^2 + x1^2 + x2^2 + x0*x1 at (1, 2, 3),
+the forward gradient `[0, 1]` then evaluates 3 rows instead of 4, and the default Hessian evaluates 18 rows instead of 19.
+The central gradient lists no base row, so the known value is only checked against the output widths.
+`StencilDerivativeResult::evaluations` counts the rows sent to the model, also without the retained trace.
 
 For each sample and free coordinate, the plan first shifts a stencil toward the side with more room.
 Ties choose the upper side. It then shrinks the step only when needed to fit the bounds.
@@ -360,13 +372,16 @@ Only exactly nonzero derivative weights require rows. Axial rows serve either re
 Mixed probes use nonzero first-derivative weights in both coordinates.
 Thus a centered gradient needs two rows per free coordinate and no base row.
 An all-fixed request still makes one zero-row model call to establish response-group widths.
-The complete evaluation matrix passes to the model or adapter in one call.
+The evaluation rows pass to the model or adapter in one call, or in consecutive calls of at most `evaluation_batch_size` rows.
+A known base value that replaced the base row is not one of the `evaluation_points()`; `replaces_base_row()` reports this.
 
 `sample_layouts()` returns each sample's `offset`, `size`, optional `base_row`, and coordinate records.
 Each free coordinate has a `FittedCoordinateStencil`; fixed coordinates have `None`.
 Records retain applied offsets, nodes, first/second weights, step, evaluation rows, and conditioning evidence.
 Sample block sizes can differ. The removed scalar layout getters have no compatibility aliases.
+Layout row indices are planned rows, so a replaced base row stays planned row 0 there.
 `from_function_values` assembles stored output groups against these exact layouts without model calls.
+`from_group_values` does the same for one group of several known base rows.
 Original result offsets and physical steps describe the requested stencil; coordinate records describe its fitted form.
 Derivative assembly divides by steps sequentially. It does not require a normal finite step product.
 Disabling trace retention returns empty point and response matrices with declared widths.

@@ -1,0 +1,51 @@
+{
+  "description": "Central gradient of a function with two output groups, cut into calls of at most three rows. The four rows go to calls of three and one rows; the values equal those of one unbatched call.",
+  "function": "f(x) = (x0*x1, x0 - x1**2), two output groups",
+  "inputs": {
+    "design_sample": [
+      [
+        0.5,
+        -1.5
+      ]
+    ],
+    "relative_points": [
+      -1,
+      0,
+      1
+    ],
+    "step_size": 0.0001,
+    "use_relative_step_size": false,
+    "evaluation_batch_size": 3
+  },
+  "expected": {
+    "call_row_counts": [
+      3,
+      1
+    ],
+    "values": [
+      [
+        [
+          [
+            -1.4999999999998348,
+            0.49999999999994493
+          ]
+        ]
+      ],
+      [
+        [
+          [
+            0.9999999999998899,
+            2.9999999999996696
+          ]
+        ]
+      ]
+    ],
+    "evaluations": 4
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-12
+    },
+    "counts": "exact"
+  }
+}

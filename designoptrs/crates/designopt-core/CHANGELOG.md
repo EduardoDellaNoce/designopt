@@ -15,6 +15,29 @@
 
 ## Unreleased
 
+### Evaluation controls and call metadata of general stencil derivatives
+
+- Add `StencilDifferentiationOptions::max_evaluations` (default `None`, no cap), a hard cap on the rows of one evaluation.
+  The plan compares its rows with the cap before any model call and returns `InvalidInput`
+  ("finite-difference stencil needs {rows} evaluation rows, more than max_evaluations={max}"). No row is evaluated then.
+- Add `StencilDifferentiationOptions::evaluation_batch_size` (default `None`, one call with all rows). `Some(k)` cuts the
+  rows in plan order into consecutive calls of at most `k` rows, and the adapter runs once per call. The derivative of a
+  row-independent model does not change; a model whose batch arithmetic differs at rounding level gives other last bits.
+  Groups or widths that change between calls return `Evaluation`. `Some(0)` returns `InvalidInput`.
+- Add `StencilDifferentiationOptions::base_value` (default `None`): known finite rows at the single design sample, one per
+  output group. The known row replaces the base row when a fitted stencil weights offset zero (forward `[0, 1]`, a
+  one-sided stencil at a bound, the default Hessian), so the evaluation needs one row fewer and gives the same derivative.
+  `StencilDifferentiationPlan::replaces_base_row` reports the replacement, `evaluation_points()` then omits planned row 0,
+  and `sample_layouts()` keeps planned-row indices. `from_group_values` assembles one group with its own known row.
+  `from_function_values` accepts at most one known row and checks its width.
+- Add `StencilDerivativeResult::evaluations`: the rows sent to the model, a replaced base row excluded, also without the trace.
+- Add `StencilDerivativeResult::batch_metadata`: one metadata map per model or adapter call, in call order, when the
+  trace is retained. `StencilFunction` and `StencilEvaluationAdapter` gain the provided method `evaluate_with_metadata`,
+  whose default wraps `evaluate` with an empty map, so existing models, adapters, and closures keep working.
+- Move `FunctionEvaluation` (with `single`) from `designopt-point` coefficient recovery to the core root; the stencil
+  callbacks return it from `evaluate_with_metadata`. `designopt_point::coefficients::FunctionEvaluation` re-exports it.
+- Result signal: none with the default options. Every existing evaluation keeps its rows, calls, and derivatives.
+
 ### Pooled statistics in hit-and-run thinning (breaking)
 
 - Interface change: `HitAndRunOptions::thinning_distance_metric` is a `DistanceMetricSource` (was `DistanceMetric`).
