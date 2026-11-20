@@ -36,6 +36,15 @@
   `batch::run_batch_components_parallel` gains `'static`. The run needs it to find a `ChaCha8Rng` by type. Every
   generator that owns its state, such as `ChaCha8Rng`, satisfies it. The generic `iter_batch`, `run_batch`, and
   `run_batch_parallel` keep their bounds.
+- Add `BoxSsoOptions::save_evaluation_metadata` and `ComponentSsoOptions::save_evaluation_metadata` (default false, no
+  change), and `evaluation_metadata: Option<EvaluationMetadata>` in `BoxIterationRecord` and `ComponentIterationRecord`.
+  A record keeps the metadata that the evaluator attached to its batch when the option is true, and also with
+  `save_evaluation` (box) or `retain_evaluations` (component). The value is shared, not copied, and not serialized.
+  Saved box option records without the field read back with false.
+- The batch column `save_evaluation_metadata` now sets the option in box and component tables, and a true cell is
+  accepted. This replaces the entry of the section "Batch tables use the option names", which accepted only false or
+  blank because Rust results held no evaluator metadata. `save_sampling_box_before_trim` and
+  `save_sampling_box_after_trim` still accept only false or blank.
 
 ### Performance work from the audit of 2026-11-11
 

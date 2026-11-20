@@ -6,6 +6,12 @@ Budgets count logical designs, as in DesignOptPy. No option caps model rows.
 Each evaluator reports its row counts as metadata: `MultiFidelityDiagnostics` holds `low_rows` and `high_rows`,
 and `CompensationDiagnostics` holds `number_of_evaluations`.
 
+An evaluator can also attach a value of its own type to each returned `DesignEvaluation` with
+`with_metadata(Some(EvaluationMetadata::new(value)))`. Box and component runs keep it in the
+`evaluation_metadata` field of each iteration record when `save_evaluation_metadata` is true, and also with
+`save_evaluation` (box) or `retain_evaluations` (component). The value is shared, not copied, and serialization
+skips it. A caller reads it back with `downcast_ref::<T>()`.
+
 Compensation options now use `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
 A valid initial design satisfies both performance and physical feasibility requirements.
 The second flag permits invalid selected designs in the nearby-start store, including physically infeasible good designs.

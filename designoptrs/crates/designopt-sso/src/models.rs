@@ -5,7 +5,8 @@
 
 use designopt_core::parallel::WorkerCount;
 use designopt_core::{
-    DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
+    DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError,
+    EvaluationMetadata, Result,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::RngCore;
@@ -503,8 +504,13 @@ pub struct BoxSsoOptions {
     pub retain_history: bool,
     /// Retain copied sample arrays in each retained record.
     pub save_evaluated_samples: bool,
-    /// Retain evaluation records in each retained iteration.
+    /// Retain evaluation records in each retained iteration. They carry the evaluator metadata too.
     pub save_evaluation: bool,
+    /// Retain the evaluator metadata of each batch in `BoxIterationRecord::evaluation_metadata`. Default false.
+    /// The value is shared with the evaluation, not copied, and not serialized. `save_evaluation` also keeps it.
+    /// DesignOptPy has the same option name. Saved records without this field read back with false.
+    #[serde(default)]
+    pub save_evaluation_metadata: bool,
     /// Retain all labels and scores in each retained iteration.
     pub save_labels: bool,
     /// Retain pre-trim box snapshots.
@@ -554,6 +560,7 @@ impl Default for BoxSsoOptions {
             retain_history: true,
             save_evaluated_samples: false,
             save_evaluation: false,
+            save_evaluation_metadata: false,
             save_labels: false,
             save_candidate_box_before_trim: false,
             save_candidate_box_after_trim: false,
@@ -805,6 +812,10 @@ pub struct BoxIterationRecord {
     pub samples: Option<Array2<f64>>,
     /// Optional evaluator output.
     pub evaluation: Option<DesignEvaluation>,
+    /// Evaluator metadata of this batch when `save_evaluation_metadata` or `save_evaluation` is true; otherwise
+    /// `None`, also when the evaluator attached none. The value is shared with the evaluation and not serialized.
+    #[serde(skip)]
+    pub evaluation_metadata: Option<EvaluationMetadata>,
     /// Optional row labels and scores.
     pub labels: Option<DesignLabels>,
     /// Actual trimming evidence; absent for rollback or a purity-satisfied consolidation step.

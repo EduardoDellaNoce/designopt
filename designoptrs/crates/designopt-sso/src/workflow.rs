@@ -713,6 +713,9 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     .then(|| after.clone()),
                 samples: options.save_evaluated_samples.then(|| samples.clone()),
                 evaluation: options.save_evaluation.then(|| evaluation.clone()),
+                evaluation_metadata: (options.save_evaluation_metadata || options.save_evaluation)
+                    .then(|| evaluation.metadata().cloned())
+                    .flatten(),
                 labels: options.save_labels.then(|| labels.clone()),
                 trimming,
             };

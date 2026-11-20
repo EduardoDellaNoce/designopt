@@ -133,6 +133,8 @@ The stored rate describes the rate after any rollback.
 Custom geometry-change callbacks receive prior and current geometry and must return finite nonnegative changes.
 
 History keeps scalar metrics by default. Flags select copied samples, evaluation data, labels, and box snapshots.
+`save_evaluation_metadata` (also `save_evaluation`) keeps the `EvaluationMetadata` that the evaluator attached to each
+batch in `evaluation_metadata`. The value is shared with the evaluation, not copied, and not serialized.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.
 `elapsed_seconds` and per-iteration timings use seconds.
 Box and component records share one `IterationTimings` with the DesignOptPy stage names:

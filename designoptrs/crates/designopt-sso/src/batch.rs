@@ -551,7 +551,10 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
         "save_geometry_change",
         TableColumn::Field("save_geometry_change"),
     ),
-    ("save_evaluation_metadata", TableColumn::Unsupported),
+    (
+        "save_evaluation_metadata",
+        TableColumn::Field("save_evaluation_metadata"),
+    ),
 ];
 
 /// Box-only columns. `save_labels` holds the five label and score arrays together.
@@ -1193,6 +1196,7 @@ fn apply_component_batch_option(
         retain_regions,
         retain_samples,
         retain_evaluations,
+        save_evaluation_metadata,
         save_geometry_change,
         requirement_space,
         growth_rate,

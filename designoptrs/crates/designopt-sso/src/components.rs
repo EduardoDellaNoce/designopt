@@ -19,7 +19,7 @@ use crate::{
 use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_core::{
     DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator,
-    DesignOptError, Result, sample_box,
+    DesignOptError, EvaluationMetadata, Result, sample_box,
 };
 use designopt_regions::{
     BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerRemovalRegion,
@@ -1746,8 +1746,13 @@ pub struct ComponentSsoOptions {
     pub retain_iterations: bool,
     /// Retain sampled arrays in iteration records. Default false.
     pub retain_samples: bool,
-    /// Retain model deficits and labels in iteration records. Default false.
+    /// Retain model deficits and labels in iteration records. Default false. The retained evaluation carries
+    /// the evaluator metadata, and the record also keeps it in `evaluation_metadata`.
     pub retain_evaluations: bool,
+    /// Retain the evaluator metadata of each batch in `ComponentIterationRecord::evaluation_metadata`. Default false.
+    /// The value is shared with the evaluation, not copied, and not serialized. The name is the option name of
+    /// DesignOptPy, which both languages share, not the `retain_*` form of the neighboring fields.
+    pub save_evaluation_metadata: bool,
     /// Retain independent before/after region copies in iteration records. Default false.
     pub retain_regions: bool,
     /// Retain complete trimming results in iteration records. Default false; summary signals remain available.
@@ -1810,6 +1815,7 @@ impl Default for ComponentSsoOptions {
             retain_iterations: true,
             retain_samples: false,
             retain_evaluations: false,
+            save_evaluation_metadata: false,
             retain_regions: false,
             retain_trimming: false,
         }
@@ -2090,6 +2096,10 @@ pub struct ComponentIterationRecord {
     pub samples: Option<Array2<f64>>,
     /// Optional model deficit arrays.
     pub evaluation: Option<DesignEvaluation>,
+    /// Evaluator metadata of this batch when `save_evaluation_metadata` or `retain_evaluations` is true; otherwise
+    /// `None`, also when the evaluator attached none. The value is shared with the evaluation and not serialized.
+    #[serde(skip)]
+    pub evaluation_metadata: Option<EvaluationMetadata>,
     /// Optional row labels and scores.
     pub labels: Option<DesignLabels>,
     /// Optional actual trimming outcome. None for rollback or threshold-accepted consolidation.
@@ -3310,6 +3320,10 @@ fn run_components(
                 regions_before: options.retain_regions.then(|| before.clone()),
                 regions_after: options.retain_regions.then(|| regions.clone()),
                 samples: options.retain_samples.then_some(sampled.samples),
+                evaluation_metadata: (options.save_evaluation_metadata
+                    || options.retain_evaluations)
+                    .then(|| evaluation.metadata().cloned())
+                    .flatten(),
                 evaluation: options.retain_evaluations.then_some(evaluation),
                 labels: options.retain_evaluations.then_some(labels),
                 trimming_status: trim.as_ref().map(|value| value.status),

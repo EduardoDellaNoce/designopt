@@ -335,8 +335,10 @@ The box field `save_labels` holds `save_design_score`, `save_is_good_performance
 For such a group, the field is true when at least one nonblank column of the group is true in the case.
 It is false when every nonblank column of the group is false, and it inherits the fixed value when all are blank.
 So Rust can keep more arrays than one column requests, and one false column with no true partner clears the whole group.
-`save_evaluation_metadata`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim` name arrays that Rust results do not hold.
-These columns accept false or blank. True is an error that names the column.
+`save_evaluation_metadata` sets the field of the same name in box and component options. The records then keep the
+evaluator metadata of each batch in `evaluation_metadata`, shared with the evaluation and not serialized.
+`save_sampling_box_before_trim` and `save_sampling_box_after_trim` name arrays that Rust results do not hold.
+These two columns accept false or blank. True is an error that names the column.
 
 ### Values
 

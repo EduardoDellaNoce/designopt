@@ -396,6 +396,7 @@ Invalid inputs return errors. Ordinary work limits return a typed termination re
 - `retain_iterations` keeps iteration metrics and stage durations.
 - `retain_samples` keeps evaluated full-design arrays.
 - `retain_evaluations` keeps deficits, labels, and scores.
+- `save_evaluation_metadata` (also `retain_evaluations`) keeps the evaluator metadata of each batch in `evaluation_metadata`.
 - `retain_regions` keeps independent pre-trim and accepted post-trim geometry copies.
 - `retain_trimming` keeps complete trimming outcomes in iteration records.
 - `trimming.retain_diagnostics` keeps selected-cut histories.

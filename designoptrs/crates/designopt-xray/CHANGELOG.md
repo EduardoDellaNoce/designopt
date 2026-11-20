@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### The optimization options cell writes the evaluator metadata switch
+
+- The `optimization_options` cell of an X-Ray workbook now writes `save_evaluation_metadata`, because box options and
+  records keep the evaluator metadata. Before, the cell left the name out. The reader accepts a true value now.
+- The cell leaves out `minimum_growth_exponent`: its shared form is the nested `growth_adaptation_options` cell, which the
+  writer does not write. The "Native Configuration" sheet keeps the full options record with both new fields, and a
+  record without them reads back with their defaults.
+
 ### A bundle export survives a briefly held file on Windows
 
 - `export_bundle` and `BundleEvidence::write` publish the staged bundle folder with one rename. On Windows, a file
