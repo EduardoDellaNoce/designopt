@@ -166,6 +166,9 @@ History keeps scalar metrics by default. Flags select copied samples, evaluation
 requested exclusions inside its box. Iteration leanness changes the accepted box but not this evidence, so a residual
 exclusion that leanness removes still counts there, as in DesignOptPy. `measure_after`, `interval_size_after_trim`, and
 `candidate_box_after_trim` describe the accepted box: the lean box when iteration leanness ran, else the trimmed box.
+`TrimResult::residual_exclusion_indices` and `ComponentTrimResult::residual_exclusion_indices` name those requested
+exclusions as zero-based, ascending rows of the trimming input; `all_requested_exclusions_removed()` is true when none
+remains. Component records copy the rows in `residual_exclusion_indices` (`None` without a trim).
 `save_evaluation_metadata` (also `save_evaluation`) keeps the `EvaluationMetadata` that the evaluator attached to each
 batch in `evaluation_metadata`. The value is shared with the evaluation, not copied, and not serialized.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.

@@ -376,6 +376,7 @@ impl BoxTrimmer for KeepInputBox {
             passes_completed: 0,
             search_complete: true,
             residual_exclusions: 0,
+            residual_exclusion_indices: Vec::new(),
         })
     }
 }

@@ -345,6 +345,8 @@ impl BoxTrimmer for HostTrimmer {
                 passes_completed: read(required(&value, "passes_completed")?)?,
                 search_complete: read(required(&value, "search_complete")?)?,
                 residual_exclusions: read(required(&value, "residual_exclusions")?)?,
+                // The workflow recounts the residual rows for every trimmer.
+                residual_exclusion_indices: Vec::new(),
             })
         })();
         result.map_err(native_callback)

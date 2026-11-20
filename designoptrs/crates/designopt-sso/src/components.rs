@@ -351,6 +351,12 @@ pub struct ComponentTrimResult {
     pub viable_volume: Option<f64>,
     /// Rejected sample rows still inside, including rows on retained boundaries.
     pub residual_exclusions: usize,
+    /// Zero-based rows of the trimming input that `residual_exclusions` counts, in ascending order: the rows inside the
+    /// selected product that are not acceptable. A row is inside the product when every component region contains its
+    /// coordinates. The rows are those of the trimming input in the order the trimmer received them, so a component run
+    /// numbers its evaluated, reused, shape, and padding rows together. Its length equals `residual_exclusions`.
+    /// DesignOptPy `ComponentTrimResult.residual_exclusion_indices` has the same meaning.
+    pub residual_exclusion_indices: Vec<usize>,
     /// Actual complete order/anchor passes executed.
     pub passes_completed: usize,
     /// Actual trial and selected region constructions attempted. Exact masks need no trial.
@@ -385,6 +391,13 @@ pub struct ComponentTrimResult {
     pub rank_deficient_trials: usize,
     /// Selected-cut records from the winning pass, or None when disabled.
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
+}
+
+impl ComponentTrimResult {
+    /// Return whether no requested exclusion remains inside the selected product: `residual_exclusion_indices` is empty.
+    pub fn all_requested_exclusions_removed(&self) -> bool {
+        self.residual_exclusion_indices.is_empty()
+    }
 }
 
 /// Trim a region product using full-design labels and component-local geometric proposals.
@@ -2205,6 +2218,9 @@ pub struct ComponentIterationRecord {
     pub trimming_search_complete: Option<bool>,
     /// Rejected sample rows remaining inside after the attempted trim. None when trimming did not run.
     pub residual_exclusions: Option<usize>,
+    /// Zero-based trimming-input rows that `residual_exclusions` counts, ascending. None when trimming did not run.
+    /// Like the count, they describe the trim, before iteration leanness.
+    pub residual_exclusion_indices: Option<Vec<usize>>,
     /// Actual complete order/anchor passes of this iteration.
     pub trimming_passes: usize,
     /// Actual trial and selected region constructions attempted by this iteration.
@@ -2221,6 +2237,14 @@ pub struct ComponentIterationRecord {
     /// Component trimming measures its selected regions inside `trim` when `retain_trimming` keeps the trim,
     /// when leanness does not follow every trim, or when a custom trimmer runs. Otherwise `measure` holds them.
     pub timings: IterationTimings,
+}
+
+impl ComponentIterationRecord {
+    /// Return whether the trim of this iteration removed every requested exclusion: `Some(true)` when
+    /// `residual_exclusion_indices` is empty, `Some(false)` when a row remains, and `None` when trimming did not run.
+    pub fn all_requested_exclusions_removed(&self) -> Option<bool> {
+        self.residual_exclusion_indices.as_ref().map(Vec::is_empty)
+    }
 }
 
 /// Selected native component regions and all requested run evidence.
@@ -3363,10 +3387,11 @@ fn run_components(
                         .filter(inside)
                         .filter(|&i| prepared.data.acceptable[i] && prepared.data.useful[i])
                         .count();
-                    selected.residual_exclusions = rows
+                    selected.residual_exclusion_indices = rows
                         .filter(inside)
                         .filter(|&i| !prepared.data.acceptable[i])
-                        .count();
+                        .collect();
+                    selected.residual_exclusions = selected.residual_exclusion_indices.len();
                     selected.candidate_regions = regions.clone();
                     selected.measure = None;
                     selected.viable_volume = None;
@@ -3542,6 +3567,9 @@ fn run_components(
                     }
                 }),
                 residual_exclusions: trim.as_ref().map(|value| value.residual_exclusions),
+                residual_exclusion_indices: trim
+                    .as_ref()
+                    .map(|value| value.residual_exclusion_indices.clone()),
                 trimming_passes: trim.as_ref().map_or(0, |value| value.passes_completed),
                 trimming_candidates: trim.as_ref().map_or(0, |value| value.candidates_evaluated),
                 trimming_shortcut_trials: trim.as_ref().map_or(0, |value| value.shortcut_trials),

@@ -100,6 +100,13 @@
   final leanness did not run). Before, the final box leanness was untimed, and the component final leanness time existed
   only inside `final_leanness` with `retain_trimming`. The component final leanness time now covers the whole call,
   also the measure of the lean regions, as in DesignOptPy. `elapsed_seconds` is unchanged.
+- **Breaking:** add `TrimResult::residual_exclusion_indices` and `ComponentTrimResult::residual_exclusion_indices`
+  (`Vec<usize>`), the zero-based, ascending rows that `residual_exclusions` counts, with the method
+  `all_requested_exclusions_removed()`. `ComponentIterationRecord` gains `residual_exclusion_indices`
+  (`Option<Vec<usize>>`, `None` without a trim) and the method `all_requested_exclusions_removed()`
+  (`Option<bool>`). The box workflow recounts the rows with the count for every trimmer, so a custom `BoxTrimmer` may
+  return an empty vector. Like the count, the rows describe the trim before iteration leanness. A struct literal of
+  `TrimResult` needs the new field. The counts do not change.
 
 ### Progress records
 

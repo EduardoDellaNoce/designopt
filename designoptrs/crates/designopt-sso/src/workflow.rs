@@ -566,6 +566,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             passes_completed: 0,
                             search_complete: true,
                             residual_exclusions: 0,
+                            residual_exclusion_indices: Vec::new(),
                         }
                     } else if let Some(trimmer) = callbacks.trimmer.as_mut() {
                         trimmer.trim(
@@ -622,13 +623,17 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     for index in orders.iter().flatten() {
                         requested_exclusions[*index] = true;
                     }
-                    raw.residual_exclusions = raw
+                    // Recount the residual rows for every trimmer, so a custom trimmer reports them too.
+                    raw.residual_exclusion_indices = raw
                         .candidate_box
                         .contains(samples.view())?
                         .iter()
                         .zip(&requested_exclusions)
-                        .filter(|(inside, excluded)| **inside && **excluded)
-                        .count();
+                        .enumerate()
+                        .filter(|(_, (inside, excluded))| **inside && **excluded)
+                        .map(|(row, _)| row)
+                        .collect();
+                    raw.residual_exclusions = raw.residual_exclusion_indices.len();
                     after = raw.candidate_box.clone();
                     measure_after = raw.measure;
                     incomplete_trim |= !raw.search_complete;

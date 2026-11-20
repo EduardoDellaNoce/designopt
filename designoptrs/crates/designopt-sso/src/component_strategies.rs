@@ -639,6 +639,10 @@ pub(crate) fn trim_components_measured(
             selected.inside[row] && input.acceptable[row] && input.useful[row]
         }),
     )?;
+    // The rows that `counts.residual` counts: inside the selected product and not acceptable.
+    let residual_rows: Vec<usize> = (0..input.samples.nrows())
+        .filter(|&row| selected.inside[row] && !input.acceptable[row])
+        .collect();
     let result = ComponentTrimResult {
         timings: native_timings_available.then(|| tracker.timings.clone()),
         candidate_regions: selected.regions,
@@ -647,6 +651,7 @@ pub(crate) fn trim_components_measured(
         retained_viable: counts.viable,
         viable_volume: Some(viable_volume),
         residual_exclusions: counts.residual,
+        residual_exclusion_indices: residual_rows,
         passes_completed: tracker.work.passes_completed,
         candidates_evaluated: tracker.work.trial_regions + tracker.work.final_regions,
         search_complete: status == ComponentTrimStatus::Complete,

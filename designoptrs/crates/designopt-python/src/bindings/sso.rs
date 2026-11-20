@@ -681,6 +681,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                 passes_completed: super::scalars::checked_extract(&get("passes_completed")?)?,
                 search_complete: super::scalars::checked_extract(&get("search_complete")?)?,
                 residual_exclusions: super::scalars::checked_extract(&get("residual_exclusions")?)?,
+                // The workflow recounts the residual rows for every trimmer.
+                residual_exclusion_indices: Vec::new(),
             })
         })();
         match result {

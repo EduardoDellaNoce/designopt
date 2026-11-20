@@ -522,6 +522,20 @@ pub struct TrimResult {
     pub search_complete: bool,
     /// Number of distinct requested exclusions still inside the selected box.
     pub residual_exclusions: usize,
+    /// Zero-based rows of the trimming input that `residual_exclusions` counts, in ascending order: the requested
+    /// exclusions (the rows named in any removal order) inside the selected box, with inclusive bounds. Its length
+    /// equals `residual_exclusions`. An empty order requests nothing, so it gives no row. Inclusive boundaries, slack
+    /// one, or coincident contradictory rows can leave exclusions inside. A box run recounts both fields for every
+    /// trimmer, so a custom trimmer can return an empty vector. DesignOptPy `BoxTrimResult.residual_exclusion_indices`
+    /// has the same meaning.
+    pub residual_exclusion_indices: Vec<usize>,
+}
+
+impl TrimResult {
+    /// Return whether no requested exclusion remains inside the selected box: `residual_exclusion_indices` is empty.
+    pub fn all_requested_exclusions_removed(&self) -> bool {
+        self.residual_exclusion_indices.is_empty()
+    }
 }
 
 /// Per-row scores and labels. Labels derive from deficits, not score signs.
