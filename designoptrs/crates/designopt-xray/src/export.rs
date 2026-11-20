@@ -8,7 +8,10 @@ use crate::{
     ConfigurationStamp, ConfigurationStatus, OptimizationResult, Projection, ProjectionResult,
     Result, XRayConfig, XRayDomain, XRayError, XRaySession,
 };
-use designopt_plotting::{BoxOverlay, PlotOptions, SvgPlot, scatter_svg_colored_with_boxes};
+use designopt_plotting::{
+    BoxOverlay, PlotOptions, ProjectionData, ProjectionStyle, SvgPlot, projection_svg,
+    scatter_svg_colored_with_boxes,
+};
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -136,6 +139,74 @@ impl XRaySession {
             width,
             height,
         )
+    }
+
+    /// Render one current projection with a caller style, as the DesignOptPy X-Ray app draws it.
+    ///
+    /// Inputs: `projection_index`, a retained panel; `style`, the appearance of the projection
+    /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors
+    /// and texts of the configuration); `options`, the title, size, axis limits, and row limit.
+    /// When `style.axes_labels` is `None`, the axes take the labels of the pair's variables, as
+    /// [`XRaySession::projection_svg`] does. Without explicit limits, the axes span the
+    /// design-space bounds of the pair.
+    ///
+    /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
+    /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
+    /// `physical_feasibility_required` true when the configuration has physical quantities.
+    /// [`XRaySession::projection_svg`] and the exports keep their own output.
+    ///
+    /// Errors: [`XRayError::StaleResult`] for historical evidence, `InvalidInput` for an invalid
+    /// panel index, and the plotting errors of `projection_svg`.
+    pub fn projection_svg_with_style(
+        &self,
+        projection_index: usize,
+        style: &ProjectionStyle,
+        options: &PlotOptions,
+    ) -> Result<SvgPlot> {
+        if !self.projections_current() {
+            return Err(XRayError::StaleResult);
+        }
+        let result = self
+            .projection_result
+            .as_ref()
+            .expect("current projections exist");
+        let config = self.domain.config();
+        let projection = result.projections.get(projection_index).ok_or_else(|| {
+            XRayError::InvalidInput("projection index outside retained evidence".into())
+        })?;
+        let [a, b] = projection.pair;
+        let (va, vb) = (&config.variables[a], &config.variables[b]);
+        let rows = projection.len();
+        let points = Array2::from_shape_fn((rows, 2), |(r, c)| {
+            projection.coordinate(r, projection.pair[c])
+        });
+        let labels: Vec<_> = (0..rows).map(|row| projection.row_labels(row)).collect();
+        let good: Vec<bool> = labels.iter().map(|l| l.is_good_performance).collect();
+        let feasible: Vec<bool> = labels.iter().map(|l| l.is_physically_feasible).collect();
+        let rejected: Vec<bool> = labels.iter().map(|l| l.model_rejected).collect();
+        let violated: Vec<Option<usize>> = labels.iter().map(|l| l.violated_requirement).collect();
+        let data = ProjectionData {
+            points: points.view(),
+            is_good: &good,
+            is_physically_feasible: &feasible,
+            model_rejected: &rejected,
+            violated_requirement: &violated,
+            design_lower: [va.lower, vb.lower],
+            design_upper: [va.upper, vb.upper],
+            box_lower: [va.box_lower, vb.box_lower],
+            box_upper: [va.box_upper, vb.box_upper],
+            physical_feasibility_required: !config.physical_quantities.is_empty(),
+        };
+        let options = if style.axes_labels.is_none() {
+            PlotOptions {
+                x_label: va.label(),
+                y_label: vb.label(),
+                ..options.clone()
+            }
+        } else {
+            options.clone()
+        };
+        Ok(projection_svg(&data, style, &options)?)
     }
 
     /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
@@ -490,6 +561,30 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
         iteration_history: result.iteration_history.clone(),
         diagnostics: None,
     }
+}
+
+/// Return the projection style of a configuration: the default [`ProjectionStyle`] with the
+/// `violation_color` of each performance quantity, in configuration order, as the requirement
+/// colors and their `violation_text` as the requirement labels, as the DesignOptPy X-Ray app
+/// draws its projections. `axes_labels` stays `None`, because the labels depend on the pair. A
+/// configuration without performance quantities keeps the default palette.
+///
+/// Input: a configuration. Output: the style; no error.
+pub fn projection_style(config: &XRayConfig) -> ProjectionStyle {
+    let mut style = ProjectionStyle::default();
+    if !config.quantities.is_empty() {
+        style.requirement_colors = config
+            .quantities
+            .iter()
+            .map(|q| q.violation_color)
+            .collect();
+        style.requirement_labels = config
+            .quantities
+            .iter()
+            .map(|q| q.violation_text.clone())
+            .collect();
+    }
+    style
 }
 
 /// Render projection `projection_index` of `result` as a self-contained SVG with the display

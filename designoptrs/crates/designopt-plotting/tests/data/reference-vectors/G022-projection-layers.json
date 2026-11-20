@@ -1,0 +1,64 @@
+{
+ "description": "Drawn layers of plot_projection of designoptpy.sso.plotting for the six-row fixture of designopt-plotting/tests/projection_figure.rs with requirement_colors ('#ee6677', '#aa3377') (Python 3.13.5, Matplotlib 3.11.1). Each layer in drawing order: label, zero-based rows, Matplotlib marker code, color as #rrggbb (face color of filled markers, edge color of open ones), and whether it is filled. Compare layers, rows, markers, and labels exactly, colors within 1 per channel (Python rounds a scaled channel half to even).",
+ "cases": [
+  {
+   "layers": [
+    {
+     "label": "physically infeasible",
+     "rows": [
+      1,
+      3
+     ],
+     "marker": "o",
+     "color": "#b24d59",
+     "filled": false
+    },
+    {
+     "label": "violates requirement 1",
+     "rows": [
+      2
+     ],
+     "marker": "x",
+     "color": "#ee6677",
+     "filled": true
+    },
+    {
+     "label": "violates requirement 2",
+     "rows": [
+      3
+     ],
+     "marker": "^",
+     "color": "#aa3377",
+     "filled": false
+    },
+    {
+     "label": "violates requirement 3",
+     "rows": [
+      5
+     ],
+     "marker": "s",
+     "color": "#aa3377",
+     "filled": false
+    },
+    {
+     "label": "model rejected",
+     "rows": [
+      4
+     ],
+     "marker": "+",
+     "color": "#444444",
+     "filled": true
+    },
+    {
+     "label": "valid design",
+     "rows": [
+      0
+     ],
+     "marker": ".",
+     "color": "#228833",
+     "filled": true
+    }
+   ]
+  }
+ ]
+}

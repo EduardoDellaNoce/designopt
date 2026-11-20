@@ -20,6 +20,8 @@ mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+// Styled projection figure (G022).
+mod projection;
 mod scene;
 // SSO run-history comparison views (G016).
 mod sso_comparison;
@@ -59,6 +61,7 @@ pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,

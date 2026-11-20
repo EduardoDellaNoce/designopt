@@ -497,6 +497,7 @@ pub(crate) fn figure(width: f64) -> FigureSpec {
         items: "records",
         plotted: 0,
         skipped: 0,
+        fixed_height: None,
     }
 }
 

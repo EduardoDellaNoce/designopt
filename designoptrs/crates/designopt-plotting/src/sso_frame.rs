@@ -237,16 +237,27 @@ pub(crate) struct Stroke {
     pub(crate) dash: Vec<f64>,
     /// Opacity in `[0, 1]`.
     pub(crate) opacity: f64,
+    /// Draw the color exactly; otherwise a light color is drawn in a darker shade for contrast.
+    pub(crate) exact: bool,
 }
 
 impl Stroke {
-    /// Return a solid opaque line.
+    /// Return a solid opaque line; a light color is drawn in a darker shade.
     pub(crate) fn solid(color: [u8; 3], width: f64) -> Self {
         Self {
             color,
             width,
             dash: Vec::new(),
             opacity: 1.0,
+            exact: false,
+        }
+    }
+
+    /// Return a solid opaque line in exactly this color, such as a white under-stroke.
+    pub(crate) fn exact(color: [u8; 3], width: f64) -> Self {
+        Self {
+            exact: true,
+            ..Self::solid(color, width)
         }
     }
 
@@ -266,7 +277,11 @@ impl Stroke {
     fn attributes(&self) -> String {
         let mut text = format!(
             " stroke=\"{}\" stroke-width=\"{:.2}\"",
-            hex(line_color(self.color)),
+            hex(if self.exact {
+                self.color
+            } else {
+                line_color(self.color)
+            }),
             self.width
         );
         if !self.dash.is_empty() {
@@ -601,6 +616,9 @@ pub(crate) struct FigureSpec {
     pub(crate) plotted: usize,
     /// Records omitted as nonfinite.
     pub(crate) skipped: usize,
+    /// Total figure height in pixels; the data height of the first row grows or shrinks to
+    /// reach it (at least 60 pixels). `None` keeps the row heights.
+    pub(crate) fixed_height: Option<f64>,
 }
 
 /// Screen rectangle of a panel data area.
@@ -853,12 +871,45 @@ fn text_lines(
     }
 }
 
+/// Return the height in pixels that [`render`] gives a figure with its row heights.
+fn total_height(figure: &FigureSpec) -> f64 {
+    let mut top = 8.0;
+    if !figure.title.is_empty() {
+        top += 26.0;
+    }
+    top += 2.0 + legend_rows(&figure.legend, figure.width - 32.0).len() as f64 * LEGEND_ROW + 6.0;
+    for row in &figure.rows {
+        top += row.gap;
+        if !row.heading.is_empty() {
+            top += FONT_SIZE + 4.0;
+        }
+        top += row.panels.iter().map(top_band).fold(0.0, f64::max)
+            + row.height
+            + row.panels.iter().map(bottom_band).fold(0.0, f64::max);
+    }
+    let notes: usize = figure
+        .notes
+        .iter()
+        .map(|note| wrap(note, figure.width - 16.0, NOTE_SIZE).len())
+        .sum();
+    (top + 4.0 + notes as f64 * (NOTE_SIZE + 4.0) + 22.0).round()
+}
+
 /// Lay out and draw a figure on one SVG canvas.
 ///
 /// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
 /// Output: the SVG document with the counts of the description and the count note
 /// `"{items} shown: N; omitted as nonfinite: M"`.
 pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
+    if let Some(total) = figure.fixed_height
+        && !figure.rows.is_empty()
+    {
+        let mut adjusted = figure.clone();
+        adjusted.fixed_height = None;
+        let natural = total_height(&adjusted);
+        adjusted.rows[0].height = (adjusted.rows[0].height + total - natural).max(60.0);
+        return render(&adjusted);
+    }
     let width = figure.width;
     let mut top = 8.0;
     let mut title_y = None;
