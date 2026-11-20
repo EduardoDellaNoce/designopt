@@ -571,6 +571,44 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
+/// A legend entry without a marker keeps its slot, faded, in an animation frame and leaves the
+/// static view; the global best is optional before any finite observation.
+///
+/// Fixture: the six-member particle-swarm record of the pair test without a global best position.
+///
+/// Regression: legend entries that move between frames, an absent entry listed in the static
+/// view, a missing faded-entry note, or a pull drawn to a global best that does not exist.
+#[test]
+fn absent_legend_entries_fade_in_frames_and_leave_the_static_view() {
+    let (lower, upper, mut swarm) = six_member_history(PopulationStage::ParticleSwarm, 2);
+    swarm[0].global = None;
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    let options = PopulationStageOptions::default();
+    let entry = |data: &designopt_plotting::PopulationStageData| {
+        data.panels[0]
+            .legend
+            .iter()
+            .find(|e| e.text == "global best position")
+            .map(|e| e.present)
+    };
+    let frame = population_stage_data(&history, Some(0), None, &options).unwrap();
+    assert_eq!(entry(&frame), Some(false));
+    assert_eq!(frame.panels[0].legend.len(), 9);
+    assert_eq!(frame.panels[0].highlight.links.len(), 1);
+    let still = population_stage_data(&history, None, None, &options).unwrap();
+    assert_eq!(entry(&still), None);
+    assert_eq!(still.panels[0].legend.len(), 8);
+    let plot = PlotOptions::default();
+    let faded = population_stage_svg(&history, Some(0), None, &options, &plot).unwrap();
+    assert!(
+        faded
+            .svg
+            .contains("faded legend entries: not drawn in this frame")
+    );
+    let drawn = population_stage_svg(&history, None, None, &options, &plot).unwrap();
+    assert!(!drawn.svg.contains("faded legend entries"));
+}
+
 /// Return a history of `records` within the bounds, without retained populations.
 fn history_of<'a>(
     lower: &'a Array1<f64>,

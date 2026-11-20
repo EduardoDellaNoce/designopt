@@ -281,9 +281,9 @@ global best positions). `designopt_examples::population_stages` converts `design
 - `frame: None` draws the last record as a static view: legend entries without a marker are
   removed, and each variable whose designs fill at most 15 % of its axis range is zoomed (with grey
   edge triangles for markers outside the window); panels with one screen scale zoom only when every
-  variable qualifies. `frame: Some(k)` draws an animation frame: bound limits, every legend entry in
-  its slot (faded when absent), and one figure size for all frames, so the frames can be written as
-  a numbered sequence.
+  variable qualifies. `frame: Some(k)` draws an animation frame: the same limits in every frame (the
+  bounds, or the observed populations, without zoom), every legend entry in its slot (faded when
+  absent), and one figure size for all frames, so the frames can be written as a numbered sequence.
 - `plot.width` and `plot.height` are the size of each panel; about 330 by 300 pixels give the
   proportions of the DesignOptPy figure. The one-column print layout of DesignOptPy
   (`column="single"`: a four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not
