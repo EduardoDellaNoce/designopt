@@ -1002,6 +1002,7 @@ The `no-valid-sample` reason:
 Records and exports:
 
 - `designoptpy.sso` exports `SsoTerminationReason`, the iteration records `BoxIterationRecord` and `ComponentIterationRecord`, and their `IterationTimings`.
+  It also exports the run records `SsoOperationSummary`, `FinalizationTimings`, and `ComponentFinalLeanness`, and the measure policy `MeasureOptions`.
 - A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
@@ -1254,6 +1255,7 @@ The reader does not check the other sheets, because it never loads them.
 
 An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
 `<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.
+A name that is a field of the options record is always that field: the component field `measure_options` holds a `MeasureOptions`, while `measure_options` in a box table holds the keywords of the box `measure` function.
 Names are exact: letter case, spaces, and punctuation count, and no name has an alias.
 A column that names no option of the selected record raises `ValueError` before any model work, also when its cells are blank.
 For example, a box table rejects the component field `use_padding`.
@@ -1268,7 +1270,7 @@ The batch runner then applies these cell rules:
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is a flat vector too, so it sets the schedule `(2, 4)`.
 - `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, `maximum_sampler_evaluations`, and `maximum_reused_samples`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
-- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
+- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; `leanness_order` is `score-ascending`, `score-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
 - A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.
 
