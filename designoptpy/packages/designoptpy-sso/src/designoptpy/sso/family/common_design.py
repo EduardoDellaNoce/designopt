@@ -52,14 +52,17 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 from designoptpy.core.evaluation import deficit_to_label_score
 from designoptpy.core.geometry import Box
 from designoptpy.sso._sample_contracts import _binary_labels
-from designoptpy.sso.family.polyhedral import PolyhedralIntersection, polyhedral_intersection
-from designoptpy.sso.family.search_adapters import (
+from designoptpy.sso.family.polyhedral import (
     DEFAULT_FEASIBILITY_TOLERANCE,
+    PolyhedralIntersection,
+    _validate_feasibility_tolerance,
+    polyhedral_intersection,
+)
+from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _inequality_values,
     _remembered,
     _solve_bounded_subproblem,
-    _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
@@ -642,8 +645,11 @@ class CommonDesignOptions(ImmutableArrayRecord):
     physical_linear_inequalities : tuple[FloatArray, FloatArray] | None
         Optional rows ``(A, b)`` of an outer linear description of the physical constraint:
         every design whose physical residuals are at most ``feasibility_tolerance`` satisfies
-        ``A @ x <= b``. Component hull facets are an example. The linear program uses them;
-        the witness check still calls ``constraint_function``. Default ``None``.
+        ``A @ x <= b`` within ``feasibility_tolerance``, that is,
+        ``A @ x - b <= feasibility_tolerance``. Component hull facets are an example: their
+        physical residual is the facet residual, so they meet the rows only within the
+        tolerance. The linear program relaxes each row by this allowance; the witness check
+        still calls ``constraint_function``. Default ``None``.
     reuse_observations : bool, default=True
         Whether one search scores each distinct design row once (exact observation reuse). The
         solver requests the objective and the inequalities at the same points, and the result
@@ -899,8 +905,9 @@ def _find_common_design(
         Search settings; ``None`` uses the defaults.
     linear_program : PolyhedralIntersection | None, keyword-only
         Test of step 5 that an earlier search of the same regions returned in this call, or
-        ``None``. The test depends only on the regions, their common bounds, and
-        ``physical_linear_inequalities``, so step 5 uses it instead of a new linear program. Step 5
+        ``None``. The test depends only on the regions, their common bounds,
+        ``physical_linear_inequalities``, and ``feasibility_tolerance``, so step 5 uses it
+        instead of a new linear program. Step 5
         still checks an interior center again, because ``score_function`` and
         ``constraint_function`` can keep state.
 
@@ -1135,6 +1142,7 @@ def _find_common_design(
                 lower,
                 upper,
                 physical_inequalities=settings.physical_linear_inequalities,
+                feasibility_tolerance=tolerance,
             )
             if linear_program is None
             else linear_program
@@ -1299,7 +1307,11 @@ def _find_common_design(
     ):
         if linear_program is None:
             linear_program = polyhedral_intersection(
-                selected, lower, upper, physical_inequalities=settings.physical_linear_inequalities
+                selected,
+                lower,
+                upper,
+                physical_inequalities=settings.physical_linear_inequalities,
+                feasibility_tolerance=tolerance,
             )
         if linear_program.decision == "empty" or (
             settings.accept_linear_program_witness and linear_program.decision == "interior"
@@ -1746,6 +1758,7 @@ class _SubsetSearch:
             bounds[0],
             bounds[1],
             physical_inequalities=self.options.physical_linear_inequalities,
+            feasibility_tolerance=self.options.feasibility_tolerance,
         )
         if check.decision != "empty":
             return

@@ -398,6 +398,22 @@
   array follow the ascending distinct labels, so a label owns the block of its rank. Before, a label at or above the number of
   distinct labels raised `ValueError` ("group labels must index the supplied array blocks from zero"). Labels `0, ..., k - 1`
   give the same results as before, because their rank equals their value.
+- Result-signal change: the caller rows `physical_linear_inequalities` of the linear-program test receive the allowance
+  `feasibility_tolerance` plus a rounding allowance `K * eps * (|A_row| @ reach + |b|)`, as the plane rows receive theirs. Before,
+  they had no allowance, although the physical check accepts a design that violates such a row by up to the tolerance (hull facet
+  rows, for example), so a certificate could exclude a physically feasible design. A system that is empty only by a margin below
+  the allowance is now undecided (a search miss) instead of certified infeasible. The documented contract changes accordingly:
+  physically feasible designs satisfy the rows within `feasibility_tolerance`, not exactly. `find_common_design` passes its
+  `feasibility_tolerance` to the test.
+- `polyhedral_intersection` gains `physical_equalities=(E, e)` and `feasibility_tolerance` (default `1e-6`). Equality rows hold
+  exactly in the LP, also without inequality rows, and enter the certificate with multipliers of any sign and the allowance
+  `feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)`; the rounding factor becomes `(n_rows + n_equalities + d + 3) * eps`.
+  An equality row without a free coordinate is dropped when its offset is exactly zero, and otherwise gives an undecided test
+  without an LP. An equality system without a solution in the box gives an undecided test without a point.
+  `PolyhedralIntersection.equality_count` reports the equality rows. `CommonDesignOptions` gains no equality option.
+- `PolyhedralIntersection.minimax_point` keeps the LP point of every optimum, for every decision: the design of smallest largest
+  normalized residual, clipped to the common bounds. It equals `point` for an interior decision and is `None` without an LP optimum.
+  Before, an empty or undecided test kept no point.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.

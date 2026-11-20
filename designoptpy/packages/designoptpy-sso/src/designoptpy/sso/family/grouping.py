@@ -53,10 +53,12 @@ from designoptpy.sso.family.common_design import (
     all_inclusive_bounds,
     common_bounds,
 )
-from designoptpy.sso.family.search_adapters import (
+from designoptpy.sso.family.polyhedral import (
     DEFAULT_FEASIBILITY_TOLERANCE,
-    _inequality_values,
     _validate_feasibility_tolerance,
+)
+from designoptpy.sso.family.search_adapters import (
+    _inequality_values,
 )
 from designoptpy.sso.family.search_state import (
     CliqueGroupingResult,

@@ -37,6 +37,7 @@ from designoptpy.sso.family import (
     CommonalityValidationResult,
     CommonDesignOptions,
     CommonDesignResult,
+    PolyhedralIntersection,
     RandomGroupingOptions,
     SearchOutcome,
     SubproblemResult,
@@ -49,6 +50,7 @@ from designoptpy.sso.family import (
     group_boxes,
     group_intervals,
     interval_commonality,
+    polyhedral_intersection,
     random_compatible_groups,
     validate_component_commonality,
 )
@@ -3910,3 +3912,147 @@ def test_unsupported_region_class_skips_the_linear_program() -> None:
     assert result.outcome is SearchOutcome.SEARCH_MISS
     assert result.linear_program is not None
     assert result.linear_program.decision == "not-applicable"
+
+
+def _unit_interval_test(
+    dimension: int,
+    *,
+    inequalities: tuple[list[list[float]], list[float]] | None = None,
+    equalities: tuple[list[list[float]], list[float]] | None = None,
+    feasibility_tolerance: float = 1e-6,
+) -> PolyhedralIntersection:
+    """Run the linear-program test of one box region on the unit box with caller rows.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables; the region domain and box are ``[0, 1]**dimension``.
+    inequalities, equalities : tuple[list[list[float]], list[float]] | None
+        Caller rows ``(A, b)`` of ``A @ x <= b`` and ``(E, e)`` of ``E @ x = e``.
+    feasibility_tolerance : float, default=1e-6
+        Allowance of the caller rows.
+
+    Returns
+    -------
+    PolyhedralIntersection
+        Decision and evidence of the test.
+    """
+    box = Box(np.zeros(dimension), np.ones(dimension))
+    return polyhedral_intersection(
+        [BoundingBoxRegion(box, box)],
+        np.zeros(dimension),
+        np.ones(dimension),
+        physical_inequalities=None
+        if inequalities is None
+        else (np.asarray(inequalities[0]), np.asarray(inequalities[1])),
+        physical_equalities=None
+        if equalities is None
+        else (np.asarray(equalities[0]), np.asarray(equalities[1])),
+        feasibility_tolerance=feasibility_tolerance,
+    )
+
+
+def test_linear_program_accepts_caller_equality_rows() -> None:
+    """Caller equality rows hold exactly in the program and enter the emptiness certificate.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A. In ``[0, 1]**2`` with ``x0 + x1 = 0.5``, the point of the line farthest from the box faces
+    is ``[0.25, 0.25]``, at distance ``0.25``: ``s = -0.25`` and the decision is interior.
+    B. In ``[0, 1]`` with ``x0 <= 0.1`` and ``x0 = 0.6``, the equality fixes ``x0 = 0.6``, which
+    violates the inequality by ``0.5``: ``s = 0.5``. The multipliers ``y = 1`` and ``z = -1``
+    give ``g = 0`` and ``R = 0.1 - 0.6`` plus the allowances, so the certificate residual is
+    about ``-0.5`` and proves emptiness. The minimax point is ``[0.6]``.
+    C. ``x0 = 3`` has no solution in ``[0, 1]``: the program is infeasible, so the decision is
+    undecided without a point.
+
+    Regression: Equality rows are ignored, their multipliers are missing from the certificate,
+    or an infeasible program is reported as empty.
+    """
+    interior = _unit_interval_test(2, equalities=([[1.0, 1.0]], [0.5]))
+    assert interior.decision == "interior" and interior.equality_count == 1
+    assert interior.point is not None and interior.largest_normalized_residual is not None
+    np.testing.assert_allclose(interior.point, [0.25, 0.25], rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(interior.largest_normalized_residual, -0.25, rtol=0.0, atol=1e-9)
+    empty = _unit_interval_test(1, inequalities=([[1.0]], [0.1]), equalities=([[1.0]], [0.6]))
+    assert empty.decision == "empty" and empty.point is None
+    assert empty.minimax_point is not None and empty.largest_normalized_residual is not None
+    np.testing.assert_allclose(empty.minimax_point, [0.6], rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(empty.largest_normalized_residual, 0.5, rtol=0.0, atol=1e-9)
+    assert empty.certificate_residual is not None
+    np.testing.assert_allclose(empty.certificate_residual, -0.5, rtol=0.0, atol=1e-5)
+    infeasible = _unit_interval_test(1, equalities=([[1.0]], [3.0]))
+    assert infeasible.decision == "undecided"
+    assert infeasible.point is None and infeasible.minimax_point is None
+    with pytest.raises(ValueError, match="physical equality rows must have shape"):
+        _unit_interval_test(1, equalities=([[1.0, 1.0]], [0.5]))
+
+
+def test_caller_rows_receive_the_feasibility_allowance() -> None:
+    """A gap below the caller-row allowance is undecided; the same gap without it is empty.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Case D: ``x0 <= 0.4`` and ``x0 >= 0.4 + 5e-7`` exclude each other by ``5e-7``. The minimax
+    point is the middle of the gap, ``0.4 + 2.5e-7``, with ``s = 2.5e-7``. The physical check
+    accepts a residual up to ``feasibility_tolerance``, so with ``1e-6`` that point is a
+    physically feasible design, and no certificate may exclude it. With ``0`` the rows have only
+    their rounding allowance, and the certificate proves emptiness.
+
+    Regression: A certificate excludes a design that the physical check accepts within the
+    tolerance.
+    """
+    rows = ([[1.0], [-1.0]], [0.4, -(0.4 + 5e-7)])
+    allowed = _unit_interval_test(1, inequalities=rows)
+    exact = _unit_interval_test(1, inequalities=rows, feasibility_tolerance=0.0)
+    assert allowed.decision == "undecided" and exact.decision == "empty"
+    for test in (allowed, exact):
+        assert test.minimax_point is not None and test.largest_normalized_residual is not None
+        np.testing.assert_allclose(test.minimax_point, [0.4 + 2.5e-7], rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(test.largest_normalized_residual, 2.5e-7, rtol=0.0, atol=1e-9)
+    assert allowed.certificate_residual is not None and allowed.certificate_residual >= 0.0
+    assert exact.certificate_residual is not None and exact.certificate_residual < 0.0
+
+
+def test_linear_program_reports_the_minimax_point_of_empty_and_undecided_tests() -> None:
+    """The program point is kept as evidence of empty and undecided tests, not as a witness.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Case E: ``x0 <= 0.2`` and ``x0 >= 0.6`` violate each other by ``0.4``; the point of smallest
+    largest residual is the middle ``0.4`` with ``s = 0.2``, and the certificate proves
+    emptiness. Case F: ``x0 <= 0.4`` and ``x0 >= 0.4`` touch at ``0.4``, so ``s = 0`` and the test
+    cannot decide. In both cases ``point``, the Chebyshev center of an interior test, stays
+    ``None``.
+
+    Regression: The diagnostic point is dropped, or it is reported as an interior center.
+    """
+    empty = _unit_interval_test(1, inequalities=([[1.0], [-1.0]], [0.2, -0.6]))
+    touching = _unit_interval_test(1, inequalities=([[1.0], [-1.0]], [0.4, -0.4]))
+    assert empty.decision == "empty" and touching.decision == "undecided"
+    for test, residual in ((empty, 0.2), (touching, 0.0)):
+        assert test.point is None
+        assert test.minimax_point is not None and test.largest_normalized_residual is not None
+        np.testing.assert_allclose(test.minimax_point, [0.4], rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(test.largest_normalized_residual, residual, rtol=0.0, atol=1e-9)

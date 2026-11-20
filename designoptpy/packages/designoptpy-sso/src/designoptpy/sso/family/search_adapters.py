@@ -53,6 +53,7 @@ import numpy as np
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 from designoptpy.core.evaluation import finite_solver_residuals
+from designoptpy.sso.family.polyhedral import DEFAULT_FEASIBILITY_TOLERANCE
 from designoptpy.sso.family.search_state import (
     CheckSource,
     RejectionReason,
@@ -65,9 +66,6 @@ type ScalarObjective = Callable[[FloatArray], float]
 type InequalityConstraint = Callable[[FloatArray], FloatArray]
 type EqualityConstraint = Callable[[FloatArray], FloatArray]
 type MembershipCheck = Callable[[FloatArray], bool]
-
-DEFAULT_FEASIBILITY_TOLERANCE = 1e-6
-"""Default absolute allowance of inequality and equality residuals in family verification."""
 
 
 class BoundedOptimizer(Protocol):
@@ -376,34 +374,6 @@ def _validate_reuse_observations(value: object) -> bool:
     if not isinstance(value, bool):
         raise TypeError("reuse_observations must be a boolean")
     return value
-
-
-def _validate_feasibility_tolerance(value: object) -> float:
-    """Return the absolute residual allowance of family verification as a float.
-
-    Parameters
-    ----------
-    value : object
-        Candidate tolerance: a finite nonnegative real scalar.
-
-    Returns
-    -------
-    float
-        The tolerance.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is a Boolean or not a real number.
-    ValueError
-        If ``value`` is negative, NaN, or infinite.
-    """
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.number)):
-        raise TypeError("feasibility_tolerance must be a real number")
-    tolerance = float(value)
-    if not np.isfinite(tolerance) or tolerance < 0.0:
-        raise ValueError("feasibility_tolerance must be finite and nonnegative")
-    return tolerance
 
 
 def _inequality_values(value: object, name: str) -> FloatArray:

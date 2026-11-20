@@ -1315,12 +1315,20 @@ Certificates of `find_common_design`:
   with each row scaled by its largest coefficient and then by its norm: minimize `s` subject to every normalized row residual and every box-face distance at most `s`.
   Its solution is the Chebyshev center, the center of the largest inscribed ball. `s < 0` gives a point far from every boundary, which is verified like any witness (reason `linear-program`).
   Otherwise the LP multipliers `y >= 0` are checked as a Farkas certificate in design units: for the rows `P @ x <= q`, `M = sum(min(g * lower, g * upper))` with `g = y @ P` bounds `g @ x` from below over the box,
-  so `M > y @ q` proves that no design satisfies every row. Each plane row is relaxed by the largest rounding allowance of its membership test,
-  and the check adds a rounding allowance of `(n_rows + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
+  so `M > y @ (q + delta)` proves that no accepted design satisfies every row. Each plane row is relaxed by the largest rounding allowance of its membership test,
+  and each caller row by `feasibility_tolerance` plus the rounding allowance `K * eps * (|A_row| @ reach + |b|)`, with `K = max(10, d + 2)` and `reach = max(|lower|, |upper|)`.
+  The check adds a rounding allowance of `(n_rows + n_equalities + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
+  The LP point of every optimum is kept as `minimax_point`: the design whose largest normalized residual `s` is smallest. It equals the center for an interior decision.
 - An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
-  `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
-  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, the certificate residual,
+  `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies within `feasibility_tolerance` (`A @ x - b <= feasibility_tolerance`),
+  for example component hull facets, whose physical residual is the facet residual.
+  A system that is empty only by a margin below this allowance is undecided, because the physical check accepts a design that violates a row by up to the tolerance.
+  `polyhedral_intersection` itself also accepts caller equality rows `physical_equalities=(E, e)`. They hold exactly in the LP, and the certificate adds `z @ E` to `g` and `z @ e + |z| @ delta_e` to its bound,
+  with multipliers `z` of any sign and the allowance `delta_e = feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)`.
+  An equality system without a solution in the box gives an undecided test without a point. An interior point meets the equality rows only up to the LP solver tolerance,
+  so check `|E @ x - e| <= feasibility_tolerance` before you use it. `find_common_design` passes no equality rows.
+  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, equality count, LP status, the optimal `s`, the minimax point, the certificate residual,
   and for an empty decision the candidate infeasible `core`: the regions that own a row with a positive multiplier or set a bound that the check uses.
 - `store_certificate_core` (default `False`) makes a family subset search prove that core again with its own common bounds.
   A checked core certificate is stored, so it prunes every later superset of the core, for example in the top-down exhaustive traversal.
