@@ -1302,6 +1302,9 @@ id,reference_id,number_samples,exploration_samples,maximum_function_evaluations,
 base,,100,[100 200],Inf,true,"{'mode','score-ascending'}"
 ```
 
+`designoptpy.sso.batch_plotting` draws the runs of a batch side by side (see [Projections and plots](#projections-and-plots)).
+`batch_box_metric_series` and `batch_component_metric_series` return the compared measure, purity, and evaluation series of the selected cases without Matplotlib, with finite-value masks and an availability status per case.
+
 Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
 Only finite numeric option values are plotted.
 All includes related cases even when several recorded options differ.
@@ -1689,7 +1692,15 @@ Metric plotters return figures and close only figures that they created when a s
 The `GrowthRate` view of `plot_box_metrics` and `plot_component_metrics` draws the target purity of the run, read from the options of the result when its growth rate adapts; a different `target_accepted_fraction` raises `ValueError`, because a target that the adaptation never used makes the growth rule look broken. Precomputed metrics hold no options, so there the argument sets the drawn target.
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.
-Each run adds about ten such figures. Pass `include_run_views=False` to draw only the cross-run views, for example to inspect a large batch without saving.
+Each run adds about ten such figures.
+`plot_families` selects the figure families: `"individual"` (the per-run views), `"comparison"`, and `"sensitivity"`, as `BatchPlotFamily` members or their exact texts; the default draws all three.
+Pass `plot_families=("comparison", "sensitivity")` to draw only the cross-run views, for example to inspect a large batch without saving. An empty collection draws nothing, and an unknown name raises `ValueError` before any figure is drawn.
+`case_ids` draws only the cases with these exact IDs, in case order; `None` (the default) draws every case. An empty or unknown selection raises `ValueError`. The other checks run on the full batch first, so a selection does not repair a misaligned batch.
+`batch_box_metric_series` and `batch_component_metric_series`, exported from `designoptpy.sso`, return the drawn data without a figure: per case, the measure before trimming (divided by the box measure when one applies), the sample purity, and the cumulative evaluations of each retained iteration as float64 arrays.
+Each series has finite-value masks (`MetricAvailability`), so a missing value is never read as zero, and a `BatchSeriesStatus`: `available` (some iteration has finite values of all three series), `processed-unavailable` (iterations, but none with three finite values), or `unavailable` (no retained iteration).
+`run_status` holds the termination reason of an optimization result; precomputed metrics hold none, so it is `None` for them.
+The plots leave out a run whose series is `unavailable`, also the box run of a component batch, and name it in the comparison captions: "omitted (no retained history): <ID>, ...". Reference roles and sensitivity groups form over the drawn runs.
+A `processed-unavailable` run stays; its nonfinite values draw no marker and no value, and the final-value view keeps its row and name.
 The cross-run views are `PerformanceComparison-Evaluations` (measure and sample purity over the evaluations), `PerformanceComparison-Cost` (last measure against total evaluations, one labeled point per run), `PerformanceComparisonFinal` (one row per run: last measure, last purity, total evaluations), and one `OptionSensitivity/<option>/<reference ID>/Sensitivity` figure per numeric option and reference case.
 In a large batch, the Cost view labels clusters of overlapping points with letters, named in a key below the plot.
 Reference runs are dark grey with diamonds. Up to six runs, each other run has its own color, line style, and marker; with more runs, the others become grey context lines. Open markers flag runs whose last sample purity is below 1.

@@ -17,6 +17,10 @@ starts therefore support controlled comparisons. Matching initial states does no
 identical later draws when cases consume randomness differently. The SSO options hold no random
 state, so a case cannot set its own generator.
 A typed options object stores validated named fields instead of unrestricted option keys.
+
+The module also prepares the data of the batch figures without Matplotlib:
+:func:`batch_box_metric_series` and :func:`batch_component_metric_series` return the plotted
+measure, purity, and evaluation series with finite-value masks and an availability status.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluator, RequirementSpace
-from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
@@ -82,6 +86,7 @@ from .models import (
     LeannessPolicy,
     OptimizationPhase,
     Schedule,
+    SsoTerminationReason,
     TrimmingOrderMode,
     TrimmingPasses,
 )
@@ -2422,3 +2427,493 @@ def iter_batch_sso_stochastic_analysis(
             del completed
     else:
         yield from _run_cases_in_order(run_case, len(processed), baseline, worker_count)
+
+
+class BatchPlotFamily(StrEnum):
+    """Figure family that the batch plotters draw.
+
+    - ``individual``: the single-run views of each drawn case.
+    - ``comparison``: the cross-run views ``PerformanceComparison-Evaluations``,
+      ``PerformanceComparison-Cost``, and ``PerformanceComparisonFinal``.
+    - ``sensitivity``: the one-option views
+      ``OptionSensitivity/<option>/<reference ID>/Sensitivity``.
+
+    The plotters of :mod:`designoptpy.sso.batch_plotting` take a collection of these values,
+    or their exact text, in ``plot_families``.
+    """
+
+    INDIVIDUAL = "individual"
+    COMPARISON = "comparison"
+    SENSITIVITY = "sensitivity"
+
+
+class BatchSeriesStatus(StrEnum):
+    """Availability of the comparison series of one batch run.
+
+    - ``available``: at least one retained iteration has finite values of all three
+      metrics: the measure, the sample purity, and the cumulative evaluations.
+    - ``processed-unavailable``: the run retained iterations, but no iteration has finite
+      values of all three metrics.
+    - ``unavailable``: the run retained no history (zero iterations).
+
+    The status describes the evidence, not the quality of the run. A missing value is not a
+    zero: a zero measure is a measured value, while a NaN measure is no measurement. The
+    batch plotters leave out only ``unavailable`` runs, because they have nothing to draw. A
+    ``processed-unavailable`` run keeps its row and name, and its nonfinite values draw
+    nothing.
+    """
+
+    AVAILABLE = "available"
+    PROCESSED_UNAVAILABLE = "processed-unavailable"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class MetricAvailability(ImmutableArrayRecord):
+    """Finite-value masks of the three comparison series of one batch run.
+
+    An entry is True where the series value is finite. False marks a missing or undefined
+    value: NaN, or plus or minus infinity. A mask keeps missing evidence apart from a numeric
+    zero, so a reader never takes an unmeasured value for a measured zero.
+
+    Attributes
+    ----------
+    measure : BoolArray
+        Shape ``(n_iterations,)``. Mask of :attr:`BatchMetricSeries.measure`.
+    purity : BoolArray
+        Shape ``(n_iterations,)``. Mask of :attr:`BatchMetricSeries.purity`.
+    evaluations : BoolArray
+        Shape ``(n_iterations,)``. Mask of :attr:`BatchMetricSeries.evaluations`.
+    """
+
+    measure: BoolArray
+    purity: BoolArray
+    evaluations: BoolArray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class BatchMetricSeries(ImmutableArrayRecord):
+    """Comparison series of one batch run: measure, sample purity, and cumulative evaluations.
+
+    The batch plotters draw these values. Each array has one entry per retained iteration, in
+    iteration order. A nonfinite value keeps its position, so the three arrays stay aligned.
+
+    Attributes
+    ----------
+    id : str
+        Case ID, or ``"box"`` for the box run of a component batch.
+    measure : FloatArray
+        Shape ``(n_iterations,)``. Measure of the sampled candidate region before trimming, in
+        the units of the configured measure function. With a normalization, each value is
+        divided by it, and the series is dimensionless (1 means "as large as the box").
+    purity : FloatArray
+        Shape ``(n_iterations,)``. Sample purity of each iteration: the fraction of good
+        samples, an estimate in ``[0, 1]``.
+    evaluations : FloatArray
+        Shape ``(n_iterations,)``. Cumulative evaluation count of each iteration, as float64.
+    availability : MetricAvailability
+        Finite-value masks of the three series.
+    status : BatchSeriesStatus
+        ``unavailable`` for zero iterations; ``processed-unavailable`` when no iteration has
+        finite values of all three series; otherwise ``available``.
+    run_status : SsoTerminationReason or None
+        Primary termination reason of the run (``termination_reason`` of an optimization
+        result), such as ``iteration-limit``. ``None`` for precomputed metrics, which hold no
+        termination reason.
+    """
+
+    id: str
+    measure: FloatArray
+    purity: FloatArray
+    evaluations: FloatArray
+    availability: MetricAvailability
+    status: BatchSeriesStatus
+    run_status: SsoTerminationReason | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class BatchMetricSeriesResult(ImmutableArrayRecord):
+    """Comparison series of the selected runs of a batch, with the measure normalization.
+
+    Attributes
+    ----------
+    series : tuple[BatchMetricSeries, ...]
+        One series per selected case, in case order.
+    box_series : BatchMetricSeries or None
+        Series of the box run of a component batch, with the ID ``"box"`` and the same
+        normalization as the case series; ``None`` without a box run.
+    normalization : float or None
+        Positive finite divisor of every measure, or ``None`` when the measures stay raw.
+    """
+
+    series: tuple[BatchMetricSeries, ...]
+    box_series: BatchMetricSeries | None
+    normalization: float | None
+
+
+def _check_case_ids(cases: Sequence[BatchCase]) -> None:
+    """Require batch cases with unique exact IDs.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases; an empty sequence is valid.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    TypeError
+        If an entry is not a ``BatchCase``.
+    ValueError
+        If two case IDs are equal.
+    """
+    if any(not isinstance(case, BatchCase) for case in cases):
+        raise TypeError("cases must contain BatchCase instances")
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError("cases must have unique IDs")
+
+
+def _selected_positions(
+    cases: Sequence[BatchCase], case_ids: Sequence[str] | None
+) -> tuple[int, ...]:
+    """Return the positions of the cases that ``case_ids`` selects, in case order.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases with unique IDs.
+    case_ids : Sequence[str] or None
+        Exact IDs of the selected cases, in any order; a repeated ID selects its case once.
+        ``None`` selects every case.
+
+    Returns
+    -------
+    tuple[int, ...]
+        Zero-based case positions in increasing order. The request order does not reorder
+        the cases.
+
+    Raises
+    ------
+    TypeError
+        If ``case_ids`` is a string, or an entry is not a string.
+    ValueError
+        If ``case_ids`` is empty or names an ID that no case has. The message lists each
+        unknown ID once, in request order.
+    """
+    if case_ids is None:
+        return tuple(range(len(cases)))
+    if isinstance(case_ids, str):
+        raise TypeError("case_ids must be a sequence of strings, not a string")
+    requested = tuple(case_ids)
+    if any(not isinstance(value, str) for value in requested):
+        raise TypeError("case_ids must contain only strings")
+    if not requested:
+        raise ValueError("case_ids must name at least one case; pass None to select every case")
+    known = {case.id for case in cases}
+    unknown = [value for value in dict.fromkeys(requested) if value not in known]
+    if unknown:
+        raise ValueError(f"unknown case_ids: {', '.join(unknown)}")
+    chosen = set(requested)
+    return tuple(index for index, case in enumerate(cases) if case.id in chosen)
+
+
+def _run_metrics(value: object) -> tuple[BoxRunMetrics, SsoTerminationReason | None]:
+    """Return the metrics and the primary termination reason of one batch run.
+
+    Parameters
+    ----------
+    value : object
+        Precomputed ``BoxRunMetrics`` or ``ComponentRunMetrics``, or a box or component
+        optimization result.
+
+    Returns
+    -------
+    tuple of (BoxRunMetrics, SsoTerminationReason or None)
+        The metrics, computed with :func:`postprocess_box` or :func:`postprocess_components`
+        for an optimization result, and its ``termination_reason``. Precomputed metrics hold
+        no termination reason, so the reason is ``None`` for them.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is neither metrics nor an optimization result.
+    """
+    if isinstance(value, BoxRunMetrics):
+        return value, None
+    if isinstance(value, ComponentOptimizationResult):
+        return postprocess_components(value), value.termination_reason
+    if isinstance(value, BoxOptimizationResult):
+        return postprocess_box(value), value.termination_reason
+    raise TypeError("results must contain run metrics or optimization results")
+
+
+def _metric_series(
+    identifier: str,
+    metrics: BoxRunMetrics,
+    normalization: float | None,
+    run_status: SsoTerminationReason | None,
+) -> BatchMetricSeries:
+    """Return the comparison series of one run.
+
+    Parameters
+    ----------
+    identifier : str
+        Case ID, or ``"box"`` for the box run.
+    metrics : BoxRunMetrics
+        Run metrics; ``measure_before_trim``, ``purity``, and ``cumulative_evaluations``
+        are read.
+    normalization : float or None
+        Positive finite divisor of the measure, or ``None`` for raw measures.
+    run_status : SsoTerminationReason or None
+        Primary termination reason of the run, or ``None`` when it is not known.
+
+    Returns
+    -------
+    BatchMetricSeries
+        The three series, their finite-value masks, and the status.
+
+    Raises
+    ------
+    ValueError
+        If the three histories have different lengths.
+    """
+    measure = np.asarray(metrics.measure_before_trim, dtype=float)
+    if normalization is not None:
+        measure = measure / normalization
+    purity = np.asarray(metrics.purity, dtype=float)
+    evaluations = np.asarray(metrics.cumulative_evaluations, dtype=float)
+    if not measure.shape == purity.shape == evaluations.shape:
+        raise ValueError(f"metric histories of case {identifier} must have equal lengths")
+    availability = MetricAvailability(
+        measure=np.isfinite(measure),
+        purity=np.isfinite(purity),
+        evaluations=np.isfinite(evaluations),
+    )
+    if measure.size == 0:
+        status = BatchSeriesStatus.UNAVAILABLE
+    elif np.any(availability.measure & availability.purity & availability.evaluations):
+        status = BatchSeriesStatus.AVAILABLE
+    else:
+        status = BatchSeriesStatus.PROCESSED_UNAVAILABLE
+    return BatchMetricSeries(
+        id=identifier,
+        measure=measure,
+        purity=purity,
+        evaluations=evaluations,
+        availability=availability,
+        status=status,
+        run_status=run_status,
+    )
+
+
+def batch_box_metric_series(
+    cases: Sequence[BatchCase],
+    results: Sequence[BoxRunMetrics | BoxOptimizationResult],
+    *,
+    case_ids: Sequence[str] | None = None,
+) -> BatchMetricSeriesResult:
+    """Return the comparison series of a box batch without drawing a figure.
+
+    The function prepares the data that
+    :func:`designoptpy.sso.batch_plotting.plot_batch_box_metrics` draws for the same inputs.
+    For each selected case, it returns the measure before trimming, the sample purity, and the
+    cumulative evaluations of every retained iteration, with finite-value masks and an
+    availability status. It runs no model and draws no random number.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases with unique exact IDs. An empty batch gives an empty result.
+    results : Sequence[BoxRunMetrics | BoxOptimizationResult]
+        One run per case, in case order. An optimization result is converted with
+        :func:`postprocess_box`, and its ``termination_reason`` becomes ``run_status``.
+    case_ids : Sequence[str] or None, default=None
+        Exact IDs of the cases to return; ``None`` returns every case. The result keeps the
+        case order, whatever the request order; a repeated ID selects its case once.
+
+    Returns
+    -------
+    BatchMetricSeriesResult
+        The series of the selected cases, ``box_series=None``, and ``normalization=None``:
+        the measures stay in the units of the configured measure function. The purity lies
+        in ``[0, 1]``, and the counts are float64.
+
+    Raises
+    ------
+    ValueError
+        If ``cases`` and ``results`` differ in length, two case IDs are equal, ``case_ids``
+        is empty or names an unknown ID, or the three histories of a selected case differ
+        in length.
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``, a selected run is neither metrics
+        nor an optimization result, or ``case_ids`` is a string or holds a value that is not
+        a string.
+
+    See Also
+    --------
+    batch_component_metric_series : The same series for a component batch, with a box measure.
+
+    Notes
+    -----
+    The statuses of :class:`BatchSeriesStatus` keep missing evidence apart from zero: a run
+    without retained history is ``unavailable``, not a run with a zero measure. A nonfinite
+    value (NaN or plus or minus infinity) is False in its mask; it does not raise. The count
+    check runs on the full batch, before the selection, so selecting fewer cases does not
+    repair a misaligned batch. IDs compare exactly. A ``reference_id`` that names no case is
+    accepted, because the series do not use it.
+    """
+    if len(cases) != len(results):
+        raise ValueError("cases and metrics must have equal length")
+    _check_case_ids(cases)
+    selected = _selected_positions(cases, case_ids)
+    series: list[BatchMetricSeries] = []
+    for index in selected:
+        metrics, run_status = _run_metrics(results[index])
+        series.append(_metric_series(cases[index].id, metrics, None, run_status))
+    return BatchMetricSeriesResult(series=tuple(series), box_series=None, normalization=None)
+
+
+def _box_measure_normalization(
+    box_metrics: BoxRunMetrics | None,
+    box_measure_stage: str,
+    box_measure_comparison: float | None,
+) -> float | None:
+    """Return the divisor of the measures of a component batch.
+
+    Parameters
+    ----------
+    box_metrics : BoxRunMetrics or None
+        Metrics of the box run, or ``None``.
+    box_measure_stage : str
+        ``"last_sampled_before_trim"`` or ``"final_returned"``.
+    box_measure_comparison : float or None
+        Explicit box measure, or ``None``.
+
+    Returns
+    -------
+    float or None
+        ``box_measure_comparison`` when given; else the last measure before trimming of the
+        box run (stage ``"last_sampled_before_trim"``) or its ``final_measure``
+        (``"final_returned"``); ``None`` without a box run and without an explicit value.
+
+    Raises
+    ------
+    ValueError
+        If the stage is unknown (checked first, also with an explicit value), the selected
+        box measure is unavailable, or the divisor is not finite and positive.
+    """
+    if box_measure_stage not in {"last_sampled_before_trim", "final_returned"}:
+        raise ValueError("box_measure_stage must select sampled or returned geometry")
+    if box_measure_comparison is not None:
+        normalization = float(box_measure_comparison)
+    elif box_metrics is None:
+        if box_measure_stage == "final_returned":
+            raise ValueError("final returned box measure is unavailable; supply box_result")
+        return None
+    elif box_measure_stage == "last_sampled_before_trim":
+        if box_metrics.measure_before_trim.size == 0:
+            raise ValueError(
+                "box_result has no retained measure history; supply box_measure_comparison"
+            )
+        normalization = float(box_metrics.measure_before_trim[-1])
+    else:
+        if box_metrics.final_measure is None:
+            raise ValueError(
+                "final returned box measure is unavailable; supply box_measure_comparison"
+            )
+        normalization = float(box_metrics.final_measure)
+    if not np.isfinite(normalization) or normalization <= 0:
+        raise ValueError("box_measure_comparison must be finite and positive")
+    return normalization
+
+
+def batch_component_metric_series(
+    cases: Sequence[BatchCase],
+    results: Sequence[ComponentRunMetrics | ComponentOptimizationResult],
+    *,
+    case_ids: Sequence[str] | None = None,
+    box_result: BoxRunMetrics | BoxOptimizationResult | None = None,
+    box_measure_stage: str = "last_sampled_before_trim",
+    box_measure_comparison: float | None = None,
+) -> BatchMetricSeriesResult:
+    """Return the comparison series of a component batch without drawing a figure.
+
+    The function prepares the data that
+    :func:`designoptpy.sso.batch_plotting.plot_batch_component_metrics` draws for the same
+    inputs, with the series rules of :func:`batch_box_metric_series`. With a box measure, it
+    divides every measure, the box run's included, by that measure, so 1 means "as large as
+    the box". It runs no model and draws no random number.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases with unique exact IDs. An empty batch gives an empty ``series``.
+    results : Sequence[ComponentRunMetrics | ComponentOptimizationResult]
+        One run per case, in case order. An optimization result is converted with
+        :func:`postprocess_components`, and its ``termination_reason`` becomes ``run_status``.
+    case_ids : Sequence[str] or None, default=None
+        Exact IDs of the cases to return; ``None`` returns every case. The result keeps the
+        case order; a repeated ID selects its case once.
+    box_result : BoxRunMetrics | BoxOptimizationResult | None, default=None
+        Box run of the same problem. Its series is ``box_series``.
+    box_measure_stage : str, default="last_sampled_before_trim"
+        ``"last_sampled_before_trim"`` divides by the last measure before trimming of the box
+        run, the sampled geometry. ``"final_returned"`` divides by its ``final_measure``, the
+        measure of the returned box after final leanness.
+    box_measure_comparison : float or None, default=None
+        Explicit box measure in the units of the configured measure function. It takes
+        precedence over the box measure of ``box_result``.
+
+    Returns
+    -------
+    BatchMetricSeriesResult
+        The series of the selected cases, the box series (``None`` without ``box_result``),
+        and the divisor (``None`` when the measures stay raw: no ``box_result`` and no
+        ``box_measure_comparison``). A normalized measure is dimensionless.
+
+    Raises
+    ------
+    ValueError
+        If ``cases`` and ``results`` differ in length or two case IDs are equal; if
+        ``box_measure_stage`` is unknown (checked also with ``box_measure_comparison``); if the
+        stage ``"final_returned"`` has no ``box_result`` and no ``box_measure_comparison``, or
+        the box run has no ``final_measure``; if the default stage meets a box run without
+        retained measure history; if the divisor is not finite and positive; if ``case_ids``
+        is empty or names an unknown ID; or if the three histories of a run differ in length.
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``, a run is neither metrics nor an
+        optimization result, or ``case_ids`` is a string or holds a value that is not a string.
+
+    See Also
+    --------
+    batch_box_metric_series : Statuses, masks, and the case selection rule.
+
+    Notes
+    -----
+    Example: a component measure of 20 becomes 1 against a sampled box measure of 20, or 4
+    against a returned box measure of 5. The sample purity always belongs to the sampled
+    geometry, so it is never divided. A box run without retained history is accepted with
+    ``box_measure_comparison``, or with ``"final_returned"`` and a ``final_measure``; its
+    series is then ``unavailable``.
+    """
+    if len(cases) != len(results):
+        raise ValueError("cases and metrics must have equal length")
+    _check_case_ids(cases)
+    box = None if box_result is None else _run_metrics(box_result)
+    normalization = _box_measure_normalization(
+        None if box is None else box[0], box_measure_stage, box_measure_comparison
+    )
+    selected = _selected_positions(cases, case_ids)
+    series: list[BatchMetricSeries] = []
+    for index in selected:
+        metrics, run_status = _run_metrics(results[index])
+        series.append(_metric_series(cases[index].id, metrics, normalization, run_status))
+    return BatchMetricSeriesResult(
+        series=tuple(series),
+        box_series=None if box is None else _metric_series("box", box[0], normalization, box[1]),
+        normalization=normalization,
+    )

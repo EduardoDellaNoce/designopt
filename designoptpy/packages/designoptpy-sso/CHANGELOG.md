@@ -211,8 +211,27 @@
   `PerformanceComparison-Purity-Measure`, `PerformanceComparison-TotalEvaluations-Measure`,
   `PerformanceComparisonFinal-Purity-Measure`, the 3-D `PerformanceComparison-TotalEvaluations-Purity-Measure`, and
   the six `Sensitivity{All,Individual}{Measure,TotalEvaluations,Purity}` files are removed, with no alias.
-- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `include_run_views` (default `True`). `False` draws
-  only the cross-run views, so a large batch shown without saving does not open about ten figures per run.
+- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `plot_families` (default: all three families).
+  It selects the figure families `"individual"` (the per-run views), `"comparison"`, and `"sensitivity"`, as
+  `BatchPlotFamily` members or their exact texts. `plot_families=("comparison", "sensitivity")` draws only the cross-run
+  views, so a large batch shown without saving does not open about ten figures per run. A repeated family draws once,
+  an empty collection draws nothing and returns `()`, and an unknown name raises `ValueError` before any figure exists.
+- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `case_ids` (default `None`, every case). The plots
+  draw only the cases with these exact IDs, in case order. An empty selection, an unknown ID, or a bare string raises
+  an error. The count and ID checks still run on the full batch, so a selection does not repair a misaligned batch.
+- Add `batch_box_metric_series` and `batch_component_metric_series`, with the records `BatchMetricSeriesResult`,
+  `BatchMetricSeries`, and `MetricAvailability` and the status `BatchSeriesStatus`. They return the data that the batch
+  plots draw, without Matplotlib: per selected case, the measure before trimming (divided by the box measure of a
+  component batch when one applies), the sample purity, and the cumulative evaluations as float64 arrays, with
+  finite-value masks, a status (`available`, `processed-unavailable`, or `unavailable`), and the termination reason of
+  an optimization result as `run_status`. A nonfinite value is unavailable in its mask; it does not raise, and no value
+  becomes zero.
+- The batch plots leave out a run without retained history (status `unavailable`), also a box run of a component
+  batch, and name it in the comparison captions ("omitted (no retained history): <ID>, ..."); reference roles and
+  sensitivity groups form over the drawn runs. Before, the plots raised `ValueError` ("cannot plot batch results with
+  empty ...") for such a run. A component batch with a box run without retained history and the default box measure
+  stage raises `box_result has no retained measure history; supply box_measure_comparison` (before, `cannot plot
+  batch results with empty box measure`).
 - `plot_sso_comparison_box_component_metrics` draws up to nine views: the new `ComparisonFinal` lists the last
   normalized measure, last sample purity, and total evaluations of each run by name. `MeasureRatioPurity` and
   `EvaluationsPurityNormalizedMeasure` are two-panel views (were a twin-axis view and a 3-D view). `NumberSamples` is left

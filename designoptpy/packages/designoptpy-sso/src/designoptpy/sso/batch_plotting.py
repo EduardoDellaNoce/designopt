@@ -24,14 +24,17 @@ Python frees each one when the caller drops it. They need no closing. The per-ru
 ``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
 ``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
 interactive display. Their ``close_after_saving`` option closes only those per-run figures,
-and ``include_run_views=False`` skips them.
+and ``plot_families=("comparison", "sensitivity")`` skips them. ``case_ids`` draws a subset of
+the cases. :func:`designoptpy.sso.batch.batch_box_metric_series` and
+:func:`designoptpy.sso.batch.batch_component_metric_series` return the drawn data without a
+figure.
 """
 
 from __future__ import annotations
 
 import re
 import textwrap
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
@@ -73,7 +76,15 @@ from designoptpy.core.plotting.style import (
 
 from ._component_orchestration import postprocess_components
 from ._figure_export import _retain_figure
-from .batch import BatchCase
+from .batch import (
+    BatchCase,
+    BatchMetricSeriesResult,
+    BatchPlotFamily,
+    BatchSeriesStatus,
+    _selected_positions,
+    batch_box_metric_series,
+    batch_component_metric_series,
+)
 from .box import postprocess_box
 from .models import (
     BoxOptimizationResult,
@@ -251,6 +262,97 @@ def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> 
     for target in targets:
         if not target.resolve().is_relative_to(root):
             raise ValueError("batch export destination resolves outside save_folder")
+
+
+def _plot_families(
+    value: Collection[BatchPlotFamily | str] | BatchPlotFamily | str,
+) -> frozenset[BatchPlotFamily]:
+    """Return the selected figure families of a batch plotter.
+
+    Parameters
+    ----------
+    value : collection of BatchPlotFamily or str, or one BatchPlotFamily or str
+        Family members or their exact value texts. A single name is one family.
+
+    Returns
+    -------
+    frozenset[BatchPlotFamily]
+        The selected families; a repeated family counts once, and an empty collection gives
+        an empty set.
+
+    Raises
+    ------
+    TypeError
+        If an entry is not a string.
+    ValueError
+        If an entry names no family. The text is checked against the member values before
+        conversion, so the message names the accepted values.
+    """
+    entries = (value,) if isinstance(value, str) else tuple(value)
+    names = {family.value for family in BatchPlotFamily}
+    families: set[BatchPlotFamily] = set()
+    for entry in entries:
+        if not isinstance(entry, str):
+            raise TypeError("plot_families must contain family names")
+        if entry not in names:
+            raise ValueError(
+                f"unknown plot family: {entry}; expected individual, comparison, or sensitivity"
+            )
+        families.add(BatchPlotFamily(entry))
+    return frozenset(families)
+
+
+def _drawn_positions(data: BatchMetricSeriesResult) -> list[int]:
+    """Return the positions of the series that the batch views draw.
+
+    Parameters
+    ----------
+    data : BatchMetricSeriesResult
+        Series of the selected cases.
+
+    Returns
+    -------
+    list[int]
+        Positions in ``data.series`` of the runs whose status is not ``unavailable``, in case
+        order. A run without retained history has nothing to draw, so the views leave it out
+        and name it in the caption (see :func:`_omitted_note`).
+    """
+    return [
+        position
+        for position, series in enumerate(data.series)
+        if series.status is not BatchSeriesStatus.UNAVAILABLE
+    ]
+
+
+def _omitted_note(data: BatchMetricSeriesResult) -> tuple[str, ...]:
+    """Return the caption line that names the selected runs without retained history.
+
+    Parameters
+    ----------
+    data : BatchMetricSeriesResult
+        Series of the selected cases and of the box run.
+
+    Returns
+    -------
+    tuple[str, ...]
+        ``("omitted (no retained history): <ID>, <ID>",)`` with the box run first (named
+        ``box run``) and then the cases in case order; empty when every run has a history.
+        The line keeps a left-out run visible, so an omission is never silent.
+    """
+    names = [
+        *(
+            ("box run",)
+            if data.box_series is not None
+            and data.box_series.status is BatchSeriesStatus.UNAVAILABLE
+            else ()
+        ),
+        *(
+            _identifier(series.id)
+            for series in data.series
+            if series.status is BatchSeriesStatus.UNAVAILABLE
+        ),
+    ]
+    return (f"omitted (no retained history): {', '.join(names)}",) if names else ()
 
 
 def _last(values: np.ndarray, name: str) -> float:
@@ -4426,7 +4528,12 @@ def plot_batch_box_metrics(
     save_folder: str | Path | None = None,
     close_after_saving: bool = True,
     save_options: PlotOptions | None = None,
-    include_run_views: bool = True,
+    plot_families: Collection[BatchPlotFamily | str] | BatchPlotFamily | str = (
+        BatchPlotFamily.INDIVIDUAL,
+        BatchPlotFamily.COMPARISON,
+        BatchPlotFamily.SENSITIVITY,
+    ),
+    case_ids: Sequence[str] | None = None,
     individual_options: PlotOptions | None = None,
     collated_options: PlotOptions | None = None,
     scatter_options: PlotOptions | None = None,
@@ -4438,22 +4545,32 @@ def plot_batch_box_metrics(
 
     The function draws, in this order:
 
-    - with ``include_run_views``, the single-run views of :func:`plot_box_metrics` for each
+    - family ``individual``: the single-run views of :func:`plot_box_metrics` for each
       case, saved in the folder ``<case ID>``;
-    - ``PerformanceComparison-Evaluations``: the measure before trimming and the sample
-      purity of every run over its total evaluations;
-    - ``PerformanceComparison-Cost``: the last measure of every run against its total
-      evaluations, labeled with the case IDs, with the non-dominated runs (the largest
-      measure for a given cost) joined by a thin grey step line, and a dash-dot front of the
-      runs that reached sample purity 1 when it differs. It is not drawn when all
-      runs share one total evaluations count: the final-value view then shows the ranking;
-    - ``PerformanceComparisonFinal``: one row per run with its last measure, last sample
-      purity, and total evaluations;
-    - ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: for each reference case and
-      each option with a numeric reference value, the last measure, the total evaluations,
-      and the last sample purity against the option value. For the option ``growth_rate``,
-      a hatched band marks the requested rates that the optimizer clipped to its rate
-      bounds; the recorded first exploration growth rate gives the executed rate.
+    - family ``comparison``, ``PerformanceComparison-Evaluations``: the measure before
+      trimming and the sample purity of every run over its total evaluations;
+    - family ``comparison``, ``PerformanceComparison-Cost``: the last measure of every run
+      against its total evaluations, labeled with the case IDs, with the non-dominated runs
+      (the largest measure for a given cost) joined by a thin grey step line, and a dash-dot
+      front of the runs that reached sample purity 1 when it differs. It is not drawn when
+      all runs share one total evaluations count: the final-value view then shows the
+      ranking;
+    - family ``comparison``, ``PerformanceComparisonFinal``: one row per run with its last
+      measure, last sample purity, and total evaluations;
+    - family ``sensitivity``, ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: for
+      each reference case and each option with a numeric reference value, the last measure,
+      the total evaluations, and the last sample purity against the option value. For the
+      option ``growth_rate``, a hatched band marks the requested rates that the optimizer
+      clipped to its rate bounds; the recorded first exploration growth rate gives the
+      executed rate.
+
+    The views draw the selected runs that retained a history. A run without retained history
+    (status ``unavailable`` of :class:`~designoptpy.sso.batch.BatchSeriesStatus`) has nothing
+    to draw: it gets no single-run view, and the comparison views name it in the caption line
+    "omitted (no retained history): <ID>, ...". Reference roles and sensitivity groups form over
+    the drawn runs only, so a reference without history removes its group. A run whose values
+    are all nonfinite (status ``processed-unavailable``) stays: its nonfinite values draw no
+    marker and no value, and the final-value view keeps its row and name.
 
     Reference runs are dark grey with diamonds in every view. Up to six runs, each other
     run has its own color, line style, and marker. With more runs, the non-dominated runs
@@ -4488,10 +4605,17 @@ def plot_batch_box_metrics(
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
-    include_run_views : bool, default=True
-        Also draw the single-run views of every case. Each run adds about ten pyplot
-        figures; False draws only the cross-run figures, for example to inspect a large
-        batch without saving.
+    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
+        Figure families to draw: ``"individual"`` (the single-run views),
+        ``"comparison"``, and ``"sensitivity"``, as :class:`~designoptpy.sso.batch.BatchPlotFamily`
+        members or their exact texts. One name selects one family; a repeated family draws
+        once, and an empty collection draws nothing and returns ``()``. Each run adds about
+        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
+        draws only the cross-run figures, for example to inspect a large batch without saving.
+    case_ids : Sequence[str] | None, default=None
+        Exact IDs of the cases to draw, in any order; the figures keep the case order. ``None``
+        draws every case. The other checks run on the full batch first, so selecting fewer
+        cases does not repair a misaligned batch.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -4514,16 +4638,24 @@ def plot_batch_box_metrics(
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures.
+        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
+        ``plot_families`` is empty or no selected run retained a history.
 
     Raises
     ------
     ValueError
         If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
-        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, or a
-        required metric series is empty.
+        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
+        family is unknown, ``case_ids`` is empty or names an unknown ID, the three metric
+        histories of a selected run differ in length, or an export directory resolves
+        outside ``save_folder``.
     TypeError
-        If an entry of ``cases`` is not a ``BatchCase``.
+        If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
+        not a string, or ``case_ids`` is a string or holds a value that is not a string.
+
+    See Also
+    --------
+    designoptpy.sso.batch.batch_box_metric_series : Prepare the plotted data without figures.
 
     Notes
     -----
@@ -4550,16 +4682,24 @@ def plot_batch_box_metrics(
     _require_lengths(cases, results)
     # An unknown print width fails before any figure is drawn.
     column_layout(column)
-    metrics = tuple(_box_metrics(item) for item in results)
+    families = _plot_families(plot_families)
+    selected = _selected_positions(cases, case_ids)
+    chosen = [cases[index] for index in selected]
+    metrics = [_box_metrics(results[index]) for index in selected]
+    # The figure-free series decide which runs are drawn; the views draw the same values.
+    data = batch_box_metric_series(chosen, metrics)
+    drawn = _drawn_positions(data)
+    drawn_cases = [chosen[position] for position in drawn]
+    drawn_metrics = [metrics[position] for position in drawn]
     folder = None if save_folder is None else Path(save_folder)
-    _preflight_export_paths(cases, folder)
+    _preflight_export_paths(chosen, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
     try:
         from .plotting import plot_box_metrics
 
-        if include_run_views:
-            for case, item in zip(cases, metrics, strict=True):
+        if BatchPlotFamily.INDIVIDUAL in families:
+            for case, item in zip(drawn_cases, drawn_metrics, strict=True):
                 figures.extend(
                     plot_box_metrics(
                         item,
@@ -4571,34 +4711,36 @@ def plot_batch_box_metrics(
                     )
                 )
         with _print_width(column):
-            figures.extend(
-                _comparison_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: item.measure_before_trim,
-                    measure_label="measure $V$",
-                    final_label="last measure $V$",
-                    notes=(_MEASURE_NOTE,),
-                    collated_options=_plot_options(collated_options, {}),
-                    scatter_options=_plot_options(scatter_options, {}),
-                    save_folder=folder,
-                    save_options=save_style,
+            if BatchPlotFamily.COMPARISON in families and drawn_cases:
+                figures.extend(
+                    _comparison_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: item.measure_before_trim,
+                        measure_label="measure $V$",
+                        final_label="last measure $V$",
+                        notes=(_MEASURE_NOTE, *_omitted_note(data)),
+                        collated_options=_plot_options(collated_options, {}),
+                        scatter_options=_plot_options(scatter_options, {}),
+                        save_folder=folder,
+                        save_options=save_style,
+                    )
                 )
-            )
-            figures.extend(
-                _sensitivity_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: _last(item.measure_before_trim, "measure"),
-                    measure_label="last measure $V$",
-                    notes=(_MEASURE_NOTE,),
-                    measure_reference=None,
-                    save_folder=folder,
-                    save_options=save_style,
-                    all_options=_plot_options(sensitivity_all_options, {}),
-                    individual_options=_plot_options(sensitivity_individual_options, {}),
+            if BatchPlotFamily.SENSITIVITY in families and drawn_cases:
+                figures.extend(
+                    _sensitivity_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: _last(item.measure_before_trim, "measure"),
+                        measure_label="last measure $V$",
+                        notes=(_MEASURE_NOTE,),
+                        measure_reference=None,
+                        save_folder=folder,
+                        save_options=save_style,
+                        all_options=_plot_options(sensitivity_all_options, {}),
+                        individual_options=_plot_options(sensitivity_individual_options, {}),
+                    )
                 )
-            )
         return tuple(figures)
 
     except BaseException:
@@ -4614,7 +4756,12 @@ def plot_batch_component_metrics(
     save_folder: str | Path | None = None,
     close_after_saving: bool = True,
     save_options: PlotOptions | None = None,
-    include_run_views: bool = True,
+    plot_families: Collection[BatchPlotFamily | str] | BatchPlotFamily | str = (
+        BatchPlotFamily.INDIVIDUAL,
+        BatchPlotFamily.COMPARISON,
+        BatchPlotFamily.SENSITIVITY,
+    ),
+    case_ids: Sequence[str] | None = None,
     individual_options: PlotOptions | None = None,
     collated_options: PlotOptions | None = None,
     scatter_options: PlotOptions | None = None,
@@ -4630,7 +4777,9 @@ def plot_batch_component_metrics(
     The figures are those of :func:`plot_batch_box_metrics`, with the single-run views of
     :func:`plot_component_metrics`. With a box measure (``box_result`` or
     ``box_measure_comparison``), every measure is divided by it, so 1 means "as large as
-    the box". A ``box_result`` also appears as a dashed reference run.
+    the box". A ``box_result`` also appears as a dashed reference run. A ``box_result``
+    without retained history is left out of the comparison views like a run, and the caption
+    line "omitted (no retained history): box run" names it.
 
     Parameters
     ----------
@@ -4649,9 +4798,13 @@ def plot_batch_component_metrics(
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
-    include_run_views : bool, default=True
-        Also draw the single-run views of every case. Each run adds about ten pyplot
-        figures; False draws only the cross-run figures.
+    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
+        Figure families to draw, as in :func:`plot_batch_box_metrics`. Each run adds about
+        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
+        draws only the cross-run figures.
+    case_ids : Sequence[str] | None, default=None
+        Exact IDs of the cases to draw, as in :func:`plot_batch_box_metrics`. The box run is
+        not a case: it is drawn whenever it is given and retained a history.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -4683,14 +4836,28 @@ def plot_batch_component_metrics(
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures.
+        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
+        ``plot_families`` is empty or no selected run retained a history.
 
     Raises
     ------
     ValueError
-        If ``box_measure_stage`` is unknown, the selected box measure is unavailable, the
-        box measure is not finite and positive, or ``column`` is neither ``"full"`` nor
-        ``"single"``.
+        If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
+        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
+        family is unknown, ``case_ids`` is empty or names an unknown ID,
+        ``box_measure_stage`` is unknown, the selected box measure is unavailable, the
+        default stage meets a ``box_result`` without retained measure history
+        (``box_result has no retained measure history; supply box_measure_comparison``), the
+        box measure is not finite and positive, the three metric histories of a selected run
+        differ in length, or an export directory resolves outside ``save_folder``.
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
+        not a string, or ``case_ids`` is a string or holds a value that is not a string.
+
+    See Also
+    --------
+    designoptpy.sso.batch.batch_component_metric_series : Prepare the plotted data without
+        figures.
 
     Notes
     -----
@@ -4717,31 +4884,38 @@ def plot_batch_component_metrics(
     _require_lengths(cases, results)
     # An unknown print width fails before any figure is drawn.
     column_layout(column)
-    metrics = tuple(_component_metrics(item) for item in results)
+    families = _plot_families(plot_families)
+    selected = _selected_positions(cases, case_ids)
+    chosen = [cases[index] for index in selected]
+    metrics = [_component_metrics(results[index]) for index in selected]
     box_metrics = None if box_result is None else _box_metrics(box_result)
-    if box_measure_stage not in {"last_sampled_before_trim", "final_returned"}:
-        raise ValueError("box_measure_stage must select sampled or returned geometry")
-    source = ""
-    if box_measure_comparison is None:
-        if box_metrics is None:
-            if box_measure_stage == "final_returned":
-                raise ValueError("final returned box measure is unavailable; supply box_result")
-            normalization = 1.0
-        elif box_measure_stage == "last_sampled_before_trim":
-            normalization = _last(box_metrics.measure_before_trim, "box measure")
-            source = "last sampled box measure before trimming"
-        else:
-            if box_metrics.final_measure is None:
-                raise ValueError(
-                    "final returned box measure is unavailable; supply box_measure_comparison"
-                )
-            normalization = box_metrics.final_measure
-            source = "returned box measure"
-    else:
-        normalization = float(box_measure_comparison)
+    # The figure-free series check the box measure and decide which runs are drawn; the
+    # views draw the same values.
+    data = batch_component_metric_series(
+        chosen,
+        metrics,
+        box_result=box_metrics,
+        box_measure_stage=box_measure_stage,
+        box_measure_comparison=box_measure_comparison,
+    )
+    drawn = _drawn_positions(data)
+    drawn_cases = [chosen[position] for position in drawn]
+    drawn_metrics = [metrics[position] for position in drawn]
+    box_drawn = (
+        box_metrics
+        if data.box_series is not None
+        and data.box_series.status is not BatchSeriesStatus.UNAVAILABLE
+        else None
+    )
+    normalization = 1.0 if data.normalization is None else data.normalization
+    if box_measure_comparison is not None:
         source = "given box measure"
-    if not np.isfinite(normalization) or normalization <= 0:
-        raise ValueError("box_measure_comparison must be finite and positive")
+    elif box_metrics is None:
+        source = ""
+    elif box_measure_stage == "last_sampled_before_trim":
+        source = "last sampled box measure before trimming"
+    else:
+        source = "returned box measure"
     if source:
         history_label = "relative measure\n" + r"$V / V_\mathrm{box}$"
         final_label = "last relative measure\n" + r"$V / V_\mathrm{box}$"
@@ -4757,14 +4931,14 @@ def plot_batch_component_metrics(
         measure_reference = None
 
     folder = None if save_folder is None else Path(save_folder)
-    _preflight_export_paths(cases, folder)
+    _preflight_export_paths(chosen, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
     try:
         from .plotting import plot_component_metrics
 
-        if include_run_views:
-            for case, item in zip(cases, metrics, strict=True):
+        if BatchPlotFamily.INDIVIDUAL in families:
+            for case, item in zip(drawn_cases, drawn_metrics, strict=True):
                 figures.extend(
                     plot_component_metrics(
                         item,
@@ -4776,36 +4950,40 @@ def plot_batch_component_metrics(
                     )
                 )
         with _print_width(column):
-            figures.extend(
-                _comparison_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: item.measure_before_trim / normalization,
-                    measure_label=history_label,
-                    final_label=final_label,
-                    notes=notes,
-                    box_run=box_metrics,
-                    measure_reference=measure_reference,
-                    collated_options=_plot_options(collated_options, {}),
-                    scatter_options=_plot_options(scatter_options, {}),
-                    save_folder=folder,
-                    save_options=save_style,
+            if BatchPlotFamily.COMPARISON in families and drawn_cases:
+                figures.extend(
+                    _comparison_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: item.measure_before_trim / normalization,
+                        measure_label=history_label,
+                        final_label=final_label,
+                        notes=(*notes, *_omitted_note(data)),
+                        box_run=box_drawn,
+                        measure_reference=measure_reference,
+                        collated_options=_plot_options(collated_options, {}),
+                        scatter_options=_plot_options(scatter_options, {}),
+                        save_folder=folder,
+                        save_options=save_style,
+                    )
                 )
-            )
-            figures.extend(
-                _sensitivity_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: _last(item.measure_before_trim, "measure") / normalization,
-                    measure_label=final_label,
-                    notes=notes,
-                    measure_reference=measure_reference,
-                    save_folder=folder,
-                    save_options=save_style,
-                    all_options=_plot_options(sensitivity_all_options, {}),
-                    individual_options=_plot_options(sensitivity_individual_options, {}),
+            if BatchPlotFamily.SENSITIVITY in families and drawn_cases:
+                figures.extend(
+                    _sensitivity_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: (
+                            _last(item.measure_before_trim, "measure") / normalization
+                        ),
+                        measure_label=final_label,
+                        notes=notes,
+                        measure_reference=measure_reference,
+                        save_folder=folder,
+                        save_options=save_style,
+                        all_options=_plot_options(sensitivity_all_options, {}),
+                        individual_options=_plot_options(sensitivity_individual_options, {}),
+                    )
                 )
-            )
         return tuple(figures)
 
     except BaseException:
