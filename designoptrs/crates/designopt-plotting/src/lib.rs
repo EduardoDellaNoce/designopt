@@ -45,7 +45,7 @@ pub use field::{
     contours_2d, isosurfaces_3d, level_crossings_1d,
 };
 pub(crate) use frame::{Canvas, Decor};
-pub use geometry::{ellipse_svg, ellipsoid_scene};
+pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
@@ -82,10 +82,11 @@ pub struct PlotOptions {
     pub color_label: String,
     /// One screen scale on both axes, so that one data unit has the same length horizontally and
     /// vertically. `None` keeps the rule of each plot function: geometry views (truss, ellipse,
-    /// surrogate parity, 3D scenes) always use one scale, and spatial views (scatter, boxes,
-    /// heatmaps, contours, candidate slices) use one scale when both axis labels end with the same
-    /// unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)` sets it for the
-    /// spatial views and for the surrogate parity plot. Truss, ellipse, and 3D views keep one scale.
+    /// two-coordinate convex hull, surrogate parity, 3D scenes) always use one scale, and spatial
+    /// views (scatter, boxes, heatmaps, contours, candidate slices) use one scale when both axis
+    /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
+    /// sets it for the spatial views and for the surrogate parity plot. Truss, ellipse,
+    /// two-coordinate convex hull, and 3D views keep one scale.
     /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
     /// centered instead; limits that would leave a data area under one pixel are an input error.
     pub equal_aspect: Option<bool>,
