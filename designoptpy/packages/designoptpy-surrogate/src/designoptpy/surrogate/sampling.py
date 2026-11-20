@@ -1141,6 +1141,9 @@ def sample_limit_random(
         cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
         so ``acquisition`` is None. A limit request defines no response region, so
         ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
+        number of pool rows left after the novelty filter, in every returned selection.
+        An all-known pool gives ``novel_candidates == 0`` and no design.
 
     Raises
     ------
@@ -1191,10 +1194,14 @@ def sample_limit_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    proposed_count = candidates.shape[0]
     if known is not None:
         candidates = candidates[_novel(candidates, known)]
-    if not candidates.shape[0]:
-        return CandidateSelection(candidates)
+    novel_count = candidates.shape[0]
+    if not novel_count:
+        return CandidateSelection(
+            candidates, proposed_candidates=proposed_count, novel_candidates=novel_count
+        )
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -1204,7 +1211,11 @@ def sample_limit_random(
         metric=distance_metric,
         distance_options=distance_options,
     )[0]
-    return CandidateSelection(selected[index : index + 1])
+    return CandidateSelection(
+        selected[index : index + 1],
+        proposed_candidates=proposed_count,
+        novel_candidates=novel_count,
+    )
 
 
 def sample_exploration_random(
@@ -1269,6 +1280,8 @@ def sample_exploration_random(
         selected row, and ``used_region_fallback`` is True when no eligible candidate
         belonged to the region. The ranking is a distance, so ``acquisition`` is None.
         An empty eligible pool returns no design, no labels, and no fallback.
+        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
+        number of pool rows left after the novelty filter, in every returned selection.
 
     Raises
     ------
@@ -1309,10 +1322,17 @@ def sample_exploration_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    proposed_count = candidates.shape[0]
     if known is not None:
         candidates = candidates[_novel(candidates, known)]
-    if not candidates.shape[0]:
-        return CandidateSelection(candidates, used_region_fallback=False)
+    novel_count = candidates.shape[0]
+    if not novel_count:
+        return CandidateSelection(
+            candidates,
+            used_region_fallback=False,
+            proposed_candidates=proposed_count,
+            novel_candidates=novel_count,
+        )
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -1328,12 +1348,16 @@ def sample_exploration_random(
             valid_candidates[selected : selected + 1],
             is_in_requested_region=np.array([True]),
             used_region_fallback=False,
+            proposed_candidates=proposed_count,
+            novel_candidates=novel_count,
         )
     selected = int(np.argmax(margin))
     return CandidateSelection(
         candidates[selected : selected + 1],
         is_in_requested_region=np.array([False]),
         used_region_fallback=True,
+        proposed_candidates=proposed_count,
+        novel_candidates=novel_count,
     )
 
 

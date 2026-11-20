@@ -437,3 +437,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   trace. The count includes such rounds, excludes the rounds that the cadences skip (they call no strategy and make no
   record), and does not depend on `retain_trace`. With a retained trace it equals `len(iterations)`. DesignOptRs
   `LearningWorkflowResult::proposal_rounds` has the same meaning.
+- `CandidateSelection.proposed_candidates` and `novel_candidates` (new, default None): `sample_limit_random` and
+  `sample_exploration_random` report the drawn pool size and the pool rows left after the novelty filter on every
+  returned selection, also on an empty one. Before, a selection did not show how many pool rows were already known, so
+  an empty selection did not tell a fully evaluated region from a narrow pool. With repeats allowed, both counts equal
+  the pool size. The other samplers and the built-in strategies leave both None (not reported). The top-down round
+  records keep the selections, so the counts appear in `TopDownIteration.candidate_selections`. The same fields of
+  DesignOptRs `RegionalSamplingDiagnostics` have the same meaning.

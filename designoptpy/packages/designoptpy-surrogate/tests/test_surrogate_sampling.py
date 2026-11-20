@@ -1554,6 +1554,67 @@ def test_regional_random_sampling_filters_known_rows_before_region_ranking(
 
 
 @pytest.mark.parametrize(
+    ("ledger", "allow_repeats", "expected_novel"),
+    [
+        (np.array([[0.5]]), False, 1),
+        (np.array([[0.5]]), True, 3),
+        (np.array([[0.5], [0.25]]), False, 0),
+    ],
+    ids=["known-and-repeated-rows", "repeats-allowed", "all-known"],
+)
+@pytest.mark.parametrize("sampler", [sample_limit_random, sample_exploration_random])
+def test_random_samplers_report_pool_and_novel_counts(
+    sampler: Callable[..., CandidateSelection],
+    ledger: FloatArray,
+    allow_repeats: bool,
+    expected_novel: int,
+) -> None:
+    """Both random samplers report the drawn pool size and the rows left after the filter.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_random``, ``sample_exploration_random``.
+    ledger : FloatArray
+        Known designs passed as the evaluation ledger.
+    allow_repeats : bool
+        Repetition policy of the call.
+    expected_novel : int
+        Pool rows that the novelty filter keeps.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixed pool is ``0.5, 0.25, 0.25``. With the ledger ``0.5`` and repeats off, the
+    filter removes the known row and the second copy of ``0.25``, so one row is left.
+    With repeats allowed, the filter removes nothing. With the ledger ``0.5, 0.25``, every
+    pool row is known, so the selection is empty and reports zero novel rows.
+
+    Regression: Prevent missing pool counts, and prevent a novel count taken before the
+    removal of repeated rows inside the pool.
+    """
+    selection = sampler(
+        coordinate_model(0.5),
+        Box([0], [1]),
+        0,
+        0.0,
+        0.5,
+        3,
+        region_growth_rate=1.0,
+        sampling_function=lambda *_: np.array([[0.5], [0.25], [0.25]]),
+        evaluation_ledger=ledger,
+        allow_repeated_evaluations=allow_repeats,
+    )
+    assert selection.proposed_candidates == 3
+    assert selection.novel_candidates == expected_novel
+    assert selection.designs.shape == ((0, 1) if expected_novel == 0 else (1, 1))
+
+
+@pytest.mark.parametrize(
     "sampler", [sample_limit_optimal_acquisition, sample_exploration_optimal_acquisition]
 )
 def test_regional_optimized_known_rows_leave_novel_starts_available(

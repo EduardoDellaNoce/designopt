@@ -147,12 +147,23 @@ class CandidateSelection(ImmutableArrayRecord):
         means that the rule does not report fallback.
     optimizer_result : AcquisitionOptimizationResult, optional
         Convergence and work evidence of the optimizer that refined the candidates.
+    proposed_candidates : int or None, default=None
+        Number of rows that a random sampler drew for its candidate pool. None means
+        that the selection rule draws no pool or does not report it.
+    novel_candidates : int or None, default=None
+        Number of pool rows left after the novelty filter. The filter removes the rows
+        of the evaluation ledger and the repeated rows inside the pool when repeats are
+        not allowed. With repeats allowed it removes nothing, so the count equals
+        ``proposed_candidates``. Zero means that every drawn row was known, and the
+        selection then holds no design. None means not reported.
 
     Raises
     ------
     ValueError
         If selected designs or selected acquisition values are not finite. If acquisition
-        values, membership labels, or the saved pool do not match their designs.
+        values, membership labels, or the saved pool do not match their designs. If a
+        pool count is not a nonnegative integer or None, or if ``novel_candidates``
+        exceeds ``proposed_candidates``.
     TypeError
         If ``used_region_fallback`` is neither bool nor None.
 
@@ -167,6 +178,10 @@ class CandidateSelection(ImmutableArrayRecord):
 
     Saved pool designs and scores are checked for real numeric values and matching
     shapes. This constructor does not check their finiteness or domain bounds.
+
+    The two pool counts show how much of a random pool the novelty filter left. A low
+    ``novel_candidates`` relative to ``proposed_candidates`` means that the pool region is
+    mostly evaluated already, so a larger pool or another region can find more new designs.
     """
 
     designs: FloatArray
@@ -176,6 +191,8 @@ class CandidateSelection(ImmutableArrayRecord):
     is_in_requested_region: BoolArray | None = None
     used_region_fallback: bool | None = None
     optimizer_result: AcquisitionOptimizationResult | None = None
+    proposed_candidates: int | None = None
+    novel_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Validate shapes, finiteness, and evidence types, then store read-only copies.
@@ -183,10 +200,12 @@ class CandidateSelection(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads the selected designs and the optional acquisition, pool,
-        membership, and fallback evidence. Selected designs are a finite real matrix.
-        Acquisition values align with rows; membership is a Boolean row vector, and
+        membership, fallback, and pool-count evidence. Selected designs are a finite real
+        matrix. Acquisition values align with rows; membership is a Boolean row vector, and
         fallback is Boolean or None. Pool designs and pool scores must be supplied
-        together with matching row counts. The method copies retained arrays into
+        together with matching row counts. Pool counts are nonnegative non-Boolean
+        integers or None, and the novel count does not exceed the drawn count when both
+        are reported. The method copies retained arrays into
         read-only storage. This validates reported evidence without predicting responses
         or establishing that a selected design satisfies true requirements.
 
@@ -223,6 +242,18 @@ class CandidateSelection(ImmutableArrayRecord):
                 raise ValueError("candidate designs and scores have incompatible shapes")
             object.__setattr__(self, "candidates", candidates)
             object.__setattr__(self, "candidate_acquisition", candidate_scores)
+        for name in ("proposed_candidates", "novel_candidates"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if (
+            self.proposed_candidates is not None
+            and self.novel_candidates is not None
+            and self.novel_candidates > self.proposed_candidates
+        ):
+            raise ValueError("novel_candidates cannot exceed proposed_candidates")
         ImmutableArrayRecord.__post_init__(self)
 
 

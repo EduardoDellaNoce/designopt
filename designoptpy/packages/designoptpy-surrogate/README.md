@@ -668,6 +668,7 @@ The six regional samplers return a `CandidateSelection`: zero or one selected de
 Exploration samplers report `is_in_requested_region` and `used_region_fallback`. A fallback design lies outside the requested region.
 The optimal-acquisition samplers report the acquisition value of the selected design and an `optimizer_result` that combines every trial optimization.
 Random and line-search samplers rank by distance and report `acquisition=None`.
+The random samplers also report `proposed_candidates`, the drawn pool size, and `novel_candidates`, the pool rows left after the novelty filter (all drawn rows when repeats are allowed); the other samplers leave both `None`.
 Limit samplers request no response region, so they report membership and fallback as `None`, which means not reported.
 A custom sampler can return a bare design matrix. Its evidence fields are then `None`.
 `TopDownIteration.acquisition` stores NaN, not zero, for an evaluated design without an acquisition value.
