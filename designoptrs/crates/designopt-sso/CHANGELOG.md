@@ -114,6 +114,10 @@
   (empty) block for a rolled-back or invalid batch, so `convergence` is `None` there. A component `shape` is `Some`
   whenever the shape sampler ran, also without returned rows. Batch metrics copy the timings unchanged, and
   `cumulative_seconds` still sums `total`. Serialized records write `null` for such a stage.
+- Result signal: a change ratio of the batch metrics is undefined when its predecessor is zero, NaN, or infinite, or
+  when the quotient is not finite. Box metrics then hold NaN, and component metrics `None`. So the first ratio of every
+  series is undefined. Before, a positive value after a zero predecessor (the first iteration) gave `+inf` (component:
+  `Some(inf)`), which reads as a measured, unbounded growth. Reason: DesignOptPy uses the same rule.
 
 ### Progress records
 

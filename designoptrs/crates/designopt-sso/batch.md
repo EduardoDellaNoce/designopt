@@ -147,7 +147,7 @@ Pre-trim sampled purity is not a final-box feasibility certificate.
 
 Iteration measures are normalized by the configured measure of the domain, `BoxOptimizationResult::domain_measure`. One measure function in both terms cancels its units.
 Interval sizes are normalized by the domain side lengths.
-A change ratio divides by the previous iteration. The first iteration has a zero predecessor, so its ratio is infinity for a positive value and NaN for a zero value.
+A change ratio divides by the previous iteration. The first iteration has a zero predecessor. A ratio is undefined when the predecessor is zero, NaN, or infinite, or when the quotient is not finite: box metrics then hold NaN and component metrics `None`, as DesignOptPy holds NaN. So the first ratio is always undefined, and no ratio is infinite.
 
 The final configured measure remains separate from ambient geometric box volume, which is normalized by domain volume.
 A zero-volume domain gives an unavailable normalized value.
