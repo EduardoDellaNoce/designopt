@@ -939,7 +939,7 @@ def finite_difference_gradient(
 
 
 def _gradient_sweep(
-    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], ArrayLike],
     point: ArrayLike,
     *,
     base_step: float | FloatArray,
@@ -1513,7 +1513,7 @@ def finite_difference_gradient_and_hessian(
 
 
 def _second_order_sweep(
-    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], ArrayLike],
     point: ArrayLike,
     base_step: float | FloatArray,
     typical_x: float | FloatArray,

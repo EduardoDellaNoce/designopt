@@ -116,7 +116,6 @@ from designoptpy.point.differentiation import (
     BfgsUpdateRecord,
     DerivativePolicy,
     damped_bfgs_hessian_update,
-    finite_difference_hessian,
     is_negligible_step,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -131,6 +130,7 @@ from designoptpy.point.methods._gradient import (
     LineSearch,
     _budget_message,
     _gradient,
+    _objective_hessian,
     _single_initial_point,
     _validated_line_search,
 )
@@ -189,8 +189,10 @@ class SqpOptions(ImmutableArrayRecord):
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Supplied analytic providers also serve final verification.
+        Finite-difference steps, step mode, stencils, and row cap of the numerical gradients,
+        Jacobians, and Hessians inside bounds; see :class:`~designoptpy.point.DerivativePolicy`.
+        The final verification keeps the nominal three-point stencil. Supplied analytic
+        providers also serve final verification.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
@@ -239,8 +241,9 @@ class SqpOptions(ImmutableArrayRecord):
         the base values are the same. Under an evaluation budget, a check that a new estimate
         would exceed can then complete. The reuse assumes a deterministic model: set False for
         a model that can change between calls, so the check always estimates new derivatives.
-        The reuse applies only with the three-point ``first_derivative_stencil``, the stencil
-        of the check.
+        The reuse applies only with the three-point ``first_derivative_stencil`` and without
+        ``gradient_relative_points`` and ``jacobian_relative_points`` (both None), the nominal
+        stencils of the check.
     line_search_options : GoldenSectionOptions | BacktrackingOptions
         Merit line search along the step direction; its type selects the search. The default
         :class:`GoldenSectionOptions` brackets and sections the line, about nine or more merit
@@ -602,29 +605,33 @@ def sequential_quadratic_programming(
     try:
         for iteration in range(1, options.max_iterations + 1):
             # 1. Estimate the objective gradient and the constraint Jacobians.
-            gradient = _gradient(
+            policy = options.derivative_policy
+            gradient, _ = _gradient(
                 evaluator.scalar,
                 current,
-                options.derivative_policy.gradient_relative_step,
+                policy.gradient_step,
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
-                objective_rows=evaluator.values
-                if options.derivative_policy.batch_derivative_probes
-                else None,
-                stencil=options.derivative_policy.first_derivative_stencil,
+                typical_x=policy.typical_x,
+                objective_rows=evaluator.values,
+                stencil=policy.first_derivative_stencil,
+                relative_points=policy.gradient_relative_points,
+                use_relative_step_size=policy.use_relative_step_size,
+                evaluation_batch_size=policy.evaluation_batch_size,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian = _jacobians(
+            inequality_jacobian, equality_jacobian, _ = _jacobians(
                 problem,
                 current,
                 current_constraints,
                 jacobian_function,
-                options.derivative_policy,
-                options.derivative_policy.first_derivative_stencil,
+                policy,
+                policy.first_derivative_stencil,
+                relative_points=policy.jacobian_relative_points,
             )
 
             # 2. Form the objective or Lagrangian curvature matrix.
@@ -680,21 +687,27 @@ def sequential_quadratic_programming(
                         inequality_multipliers,
                         equality_multipliers,
                     )
-                batched = options.derivative_policy.batch_derivative_probes
-                hessian = as_float_array(
-                    finite_difference_hessian(
-                        hessian_rows if batched else hessian_objective,
+                if hessian_function is None:
+                    _, hessian, _ = _objective_hessian(
+                        hessian_objective,
+                        hessian_rows,
                         current,
-                        relative_step=options.derivative_policy.hessian_relative_step,
-                        bounds=problem.bounds,
-                        batched=batched,
-                        two_probe_mixed=options.derivative_policy.two_probe_mixed_derivatives,
+                        policy.hessian_step,
+                        problem.bounds,
                         value_at_point=center_value if options.reuse_observations else None,
+                        typical_x=policy.typical_x,
+                        relative_points=policy.hessian_relative_points,
+                        use_relative_step_size=policy.use_relative_step_size,
+                        evaluation_batch_size=policy.evaluation_batch_size,
+                        two_probe_mixed=policy.two_probe_mixed_derivatives,
+                        with_gradient=False,
+                        retain_record=False,
                     )
-                    if hessian_function is None
-                    else hessian_function(hessian_objective, current.copy()),
-                    name="hessian_function",
-                )
+                else:
+                    hessian = as_float_array(
+                        hessian_function(hessian_objective, current.copy()),
+                        name="hessian_function",
+                    )
                 evaluator.hessian_evaluations += 1
                 if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
                     raise ValueError(

@@ -241,8 +241,10 @@ class MmaOptions(ImmutableArrayRecord):
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Supplied analytic providers also serve final verification.
+        Finite-difference steps, step mode, stencils, and row cap of the numerical gradients,
+        Jacobians, and Hessians inside bounds; see :class:`~designoptpy.point.DerivativePolicy`.
+        The final verification keeps the nominal three-point stencil. Supplied analytic
+        providers also serve final verification.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
@@ -669,29 +671,33 @@ def method_of_moving_asymptotes(
                 break
 
             # 1. Estimate the objective gradient and the constraint Jacobians.
-            objective_gradient = _gradient(
+            policy = options.derivative_policy
+            objective_gradient, _ = _gradient(
                 evaluator.scalar,
                 current,
-                options.derivative_policy.gradient_relative_step,
+                policy.gradient_step,
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
-                objective_rows=evaluator.values
-                if options.derivative_policy.batch_derivative_probes
-                else None,
-                stencil=options.derivative_policy.first_derivative_stencil,
+                typical_x=policy.typical_x,
+                objective_rows=evaluator.values,
+                stencil=policy.first_derivative_stencil,
+                relative_points=policy.gradient_relative_points,
+                use_relative_step_size=policy.use_relative_step_size,
+                evaluation_batch_size=policy.evaluation_batch_size,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian = _jacobians(
+            inequality_jacobian, equality_jacobian, _ = _jacobians(
                 problem,
                 current,
                 current_constraints,
                 jacobian_function,
-                options.derivative_policy,
-                options.derivative_policy.first_derivative_stencil,
+                policy,
+                policy.first_derivative_stencil,
+                relative_points=policy.jacobian_relative_points,
             )
 
             # 2. Adjust the asymptotes from the signs of successive design changes, then clamp

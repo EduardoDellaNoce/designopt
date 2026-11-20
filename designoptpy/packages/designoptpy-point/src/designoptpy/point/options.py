@@ -17,7 +17,7 @@ from typing import Literal
 import numpy as np
 from numpy.random import Generator
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
@@ -500,7 +500,10 @@ class LocalOptions(ImmutableArrayRecord):
         object.__setattr__(
             self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
         )
-        if self.gradient_relative_points is not None and self.first_derivative_stencil == "two-point":
+        if (
+            self.gradient_relative_points is not None
+            and self.first_derivative_stencil == "two-point"
+        ):
             raise ValueError(
                 'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
             )

@@ -36,10 +36,13 @@ from designoptpy.point.differentiation import DerivativePolicy
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     _budget_message,
-    _gradient,
     _projected_gradient,
 )
-from designoptpy.point.methods.constrained import StationarityOptions, _is_stationary
+from designoptpy.point.methods.constrained import (
+    StationarityOptions,
+    _check_gradient,
+    _is_stationary,
+)
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import (
     ConstraintValues,
@@ -127,11 +130,13 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         assumes a deterministic model. Set False for a model whose residuals can change between
         calls at the same design: every request then runs its callbacks again.
     derivative_policy : DerivativePolicy
-        Finite-difference steps of the stationarity check and its probe-batch switch, the
-        :class:`~designoptpy.point.DerivativePolicy` defaults by default. With
-        ``batch_derivative_probes=True`` each gradient and constraint Jacobian of the check
-        sends all its probe designs to the objective or the constraint sources in one call,
-        instead of one call per probe. The policy does not change the SciPy run itself.
+        Finite-difference steps of the stationarity check, their mode
+        (``use_relative_step_size``), ``typical_x``, and the probe rows of one call
+        (``evaluation_batch_size``), the :class:`~designoptpy.point.DerivativePolicy` defaults
+        by default. With ``evaluation_batch_size=None`` each gradient and constraint Jacobian of
+        the check sends all its probe designs to the objective or the constraint sources in one
+        call, instead of one call per probe. The check keeps the nominal three-point stencil, so
+        the policy stencil fields do not apply. The policy does not change the SciPy run itself.
     """
 
     method: str = "SLSQP"
@@ -1456,7 +1461,7 @@ def _verify_scipy_stationarity(
     message : str
         SciPy message of the claim.
     policy : DerivativePolicy
-        Finite-difference steps and probe-batch switch of the check.
+        Finite-difference steps, step mode, ``typical_x``, and row cap of the check.
 
     Returns
     -------
@@ -1516,8 +1521,6 @@ def _verify_scipy_stationarity(
             raise ValueError("SciPy adapters require a scalar objective.")
         return values.reshape(-1)
 
-    objective_rows = rows if policy.batch_derivative_probes else None
-
     try:
         values = residuals.values(point)
         if not bool(values.feasible()[0]):
@@ -1536,20 +1539,20 @@ def _verify_scipy_stationarity(
             gradient_function=gradient_function,
             policy=policy,
             options=stationarity,
-            objective_rows=objective_rows,
+            objective_rows=rows,
         )
         gradients += int(gradient_function is None)
         # Step 2: only an optimal LP with a rate above the unscaled threshold needs the scale,
         # so only then estimate the projected gradient pg_0 at the start design.
         if not stationary and lp_status is OptimizationStatus.OPTIMAL:
-            initial_gradient = _gradient(
+            initial_gradient = _check_gradient(
                 scalar,
+                rows,
                 initial,
-                policy.gradient_relative_step,
+                policy,
                 gradient_function,
                 problem.bounds,
                 value_at_point=initial_objective_value,
-                objective_rows=objective_rows,
             )
             gradients += int(gradient_function is None)
             initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)

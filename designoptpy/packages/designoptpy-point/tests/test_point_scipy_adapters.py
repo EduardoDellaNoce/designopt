@@ -1099,9 +1099,7 @@ def test_scipy_stationarity_check_uses_the_derivative_policy() -> None:
         Bounds([0.0, 0.0], [1.0, 1.0]),
         NonlinearConstraints(inequality=inequality),
     )
-    policy = DerivativePolicy(
-        gradient_relative_step=1e-3, jacobian_relative_step=1e-3, batch_derivative_probes=True
-    )
+    policy = DerivativePolicy(gradient_step=1e-3, jacobian_step=1e-3, evaluation_batch_size=None)
     default = scipy_minimize(problem)
     assert all(points.shape[0] == 1 for _, points in calls)
     calls.clear()

@@ -37,7 +37,6 @@ from dataclasses import replace
 from typing import Protocol
 
 import numpy as np
-
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array

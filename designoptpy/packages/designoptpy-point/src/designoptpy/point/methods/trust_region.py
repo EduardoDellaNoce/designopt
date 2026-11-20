@@ -66,7 +66,6 @@ from designoptpy.point.differentiation import (
     _evaluation_batch_size,
     _positive_coordinate_control,
     _relative_points,
-    finite_difference_hessian,
 )
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.methods._gradient import (
@@ -76,6 +75,7 @@ from designoptpy.point.methods._gradient import (
     _evaluate_design,
     _gradient,
     _gradient_difference_hessian,
+    _objective_hessian,
     _projected_gradient,
     _single_initial_point,
 )
@@ -121,9 +121,10 @@ class TrustRegionOptions(ImmutableArrayRecord):
         is the rule of the other local methods; below an initial norm of one it is absolute.
     hessian_step : float | FloatArray
         Positive finite step for bound-aware numerical Hessian probes, one scalar or one value per
-        design variable, relative or absolute (``use_relative_step_size``); default ``1e-4``. A second difference has rounding error
-        ``O(eps / h**2)``, which a step near ``eps**(1/4)`` balances against its truncation
-        error ``O(h**2)``.
+        design variable, relative or absolute (``use_relative_step_size``); default ``1e-4``. A
+        second difference has rounding error ``O(eps / h**2)``, which a step near
+        ``eps**(1/4)`` balances against its truncation error ``O(h**2)``. The default does not
+        depend on the stencil: set it to match ``hessian_relative_points``.
     hessian_from_gradient : bool
         False (default) estimates a missing Hessian from objective values with the second-order
         stencil, about ``2 n**2`` objective rows. True differences the supplied
@@ -175,13 +176,17 @@ class TrustRegionOptions(ImmutableArrayRecord):
     hessian_relative_points : tuple[int, ...] | None
         None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
         distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
-        for the trust-region Hessian, with ``hessian_step``. The gradient keeps its own sweep.
-        It raises ValueError with ``two_probe_mixed_derivatives`` or ``hessian_from_gradient``.
+        for the trust-region Hessian, with ``hessian_step``, ``use_relative_step_size``,
+        ``typical_x``, ``evaluation_batch_size``, the problem bounds, and the current objective
+        value. The gradient keeps its own sweep. It raises ValueError with
+        ``two_probe_mixed_derivatives`` or ``hessian_from_gradient``. Tradeoff: about
+        ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
     evaluation_batch_size : int | None
         Largest number of finite-difference probe rows in one objective call; default ``1``,
-        one design row per call. None sends all probe designs of one sweep (gradient or Hessian) to the objective in
-        one call; an integer ``k >= 2`` cuts each sweep into consecutive calls of at most ``k``
-        rows. The derivative is the same for an objective that treats its rows independently.
+        one design row per call. None sends all probe designs of one sweep (gradient or Hessian)
+        to the objective in one call; an integer ``k >= 2`` cuts each sweep into consecutive
+        calls of at most ``k`` rows. The derivative is the same for an objective that treats its
+        rows independently.
         :class:`designoptpy.point.LocalOptions` states the tradeoffs: a large call is admitted
         or denied as a whole by an evaluation budget, the batch counts fall, and an objective
         that accepts only one design per call needs ``1``.
@@ -297,7 +302,10 @@ class TrustRegionOptions(ImmutableArrayRecord):
         object.__setattr__(
             self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
         )
-        if self.gradient_relative_points is not None and self.first_derivative_stencil == "two-point":
+        if (
+            self.gradient_relative_points is not None
+            and self.first_derivative_stencil == "two-point"
+        ):
             raise ValueError(
                 'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
             )
@@ -471,25 +479,32 @@ def trust_region(
                     options.gradient_step,
                     options.typical_x,
                     problem.bounds,
+                    use_relative_step_size=options.use_relative_step_size,
                 )
                 gradient_count += gradient_calls
                 hessian_count += 1
             if hessian is None:
-                hessian = as_float_array(
-                    finite_difference_hessian(
-                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
+                if hessian_function is None:
+                    _, hessian, _ = _objective_hessian(
+                        evaluator.scalar,
+                        evaluator.values,
                         current,
-                        relative_step=options.hessian_step,
-                        typical_x=options.typical_x,
-                        bounds=problem.bounds,
+                        options.hessian_step,
+                        problem.bounds,
                         value_at_point=current_value,
-                        batched=options.batch_derivative_probes,
+                        typical_x=options.typical_x,
+                        relative_points=options.hessian_relative_points,
+                        use_relative_step_size=options.use_relative_step_size,
+                        evaluation_batch_size=options.evaluation_batch_size,
                         two_probe_mixed=options.two_probe_mixed_derivatives,
+                        with_gradient=False,
+                        retain_record=False,
                     )
-                    if hessian_function is None
-                    else hessian_function(evaluator.scalar, current.copy()),
-                    name="hessian_function",
-                )
+                else:
+                    hessian = as_float_array(
+                        hessian_function(evaluator.scalar, current.copy()),
+                        name="hessian_function",
+                    )
                 hessian_count += 1
                 if hessian.shape != (current.size, current.size) or not np.all(
                     np.isfinite(hessian)

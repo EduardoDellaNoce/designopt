@@ -177,8 +177,10 @@ class PenaltyOptions(ImmutableArrayRecord):
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Supplied analytic providers also serve final verification.
+        Finite-difference steps, step mode, ``typical_x``, and row cap of the final
+        verification; see :class:`~designoptpy.point.DerivativePolicy`. The verification keeps
+        the nominal three-point stencil. Supplied analytic providers also serve final
+        verification.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.

@@ -182,8 +182,10 @@ class SlpOptions(ImmutableArrayRecord):
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Supplied analytic providers also serve final verification.
+        Finite-difference steps, step mode, stencils, and row cap of the numerical gradients,
+        Jacobians, and Hessians inside bounds; see :class:`~designoptpy.point.DerivativePolicy`.
+        The final verification keeps the nominal three-point stencil. Supplied analytic
+        providers also serve final verification.
     reuse_final_derivatives : bool
         True (default) lets the final stationarity check reuse the objective gradient and the
         constraint Jacobians of the last iteration when the run ends at exactly that design,
@@ -192,8 +194,9 @@ class SlpOptions(ImmutableArrayRecord):
         the base values are the same. Under an evaluation budget, a check that a new estimate
         would exceed can then complete. The reuse assumes a deterministic model: set False for
         a model that can change between calls, so the check always estimates new derivatives.
-        The reuse applies only with the three-point ``first_derivative_stencil``, the stencil
-        of the check.
+        The reuse applies only with the three-point ``first_derivative_stencil`` and without
+        ``gradient_relative_points`` and ``jacobian_relative_points`` (both None), the nominal
+        stencils of the check.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
@@ -532,29 +535,33 @@ def sequential_linear_programming(
     try:
         for iteration in range(1, options.max_iterations + 1):
             # 1. Linearize the objective and the constraints at the current design.
-            objective_gradient = _gradient(
+            policy = options.derivative_policy
+            objective_gradient, _ = _gradient(
                 evaluator.scalar,
                 current,
-                options.derivative_policy.gradient_relative_step,
+                policy.gradient_step,
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
-                objective_rows=evaluator.values
-                if options.derivative_policy.batch_derivative_probes
-                else None,
-                stencil=options.derivative_policy.first_derivative_stencil,
+                typical_x=policy.typical_x,
+                objective_rows=evaluator.values,
+                stencil=policy.first_derivative_stencil,
+                relative_points=policy.gradient_relative_points,
+                use_relative_step_size=policy.use_relative_step_size,
+                evaluation_batch_size=policy.evaluation_batch_size,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian = _jacobians(
+            inequality_jacobian, equality_jacobian, _ = _jacobians(
                 problem,
                 current,
                 current_constraints,
                 jacobian_function,
-                options.derivative_policy,
-                options.derivative_policy.first_derivative_stencil,
+                policy,
+                policy.first_derivative_stencil,
+                relative_points=policy.jacobian_relative_points,
             )
             # Copies: a callback can return the same output buffer on every call.
             last_linearization = (

@@ -303,12 +303,7 @@ def gauss_newton(
     options = GaussNewtonOptions() if options is None else options
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
-    evaluator = _LeastSquaresEvaluator(
-        problem,
-        options.jacobian_step,
-        batched=options.batch_derivative_probes,
-        stencil=options.first_derivative_stencil,
-    )
+    evaluator = _LeastSquaresEvaluator(problem, options)
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper
     search_options = BacktrackingOptions(
@@ -333,7 +328,7 @@ def gauss_newton(
         # After a small accepted step, one more pass tests stationarity at the new design.
         while iteration <= options.max_iterations or stagnant:
             # Linearize the residuals at the current design: r(x + p) ≈ r + J p.
-            jacobian = evaluator.jacobian(current, residuals)
+            jacobian, _ = evaluator.jacobian(current, residuals)
             with np.errstate(over="ignore", invalid="ignore"):
                 gradient = jacobian.T @ residuals
             if not np.all(np.isfinite(gradient)):

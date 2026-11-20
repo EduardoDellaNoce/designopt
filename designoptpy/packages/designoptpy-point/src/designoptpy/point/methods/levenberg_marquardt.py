@@ -258,12 +258,7 @@ def levenberg_marquardt(
     options = LevenbergMarquardtOptions() if options is None else options
     if not isinstance(options, LevenbergMarquardtOptions):
         raise TypeError("options must be LevenbergMarquardtOptions.")
-    evaluator = _LeastSquaresEvaluator(
-        problem,
-        options.jacobian_step,
-        batched=options.batch_derivative_probes,
-        stencil=options.first_derivative_stencil,
-    )
+    evaluator = _LeastSquaresEvaluator(problem, options)
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper
     current = problem.initial_design.copy()
@@ -291,7 +286,7 @@ def levenberg_marquardt(
         while iteration <= options.max_iterations or stagnant:
             # Linearize at a new design. A rejected trial keeps the design and its linearization.
             if linearized_jacobian is None:
-                linearized_jacobian = evaluator.jacobian(current, residuals)
+                linearized_jacobian, _ = evaluator.jacobian(current, residuals)
                 with np.errstate(over="ignore", invalid="ignore"):
                     gradient = linearized_jacobian.T @ residuals
                 if not np.all(np.isfinite(gradient)):

@@ -300,7 +300,10 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         object.__setattr__(
             self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
         )
-        if self.gradient_relative_points is not None and self.first_derivative_stencil == "two-point":
+        if (
+            self.gradient_relative_points is not None
+            and self.first_derivative_stencil == "two-point"
+        ):
             raise ValueError(
                 'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
             )
