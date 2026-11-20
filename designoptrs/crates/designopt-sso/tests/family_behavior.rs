@@ -116,7 +116,7 @@ fn commonality_patterns_and_packed_group_values_preserve_member_order() -> Resul
     let values = array![[30.0], [21.0], [22.0], [23.0], [10.0], [11.0], [12.0]];
     assert_eq!(
         vectors_for_assignment_scheme(&assignment, &patterns, values.view())?,
-        array![[23.0], [10.0]]
+        array![23.0, 10.0]
     );
     Ok(())
 }

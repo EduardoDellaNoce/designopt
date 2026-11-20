@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Family assignment utilities agree with DesignOptPy (breaking)
+
+- Add `canonicalize_assignment_with_arrays(labels, arrays)`. It relabels group labels by first appearance, as `AssignmentScheme::canonicalize` does, and moves the equal-width column blocks of each companion matrix with their groups, so each group keeps its own values. With at least one companion, every label must index a block from zero. The function and its errors are those of DesignOptPy.
+- Breaking: `vectors_for_assignment_scheme` returns the packed vector (`Array1<f64>`: the value rows of the groups, concatenated in group-label order) instead of one row per group, as DesignOptPy does. It takes the DesignOptPy pattern rules and messages: a repeated pattern row is an input error ("patterns must be unique") also when no group matches it, and an all-false row is valid and matches no group. `AssignmentIter::restricted`, `box_commonality`, and grouping keep their own pattern rules.
+- Add `vectors_for_assignment_schemes` and `AssignmentVectorization`. They pack several value inputs (for example bounds and starts) for several component types. A component without supplied assignments gets every assignment whose groups are pattern rows, from the complete restricted enumeration in by-groups order, without a work budget.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

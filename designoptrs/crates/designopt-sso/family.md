@@ -10,6 +10,19 @@ Equal labels identify variants that share one component design.
 `AssignmentScheme` requires canonical restricted-growth labels.
 The first label is zero. Each later label introduces at most one new group.
 `canonicalize` relabels arbitrary nonnegative labels by first appearance.
+`canonicalize_assignment_with_arrays` also moves the column blocks of companion matrices with their groups.
+Each companion holds one equal-width block per distinct label, and block `j` belongs to label `j`.
+After relabeling, block `g` holds the values of canonical group `g`, and every row is kept.
+With a companion, each label must index a block from zero.
+
+`vectors_for_assignment_scheme` packs values for one assignment.
+For each group in label order, it takes the value row of the pattern row that equals the group membership.
+It returns the concatenated rows as one flat vector. Pattern rows must be unique.
+An all-false row is valid and matches no group.
+`vectors_for_assignment_schemes` packs several value inputs for several component types at once.
+A component without supplied assignments gets every assignment whose groups are pattern rows.
+That complete restricted enumeration has no work budget.
+To bound it, pass the assignments of a budgeted `restricted_assignment_schemes` call.
 
 `AssignmentIter` visits assignments lazily.
 `ByGroups` increases group count first. `RestrictedGrowth` uses restricted-growth order.

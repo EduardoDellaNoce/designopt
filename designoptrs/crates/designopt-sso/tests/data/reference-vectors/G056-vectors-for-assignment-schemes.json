@@ -1,0 +1,1393 @@
+{
+  "description": "vectors_for_assignment_scheme packs the value rows of the pattern rows that equal the groups of one assignment, in group-label order, into one flat vector. vectors_for_assignment_schemes does the same for several value inputs and components; a missing or empty scheme list generates every restricted scheme of the component in by-groups order. Error cases record the DesignOptPy class and message.",
+  "encoding": "matrices are {shape: [rows, columns], data: row-major values}; values_by_input[j][c] is the matrix of value input j for component c; a null assignment entry generates the schemes",
+  "single_cases": [
+    {
+      "name": "specification example",
+      "patterns": [
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "assignment": [
+        0,
+        0,
+        1
+      ],
+      "values": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          10.0,
+          20.0,
+          30.0,
+          40.0
+        ]
+      },
+      "expected": [
+        10.0,
+        20.0,
+        30.0,
+        40.0
+      ]
+    },
+    {
+      "name": "an all-false row is allowed and matches no group",
+      "patterns": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "assignment": [
+        0,
+        1,
+        0
+      ],
+      "values": {
+        "shape": [
+          3,
+          1
+        ],
+        "data": [
+          9.0,
+          1.0,
+          2.0
+        ]
+      },
+      "expected": [
+        1.0,
+        2.0
+      ]
+    },
+    {
+      "name": "duplicate rows raise even when no group matches them",
+      "patterns": [
+        [
+          1,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "assignment": [
+        0,
+        0,
+        0
+      ],
+      "values": {
+        "shape": [
+          3,
+          1
+        ],
+        "data": [
+          1.0,
+          2.0,
+          3.0
+        ]
+      },
+      "error": {
+        "class": "ValueError",
+        "message": "patterns must be unique"
+      }
+    },
+    {
+      "name": "value rows must equal pattern rows",
+      "patterns": [
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "assignment": [
+        0,
+        0,
+        1
+      ],
+      "values": {
+        "shape": [
+          1,
+          1
+        ],
+        "data": [
+          1.0
+        ]
+      },
+      "error": {
+        "class": "ValueError",
+        "message": "pattern values must have one matrix row per pattern"
+      }
+    },
+    {
+      "name": "a group must match a pattern",
+      "patterns": [
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "assignment": [
+        0,
+        1,
+        1
+      ],
+      "values": {
+        "shape": [
+          2,
+          1
+        ],
+        "data": [
+          1.0,
+          2.0
+        ]
+      },
+      "error": {
+        "class": "ValueError",
+        "message": "assignment membership is absent from the supplied patterns"
+      }
+    },
+    {
+      "name": "pattern width must equal the assignment width",
+      "patterns": [
+        [
+          1,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "assignment": [
+        0,
+        0,
+        1
+      ],
+      "values": {
+        "shape": [
+          2,
+          1
+        ],
+        "data": [
+          1.0,
+          2.0
+        ]
+      },
+      "error": {
+        "class": "ValueError",
+        "message": "patterns must be a binary matrix matching assignment width"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "one component, two inputs, supplied schemes",
+      "n_variants": [
+        3
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              2,
+              2
+            ],
+            "data": [
+              10.0,
+              20.0,
+              30.0,
+              40.0
+            ]
+          }
+        ],
+        [
+          {
+            "shape": [
+              2,
+              1
+            ],
+            "data": [
+              1.0,
+              2.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        [
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0,
+              1
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                10.0,
+                20.0,
+                30.0,
+                40.0
+              ],
+              [
+                1.0,
+                2.0
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one component, two inputs, generated schemes in by-groups order",
+      "n_variants": [
+        3
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              6,
+              2
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0,
+              9.0,
+              10.0,
+              11.0,
+              12.0
+            ]
+          }
+        ],
+        [
+          {
+            "shape": [
+              6,
+              1
+            ],
+            "data": [
+              0.5,
+              1.5,
+              2.5,
+              3.5,
+              4.5,
+              5.5
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1
+            ],
+            [
+              0,
+              1,
+              1
+            ],
+            [
+              0,
+              1,
+              2
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                11.0,
+                12.0
+              ],
+              [
+                5.5
+              ]
+            ],
+            [
+              [
+                1.0,
+                2.0,
+                3.0,
+                4.0
+              ],
+              [
+                0.5,
+                1.5
+              ]
+            ],
+            [
+              [
+                5.0,
+                6.0,
+                9.0,
+                10.0
+              ],
+              [
+                2.5,
+                4.5
+              ]
+            ],
+            [
+              [
+                5.0,
+                6.0,
+                7.0,
+                8.0,
+                3.0,
+                4.0
+              ],
+              [
+                2.5,
+                3.5,
+                1.5
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two components, two inputs: supplied for the first, generated for the second",
+      "n_variants": [
+        3,
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              6,
+              2
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0,
+              9.0,
+              10.0,
+              11.0,
+              12.0
+            ]
+          },
+          {
+            "shape": [
+              3,
+              1
+            ],
+            "data": [
+              100.0,
+              200.0,
+              300.0
+            ]
+          }
+        ],
+        [
+          {
+            "shape": [
+              6,
+              1
+            ],
+            "data": [
+              0.5,
+              1.5,
+              2.5,
+              3.5,
+              4.5,
+              5.5
+            ]
+          },
+          {
+            "shape": [
+              3,
+              2
+            ],
+            "data": [
+              -1.0,
+              -2.0,
+              -3.0,
+              -4.0,
+              -5.0,
+              -6.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        [
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        null
+      ],
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0,
+              1
+            ],
+            [
+              0,
+              1,
+              1
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                1.0,
+                2.0,
+                3.0,
+                4.0
+              ],
+              [
+                0.5,
+                1.5
+              ]
+            ],
+            [
+              [
+                5.0,
+                6.0,
+                9.0,
+                10.0
+              ],
+              [
+                2.5,
+                4.5
+              ]
+            ]
+          ]
+        },
+        {
+          "assignments": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                100.0
+              ],
+              [
+                -1.0,
+                -2.0
+              ]
+            ],
+            [
+              [
+                200.0,
+                300.0
+              ],
+              [
+                -3.0,
+                -4.0,
+                -5.0,
+                -6.0
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two components: an empty scheme list also generates",
+      "n_variants": [
+        3,
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              6,
+              2
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0,
+              9.0,
+              10.0,
+              11.0,
+              12.0
+            ]
+          },
+          {
+            "shape": [
+              3,
+              1
+            ],
+            "data": [
+              100.0,
+              200.0,
+              300.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        [],
+        [
+          [
+            0,
+            0
+          ]
+        ]
+      ],
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1
+            ],
+            [
+              0,
+              1,
+              1
+            ],
+            [
+              0,
+              1,
+              2
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                11.0,
+                12.0
+              ]
+            ],
+            [
+              [
+                1.0,
+                2.0,
+                3.0,
+                4.0
+              ]
+            ],
+            [
+              [
+                5.0,
+                6.0,
+                9.0,
+                10.0
+              ]
+            ],
+            [
+              [
+                5.0,
+                6.0,
+                7.0,
+                8.0,
+                3.0,
+                4.0
+              ]
+            ]
+          ]
+        },
+        {
+          "assignments": [
+            [
+              0,
+              0
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                100.0
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an all-false row is ignored by the generation and the packing",
+      "n_variants": [
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              4,
+              1
+            ],
+            "data": [
+              0.0,
+              1.0,
+              2.0,
+              3.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "values_by_assignment": [
+            [
+              [
+                1.0
+              ]
+            ],
+            [
+              [
+                2.0,
+                3.0
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no value input packs no vector",
+      "n_variants": [
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [],
+      "assignments_by_component": null,
+      "expected": [
+        {
+          "assignments": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "values_by_assignment": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no generated scheme checks neither uniqueness nor values",
+      "n_variants": [
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              1,
+              1
+            ],
+            "data": [
+              1.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "expected": [
+        {
+          "assignments": [],
+          "values_by_assignment": []
+        }
+      ]
+    },
+    {
+      "name": "no pattern row generates no scheme",
+      "n_variants": [
+        3
+      ],
+      "patterns_by_component": [
+        []
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              0,
+              1
+            ],
+            "data": []
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "expected": [
+        {
+          "assignments": [],
+          "values_by_assignment": []
+        }
+      ]
+    },
+    {
+      "name": "duplicate rows raise when a scheme is packed",
+      "n_variants": [
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              4,
+              1
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "error": {
+        "class": "ValueError",
+        "message": "patterns must be unique"
+      }
+    },
+    {
+      "name": "value rows must equal pattern rows when a scheme is packed",
+      "n_variants": [
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              2,
+              1
+            ],
+            "data": [
+              1.0,
+              2.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "error": {
+        "class": "ValueError",
+        "message": "pattern values must have one matrix row per pattern"
+      }
+    },
+    {
+      "name": "a supplied scheme must match the patterns",
+      "n_variants": [
+        3
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              2,
+              1
+            ],
+            "data": [
+              1.0,
+              2.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        [
+          [
+            0,
+            1,
+            2
+          ]
+        ]
+      ],
+      "error": {
+        "class": "ValueError",
+        "message": "assignment membership is absent from the supplied patterns"
+      }
+    },
+    {
+      "name": "a supplied scheme must have the pattern width",
+      "n_variants": [
+        3
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              2,
+              1
+            ],
+            "data": [
+              1.0,
+              2.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        [
+          [
+            0,
+            0
+          ]
+        ]
+      ],
+      "error": {
+        "class": "ValueError",
+        "message": "patterns must be a binary matrix matching assignment width"
+      }
+    },
+    {
+      "name": "one assignment entry per component type",
+      "n_variants": [
+        3,
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              6,
+              2
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0,
+              9.0,
+              10.0,
+              11.0,
+              12.0
+            ]
+          },
+          {
+            "shape": [
+              3,
+              1
+            ],
+            "data": [
+              100.0,
+              200.0,
+              300.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": [
+        null
+      ],
+      "error": {
+        "class": "ValueError",
+        "message": "assignment_schemes must contain one entry per component type"
+      }
+    },
+    {
+      "name": "one value matrix per component type",
+      "n_variants": [
+        3,
+        2
+      ],
+      "patterns_by_component": [
+        [
+          [
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "values_by_input": [
+        [
+          {
+            "shape": [
+              6,
+              2
+            ],
+            "data": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0,
+              9.0,
+              10.0,
+              11.0,
+              12.0
+            ]
+          }
+        ]
+      ],
+      "assignments_by_component": null,
+      "error": {
+        "class": "ValueError",
+        "message": "pattern values must contain one matrix per component type"
+      }
+    }
+  ],
+  "tolerances": {
+    "values": "exact",
+    "errors": "class and message"
+  }
+}
