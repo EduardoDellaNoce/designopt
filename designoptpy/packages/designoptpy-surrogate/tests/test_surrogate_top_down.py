@@ -32,6 +32,7 @@ from designoptpy.surrogate import (
     GaussianProcessSurrogate,
     LimitCandidateStrategy,
     LinearSurrogate,
+    PolynomialSurrogate,
     Prediction,
     SnapshotMode,
     TopDownActiveLearningResult,
@@ -582,6 +583,78 @@ def test_top_down_stops_after_an_empty_requested_round_only_on_request(
     assert route_options["stop_without_progress"] is stop_without_progress
 
 
+@pytest.mark.parametrize("stop_without_progress", [False, True])
+@pytest.mark.parametrize("retain_trace", [True, False])
+def test_top_down_counts_requested_rounds_also_without_a_trace(
+    retain_trace: bool,
+    stop_without_progress: bool,
+) -> None:
+    """Every round that calls a strategy counts, with or without a retained trace.
+
+    Parameters
+    ----------
+    retain_trace : bool
+        Trace option of the run under test.
+    stop_without_progress : bool
+        Stop option of the run under test.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Exploration runs every second round, so rounds 1, 3, and 5 call no strategy. Each
+    exploration round requests the interval and the upper exterior of the limit 0.5,
+    so it pops two scripted designs. Rounds 2 and 6 find novel designs, and round 4
+    proposes the known designs again. Without the stop, rounds 2, 4, and 6 call the
+    strategy and rounds 2 and 6 update the model. With the stop, the run ends after
+    round 4, so two rounds requested proposals and one updated the model. A run
+    without a trace keeps no records, so only the counters show the requests.
+
+    Regression: Prevent the counter from skipping empty requested rounds, from counting
+    the rounds that the cadences skip, or from depending on trace retention.
+    """
+    proposals = {2: [0.1, 0.2], 4: [0.1, 0.2], 6: [0.8, 0.9]}
+
+    def explore(request: CandidateRequest) -> CandidateSelection:
+        """Return the next scripted design of the requested round.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Candidate request; only its round number selects the design.
+
+        Returns
+        -------
+        CandidateSelection
+            One scripted design of that round.
+        """
+        return CandidateSelection(np.array([[proposals[request.iteration].pop(0)]]))
+
+    result = train_top_down(
+        CoordinateSurrogate,
+        response,
+        np.array([[0.5]]),
+        UNIT_BOX,
+        upper_limits=0.5,
+        iterations=6,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=2,
+        exploration_strategy=explore,
+        stop_without_progress=stop_without_progress,
+        retain_trace=retain_trace,
+    )
+    assert (result.proposal_rounds, result.completed_rounds) == (
+        (2, 1) if stop_without_progress else (3, 2)
+    )
+    if retain_trace:
+        assert result.proposal_rounds == len(result.iterations)
+    else:
+        assert result.iterations == ()
+
+
 def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     """A mapping that returns +Inf for one new design trains on the other rows.
 
@@ -635,6 +708,257 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     assert_allclose(result.measures, [[1.0], [3.0], [1.6]], atol=1e-12)
     assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.3], [0.6]], atol=1e-12)
     assert (result.evaluated_rows, result.completed_rounds) == (4, 1)
+
+
+def _inverse_nearest_limit_distance(
+    measures: FloatArray, lower: FloatArray, upper: FloatArray
+) -> FloatArray:
+    """Weight each row by ``1 / (1 + d)``, where ``d`` is its distance to the nearest limit.
+
+    Parameters
+    ----------
+    measures : FloatArray
+        Selected measures of the fit rows, shape ``(n_rows, 1)``.
+    lower, upper : FloatArray
+        Normalized limit vectors of length 1; a missing limit is signed infinity.
+
+    Returns
+    -------
+    FloatArray
+        One weight per row. ``np.minimum`` propagates NaN, so a rejected row with an
+        infinite measure and an infinite limit gets the weight NaN (``inf - inf``).
+    """
+    with np.errstate(invalid="ignore"):
+        distance = np.minimum(np.abs(measures - lower), np.abs(measures - upper))
+    return 1.0 / (1.0 + distance[:, 0])
+
+
+@pytest.mark.parametrize(
+    ("upper_limit", "rejected_from", "expected"),
+    [
+        (
+            0.5,
+            np.inf,
+            {
+                "initial_weights": [1 / 1.1, 1 / 1.15, 1 / 1.5],
+                # The exact weighted line -11/144 + (35/36) x.
+                "initial_predictions": [-11 / 144, 24 / 144, 59 / 144, 94 / 144, 129 / 144],
+                "final_weights": [1 / 1.1, 1 / 1.15, 1 / 1.5, 1 / 1.1025],
+                "final_predictions": [
+                    -0.119356024406381,
+                    0.1237286811732705,
+                    0.366813386752922,
+                    0.6098980923325735,
+                    0.852982797912225,
+                ],
+            },
+        ),
+        (
+            None,
+            0.9,
+            {
+                "initial_weights": [1 / 1.1, 1 / 1.15],
+                # The exact line through the two retained rows (0, 0) and (0.5, 0.25).
+                "initial_predictions": [0.0, 0.125, 0.25, 0.375, 0.5],
+                "final_weights": [1 / 1.1, 1 / 1.15, 1 / 1.1025],
+                "final_predictions": [
+                    -0.0012102689486552989,
+                    0.11870110024449873,
+                    0.23861246943765274,
+                    0.3585238386308068,
+                    0.4784352078239608,
+                ],
+            },
+        ),
+    ],
+    ids=["line-model-two-limits", "line-model-rejected-design"],
+)
+def test_training_weight_function_weights_the_initial_fit_and_each_update(
+    upper_limit: float | None,
+    rejected_from: float,
+    expected: dict[str, list[float]],
+) -> None:
+    """The weight rule sets the weights of the initial fit and of the refit after a round.
+
+    Parameters
+    ----------
+    upper_limit : float | None
+        Upper limit of the case; None leaves the upper side unrestricted (``+inf``).
+    rejected_from : float
+        Designs at or above this coordinate return ``+inf`` (a rejected design).
+    expected : dict[str, list[float]]
+        Stored weights and predictions at ``0, 0.25, 0.5, 0.75, 1`` of the model before
+        the update and of the final model. The values are the G136 reference vector.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The measure is ``x**2``. A line model cannot follow it, so weights change the fit.
+    The initial rows are ``0, 0.5, 1``, the lower limit is 0.1, and the weight is
+    ``1 / (1 + d)`` with ``d`` the distance to the nearest limit. With the upper limit
+    0.5, the measures ``0, 0.25, 1`` have the distances ``0.1, 0.15, 0.5``. The round
+    adds the design 0.45 with the measure 0.2025 at the distance 0.1025, and the refit
+    weights all four rows in fit order. In the second case, the design 1 is rejected.
+    Its weight is ``inf - inf``, NaN, which the trainer sets to zero, and the fit keeps
+    the two other rows. The weighted case-1 line differs from the unweighted line of
+    the same four rows by about 0.011 at ``x = 0``.
+
+    Regression: Prevent the weight function from being skipped at the initial fit or an
+    update, from receiving the rows in another order than the fit, or a NaN weight of a
+    rejected design from breaking the fit.
+    """
+
+    def measure(designs: FloatArray) -> FloatArray:
+        """Return ``x**2``, or ``+inf`` for a design at or above ``rejected_from``.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample.
+
+        Returns
+        -------
+        FloatArray
+            One selected measure per design.
+        """
+        return np.where(designs[:, :1] < rejected_from, designs[:, :1] ** 2, np.inf)
+
+    result = train_top_down(
+        lambda: PolynomialSurrogate(degree=1),
+        measure,
+        np.array([[0.0], [0.5], [1.0]]),
+        UNIT_BOX,
+        lower_limits=0.1,
+        upper_limits=upper_limit,
+        iterations=1,
+        limit_strategy=lambda request: CandidateSelection(np.array([[0.45]])),
+        training_weight_function=_inverse_nearest_limit_distance,
+    )
+    query = np.array([[0.0], [0.25], [0.5], [0.75], [1.0]])
+    initial = result.iterations[0].model_before_update
+    assert isinstance(initial, PolynomialSurrogate)
+    assert isinstance(result.model, PolynomialSurrogate)
+    assert initial.sample_weight is not None and result.model.sample_weight is not None
+    assert_allclose(initial.sample_weight, expected["initial_weights"], rtol=0, atol=1e-15)
+    assert_allclose(
+        initial.predict(query).mean[:, 0], expected["initial_predictions"], rtol=1e-12, atol=1e-12
+    )
+    assert_allclose(result.model.sample_weight, expected["final_weights"], rtol=0, atol=1e-15)
+    final = result.model.predict(query).mean[:, 0]
+    assert_allclose(final, expected["final_predictions"], rtol=1e-12, atol=1e-12)
+    if upper_limit is not None:
+        unweighted = PolynomialSurrogate(degree=1).fit(result.design_samples, result.measures)
+        assert abs(final[0] - unweighted.predict(query[:1]).mean[0, 0]) > 1e-3
+
+
+@pytest.mark.parametrize("route", ["factory", "resumed", "mapping"])
+def test_training_weight_function_requires_a_weighted_model_before_evaluation(
+    route: str,
+) -> None:
+    """A model whose ``fit`` takes no ``sample_weight`` fails before any evaluation.
+
+    Parameters
+    ----------
+    route : str
+        ``"factory"`` creates a ``GaussianProcessSurrogate``. ``"resumed"`` passes a
+        fitted ``CoordinateSurrogate`` as ``initial_model``. ``"mapping"`` runs
+        ``train_top_down_mapping`` with the default ``model_type``, whose Gaussian-process
+        model takes no weights.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The trainer checks a resumed model at entry and a new model after its creation and
+    before the initial evaluation, so the counting measure function or mapping is never
+    called.
+
+    Regression: Prevent an unsupported model from spending expensive evaluations before
+    it fails.
+    """
+    calls: list[FloatArray] = []
+
+    def measure(designs: FloatArray) -> FloatArray:
+        """Record the designs and return ``y = x``.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample.
+
+        Returns
+        -------
+        FloatArray
+            ``designs[:, :1]``.
+        """
+        calls.append(designs)
+        return designs[:, :1]
+
+    mapping = RecordingMapping()
+    resumed = (
+        CoordinateSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+        if route == "resumed"
+        else None
+    )
+    with pytest.raises(TypeError, match="sample_weight"):
+        if route == "mapping":
+            train_top_down_mapping(
+                mapping,
+                [0.0],
+                [1.0],
+                upper_limits=0.5,
+                iterations=1,
+                training_weight_function=_inverse_nearest_limit_distance,
+                rng=0,
+            )
+        else:
+            train_top_down(
+                GaussianProcessSurrogate if route == "factory" else forbidden,
+                measure,
+                np.array([[0.0], [0.5], [1.0]]),
+                UNIT_BOX,
+                upper_limits=0.5,
+                iterations=1,
+                initial_model=resumed,
+                training_weight_function=_inverse_nearest_limit_distance,
+            )
+    assert calls == []
+    assert mapping.calls == []
+
+
+def test_training_weight_function_rejects_a_wrong_weight_count() -> None:
+    """A weight vector that does not hold one weight per fit row raises ``ValueError``.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The initial fit has three rows, and the function returns two weights.
+
+    Regression: Prevent a misaligned weight vector from reaching the model silently.
+    """
+    with pytest.raises(ValueError, match="one weight per fit row"):
+        train_top_down(
+            lambda: PolynomialSurrogate(degree=1),
+            response,
+            np.array([[0.0], [0.5], [1.0]]),
+            UNIT_BOX,
+            upper_limits=0.5,
+            iterations=0,
+            training_weight_function=lambda measures, lower, upper: np.ones(2),
+        )
 
 
 def test_top_down_records_skipped_rounds_and_round_stage_times(
@@ -1279,6 +1603,59 @@ def test_top_down_initializer_requires_requested_rows(count: int) -> None:
             number_initial_evaluations=2,
             initial_sampling_function=lambda box, requested, rng: np.zeros((count, 1)),
         )
+
+
+@pytest.mark.parametrize(
+    ("model_type", "error"),
+    [
+        ("Gaussian", ValueError),
+        ("GAUSSIAN", ValueError),
+        ("point", ValueError),
+        ("pointprediction", ValueError),
+        ("point_prediction", ValueError),
+        ("Point-Prediction", ValueError),
+        (1, TypeError),
+    ],
+)
+def test_top_down_mapping_accepts_only_the_exact_model_type_names(
+    model_type: str | int,
+    error: type[Exception],
+) -> None:
+    """Every spelling other than ``"gaussian"`` and ``"point-prediction"`` fails before work.
+
+    Parameters
+    ----------
+    model_type : str | int
+        Case value: a letter-case variant, a short form, an underscore form, or an integer.
+    error : type[Exception]
+        Expected exception: ``ValueError`` for a string, ``TypeError`` for another type.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The name check runs after the control checks and before the initial sampling, so a
+    wrong name calls neither the initial sampler nor the mapping. The exact names keep
+    their coverage in the other mapping tests.
+
+    Regression: Prevent an alias from being accepted again, so that a name that DesignOptRs
+    rejects runs in DesignOptPy.
+    """
+    mapping = RecordingMapping()
+    with pytest.raises(error, match="model_type"):
+        train_top_down_mapping(
+            mapping,
+            [0.0],
+            [1.0],
+            upper_limits=0.5,
+            model_type=model_type,  # type: ignore[arg-type]
+            iterations=1,
+            initial_sampling_function=forbidden,
+        )
+    assert mapping.calls == []
 
 
 @pytest.mark.parametrize("value", [True, 1.5, -1])

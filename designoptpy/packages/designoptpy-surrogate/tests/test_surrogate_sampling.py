@@ -10,7 +10,7 @@ Controlled samplers, direction samplers, and optimizers isolate each selection r
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Never
 
 import numpy as np
@@ -1554,6 +1554,67 @@ def test_regional_random_sampling_filters_known_rows_before_region_ranking(
 
 
 @pytest.mark.parametrize(
+    ("ledger", "allow_repeats", "expected_novel"),
+    [
+        (np.array([[0.5]]), False, 1),
+        (np.array([[0.5]]), True, 3),
+        (np.array([[0.5], [0.25]]), False, 0),
+    ],
+    ids=["known-and-repeated-rows", "repeats-allowed", "all-known"],
+)
+@pytest.mark.parametrize("sampler", [sample_limit_random, sample_exploration_random])
+def test_random_samplers_report_pool_and_novel_counts(
+    sampler: Callable[..., CandidateSelection],
+    ledger: FloatArray,
+    allow_repeats: bool,
+    expected_novel: int,
+) -> None:
+    """Both random samplers report the drawn pool size and the rows left after the filter.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_random``, ``sample_exploration_random``.
+    ledger : FloatArray
+        Known designs passed as the evaluation ledger.
+    allow_repeats : bool
+        Repetition policy of the call.
+    expected_novel : int
+        Pool rows that the novelty filter keeps.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixed pool is ``0.5, 0.25, 0.25``. With the ledger ``0.5`` and repeats off, the
+    filter removes the known row and the second copy of ``0.25``, so one row is left.
+    With repeats allowed, the filter removes nothing. With the ledger ``0.5, 0.25``, every
+    pool row is known, so the selection is empty and reports zero novel rows.
+
+    Regression: Prevent missing pool counts, and prevent a novel count taken before the
+    removal of repeated rows inside the pool.
+    """
+    selection = sampler(
+        coordinate_model(0.5),
+        Box([0], [1]),
+        0,
+        0.0,
+        0.5,
+        3,
+        region_growth_rate=1.0,
+        sampling_function=lambda *_: np.array([[0.5], [0.25], [0.25]]),
+        evaluation_ledger=ledger,
+        allow_repeated_evaluations=allow_repeats,
+    )
+    assert selection.proposed_candidates == 3
+    assert selection.novel_candidates == expected_novel
+    assert selection.designs.shape == ((0, 1) if expected_novel == 0 else (1, 1))
+
+
+@pytest.mark.parametrize(
     "sampler", [sample_limit_optimal_acquisition, sample_exploration_optimal_acquisition]
 )
 def test_regional_optimized_known_rows_leave_novel_starts_available(
@@ -1609,6 +1670,152 @@ def test_regional_optimized_known_rows_leave_novel_starts_available(
     ).designs
     assert selected.shape == (1, 1)
     assert min(abs(selected[0, 0] - 0.25), abs(selected[0, 0] - 0.75)) <= 1e-12
+
+
+type _TrialOutcome = AcquisitionOptimizationResult | tuple[FloatArray, float]
+
+
+def _scripted_trials(
+    sampler: Callable[..., CandidateSelection],
+    outcomes: Mapping[float, _TrialOutcome],
+    *,
+    ledger: FloatArray | None,
+    allow_repeats: bool,
+) -> CandidateSelection:
+    """Run an optimal-acquisition sampler whose optimizer returns a fixed endpoint per start.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        ``sample_limit_optimal_acquisition`` or ``sample_exploration_optimal_acquisition``.
+    outcomes : Mapping[float, _TrialOutcome]
+        Optimizer output for the start ``0.25`` and for the start ``0.75``: a full record
+        or a coordinate-only ``(design, objective)`` pair.
+    ledger : FloatArray or None
+        Evaluation ledger of the call.
+    allow_repeats : bool
+        Repetition policy of the call.
+
+    Returns
+    -------
+    CandidateSelection
+        Selection of a two-trial call on ``[0, 1]`` with the region limits ``0`` and ``1``.
+    """
+
+    def optimizer(
+        acquisition: object, design_space: Box, start: FloatArray, *_: object, **__: object
+    ) -> _TrialOutcome:
+        """Return the scripted endpoint of one start.
+
+        Parameters
+        ----------
+        acquisition : object
+            Unused acquisition callback.
+        design_space : Box
+            Unused bounds of the trial.
+        start : FloatArray
+            Trial start; its coordinate selects the scripted outcome.
+        *_ : object
+            Unused constraint and generator.
+        **__ : object
+            Unused optimizer options.
+
+        Returns
+        -------
+        _TrialOutcome
+            ``outcomes[start[0]]``.
+        """
+        del acquisition, design_space
+        return outcomes[float(start[0])]
+
+    return sampler(
+        coordinate_model(0.5),
+        Box([0], [1]),
+        0,
+        0.0,
+        1.0,
+        batch_trial_size=2,
+        optimizer=optimizer,
+        sampling_function=lambda *_: np.array([[0.25], [0.75]]),
+        evaluation_ledger=ledger,
+        allow_repeated_evaluations=allow_repeats,
+    )
+
+
+@pytest.mark.parametrize("coordinate_only", [False, True])
+@pytest.mark.parametrize(
+    "sampler", [sample_limit_optimal_acquisition, sample_exploration_optimal_acquisition]
+)
+def test_optimal_samplers_report_each_trial_and_its_start_replacement(
+    sampler: Callable[..., CandidateSelection],
+    coordinate_only: bool,
+) -> None:
+    """Each trial keeps its own optimizer evidence, and the record names the replaced trials.
+
+    Parameters
+    ----------
+    sampler : Callable[..., CandidateSelection]
+        Case value: ``sample_limit_optimal_acquisition``,
+        ``sample_exploration_optimal_acquisition``.
+    coordinate_only : bool
+        False: the optimizer returns full records. True: it returns only a design and an
+        objective, so the per-trial evidence is unreported.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The start ``0.25`` ends at the known design ``0.5`` and the start ``0.75`` ends at the
+    novel design ``0.9``. With repeats off, the start ``0.25`` is novel and replaces the
+    known endpoint, so the mask is ``[True, False]``, while the first trial record still
+    holds the endpoint ``0.5``. The second full record reports nonconvergence, so the
+    combined record keeps ``converged=False``. With repeats allowed, nothing is replaced.
+    When both trials end at ``0.9`` with an empty ledger, the second endpoint repeats the
+    first, and its novel start ``0.75`` replaces it: the mask is ``[False, True]``.
+
+    Regression: Prevent the loss of per-trial evidence, a trial record that describes the
+    replacing start, an unreported replacement, and the loss of the in-call repeat part of
+    the start replacement rule.
+    """
+    outcomes: dict[float, _TrialOutcome] = (
+        {0.25: (np.array([0.5]), -1.0), 0.75: (np.array([0.9]), -2.0)}
+        if coordinate_only
+        else {
+            0.25: AcquisitionOptimizationResult(
+                np.array([[0.5]]), np.array([-1.0]), True, "converged", 4, 2
+            ),
+            0.75: AcquisitionOptimizationResult(
+                np.array([[0.9]]), np.array([-2.0]), False, "iteration_limit", 6, 3
+            ),
+        }
+    )
+    selection = _scripted_trials(sampler, outcomes, ledger=np.array([[0.5]]), allow_repeats=False)
+    assert selection.trial_results is not None and selection.used_start_fallback is not None
+    assert len(selection.trial_results) == 2
+    assert_array_equal(selection.trial_results[0].designs, [[0.5]])
+    assert_array_equal(selection.trial_results[1].designs, [[0.9]])
+    assert [trial.converged for trial in selection.trial_results] == (
+        [None, None] if coordinate_only else [True, False]
+    )
+    assert_array_equal(selection.used_start_fallback, [True, False])
+    assert selection.optimizer_result is not None
+    assert selection.optimizer_result.converged is (None if coordinate_only else False)
+
+    repeated = _scripted_trials(sampler, outcomes, ledger=np.array([[0.5]]), allow_repeats=True)
+    assert repeated.used_start_fallback is not None
+    assert_array_equal(repeated.used_start_fallback, [False, False])
+
+    if coordinate_only:
+        same_endpoint = (np.array([0.9]), -2.0)
+        in_call = _scripted_trials(
+            sampler, {0.25: same_endpoint, 0.75: same_endpoint}, ledger=None, allow_repeats=False
+        )
+        assert in_call.trial_results is not None and in_call.used_start_fallback is not None
+        assert_array_equal(in_call.used_start_fallback, [False, True])
+        assert_array_equal(in_call.trial_results[1].designs, [[0.9]])
 
 
 @pytest.mark.parametrize("known_refinement", [False, True])

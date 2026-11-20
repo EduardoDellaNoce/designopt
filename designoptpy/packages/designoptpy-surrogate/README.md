@@ -344,6 +344,8 @@ Only weight ratios change the minimizer, so the scaling keeps the coefficients a
 Equal weights reproduce the unweighted fit bit for bit. Weights of rows removed for NaN or infinite data are ignored;
 at least one retained weight must be positive. `sample_weight` keeps the weights of the retained rows,
 and `update(..., sample_weight=...)` adds weights for the new rows (weight 1 when omitted from a weighted model).
+The top-down `training_weight_function` (see [Top-down options](#top-down-options)) refits all rows through `fit` with weights computed again for every row,
+so these new-row semantics of `update` do not apply there.
 Weights that are large near a response limit give a fit that is accurate near that limit, where the labels of a classification by regression change.
 
 ### Overflow checks
@@ -406,8 +408,9 @@ The SVM classifier standardizes the designs and gives each class the same prior 
 Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross-validated random search.
 
 - `hyperparameter_trials` (default 50) pairs are drawn log-uniformly from `[1e-3, 1e3]` for both.
-- The rows are assigned once to `K = min(5, n_rows)` stratified folds.
+- By default, the rows are assigned once to `K = min(5, n_rows)` stratified folds.
   The rows of each label are shuffled, the label groups follow each other, and one continuous modulo-K sequence deals all rows to the folds.
+  `search_validation` chooses another partition (see below).
 - When each label has at least two rows, every training part keeps both labels.
   The rule also accepts labels with fewer rows than folds, for example three rows of each label with five folds, which scikit-learn `StratifiedKFold` rejects.
 - Each pair is scored once by the balanced accuracy of all its out-of-fold predictions together (the pooled score).
@@ -424,7 +427,8 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   and on 40 rows the threads gave no gain.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
-- The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
+- The default search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 from five rows on.
+  In general, a search makes `F * hyperparameter_trials + 1` fits, where `F` is the fold count of one partition.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
   This is cheaper and can classify worse.
 - `PeriodicSearchSvmTrainer(search_interval=k)` is an opt-in `classifier_trainer` for `train_svm_active`.
@@ -432,6 +436,28 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   and `search_score=None`. The default trainer searches in every round. Tradeoff: a reused pair was selected on fewer rows,
   so the classifier can be worse on the new rows. A 20-round 2-D run took 2.2 s with `k=5` instead of 8.1 s.
 - A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
+
+`train_svm_classifier(search_validation=...)` selects the validation partition of the search. The option acts only when a search runs.
+
+| Record | Partition | Fold count `F` |
+| --- | --- | --- |
+| `None` or `SvmKFoldValidation(fold_count=5, repartition=False)` | Stratified k-fold with `K = min(fold_count, n_rows)` folds, dealt as above; every row validates once | `K` |
+| `SvmHoldoutValidation(fraction, repartition=False)` | Stratified holdout: a share of each label validates, the other rows train | 1 |
+| `SvmPartitionValidation(folds)` | Supplied zero-based fold of each training row; every row validates once | number of folds |
+
+- Holdout count rule: a label with `n_k` rows validates `m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` of its shuffled rows.
+  The bounds keep both labels in the training part and in the validation part, because a search runs only when each label has at least two rows.
+  For example, `fraction=0.25` with 8 False and 12 True rows validates 2 False and 3 True rows.
+- The pooled score uses only the validated rows. A holdout therefore scores its validation rows, and k-fold and supplied partitions score every row.
+- `fold_count` is at least 2, and `fraction` lies in `(0, 1)`. A supplied partition must hold one fold per row, number its folds from 0 without gaps,
+  have at least two folds, and leave both labels in every training part. The search checks these rules before any fit.
+- `repartition=True` draws a new partition for every trial, in trial order, after the trial pairs and before any fit.
+  Tradeoff: one fixed partition favors the settings that suit its folds, and new partitions average out this luck, so the selection is more robust.
+  But each score then mixes the quality of a setting with the luck of its partition, so a reliable choice needs more trials, about twice as many.
+  With one trial, both choices draw the same partition. A supplied partition has nothing to draw again, so it has no repartition.
+- `PeriodicSearchSvmTrainer(search_validation=...)` forwards the record to each search. It rejects a supplied partition when it is built,
+  because an active-learning run changes the row count at every update, so a fixed assignment would fail after expensive evaluations.
+  `PeriodicSearchSvmTrainer(search_interval=1, search_validation=...)` searches in every round, as the default trainer of `train_svm_active` does.
 
 These classifier controls affect fitted boundaries. They do not certify accuracy on unseen designs.
 
@@ -566,7 +592,9 @@ Learning results retain `evaluated_rows`, `model_fits`, `completed_rounds`, `sto
 - `evaluated_rows` counts only rows evaluated in the current call, including initialization. Resumed observations are not charged again.
 - `completed_rounds` counts the rounds that evaluated at least one design and updated the model, in every trainer.
   A round that requested designs but evaluated none keeps its record in the trace, where it shows what was requested, but it does not count.
-- `train_active` also reports `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+- `train_active` and the top-down trainers also report `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+  In `train_top_down` and `train_top_down_mapping`, `proposal_rounds` counts every round that called at least one candidate strategy, also without a retained trace.
+  A round that the cadences skip calls no strategy and makes no record, so it does not count. With a retained trace, `proposal_rounds` equals `len(result.iterations)`.
 - `elapsed_seconds` is the wall-clock time of the whole call, including initialization, measured with `time.perf_counter`.
 - `effective_options` is an immutable `LearningRunOptions` record.
   It holds the effective budgets, candidate count, repetition policy, trace retention, initial random-generator state, and route options.
@@ -697,10 +725,27 @@ This keeps huge and tiny finite directions on the same bounded search ray.
 The six regional samplers return a `CandidateSelection`: zero or one selected design and the evidence of its selection.
 Exploration samplers report `is_in_requested_region` and `used_region_fallback`. A fallback design lies outside the requested region.
 The optimal-acquisition samplers report the acquisition value of the selected design and an `optimizer_result` that combines every trial optimization.
+They also report `trial_results`, one `AcquisitionOptimizationResult` per trial (one local optimization from one start) in trial order, and `used_start_fallback`, one Boolean per trial.
+A trial record describes the optimizer endpoint before any start replacement; a coordinate-only optimizer gives a record with `converged=None` and no counts.
 Random and line-search samplers rank by distance and report `acquisition=None`.
+The random samplers also report `proposed_candidates`, the drawn pool size, and `novel_candidates`, the pool rows left after the novelty filter (all drawn rows when repeats are allowed); the other samplers leave both `None`.
 Limit samplers request no response region, so they report membership and fallback as `None`, which means not reported.
 A custom sampler can return a bare design matrix. Its evidence fields are then `None`.
 `TopDownIteration.acquisition` stores NaN, not zero, for an evaluated design without an acquisition value.
+
+Start replacement, when repeats are not allowed:
+
+1. A row is novel when it is not in the evaluation ledger and no earlier row of the same matrix equals it, coordinate by coordinate.
+   The samplers test the endpoints and the starts this way, each on its original rows.
+2. The start of a trial replaces its endpoint when the endpoint is not novel and the start is novel.
+   So an endpoint that is in the ledger, or that repeats an earlier endpoint of the same call, falls back to a start that is neither in the ledger nor a repeat of an earlier start.
+   The acquisition value of each replacing start is computed again.
+3. The samplers then keep the novel trial designs and rank only these.
+
+`used_start_fallback` is the mask of step 2. With repeats allowed it is all `False`. With an empty ledger, a repeated endpoint can still be replaced.
+A start is not compared with the endpoints of other trials: when a replacing start equals a kept earlier endpoint, its entry stays `True` and step 3 removes that row.
+A start that repeats an earlier start never replaces its endpoint.
+The rule keeps the pool close to the trial count: a refinement that repeats a known design would cost a second expensive evaluation, and one that repeats an earlier refinement adds no candidate, while its start is a valid design with a cheap acquisition value.
 
 Exploration routes share one region-membership rule for a predicted response `y`.
 Two limits request the closed interval `lower <= y <= upper`, so the boundary belongs to the acceptable interval.
@@ -742,6 +787,63 @@ Top-down requests carry no acquisition state, and the trainers have no acquisiti
 Each sampler owns its settings.
 Bind a setting in the route options, for example `sampling_limits_options={"acquisition_parameters": {"ExplorationFactor": 0.8}}`.
 A custom regional sampler receives `(model, design_space, measure_index, lower_limit, upper_limit)` and the keywords `rng`, `evaluation_ledger`, and `allow_repeated_evaluations`.
+
+Training weights: `train_top_down` and `train_top_down_mapping` take `training_weight_function`, a rule for the observation weights of every fit.
+None (default) fits and updates without weights.
+
+- The trainer calls `training_weight_function(measures, lower_limits, upper_limits)` before each fit and passes the result to the model's `fit` as `sample_weight`.
+- `measures` holds the selected measures of the fit rows in fit order, shape `(n_rows, n_measures)`.
+  At the initial fit, these are the evaluated initial rows. At each update, these are the model's retained training rows followed by the rows evaluated in this round.
+- `lower_limits` and `upper_limits` are copies of the normalized limit vectors: a missing lower limit is `-inf`, and a missing upper limit is `+inf`.
+- The function returns one weight per fit row, shape `(n_rows,)` or `(n_rows, 1)`.
+  The trainer sets the weight of a rejected design (an infinite measure) to zero, because the fit leaves that row out. The model checks the other weights.
+- Every weighted update is a complete refit of all rows through `fit`, with weights computed again for all rows.
+  So a model option that saves work between updates, such as `SklearnRegressorSurrogate.search_interval`, does not apply.
+- The model's `fit` must accept the keyword `sample_weight`. `PolynomialSurrogate`, `LinearSurrogate`, and `SklearnRegressorSurrogate` accept it.
+  `GaussianProcessSurrogate`, `CascadeForwardSurrogate`, and `NonlinearSurrogate` do not, so the default models of both `model_type` values need a `model_factory` override.
+- An unsupported model raises `TypeError` before the initial evaluation. A resumed `initial_model` is checked before any work and keeps its fit until the first update.
+  Limit: the check reads only the signature of the surrogate's `fit`. `SklearnRegressorSurrogate` forwards the weights to its estimator,
+  so an estimator whose `fit` takes no `sample_weight` raises inside the initial fit, after the initial evaluation.
+
+A good or bad label depends only on where the predicted response crosses a limit.
+An ordinary least-squares fit gives every row the same weight, so rows far from the limits can move the predicted crossing when the model cannot follow the response everywhere.
+Weights that are large near a limit make the rows near the limit dominate the fit. This is weighted least squares, here a local fit near the limits.
+The weights use evaluated measures, not predictions, so they do not depend on the current model.
+The band rule below gives the weight `exp(-1)` to a row at the distance 0.3 (in measure units) from its nearest limit.
+A missing limit gives an infinite distance, so the other limit decides.
+`np.fmin` ignores the NaN distance `inf - inf` of a rejected design on the side of a missing limit, and `np.errstate` silences the NumPy warning of that subtraction.
+The example replaces the cascade-forward default model of the point-prediction route by a line model, which accepts weights:
+
+```python
+import numpy as np
+from designoptpy.surrogate import PolynomialSurrogate, train_top_down_mapping
+
+
+def band_weight(measures, lower_limits, upper_limits):
+    with np.errstate(invalid="ignore"):
+        distance = np.fmin(np.abs(measures - lower_limits), np.abs(measures - upper_limits))
+    return np.exp(-np.sum(distance**2, axis=1) / 0.3**2)
+
+
+result = train_top_down_mapping(
+    lambda x: x[:, :1] ** 2,  # performance measure x**2 on [0, 1]
+    [0.0],
+    [1.0],
+    0.1,  # lower limit
+    0.5,  # upper limit
+    model_type="point-prediction",
+    model_factory=PolynomialSurrogate,
+    model_options={"degree": 1},
+    point_candidate_count=1000,
+    iterations=5,
+    training_weight_function=band_weight,
+    rng=0,
+)
+print(result.model.sample_weight.shape)  # one stored weight per training row
+```
+
+Limits: weights cannot repair a model that is too simple near the limits.
+A narrow weight profile leaves fewer effective rows, which can make the fit rank deficient.
 
 The regression trainers accept signed infinity in the selected measures as a rejected design, for example after a failed analysis.
 Such a row gives no regression information, but its rejection is an expected result, not malformed data.

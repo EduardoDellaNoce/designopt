@@ -28,7 +28,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import minimize
 
 from designoptpy.core import DeficitConversionPolicy, measure_normalization_factor
-from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
@@ -1141,6 +1141,9 @@ def sample_limit_random(
         cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
         so ``acquisition`` is None. A limit request defines no response region, so
         ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
+        number of pool rows left after the novelty filter, in every returned selection.
+        An all-known pool gives ``novel_candidates == 0`` and no design.
 
     Raises
     ------
@@ -1191,10 +1194,14 @@ def sample_limit_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    proposed_count = candidates.shape[0]
     if known is not None:
         candidates = candidates[_novel(candidates, known)]
-    if not candidates.shape[0]:
-        return CandidateSelection(candidates)
+    novel_count = candidates.shape[0]
+    if not novel_count:
+        return CandidateSelection(
+            candidates, proposed_candidates=proposed_count, novel_candidates=novel_count
+        )
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -1204,7 +1211,11 @@ def sample_limit_random(
         metric=distance_metric,
         distance_options=distance_options,
     )[0]
-    return CandidateSelection(selected[index : index + 1])
+    return CandidateSelection(
+        selected[index : index + 1],
+        proposed_candidates=proposed_count,
+        novel_candidates=novel_count,
+    )
 
 
 def sample_exploration_random(
@@ -1269,6 +1280,8 @@ def sample_exploration_random(
         selected row, and ``used_region_fallback`` is True when no eligible candidate
         belonged to the region. The ranking is a distance, so ``acquisition`` is None.
         An empty eligible pool returns no design, no labels, and no fallback.
+        ``proposed_candidates`` is the drawn pool size, and ``novel_candidates`` is the
+        number of pool rows left after the novelty filter, in every returned selection.
 
     Raises
     ------
@@ -1309,10 +1322,17 @@ def sample_exploration_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    proposed_count = candidates.shape[0]
     if known is not None:
         candidates = candidates[_novel(candidates, known)]
-    if not candidates.shape[0]:
-        return CandidateSelection(candidates, used_region_fallback=False)
+    novel_count = candidates.shape[0]
+    if not novel_count:
+        return CandidateSelection(
+            candidates,
+            used_region_fallback=False,
+            proposed_candidates=proposed_count,
+            novel_candidates=novel_count,
+        )
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -1328,12 +1348,16 @@ def sample_exploration_random(
             valid_candidates[selected : selected + 1],
             is_in_requested_region=np.array([True]),
             used_region_fallback=False,
+            proposed_candidates=proposed_count,
+            novel_candidates=novel_count,
         )
     selected = int(np.argmax(margin))
     return CandidateSelection(
         candidates[selected : selected + 1],
         is_in_requested_region=np.array([False]),
         used_region_fallback=True,
+        proposed_candidates=proposed_count,
+        novel_candidates=novel_count,
     )
 
 
@@ -1999,7 +2023,13 @@ def _optimized_trial_designs(
     optimizer_options: Mapping[str, object] | None,
     nonconvergence: Literal["use_candidate", "error"],
     known: FloatArray | None,
-) -> tuple[FloatArray, FloatArray, AcquisitionOptimizationResult]:
+) -> tuple[
+    FloatArray,
+    FloatArray,
+    AcquisitionOptimizationResult,
+    tuple[AcquisitionOptimizationResult, ...],
+    BoolArray,
+]:
     """Refine every trial start and return the novel refined designs with their objectives.
 
     Parameters
@@ -2030,6 +2060,12 @@ def _optimized_trial_designs(
     optimizer_result : AcquisitionOptimizationResult
         Every optimizer output in trial order, before novelty filtering, with the
         combined convergence and work evidence. See Notes.
+    trial_results : tuple of AcquisitionOptimizationResult
+        One record per trial, in trial order: the endpoint and the evidence that the
+        optimizer reported, before the start replacement. A coordinate-only optimizer
+        gives a record with only the endpoint and its objective.
+    used_start_fallback : ndarray of bool, shape (n_trials,)
+        True where the start replaced the endpoint. All False when ``known`` is None.
 
     Raises
     ------
@@ -2040,10 +2076,14 @@ def _optimized_trial_designs(
 
     Notes
     -----
-    A refinement can reach a known design. When repeats are disabled, the function
-    replaces a known refinement by its start if that start is novel. This keeps the
-    number of trial designs at the trial count. The function then removes the rows that
-    remain known.
+    A refinement can reach a known design or repeat an earlier refinement of the call.
+    When repeats are disabled, the function replaces such a refinement by its start if
+    that start is neither known nor a repeat of an earlier start. Both novelty masks use
+    the original rows: ``~_novel(endpoints, known) & _novel(starts, known)``. The
+    replacement keeps the number of trial designs close to the trial count. The function
+    then removes the rows that remain known or repeated. A start is not compared with the
+    endpoints of other trials, so a replacing start that equals a kept earlier endpoint
+    stays True in the mask and the final filter removes it.
 
     The combined record follows ``scipy_uncertainty_optimizer``, which also runs one
     local optimization per start. ``converged`` is True only when every start reported
@@ -2056,6 +2096,7 @@ def _optimized_trial_designs(
     optimized = np.empty_like(starts)
     objective = np.empty(starts.shape[0], dtype=float)
     reports: list[AcquisitionOptimizationResult | None] = []
+    trial_results: list[AcquisitionOptimizationResult] = []
     for index, start in enumerate(starts):
         optimizer_result = optimizer(
             acquisition, design_space, start, constraint, generator, **settings
@@ -2084,6 +2125,14 @@ def _optimized_trial_designs(
         ):
             raise ValueError("optimizer must return a finite in-box point and scalar objective")
         optimized[index], objective[index] = point, float(value)
+        # The trial record keeps the endpoint; a later start replacement does not change it.
+        trial_results.append(
+            optimizer_result
+            if isinstance(optimizer_result, AcquisitionOptimizationResult)
+            else AcquisitionOptimizationResult(
+                optimized[index][None, :], objective[index : index + 1]
+            )
+        )
 
     # Combine the per-start evidence before the novelty step changes any row.
     reported = [report for report in reports if report is not None]
@@ -2125,13 +2174,15 @@ def _optimized_trial_designs(
         tuple(code for report in reported for code in report.status_codes),
     )
 
+    # Start replacement: both masks use the original rows, before any replacement.
+    fallback = np.zeros(starts.shape[0], dtype=bool)
     if known is not None:
         fallback = ~_novel(optimized, known) & _novel(starts, known)
         if np.any(fallback):
             optimized[fallback] = starts[fallback]
             objective[fallback] = -acquisition(starts[fallback])
     eligible = _novel(optimized, known)
-    return optimized[eligible], objective[eligible], combined
+    return optimized[eligible], objective[eligible], combined, tuple(trial_results), fallback
 
 
 def sample_limit_optimal_acquisition(
@@ -2203,9 +2254,12 @@ def sample_limit_optimal_acquisition(
     CandidateSelection
         ``designs`` of shape (0 or 1, n_dimensions): the optimized candidate with the
         smallest optimizer objective. ``acquisition`` holds its limit-acquisition value,
-        and ``optimizer_result`` combines the evidence of every trial optimization. A limit
-        request defines no response region, so ``is_in_requested_region`` and
-        ``used_region_fallback`` are None (not reported).
+        and ``optimizer_result`` combines the evidence of every trial optimization.
+        ``trial_results`` holds one record per trial with its endpoint before the start
+        replacement, and ``used_start_fallback`` marks the trials whose start replaced
+        the endpoint (rule in :class:`CandidateSelection`). Both are set also when no
+        design is returned. A limit request defines no response region, so
+        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
 
     Raises
     ------
@@ -2270,7 +2324,7 @@ def sample_limit_optimal_acquisition(
             "acquisition_function",
         ).reshape(-1)
 
-    optimized, objective, optimizer_result = _optimized_trial_designs(
+    optimized, objective, optimizer_result, trial_results, used_start = _optimized_trial_designs(
         optimizer,
         acquisition,
         None,
@@ -2283,7 +2337,11 @@ def sample_limit_optimal_acquisition(
     )
     if not optimized.shape[0]:
         return CandidateSelection(
-            optimized, np.empty(0, dtype=np.float64), optimizer_result=optimizer_result
+            optimized,
+            np.empty(0, dtype=np.float64),
+            optimizer_result=optimizer_result,
+            trial_results=trial_results,
+            used_start_fallback=used_start,
         )
     selected = int(np.argmin(objective))
     # The objective is the negative acquisition, so its negation is the acquisition value.
@@ -2291,6 +2349,8 @@ def sample_limit_optimal_acquisition(
         optimized[selected : selected + 1],
         -objective[selected : selected + 1],
         optimizer_result=optimizer_result,
+        trial_results=trial_results,
+        used_start_fallback=used_start,
     )
 
 
@@ -2369,8 +2429,11 @@ def sample_exploration_optimal_acquisition(
         ``acquisition`` holds its predictive uncertainty, ``is_in_requested_region`` labels
         it with the package membership rule (closed interval, open one-sided exterior), and
         ``used_region_fallback`` is True when no eligible candidate was in the region.
-        ``optimizer_result`` combines the evidence of every trial optimization. An empty
-        eligible pool returns no design, no labels, and no fallback.
+        ``optimizer_result`` combines the evidence of every trial optimization.
+        ``trial_results`` holds one record per trial with its endpoint before the start
+        replacement, and ``used_start_fallback`` marks the trials whose start replaced
+        the endpoint (rule in :class:`CandidateSelection`). An empty eligible pool
+        returns no design, no labels, and no fallback, but keeps the trial evidence.
 
     Raises
     ------
@@ -2534,7 +2597,7 @@ def sample_exploration_optimal_acquisition(
             deficit = -deficit
         return deficit
 
-    optimized, objective, optimizer_result = _optimized_trial_designs(
+    optimized, objective, optimizer_result, trial_results, used_start = _optimized_trial_designs(
         optimizer,
         acquisition,
         constraint,
@@ -2551,6 +2614,8 @@ def sample_exploration_optimal_acquisition(
             np.empty(0, dtype=np.float64),
             used_region_fallback=False,
             optimizer_result=optimizer_result,
+            trial_results=trial_results,
+            used_start_fallback=used_start,
         )
     # The post-check uses the package membership rule: a one-sided boundary is outside.
     in_region, _ = _region_membership_and_margin(predicted_mean(optimized), lower, upper)
@@ -2565,4 +2630,6 @@ def sample_exploration_optimal_acquisition(
         is_in_requested_region=in_region[selected : selected + 1],
         used_region_fallback=used_fallback,
         optimizer_result=optimizer_result,
+        trial_results=trial_results,
+        used_start_fallback=used_start,
     )

@@ -146,15 +146,42 @@ class CandidateSelection(ImmutableArrayRecord):
         a design outside it. False when the rule selected without that fallback. None
         means that the rule does not report fallback.
     optimizer_result : AcquisitionOptimizationResult, optional
-        Convergence and work evidence of the optimizer that refined the candidates.
+        Convergence and work evidence of the optimizer that refined the candidates. The
+        optimal-acquisition samplers combine every trial into this one record.
+    trial_results : tuple of AcquisitionOptimizationResult or None, default=None
+        One record per trial (one local optimization from one start), in trial order. Each
+        record describes the endpoint of that trial before the start replacement: designs
+        of shape ``(1, n_dimensions)``, the objective of shape ``(1,)`` (the negative
+        acquisition), and the convergence, termination reason, query rows, iterations,
+        and status codes that the optimizer reported. A coordinate-only optimizer, which
+        returns only a design and an objective, gives ``converged=None``,
+        ``termination_reason="unreported"``, counts None, and no status codes. None
+        means that the selection rule runs no trials.
+    used_start_fallback : ndarray of bool, shape (n_trials,), optional
+        True where the start of a trial replaced its endpoint. See Notes for the rule.
+        All False when repeats are allowed. None means that the selection rule runs no
+        trials.
+    proposed_candidates : int or None, default=None
+        Number of rows that a random sampler drew for its candidate pool. None means
+        that the selection rule draws no pool or does not report it.
+    novel_candidates : int or None, default=None
+        Number of pool rows left after the novelty filter. The filter removes the rows
+        of the evaluation ledger and the repeated rows inside the pool when repeats are
+        not allowed. With repeats allowed it removes nothing, so the count equals
+        ``proposed_candidates``. Zero means that every drawn row was known, and the
+        selection then holds no design. None means not reported.
 
     Raises
     ------
     ValueError
         If selected designs or selected acquisition values are not finite. If acquisition
-        values, membership labels, or the saved pool do not match their designs.
+        values, membership labels, or the saved pool do not match their designs. If a
+        pool count is not a nonnegative integer or None, or if ``novel_candidates``
+        exceeds ``proposed_candidates``. If ``used_start_fallback`` is not a
+        one-dimensional Boolean array, or if it and ``trial_results`` differ in length.
     TypeError
-        If ``used_region_fallback`` is neither bool nor None.
+        If ``used_region_fallback`` is neither bool nor None. If ``trial_results`` is not a
+        tuple of :class:`AcquisitionOptimizationResult` records.
 
     Notes
     -----
@@ -167,6 +194,33 @@ class CandidateSelection(ImmutableArrayRecord):
 
     Saved pool designs and scores are checked for real numeric values and matching
     shapes. This constructor does not check their finiteness or domain bounds.
+
+    The two pool counts show how much of a random pool the novelty filter left. A low
+    ``novel_candidates`` relative to ``proposed_candidates`` means that the pool region is
+    mostly evaluated already, so a larger pool or another region can find more new designs.
+
+    Start replacement. The optimal-acquisition samplers run one bounded local
+    optimization (a trial) from each start, and each trial ends at an endpoint. When
+    repeats are not allowed, a row is novel when it is not in the evaluation ledger and
+    no earlier row of the same matrix equals it, coordinate by coordinate. Both tests
+    use the original rows, before any replacement. The start of trial ``i`` replaces its
+    endpoint when the endpoint is not novel among the endpoints and the start is novel
+    among the starts. So an endpoint that is in the ledger, or that repeats an earlier
+    endpoint of the same call, falls back to a start that is neither in the ledger nor
+    a repeat of an earlier start. The acquisition value of a replaced start is computed
+    again, and the samplers then keep only the novel trial designs. ``used_start_fallback``
+    is this replacement mask. With an empty ledger, a repeated endpoint can still be
+    replaced. A start is not compared with the endpoints of other trials: when a
+    replacing start equals a kept earlier endpoint, its mask entry stays True and the
+    final novelty filter removes that row. A start that repeats an earlier start never
+    replaces its endpoint, even when the earlier trial kept its own endpoint.
+
+    Reason: a refinement that repeats a known design would spend a second expensive
+    evaluation on it, and a refinement that repeats an earlier refinement of the call
+    adds no candidate. The start of such a trial is a valid in-box design whose
+    acquisition value is cheap to compute, so it keeps the pool close to the trial
+    count. ``trial_results`` keeps the endpoints, so the evidence shows what each
+    optimizer found also when its start was used instead.
     """
 
     designs: FloatArray
@@ -176,6 +230,10 @@ class CandidateSelection(ImmutableArrayRecord):
     is_in_requested_region: BoolArray | None = None
     used_region_fallback: bool | None = None
     optimizer_result: AcquisitionOptimizationResult | None = None
+    trial_results: tuple[AcquisitionOptimizationResult, ...] | None = None
+    used_start_fallback: BoolArray | None = None
+    proposed_candidates: int | None = None
+    novel_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Validate shapes, finiteness, and evidence types, then store read-only copies.
@@ -183,10 +241,14 @@ class CandidateSelection(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads the selected designs and the optional acquisition, pool,
-        membership, and fallback evidence. Selected designs are a finite real matrix.
-        Acquisition values align with rows; membership is a Boolean row vector, and
-        fallback is Boolean or None. Pool designs and pool scores must be supplied
-        together with matching row counts. The method copies retained arrays into
+        membership, fallback, trial, and pool-count evidence. Selected designs are a finite
+        real matrix. Acquisition values align with rows; membership is a Boolean row vector,
+        and fallback is Boolean or None. Pool designs and pool scores must be supplied
+        together with matching row counts. Trial records are a tuple of optimizer records,
+        and the start replacement mask is a Boolean vector with one entry per trial record
+        when both are reported. Pool counts are nonnegative non-Boolean
+        integers or None, and the novel count does not exceed the drawn count when both
+        are reported. The method copies retained arrays into
         read-only storage. This validates reported evidence without predicting responses
         or establishing that a selected design satisfies true requirements.
 
@@ -223,6 +285,33 @@ class CandidateSelection(ImmutableArrayRecord):
                 raise ValueError("candidate designs and scores have incompatible shapes")
             object.__setattr__(self, "candidates", candidates)
             object.__setattr__(self, "candidate_acquisition", candidate_scores)
+        if self.trial_results is not None and (
+            not isinstance(self.trial_results, tuple)
+            or not all(
+                isinstance(trial, AcquisitionOptimizationResult) for trial in self.trial_results
+            )
+        ):
+            raise TypeError("trial_results must hold AcquisitionOptimizationResult records")
+        if self.used_start_fallback is not None:
+            replaced = np.asarray(self.used_start_fallback)
+            if replaced.dtype != np.bool_ or replaced.ndim != 1:
+                raise ValueError("used_start_fallback must contain one boolean per trial")
+            if self.trial_results is not None and replaced.shape[0] != len(self.trial_results):
+                raise ValueError(
+                    "trial_results and used_start_fallback must have one entry per trial"
+                )
+        for name in ("proposed_candidates", "novel_candidates"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if (
+            self.proposed_candidates is not None
+            and self.novel_candidates is not None
+            and self.novel_candidates > self.proposed_candidates
+        ):
+            raise ValueError("novel_candidates cannot exceed proposed_candidates")
         ImmutableArrayRecord.__post_init__(self)
 
 

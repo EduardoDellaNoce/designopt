@@ -452,3 +452,67 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   update history; the test error of the measurement was 0.0061 instead of 0.0053. A Generator `rng` does not advance at
   a warm-started update. `fit` and the `fit_failures` rule do not change. The default `update` still refits through
   `fit`, so a subclass override of `fit` applies; a warm-started `update` does not call `fit`.
+
+### Active learning and hyperparameter search (P14)
+
+- `TopDownActiveLearningResult.proposal_rounds` (new, default 0): the rounds of `train_top_down` and
+  `train_top_down_mapping` that called at least one candidate strategy. Before, the top-down result reported only
+  `completed_rounds`, so a round that requested proposals but found no novel design was visible only in a retained
+  trace. The count includes such rounds, excludes the rounds that the cadences skip (they call no strategy and make no
+  record), and does not depend on `retain_trace`. With a retained trace it equals `len(iterations)`. DesignOptRs
+  `LearningWorkflowResult::proposal_rounds` has the same meaning.
+- `CandidateSelection.proposed_candidates` and `novel_candidates` (new, default None): `sample_limit_random` and
+  `sample_exploration_random` report the drawn pool size and the pool rows left after the novelty filter on every
+  returned selection, also on an empty one. Before, a selection did not show how many pool rows were already known, so
+  an empty selection did not tell a fully evaluated region from a narrow pool. With repeats allowed, both counts equal
+  the pool size. The other samplers and the built-in strategies leave both None (not reported). The top-down round
+  records keep the selections, so the counts appear in `TopDownIteration.candidate_selections`. The same fields of
+  DesignOptRs `RegionalSamplingDiagnostics` have the same meaning.
+- `CandidateSelection.trial_results` and `used_start_fallback` (new, default None): `sample_limit_optimal_acquisition`
+  and `sample_exploration_optimal_acquisition` report one `AcquisitionOptimizationResult` per trial, in trial order,
+  and the start replacement mask, on every returned selection, also on an empty one. Before, the samplers kept only
+  the combined `optimizer_result`, so the convergence, status, and query rows of each trial were lost, and a start that
+  replaced its endpoint was not visible. A trial record describes the optimizer endpoint before the replacement; a
+  coordinate-only optimizer gives `converged=None` and no counts. The mask is the existing replacement rule, now
+  documented: with repeats off, the start of a trial replaces its endpoint when the endpoint is in the ledger or
+  repeats an earlier endpoint of the same call, and the start is neither in the ledger nor a repeat of an earlier
+  start. Designs, acquisition values, and the combined record do not change. DesignOptRs
+  `OptimalSamplingDiagnostics` has the same two fields and uses the same rule.
+- **Breaking:** `train_top_down_mapping` accepts only the exact `model_type` names `"gaussian"` and
+  `"point-prediction"`, the names that DesignOptRs uses. Before, it also accepted letter-case variants, underscores,
+  `"point"`, and `"pointprediction"`. No alias keeps them. A non-string value now raises `TypeError` (before:
+  `AttributeError`). The check still runs before the initial sampling, so a wrong name costs no mapping call. The new
+  type alias `designoptpy.surrogate.top_down.TopDownModelType` names the two values, and
+  `TopDownActiveLearningResult.model_type` uses it.
+- Add `training_weight_function` to `train_top_down` and `train_top_down_mapping` (default None: no weights). The
+  trainer calls `training_weight_function(measures, lower_limits, upper_limits)` before every fit and passes the
+  result to the model's `fit` as `sample_weight`. The initial fit weights the evaluated initial rows; each update
+  refits the model's retained rows followed by the new rows through `fit`, with weights computed again for all rows.
+  The limits are the normalized vectors of the result (`-inf` and `+inf` for a missing limit). A rejected design (an
+  infinite measure) gets the weight zero, because the fit leaves it out. Reason: a good or bad label depends only on
+  where the prediction crosses a limit, and weights that are large near a limit make the rows near the limit dominate
+  a fit that cannot follow the response everywhere (weighted least squares). The model's `fit` must accept
+  `sample_weight` (`PolynomialSurrogate`, `LinearSurrogate`, `SklearnRegressorSurrogate`); another model raises
+  `TypeError` before the initial evaluation, and a resumed `initial_model` is checked before any work. A wrong weight
+  count raises `ValueError`. `effective_options.route_options` records the function. Without the function, every fit
+  and update is unchanged. Limit: the support check reads only the signature of the surrogate's `fit`, so a
+  `SklearnRegressorSurrogate` estimator without `sample_weight` still fails inside the initial fit, after the initial
+  evaluation. Tradeoff: a weighted update is a complete refit, so a model option that saves work between updates,
+  such as `SklearnRegressorSurrogate.search_interval`, does not apply.
+- `train_top_down` now creates the model with `model_factory` before the initial evaluation, after the novelty filter,
+  and resolves the limits before the initial fit. Before, it evaluated first, then created and fitted the model, and
+  resolved the limits after the fit. Results do not change. A factory error now costs no expensive evaluation, and an
+  invalid limit raises before the initial fit (still after the initial evaluation, because the measure width is known
+  only then).
+- Add `search_validation` to `train_svm_classifier` and `PeriodicSearchSvmTrainer`, with the new records
+  `SvmKFoldValidation(fold_count=5, repartition=False)`, `SvmHoldoutValidation(fraction, repartition=False)`, and
+  `SvmPartitionValidation(folds)`. Before, the hyperparameter search always used `min(5, n_rows)` static stratified
+  folds. Now it can use another fold count, a stratified holdout that validates
+  `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label, or a supplied zero-based fold of each row.
+  `repartition=True` draws a new partition for every trial. The pooled score uses only the validated rows, and a
+  search makes `F * hyperparameter_trials + 1` SVC fits for `F` folds per partition. None keeps five static folds and
+  draws the same random numbers as before, so default searches select the same pairs with the same scores. A
+  supplied partition is checked before any fit. `PeriodicSearchSvmTrainer` rejects a supplied partition at
+  construction, because a learning run changes the row count at every update. Tradeoff: `repartition=True` averages
+  out the luck of one partition, but each score then mixes setting quality with partition luck, so a reliable
+  choice needs more trials, about twice as many.
