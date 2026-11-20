@@ -28,6 +28,14 @@ To bound it, pass the assignments of a budgeted `restricted_assignment_schemes` 
 `ByGroups` increases group count first. `RestrictedGrowth` uses restricted-growth order.
 `all_assignment_schemes` and `all_commonality_patterns` collect complete traversals without item caps.
 Use lazy iterators when complete results would be too large.
+`enumerate_assignment_schemes(n_variants, order, evaluation_budget)` is the budgeted form of the unrestricted enumeration.
+It counts entered search states (`visited_states`, the unit of `restricted_assignment_schemes` below):
+one state per partial assignment, counted when the search enters it. By groups, each target group count runs one
+traversal, and a child that cannot reach the target is skipped at no cost.
+The search stops immediately before it would enter a state beyond the budget, keeps the assignments found, in the
+order of `AssignmentIter`, and reports `complete` and `stop_reason`. A complete run for three variants enters
+12 states by groups and 8 in restricted-growth order. `AssignmentOrder::as_str` and `from_name` use the names
+`by-groups` and `restricted-growth`, as DesignOptPy does.
 The number of assignments grows as the Bell numbers.
 `compute_bell_number` returns the Bell number, the Stirling row `S(n, 1), ..., S(n, n)`, and the complete Stirling table.
 Each table row is one level of the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)`.
@@ -67,6 +75,28 @@ NaN scores are errors.
 Custom common-design scores keep their own sign inside the regions.
 They cannot override actual membership.
 
+The variant score treats the region scores `d_i` of a row as requirement deficits.
+`variant_score_policy` selects its built-in rules, `variant_score_weights` its positive weights `w_i`,
+and `VariantScorers` optional callbacks that replace a rule.
+`component_cumulative_score_with_policy` and `component_product_family_constraints_with_policy` take them directly.
+The default rules are the geometric mean of a satisfying row, `-prod(|d_i| ^ (w_i / sum(w_i)))` over the
+active scores, and the Euclidean norm of a violating row, `norm(w_i * max(d_i, 0))`.
+The good score does not change when every weight is multiplied by one factor; the violation norm does.
+`WorstCase` takes the largest weighted active score: a positive score times its weight, a nonpositive score divided by it.
+A callback receives the rows of its kind and the expanded weights, and it runs once per scored batch.
+Membership still fixes the sign, so no rule or callback can make a rejected row a witness.
+With unit weights, `[-1, -4]` inside both regions gives -2, and `[3, -4]` outside the first region gives 3, or 6 with weights `[2, 2]`.
+
+`find_common_design` takes one weight for every region or one weight per supplied region.
+The grouping functions and the family workflows take one weight per product variant of the call.
+Each subset search, finder witness check, and group coverage column then uses the weights of its members, in member order.
+The variant score reaches the solver objective, the membership inequality, the `Cumulative` retained-row ranking,
+the comparison of the refinement with the retained witness, the finder witness check, and the coverage columns.
+A rule other than the default, weights, or a callback needs `use_variant_score` and no custom common-design score.
+In a family call, it also needs component geometry, because box geometry builds no coverage column.
+Each such unused input is an input error before model work.
+`random_compatible_groups` keeps its fixed default ranking.
+
 ## One tolerance and separate residual channels
 
 High-level common and family options use `feasibility_tolerance`, with default `1e-6`.
@@ -94,10 +124,12 @@ Infinite inequalities receive finite placeholders only at the local solver bound
 `-1` replaces inactive negative infinity; `+1` replaces rejecting positive infinity.
 Verification uses raw residuals. Infinite equalities reject a design.
 
-Family witness preparation inherits the family tolerance, physical callback, and `use_variant_score`.
+Family witness preparation inherits the family tolerance, physical callback, `use_variant_score`,
+`variant_score_policy`, and `variant_score_weights`, and it uses the variant scorers of `execution.common.common`.
 Conflicting nondefault nested common tolerances reject before model work.
-The default nested tolerance means inheritance.
+The default nested tolerance means inheritance. A nested rule other than the default, or nested weights, is an input error.
 Configure physical constraints and variant-score selection on the family.
+The coverage memo of `reuse_group_evaluations` also stores the values of the variant scorers, so it assumes deterministic scorers.
 
 ## Common-design selection
 

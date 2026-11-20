@@ -864,6 +864,7 @@ fn common_workflow(
         optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+        variant_scorers: Default::default(),
     };
     match workflow {
         CommonWorkflow::Find => {
@@ -1187,6 +1188,7 @@ fn family_search(
                 optimizer: common_optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+                variant_scorers: Default::default(),
             },
             finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },

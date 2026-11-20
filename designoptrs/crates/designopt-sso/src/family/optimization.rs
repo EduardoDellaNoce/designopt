@@ -3,10 +3,14 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::common::classify_common_rows;
+use super::common::{
+    VariantScoring, check_variant_weights, classify_common_rows, member_weights,
+    validate_variant_scoring,
+};
 use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
+use designopt_core::DeficitScoringPolicy;
 use designopt_core::parallel::{WorkerCount, item_stream};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -249,6 +253,16 @@ pub struct FamilyOptimizationOptions {
     pub continuous: ContinuousSearchOptions,
     pub common_design: CommonDesignOptions,
     pub use_variant_score: bool,
+    /// Built-in rules of the variant score of the group coverage columns and of the group searches.
+    /// Default: the geometric mean and the Euclidean norm (see `component_cumulative_score_with_policy`).
+    /// The group searches inherit it, so `common_design` keeps the default. It needs component geometry,
+    /// `use_variant_score`, and no custom `execution.common.common.score`.
+    pub variant_score_policy: DeficitScoringPolicy,
+    /// Optional positive finite variant-score weights: one for every product variant, or one per product
+    /// variant. Default `None`: unit weights. Each group search and each group coverage column uses the
+    /// weights of its members, in member order. The group searches inherit them, so `common_design` keeps
+    /// `None`. The same requirements as `variant_score_policy` apply.
+    pub variant_score_weights: Option<Array1<f64>>,
     pub feasibility_tolerance: f64,
     pub retain_candidates: bool,
     /// Reuse search misses inside one call: a missed group search (as `GroupingOptions::reuse_search_misses`)
@@ -262,9 +276,10 @@ pub struct FamilyOptimizationOptions {
     ///
     /// A solver point changes one coordinate for each derivative probe, so all other group blocks keep
     /// their values. Each group block then costs one classification and one physical call, instead of one
-    /// for every probe. The values are the same for a deterministic constraint, so only
-    /// `classification_cells` and `constraint_evaluations` change. Set false for a physical constraint whose
-    /// repeated calls at the same design can differ. The whole-family constraint runs at every point.
+    /// for every probe. The values are the same for a deterministic constraint and deterministic variant
+    /// scorers, so only `classification_cells` and `constraint_evaluations` change. Set false for a physical
+    /// constraint or a variant scorer whose repeated calls at the same design can differ. The whole-family
+    /// constraint runs at every point.
     pub reuse_group_evaluations: bool,
     /// Let the start and proposal checks of each assignment solve reuse a cost that the solve already
     /// evaluated at the same design bits. Default true.
@@ -325,6 +340,8 @@ impl Default for FamilyOptimizationOptions {
             },
             common_design: CommonDesignOptions::default(),
             use_variant_score: true,
+            variant_score_policy: DeficitScoringPolicy::default(),
+            variant_score_weights: None,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
             retain_candidates: true,
             reuse_search_misses: false,
@@ -338,6 +355,13 @@ impl Default for FamilyOptimizationOptions {
 
 impl FamilyOptimizationOptions {
     /// Reject conflicting supplied common-design tolerances before any model or solver work.
+    ///
+    /// The group searches inherit the tolerance, `use_variant_score`, and the variant score of the family,
+    /// so `common_design` must keep their defaults. The variant-score errors (`InvalidInput`) are
+    /// `"set variant_score_policy and variant_score_weights on the family; its common-design search inherits
+    /// them"`, `"variant_score_weights must be positive finite values with scalar or region width"`, and
+    /// `"variant scoring requires use_variant_score"`. The calls check the geometry, the weight width, and
+    /// the variant scorers of their execution record.
     pub fn validate(&self) -> Result<()> {
         self.continuous.validate()?;
         self.common_design.validate()?;
@@ -355,10 +379,84 @@ impl FamilyOptimizationOptions {
                 "set use_variant_score on the family; its common-design search inherits it".into(),
             ));
         }
+        if self.common_design.custom_variant_score() {
+            return Err(DesignOptError::InvalidInput(
+                "set variant_score_policy and variant_score_weights on the family; its common-design search inherits them".into(),
+            ));
+        }
+        check_variant_weights(
+            self.variant_score_weights
+                .as_ref()
+                .map(|weights| weights.view()),
+            None,
+        )?;
+        if !self.use_variant_score && self.custom_variant_score() {
+            return Err(DesignOptError::InvalidInput(
+                "variant scoring requires use_variant_score".into(),
+            ));
+        }
         if let FamilyAssignmentSearch::Genetic(options) = &self.assignment_search {
             options.validate()?;
         }
         Ok(())
+    }
+
+    /// Return true when the variant-score rules or weights differ from the defaults.
+    fn custom_variant_score(&self) -> bool {
+        self.variant_score_policy != DeficitScoringPolicy::default()
+            || self.variant_score_weights.is_some()
+    }
+
+    /// Return the options of the group searches: `common_design` with the family tolerance and the
+    /// variant score of the family. The weights keep one entry per product variant; each group search
+    /// selects the entries of its members.
+    fn group_search_options(&self) -> CommonDesignOptions {
+        let mut common = self.common_design.clone();
+        common.feasibility_tolerance = self.feasibility_tolerance;
+        common.use_variant_score = self.use_variant_score;
+        common.variant_score_policy = self.variant_score_policy;
+        common.variant_score_weights = self.variant_score_weights.clone();
+        common
+    }
+}
+
+/// Reject the variant-score inputs of a family call that its geometry or score would not use.
+///
+/// Inputs: the geometry, the validated options, and the execution record of the call. A rule other than
+/// the default, weights, or a variant scorer of `execution.common.common.variant_scorers` needs component
+/// geometry, because box geometry tests membership directly and builds no coverage column
+/// (`"variant scoring requires component geometry"`). With component geometry, the rules of
+/// `validate_variant_scoring` apply, and the weights need one entry or one entry per product variant.
+/// The checks need no region, so they also hold for an empty family. They run before any model work.
+fn validate_family_variant_scoring(
+    geometry: &FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+    execution: &FamilyExecution<'_>,
+) -> Result<()> {
+    let scorers = execution.common.common.variant_scorers.is_supplied();
+    match geometry {
+        FamilyGeometry::Boxes { .. } => {
+            if options.custom_variant_score() || scorers {
+                return Err(DesignOptError::InvalidInput(
+                    "variant scoring requires component geometry".into(),
+                ));
+            }
+            Ok(())
+        }
+        FamilyGeometry::Components { regions } => {
+            validate_variant_scoring(
+                options.use_variant_score,
+                options.custom_variant_score(),
+                &execution.common.common,
+            )?;
+            check_variant_weights(
+                options
+                    .variant_score_weights
+                    .as_ref()
+                    .map(|weights| weights.view()),
+                Some(regions.len()),
+            )
+        }
     }
 }
 
@@ -663,10 +761,8 @@ fn solve_assignment<R: Rng>(
                 let mut lower = Vec::new();
                 let mut upper = Vec::new();
                 let mut initial = Vec::new();
-                // The group searches inherit the family tolerance and score rule. One copy serves every group.
-                let mut common = options.common_design.clone();
-                common.feasibility_tolerance = options.feasibility_tolerance;
-                common.use_variant_score = options.use_variant_score;
+                // The group searches inherit the family tolerance and variant score. One copy serves every group.
+                let common = options.group_search_options();
                 let work = GroupingOptions {
                     reuse_search_misses: options.reuse_search_misses,
                     ..GroupingOptions::default()
@@ -696,6 +792,7 @@ fn solve_assignment<R: Rng>(
                             optimizer: execution.common.common.optimizer.as_mut().map(|adapter| {
                                 &mut **adapter as &mut dyn FamilyContinuousOptimizer
                             }),
+                            variant_scorers: execution.common.common.variant_scorers.reborrow(),
                         },
                         finder: execution
                             .common
@@ -767,11 +864,19 @@ fn solve_assignment<R: Rng>(
             .collect(),
         FamilyGeometry::Boxes { .. } => Vec::new(),
     };
+    // The variant-score weights of each group: the family weights of its members, in member order.
+    let group_weights: Vec<Option<Array1<f64>>> = memberships
+        .iter()
+        .map(|members| member_weights(options.variant_score_weights.as_ref(), members))
+        .collect();
     let block_memo = RefCell::new(GroupBlockMemo::new(
         memberships.len(),
         width,
         options.reuse_group_evaluations,
     ));
+    // The coverage columns share the variant scorers of the group searches. The memo stores their
+    // values, so `reuse_group_evaluations` also assumes deterministic scorers.
+    let variant_scorers = RefCell::new(execution.common.common.variant_scorers.reborrow());
     // Common membership and coverage score of one group block, from one classification.
     let group_coverage = |group: usize, block: ArrayView1<'_, f64>| -> Result<(bool, f64)> {
         let mut memo = block_memo.borrow_mut();
@@ -782,7 +887,12 @@ fn solve_assignment<R: Rng>(
         let (inside, scores) = classify_common_rows(
             block.insert_axis(ndarray::Axis(0)),
             &group_regions[group],
-            options.use_variant_score,
+            &mut VariantScoring {
+                use_variant_score: options.use_variant_score,
+                policy: options.variant_score_policy,
+                weights: group_weights[group].as_ref().map(|weights| weights.view()),
+                scorers: &mut variant_scorers.borrow_mut(),
+            },
         )?;
         add_count(
             &mut diagnostics.borrow_mut().classification_cells,
@@ -1143,6 +1253,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             "workers above one need optimize_box_product_family_parallel, because these family callbacks are mutable and run on the calling thread only".into(),
         ));
     }
+    validate_family_variant_scoring(&geometry, options, execution)?;
     let (variants, width) = geometry.dimensions()?;
     if execution.common.common.constraint.is_some() {
         return Err(DesignOptError::InvalidInput(
@@ -1259,6 +1370,7 @@ pub fn optimize_product_family_runs<R: Rng>(
     }
     validate_metaheuristic_pairing(options, execution)?;
     validate_repeatable_solves(&geometry, options, execution)?;
+    validate_family_variant_scoring(&geometry, options, execution)?;
     let (variants, width) = geometry.dimensions()?;
     if execution.common.common.constraint.is_some() {
         return Err(DesignOptError::InvalidInput(
@@ -1661,8 +1773,13 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
     }
     // A later component is solved only after the earlier ones, or not at all after a stop, so every
     // execution is checked here, before any model work.
-    for execution in executions.iter() {
+    for (execution, coordinates) in executions.iter().zip(components) {
         validate_metaheuristic_pairing(options, execution)?;
+        validate_family_variant_scoring(
+            &FamilyGeometry::Boxes { boxes, coordinates },
+            options,
+            execution,
+        )?;
     }
     let mut completed = Vec::new();
     let mut processed = 0;

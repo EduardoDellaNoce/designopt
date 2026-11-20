@@ -150,6 +150,26 @@ pub enum AssignmentOrder {
     RestrictedGrowth,
 }
 
+impl AssignmentOrder {
+    /// Return the hyphenated name that DesignOptPy also uses: `by-groups` or `restricted-growth`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ByGroups => "by-groups",
+            Self::RestrictedGrowth => "restricted-growth",
+        }
+    }
+
+    /// Parse an exact name, or return None for an unsupported name.
+    /// Accept `by-groups` and `restricted-growth` without aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "by-groups" => Some(Self::ByGroups),
+            "restricted-growth" => Some(Self::RestrictedGrowth),
+            _ => None,
+        }
+    }
+}
+
 /// Prefix tree of allowed Boolean group patterns.
 ///
 /// Each node stands for one distinct prefix of at least one pattern; the root is the empty prefix.
@@ -438,6 +458,7 @@ pub fn bell_number(n_elements: usize) -> Result<u128> {
 
 /// Collect every canonical partition without an item-count cap.
 /// Use AssignmentIter when only a prefix is needed. Allocation failure is not a work-budget result.
+/// `enumerate_assignment_schemes` bounds the work with a search-state budget and reports completion.
 pub fn all_assignment_schemes(
     n_variants: usize,
     order: AssignmentOrder,

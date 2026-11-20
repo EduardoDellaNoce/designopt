@@ -5,6 +5,7 @@
 
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
+use designopt_core::{DeficitScore, DeficitScoringPolicy, score_deficits_with_callbacks};
 use std::cell::RefCell;
 
 /// Finite product-domain intersection, with optional membership-box restrictions.
@@ -83,14 +84,128 @@ pub(super) fn classify_region_scores(
     Ok((inside, scores))
 }
 
+/// Optional mutable callbacks of the variant score. Each one replaces a built-in rule of the policy.
+///
+/// The variant score treats the region scores `d_i` of one design row as requirement deficits.
+/// Input of each callback: the region-score rows of its kind and the expanded positive weights of the
+/// scored regions. `variant_good` receives the rows whose active scores are all nonpositive, with each
+/// inactive (negative-infinity) score as NaN. `variant_bad` receives the other finite rows, with each
+/// nonpositive and inactive score as zero. Output: one finite value per row, of either sign. A row with a
+/// positive-infinity score never reaches a callback. A callback runs once per scored batch.
+///
+/// The value ranks rows only. Region membership alone decides feasibility, and it fixes the sign of
+/// the membership-signed score, so a callback cannot make a rejected design a witness.
+#[derive(Default)]
+pub struct VariantScorers<'a> {
+    /// Rank satisfying region-score rows. Inactive scores arrive as NaN.
+    pub variant_good: Option<&'a mut dyn DeficitScore>,
+    /// Rank violating region-score rows. Nonpositive and inactive scores arrive as zero.
+    pub variant_bad: Option<&'a mut dyn DeficitScore>,
+}
+
+impl VariantScorers<'_> {
+    /// Return true when the caller supplied at least one callback.
+    pub(super) fn is_supplied(&self) -> bool {
+        self.variant_good.is_some() || self.variant_bad.is_some()
+    }
+
+    /// Lend both callbacks for a shorter lifetime, for example to one group search.
+    pub(super) fn reborrow(&mut self) -> VariantScorers<'_> {
+        VariantScorers {
+            variant_good: self
+                .variant_good
+                .as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+            variant_bad: self
+                .variant_bad
+                .as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+        }
+    }
+}
+
+/// Rule, weights, and callbacks that aggregate the region scores of one design row.
+pub(super) struct VariantScoring<'s, 'a> {
+    /// Score the region scores as requirement deficits when true; take the largest one otherwise.
+    pub use_variant_score: bool,
+    /// Built-in rules for the rows that no callback ranks.
+    pub policy: DeficitScoringPolicy,
+    /// Weights of the scored regions, in region order: `None` (unit weights), one entry for every
+    /// region, or one entry per region. The caller checks them.
+    pub weights: Option<ArrayView1<'s, f64>>,
+    /// Optional callbacks that replace the built-in rules.
+    pub scorers: &'s mut VariantScorers<'a>,
+}
+
+/// Return the error of variant-score weights that are not positive finite values of a valid width.
+fn variant_weight_error() -> DesignOptError {
+    DesignOptError::InvalidInput(
+        "variant_score_weights must be positive finite values with scalar or region width".into(),
+    )
+}
+
+/// Require positive finite variant-score weights and, when `regions` is given, one entry or one entry
+/// per region of the call. `None` (unit weights) always passes. An empty vector passes for zero regions.
+pub(super) fn check_variant_weights(
+    weights: Option<ArrayView1<'_, f64>>,
+    regions: Option<usize>,
+) -> Result<()> {
+    if let Some(weights) = weights
+        && (weights
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+            || regions.is_some_and(|count| weights.len() != 1 && weights.len() != count))
+    {
+        return Err(variant_weight_error());
+    }
+    Ok(())
+}
+
+/// Return the variant-score weights of the regions `members` of a call with one weight per region.
+///
+/// A subset search, a finder witness check, and a group coverage column score the regions of their
+/// members only, so they take the member entries in member order. A length-1 vector applies unchanged
+/// to every subset, and `None` (unit weights) stays `None`.
+pub(super) fn member_weights(
+    weights: Option<&Array1<f64>>,
+    members: &[usize],
+) -> Option<Array1<f64>> {
+    weights.map(|values| {
+        if values.len() == 1 {
+            values.clone()
+        } else {
+            members.iter().map(|&member| values[member]).collect()
+        }
+    })
+}
+
 /// Aggregate raw region scores, then sign their magnitude from actual membership.
+///
+/// With the variant score, the region scores of a row are requirement deficits, scored by
+/// `score_deficits_with_callbacks` with the weights, rules, and callbacks of `scoring`. Without it, the
+/// aggregate is the largest region score. A row inside every region, without a positive-infinity score,
+/// gets `-|s|`; any other row gets `max(|s|, f64::MIN_POSITIVE)`.
 pub(super) fn signed_scores(
     inside: &Array1<bool>,
     raw: &Array2<f64>,
-    use_variant_score: bool,
+    scoring: &mut VariantScoring<'_, '_>,
 ) -> Result<Array1<f64>> {
-    let aggregate = if use_variant_score {
-        score_deficits(raw.view(), None)?.1
+    let aggregate = if scoring.use_variant_score {
+        let scorers = &mut *scoring.scorers;
+        score_deficits_with_callbacks(
+            raw.view(),
+            scoring.weights,
+            &scoring.policy,
+            scorers
+                .variant_good
+                .as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+            scorers
+                .variant_bad
+                .as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+        )?
+        .1
     } else {
         Array1::from_iter(
             raw.rows()
@@ -113,31 +228,156 @@ pub(super) fn signed_scores(
 pub(super) fn classify_common_rows(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
-    use_variant_score: bool,
+    scoring: &mut VariantScoring<'_, '_>,
 ) -> Result<(Array1<bool>, Array1<f64>)> {
     let (inside, raw) = classify_region_scores(designs, regions)?;
-    let scores = signed_scores(&inside, &raw, use_variant_score)?;
+    let scores = signed_scores(&inside, &raw, scoring)?;
     Ok((inside, scores))
 }
 
 /// Return one membership-signed score per finite sample-major design row.
 /// True membership gives a nonpositive score. False membership remains strictly positive.
+///
+/// `use_variant_score` true scores the region scores with the default variant-score policy (unit
+/// weights, the geometric mean of satisfying rows, and the Euclidean norm of violating rows); false takes
+/// the largest region score. `component_cumulative_score_with_policy` takes other weights and rules.
 pub fn component_cumulative_score(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
     use_variant_score: bool,
 ) -> Result<Array1<f64>> {
-    Ok(classify_common_rows(designs, regions, use_variant_score)?.1)
+    let mut scorers = VariantScorers::default();
+    Ok(classify_common_rows(
+        designs,
+        regions,
+        &mut VariantScoring {
+            use_variant_score,
+            policy: DeficitScoringPolicy::default(),
+            weights: None,
+            scorers: &mut scorers,
+        },
+    )?
+    .1)
+}
+
+/// Return one membership-signed variant score per design row, with explicit weights, rules, and callbacks.
+///
+/// Inputs: finite sample-major designs of the region width, regions of one width, the built-in rules
+/// `policy`, optional positive finite `weights` (`None` for unit weights, one entry for every region, or one
+/// entry per region), and optional `scorers` that replace the built-in rules. Output: one score per row.
+/// Errors (`InvalidInput`, before any region classification): `"variant_score_weights must be positive
+/// finite values with scalar or region width"`; invalid regions or designs as in
+/// `component_cumulative_score`. A callback that returns a nonfinite value is an `Evaluation` error.
+///
+/// Behavior: the region scores `d_i` of a row are requirement deficits; `-inf` marks an inactive score
+/// and `+inf` rejects the row. With weights `w_i` over the active scores:
+/// - a satisfying row (every active `d_i <= 0`), geometric mean: `-prod(|d_i| ^ (w_i / sum(w_i)))`. A
+///   zero margin gives zero, and a row without an active score gives -1. A common factor of all weights
+///   leaves this score unchanged.
+/// - a violating row, Euclidean norm: `norm(w_i * max(d_i, 0))`. The weights keep their absolute scale.
+/// - worst case (either kind): the largest weighted active score; a positive score is multiplied by its
+///   weight and a nonpositive score divided by it.
+///
+/// Membership then fixes the sign: a row inside every region gets `-|s|`, and any other row
+/// `max(|s|, f64::MIN_POSITIVE)`. The score is therefore at most zero exactly when every region accepts the
+/// row, whatever the rules. Region scores `[-1, -4]` inside both regions give -2; `[3, -4]` outside the
+/// first region give 3, and 6 with the weights `[2, 2]`.
+///
+/// Theory: the rules order designs, and membership decides feasibility. One signed value keeps both roles.
+/// Its magnitude still changes continuously near a smooth region boundary, so a gradient-based solver
+/// receives a direction toward the shared region.
+pub fn component_cumulative_score_with_policy(
+    designs: ArrayView2<'_, f64>,
+    regions: &[&dyn CandidateRegion],
+    policy: &DeficitScoringPolicy,
+    weights: Option<ArrayView1<'_, f64>>,
+    scorers: &mut VariantScorers<'_>,
+) -> Result<Array1<f64>> {
+    validate_regions(regions)?;
+    check_variant_weights(weights, Some(regions.len()))?;
+    Ok(classify_common_rows(
+        designs,
+        regions,
+        &mut VariantScoring {
+            use_variant_score: true,
+            policy: *policy,
+            weights,
+            scorers,
+        },
+    )?
+    .1)
 }
 
 /// Build component coverage scores followed by per-group physical inequalities.
 /// Packed rows contain one region-width design per canonical assignment group.
 /// This primitive keeps raw inequalities and never applies feasibility tolerance itself.
+///
+/// `use_variant_score` selects the default variant score or the largest region score of each group, as
+/// `component_cumulative_score`. `component_product_family_constraints_with_policy` takes other weights,
+/// rules, and callbacks.
 pub fn component_product_family_constraints(
     designs: ArrayView2<'_, f64>,
     regions: &[&dyn CandidateRegion],
     assignment: &AssignmentScheme,
     use_variant_score: bool,
+    constraint: Option<&mut VariantConstraint<'_>>,
+) -> Result<Array2<f64>> {
+    let mut scorers = VariantScorers::default();
+    family_constraint_rows(
+        designs,
+        regions,
+        assignment,
+        use_variant_score,
+        &DeficitScoringPolicy::default(),
+        None,
+        &mut scorers,
+        constraint,
+    )
+}
+
+/// Build the coverage columns and physical inequalities of `component_product_family_constraints` with
+/// explicit variant-score weights, rules, and callbacks.
+///
+/// Inputs: as `component_product_family_constraints`, with the variant score on, plus `policy`, optional
+/// positive finite `weights` with one entry for every region or one entry per region of `regions` (one per
+/// product variant), and optional `scorers`. Each group column uses the weights of its members, in member
+/// order (`weights[members]`); a length-1 vector applies to every group. Output: one row per design, the
+/// coverage score of each group (see `component_cumulative_score_with_policy`), then the raw physical
+/// inequalities of each group. Errors: those of `component_product_family_constraints`, and
+/// `"variant_score_weights must be positive finite values with scalar or region width"`, before any
+/// region classification.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Packed designs, regions, assignment, the three variant-score inputs, and the constraint are distinct inputs."
+)]
+pub fn component_product_family_constraints_with_policy(
+    designs: ArrayView2<'_, f64>,
+    regions: &[&dyn CandidateRegion],
+    assignment: &AssignmentScheme,
+    policy: &DeficitScoringPolicy,
+    weights: Option<ArrayView1<'_, f64>>,
+    scorers: &mut VariantScorers<'_>,
+    constraint: Option<&mut VariantConstraint<'_>>,
+) -> Result<Array2<f64>> {
+    family_constraint_rows(
+        designs, regions, assignment, true, policy, weights, scorers, constraint,
+    )
+}
+
+/// Build the coverage and physical rows of both family-constraint functions. See
+/// `component_product_family_constraints_with_policy` for the inputs and the member-weight rule.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Packed designs, regions, assignment, the four variant-score inputs, and the constraint are distinct inputs."
+)]
+fn family_constraint_rows(
+    designs: ArrayView2<'_, f64>,
+    regions: &[&dyn CandidateRegion],
+    assignment: &AssignmentScheme,
+    use_variant_score: bool,
+    policy: &DeficitScoringPolicy,
+    weights: Option<ArrayView1<'_, f64>>,
+    scorers: &mut VariantScorers<'_>,
     mut constraint: Option<&mut VariantConstraint<'_>>,
 ) -> Result<Array2<f64>> {
     let width = validate_regions(regions)?;
@@ -154,28 +394,41 @@ pub fn component_product_family_constraints(
             "packed designs must match the region width and assignment groups".into(),
         ));
     }
+    check_variant_weights(weights, Some(regions.len()))?;
     if designs.nrows() == 0 && constraint.is_some() {
         return Err(DesignOptError::InvalidInput(
             "one row is required to determine physical constraint width".into(),
         ));
     }
+    let memberships = assignment.memberships();
+    let weights = weights.map(|values| values.to_owned());
+    let group_weights: Vec<Option<Array1<f64>>> = memberships
+        .iter()
+        .map(|members| member_weights(weights.as_ref(), members))
+        .collect();
     let mut rows = Vec::new();
     let mut residual_width = None;
     for design in designs.rows() {
         let mut scores = Vec::new();
         let mut physical = Vec::new();
-        for (group, members) in assignment.memberships().iter().enumerate() {
+        for (group, members) in memberships.iter().enumerate() {
             let block = design.slice_axis(
                 ndarray::Axis(0),
                 ndarray::Slice::from(group * width..(group + 1) * width),
             );
             let selected = members.iter().map(|&i| regions[i]).collect::<Vec<_>>();
             scores.push(
-                component_cumulative_score(
+                classify_common_rows(
                     block.insert_axis(ndarray::Axis(0)),
                     &selected,
-                    use_variant_score,
-                )?[0],
+                    &mut VariantScoring {
+                        use_variant_score,
+                        policy: *policy,
+                        weights: group_weights[group].as_ref().map(|values| values.view()),
+                        scorers: &mut *scorers,
+                    },
+                )?
+                .1[0],
             );
             if let Some(callback) = constraint.as_mut() {
                 let raw = callback(block)?;
@@ -218,6 +471,22 @@ pub struct CommonDesignOptions {
     pub initial_design: Option<Array1<f64>>,
     /// Aggregate deficit scores when true; otherwise use the worst raw region score.
     pub use_variant_score: bool,
+    /// Built-in rules of the variant score. Default: the geometric mean of satisfying rows and the
+    /// Euclidean norm of violating rows (see `component_cumulative_score_with_policy`).
+    ///
+    /// The variant score reaches the solver objective, the membership inequality of the solver, the
+    /// `Cumulative` retained-row ranking, the comparison of the refinement with the retained witness, and
+    /// the finder witness check. It ranks designs only; membership alone decides feasibility. A rule
+    /// other than the default needs `use_variant_score` and no custom `CommonDesignExecution::score`.
+    pub variant_score_policy: DeficitScoringPolicy,
+    /// Optional positive finite variant-score weights. Default `None`: unit weights.
+    ///
+    /// `find_common_design` takes one entry for every region or one entry per supplied region. The grouping
+    /// functions and the family workflows take one entry per product variant of the call, and each subset
+    /// search uses the entries of its members in member order. The good score does not change when every
+    /// weight is multiplied by one factor; the violation norm does. Weights need `use_variant_score` and no
+    /// custom `CommonDesignExecution::score`.
+    pub variant_score_weights: Option<Array1<f64>>,
     /// One absolute allowance for raw physical residuals. Bounds and membership stay exact.
     pub feasibility_tolerance: f64,
     /// Explicit local or global solver method and optional history controls.
@@ -270,6 +539,8 @@ impl Default for CommonDesignOptions {
             existing_sample_ranking: SampleRanking::WorstCase,
             initial_design: None,
             use_variant_score: true,
+            variant_score_policy: DeficitScoringPolicy::default(),
+            variant_score_weights: None,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
             search: ContinuousSearchOptions {
                 method: ContinuousSearchMethod::SequentialQuadraticProgramming,
@@ -284,10 +555,64 @@ impl Default for CommonDesignOptions {
 
 impl CommonDesignOptions {
     /// Validate numerical controls. Region-dependent widths and bounds are checked by the operation.
+    ///
+    /// Errors (`InvalidInput`): an invalid feasibility tolerance or search control;
+    /// `"variant_score_weights must be positive finite values with scalar or region width"` for a
+    /// nonpositive or nonfinite weight; `"variant scoring requires use_variant_score"` for a rule other
+    /// than the default or for weights with `use_variant_score` false, because the largest region score
+    /// uses neither.
     pub fn validate(&self) -> Result<()> {
         validate_feasibility_tolerance(self.feasibility_tolerance)?;
-        self.search.validate()
+        self.search.validate()?;
+        check_variant_weights(
+            self.variant_score_weights
+                .as_ref()
+                .map(|weights| weights.view()),
+            None,
+        )?;
+        if !self.use_variant_score && self.custom_variant_score() {
+            return Err(variant_score_needs_flag());
+        }
+        Ok(())
     }
+
+    /// Return true when the variant-score rules or weights differ from the defaults.
+    pub(super) fn custom_variant_score(&self) -> bool {
+        self.variant_score_policy != DeficitScoringPolicy::default()
+            || self.variant_score_weights.is_some()
+    }
+}
+
+/// Return the error of a variant-score input together with `use_variant_score` false.
+fn variant_score_needs_flag() -> DesignOptError {
+    DesignOptError::InvalidInput("variant scoring requires use_variant_score".into())
+}
+
+/// Reject a variant-score input that the search would not use, before any model work.
+///
+/// Inputs: `use_variant_score`, whether the rules or weights of the options differ from the defaults
+/// (`custom_options`), and the callbacks of the search. A rule other than the default, weights, or a
+/// callback of `execution.variant_scorers` needs `use_variant_score`, because the largest region score
+/// uses none of them (`"variant scoring requires use_variant_score"`). They also need the default
+/// common-design score, because a custom `execution.score` replaces the variant score
+/// (`"variant scoring requires the default common-design score"`).
+pub(super) fn validate_variant_scoring(
+    use_variant_score: bool,
+    custom_options: bool,
+    execution: &CommonDesignExecution<'_>,
+) -> Result<()> {
+    if !(custom_options || execution.variant_scorers.is_supplied()) {
+        return Ok(());
+    }
+    if !use_variant_score {
+        return Err(variant_score_needs_flag());
+    }
+    if execution.score.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "variant scoring requires the default common-design score".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Stateful callbacks for one common-design call. Callback settings remain caller-owned.
@@ -301,6 +626,9 @@ pub struct CommonDesignExecution<'a> {
     pub membership_residual: Option<&'a mut MembershipResidual<'a>>,
     /// Optional bounded solver. Its observations do not select the final proposal.
     pub optimizer: Option<&'a mut dyn FamilyContinuousOptimizer>,
+    /// Optional callbacks of the variant score, used with the weights of `CommonDesignOptions`.
+    /// They need `use_variant_score` and no custom `score`. Default: none, the built-in rules.
+    pub variant_scorers: VariantScorers<'a>,
 }
 
 /// Verified witness or explicit unresolved/infeasible common-design result.
@@ -412,6 +740,11 @@ pub(super) struct SearchReuse<'t> {
     pub linear_program: Option<&'t PolyhedralEvidence>,
     /// Stored pool classifications, and the positions of the searched regions in the call's list.
     pub pool: Option<(&'t mut PoolClassifications, &'t [usize])>,
+    /// Variant-score weights of the searched regions, in their order, that a grouping or family call
+    /// selected from its per-variant `variant_score_weights` (see `member_weights`). They replace the
+    /// option, which then has the width of the call. `None` uses the option with the width check of a
+    /// direct search: one entry, or one entry per searched region.
+    pub member_weights: Option<Array1<f64>>,
 }
 
 /// Classification of one recent solver point. The signed score is computed on first request.
@@ -427,6 +760,8 @@ struct CommonCalls<'a, 'b, 'c, 'd> {
     regions: &'a [&'a dyn CandidateRegion],
     options: &'b CommonDesignOptions,
     execution: &'c mut CommonDesignExecution<'d>,
+    /// Variant-score weights of the searched regions: the member weights of a subset, or the option.
+    weights: Option<Array1<f64>>,
     diagnostics: FamilyDiagnostics,
     /// Classifications of the latest solver points, oldest first, at most `recent_capacity` entries.
     recent: std::collections::VecDeque<PointClassification>,
@@ -436,7 +771,8 @@ struct CommonCalls<'a, 'b, 'c, 'd> {
 
 impl CommonCalls<'_, '_, '_, '_> {
     /// Apply the custom score, when present, and sign it from actual membership.
-    /// Without a custom score, aggregate the raw region scores. Return one signed score per row.
+    /// Without a custom score, aggregate the raw region scores with the variant score of the options,
+    /// the weights of the searched regions, and the variant scorers. Return one signed score per row.
     fn signed_rows(
         &mut self,
         designs: ArrayView2<'_, f64>,
@@ -460,7 +796,16 @@ impl CommonCalls<'_, '_, '_, '_> {
                 },
             )))
         } else {
-            signed_scores(inside, raw, self.options.use_variant_score)
+            signed_scores(
+                inside,
+                raw,
+                &mut VariantScoring {
+                    use_variant_score: self.options.use_variant_score,
+                    policy: self.options.variant_score_policy,
+                    weights: self.weights.as_ref().map(|weights| weights.view()),
+                    scorers: &mut self.execution.variant_scorers,
+                },
+            )
         }
     }
 
@@ -656,8 +1001,14 @@ pub(super) fn find_common_design_reusing<R: Rng>(
     let SearchReuse {
         linear_program: stored_linear_program,
         pool: mut stored_pool,
+        member_weights,
     } = reuse;
     options.validate()?;
+    validate_variant_scoring(
+        options.use_variant_score,
+        options.custom_variant_score(),
+        execution,
+    )?;
     let started = Instant::now();
     if regions.is_empty() {
         return Ok(unavailable_common(
@@ -667,6 +1018,20 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         ));
     }
     let dimension = validate_regions(regions)?;
+    // Subset weights come checked from their call. Direct weights need one entry or one per region.
+    let weights = match member_weights {
+        Some(weights) => Some(weights),
+        None => {
+            check_variant_weights(
+                options
+                    .variant_score_weights
+                    .as_ref()
+                    .map(|weights| weights.view()),
+                Some(regions.len()),
+            )?;
+            options.variant_score_weights.clone()
+        }
+    };
     let Some(bounds) = common_bounds(regions)? else {
         return Ok(unavailable_common(
             SearchOutcome::CertifiedInfeasible,
@@ -722,6 +1087,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         regions,
         options,
         execution,
+        weights,
         diagnostics: FamilyDiagnostics {
             common_design_searches: 1,
             ..Default::default()
