@@ -312,18 +312,28 @@ def legend_valid(
     Returns
     -------
     matplotlib.legend.Legend or None
-        Created legend, or ``None`` if no valid pair remains.
+        Created legend, or ``None`` when no valid pair remains; the axes then has no legend.
 
     Raises
     ------
     ValueError
-        If handles and labels have different lengths.
+        If handles and labels have different lengths. The axes is then unchanged.
 
     Notes
     -----
     The function omits detached artists, ``None`` artists, and empty labels. A detached artist
-    no longer belongs to a figure. It passes ``legend_options`` to
-    :meth:`matplotlib.axes.Axes.legend`.
+    no longer belongs to a figure. With at least one valid pair, it passes ``legend_options``
+    to :meth:`matplotlib.axes.Axes.legend`, which replaces an existing legend of the axes.
+    With no valid pair, it removes an existing legend of the axes and creates none, so
+    ``legend_options`` are not used.
+
+    After every successful call, the legend of ``axes`` lists exactly the valid pairs, or the
+    axes has no legend. Only the legend of ``axes`` changes; figure legends
+    (``figure.legend``) and the legends of other axes stay. A legend key claims that a drawn
+    object with that label exists. Matplotlib draws legend keys with its own handle artists,
+    which it creates from the original artists when it builds the legend. Removing an original
+    artist therefore does not remove its key, and an old legend would keep keys for objects
+    that no longer exist.
     """
 
     if len(handles) != len(labels):
@@ -334,6 +344,9 @@ def legend_valid(
         if handle is not None and handle.figure is not None and label
     ]
     if not pairs:
+        stale_legend = axes.get_legend()
+        if stale_legend is not None:
+            stale_legend.remove()
         return None
     options = cast(dict[str, Any], legend_options)
     return axes.legend([pair[0] for pair in pairs], [pair[1] for pair in pairs], **options)

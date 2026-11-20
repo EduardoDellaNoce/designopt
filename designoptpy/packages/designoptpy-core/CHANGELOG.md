@@ -89,6 +89,8 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   figure with an external LaTeX installation (Matplotlib `usetex`); before, it behaved as `"tex"`. The default becomes `"tex"`
   (Matplotlib math text), so default figures look the same. Each interpreter now sets the TeX switch of every existing text
   object, so `"tex"` and `"none"` also switch off TeX typesetting that `text.usetex` or an earlier call switched on.
+- Visible change: `legend_valid` removes the existing legend of the axes when no valid entry remains, and still returns `None`.
+  Before, the old legend stayed and could show keys for artists that no longer exist.
 - `set_figure_size` accepts `size=None`, which keeps the current size, and points (`"pt"`, `"points"`; 72 per inch), also
   through `save_print_figure` and its `position`. Before, `size` was required and points raised `ValueError`. The units
   `"normalized"` and `"characters"` still raise, now with a message that names the reason. `set_figure_size` checks the units,

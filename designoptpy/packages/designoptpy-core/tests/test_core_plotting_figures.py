@@ -255,6 +255,35 @@ def test_legend_without_valid_artists_is_not_created(figure: Figure) -> None:
     assert legend_valid(figure.subplots(), [None], ["unused"]) is None
 
 
+def test_legend_valid_without_valid_entries_removes_the_old_legend(figure: Figure) -> None:
+    """Check that a legend request without valid entries removes the old legend.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The first call builds a legend for the line. After the line is removed, no entry is
+    valid, so the axes must have no legend: the old legend draws its keys with its own
+    artists and would still show the removed line.
+
+    Regression: A stale legend that keeps keys for removed artists.
+    """
+    axes = figure.subplots()
+    line = axes.plot([0, 1], [0, 1])[0]
+    assert legend_valid(axes, [line], ["sample"]) is not None
+    line.remove()
+    assert legend_valid(axes, [line], ["sample"]) is None
+    assert axes.get_legend() is None
+
+
 def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figure) -> None:
     """Check figure text formatting applies title size and interpreter.
 
