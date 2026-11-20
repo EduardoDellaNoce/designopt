@@ -773,6 +773,7 @@ A subnormal number is smaller and has fewer significant bits.
 - Classification ratios divide plain count sums. For example, precision is the true-positive count divided by the sum of true-positive and false-positive counts.
   These count ratios return `NaN` when their denominator is zero.
   A count sum that is not finite raises `ValueError` that names the metric.
+  The Matthews correlation of `classification_evaluation_metrics` divides each count root by a marginal root before it multiplies, so every factor lies in `[0, 1]`: weighted counts cannot overflow, and a tiny count such as `1e-308` beside a huge count still gives the correlation 1 for a perfect prediction.
 - Facet classification in [`convex_hull.py`](src/designoptpy/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
   A facet projection that is not finite raises and names its facet and query row.
   With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.

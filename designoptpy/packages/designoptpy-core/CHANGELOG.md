@@ -82,6 +82,13 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   dimensions. It bounds the rounding error `gamma_(d+1)` of the facet projection, so a query exactly on a facet plane stays inside
   in every dimension. Labels with `d <= 8` do not change; for `d >= 9`, a query within the wider tolerance of a facet is now inside.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
+- Result-signal change: `classification_evaluation_metrics` computes the Matthews correlation coefficient (MCC) as a difference
+  of two products of four square-root ratios, such as `sqrt(tp) / sqrt(tp + fp)`. Before, it divided each count by the total
+  before the roots. A tiny count beside a huge count then underflowed to zero: `fp = fn = 0`, `tp = 1e-308`, and
+  `tn = 4.49e307` gave NaN. It now gives 1. Each factor lies in `[0, 1]`, so weighted counts still cannot overflow.
+  Other MCC values change by at most a few units in the last place; for example, `fp, fn, tp, tn = 2, 1, 3, 4` gives
+  `0.40824829046386296` instead of `0.4082482904638629`. The MCC is still NaN when a marginal sum is zero. `classification_metrics`
+  keeps the plain formula, because its integer label counts cannot underflow.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
