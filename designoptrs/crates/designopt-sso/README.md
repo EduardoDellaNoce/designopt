@@ -135,6 +135,10 @@ The stored rate describes the rate after any rollback.
 Custom geometry-change callbacks receive prior and current geometry and must return finite nonnegative changes.
 
 History keeps scalar metrics by default. Flags select copied samples, evaluation data, labels, and box snapshots.
+`BoxIterationRecord::trimming` describes the result of the trimming function: its box, its measure, its passes, and the
+requested exclusions inside its box. Iteration leanness changes the accepted box but not this evidence, so a residual
+exclusion that leanness removes still counts there, as in DesignOptPy. `measure_after`, `interval_size_after_trim`, and
+`candidate_box_after_trim` describe the accepted box: the lean box when iteration leanness ran, else the trimmed box.
 `save_evaluation_metadata` (also `save_evaluation`) keeps the `EvaluationMetadata` that the evaluator attached to each
 batch in `evaluation_metadata`. The value is shared with the evaluation, not copied, and not serialized.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.

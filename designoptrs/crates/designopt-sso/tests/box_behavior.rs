@@ -355,14 +355,46 @@ fn strict_tolerance_keeps_representable_motion_in_an_overflowing_domain() -> Res
     Ok(())
 }
 
+/// A trimmer that returns its input box with the measure 1.25, a complete search, and no pass.
+/// It reports no residual exclusion, so the workflow must recount them.
+struct KeepInputBox;
+
+impl BoxTrimmer for KeepInputBox {
+    /// Return the input box unchanged, so the trimmed box differs from the lean box of the iteration.
+    fn trim(
+        &mut self,
+        _samples: ArrayView2<'_, f64>,
+        _viable: ndarray::ArrayView1<'_, bool>,
+        _orders: &[Vec<usize>],
+        candidate: &DesignBox,
+        _options: &TrimOptions,
+        _measure: &BoxMeasure<'_>,
+    ) -> Result<TrimResult> {
+        Ok(TrimResult {
+            candidate_box: candidate.clone(),
+            measure: 1.25,
+            passes_completed: 0,
+            search_complete: true,
+            residual_exclusions: 0,
+        })
+    }
+}
+
+/// The trimming evidence of a box record describes the trimmed box before iteration leanness, and the after-trim
+/// fields describe the accepted lean box. Row 2 is bad and physically infeasible, so it is neither acceptable nor
+/// useful. It stays inside the trimmed box `[-1, 1]` and counts as a residual exclusion. Leanness keeps rows 0 and 1
+/// and moves the upper face to `0.5 * 0.8 + 0.5 * 0.0 = 0.4`; the default measure is `1.4 * 1` (relative `1e-12`).
+/// Hand check: purity `2/3` is above `minimum_purity_reset = 0.15`, so the batch does not roll back.
+///
+/// Regression: iteration leanness overwrites the trimming evidence.
 #[test]
-fn retained_trimming_evidence_describes_the_lean_geometry_and_measure() -> Result<()> {
+fn retained_trimming_evidence_describes_the_trimmed_box() -> Result<()> {
     let domain = DesignBox::new(array![-1.0], array![1.0])?;
     let mut sampler = |_bounds: &DesignBox, _count: usize, _rng: &mut dyn rand::RngCore| {
         Ok(array![[-0.8], [0.0], [0.8]])
     };
     let mut evaluator = |_samples: ArrayView2<'_, f64>| {
-        DesignEvaluation::new(array![[-1.0], [-1.0], [-1.0]], array![[1.0], [-1.0], [1.0]])
+        DesignEvaluation::new(array![[-1.0], [-1.0], [1.0]], array![[-1.0], [-1.0], [1.0]])
     };
     let options = BoxSsoOptions {
         number_samples: 3,
@@ -372,6 +404,7 @@ fn retained_trimming_evidence_describes_the_lean_geometry_and_measure() -> Resul
         save_candidate_box_after_trim: true,
         ..BoxSsoOptions::default()
     };
+    let mut trimmer = KeepInputBox;
     let result = optimize_box_with(
         &mut evaluator,
         &domain,
@@ -380,18 +413,19 @@ fn retained_trimming_evidence_describes_the_lean_geometry_and_measure() -> Resul
         &mut ChaCha8Rng::seed_from_u64(7),
         &mut BoxSsoCallbacks {
             sampler: Some(&mut sampler),
+            trimmer: Some(&mut trimmer),
             ..BoxSsoCallbacks::default()
         },
     )?;
     let record = &result.iterations[0];
+    assert!(!record.rolled_back);
     let trimming = record.trimming.as_ref().unwrap();
-    assert_eq!(
-        trimming.candidate_box,
-        record.candidate_box_after_trim.as_ref().unwrap().clone()
-    );
-    assert_eq!(trimming.measure, record.measure_after);
-    assert_eq!(trimming.candidate_box.lower(), &array![-0.4]);
-    assert_eq!(trimming.candidate_box.upper(), &array![0.4]);
-    assert_eq!(trimming.measure, 0.8);
+    assert_eq!(trimming.candidate_box, domain);
+    assert_eq!(trimming.measure, 1.25);
+    assert_eq!(trimming.residual_exclusions, 1);
+    let accepted = record.candidate_box_after_trim.as_ref().unwrap();
+    assert_eq!(accepted.lower(), &array![-1.0]);
+    assert_eq!(accepted.upper(), &array![0.4]);
+    assert!((record.measure_after - 1.4).abs() <= 1e-12 * 1.4);
     Ok(())
 }

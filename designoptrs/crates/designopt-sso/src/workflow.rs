@@ -633,15 +633,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                         let fraction = (n_inside > 0).then(|| n_useful as f64 / n_inside as f64);
                         measure_after = checked_measure(measure(&after, fraction)?)?;
                         timings.measure += stage.elapsed().as_secs_f64();
-                        if let Some(trimming) = &mut trimming {
-                            trimming.candidate_box = after.clone();
-                            trimming.measure = measure_after;
-                            trimming.residual_exclusions = inside
-                                .iter()
-                                .zip(&requested_exclusions)
-                                .filter(|(included, excluded)| **included && **excluded)
-                                .count();
-                        }
+                        // The trimming evidence keeps the trimmed box. The after-trim fields hold the lean box.
                     }
                 }
             }

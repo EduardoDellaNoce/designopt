@@ -796,17 +796,19 @@ pub struct BoxIterationRecord {
     pub rolled_back: bool,
     /// Pre-trim weighted geometric measure.
     pub measure_before: f64,
-    /// Post-trim weighted geometric measure, or prior measure on rollback.
+    /// Weighted geometric measure of the accepted box: the lean box when iteration leanness ran, else the
+    /// trimmed box. The prior measure on rollback.
     pub measure_after: f64,
     /// Stage elapsed times.
     pub timings: IterationTimings,
     /// Candidate-box side lengths before trimming, one per design variable.
     pub interval_size_before_trim: Array1<f64>,
-    /// Candidate-box side lengths after trimming, one per design variable. Rollback keeps the prior box.
+    /// Side lengths of the accepted box, one per design variable: the lean box when iteration leanness ran, else
+    /// the trimmed box. Rollback keeps the prior box.
     pub interval_size_after_trim: Array1<f64>,
     /// Optional independent pre-trim geometry.
     pub candidate_box_before_trim: Option<DesignBox>,
-    /// Optional independent post-trim geometry.
+    /// Optional independent accepted geometry: the lean box when iteration leanness ran, else the trimmed box.
     pub candidate_box_after_trim: Option<DesignBox>,
     /// Optional sampled design matrix.
     pub samples: Option<Array2<f64>>,
@@ -819,6 +821,13 @@ pub struct BoxIterationRecord {
     /// Optional row labels and scores.
     pub labels: Option<DesignLabels>,
     /// Actual trimming evidence; absent for rollback or a purity-satisfied consolidation step.
+    ///
+    /// It describes the result of the trimming function: its box, its measure, its pass count and completion, and
+    /// the requested exclusions that remain inside its box (`residual_exclusions`, recounted by the workflow).
+    /// Iteration leanness (`apply_leanness = Always`) then changes the accepted box, but not this evidence. The
+    /// after-trim fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) describe the
+    /// accepted box. So a residual exclusion that leanness removes still counts here: the count measures the trim,
+    /// not the leanness. DesignOptPy reports `residual_exclusions` the same way.
     pub trimming: Option<TrimResult>,
 }
 

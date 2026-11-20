@@ -64,6 +64,12 @@
   `leanness_candidates` grow, and leanness takes longer. Regions, labels, measures, and statuses do not change while
   every per-exclusion update is available. `defer_leanness_updates = true` restores the earlier behavior. This changes
   the default of the section "Leanness applies exact-mask cuts in one combined update" below.
+- Result signal: `BoxIterationRecord::trimming` keeps the box, the measure, and the residual count of the trimmer.
+  Iteration leanness no longer overwrites them. Before, the record held the lean box, its measure, and the requested
+  exclusions inside the lean box. Reason: the trimming evidence measures the trim, as in DesignOptPy, and the after-trim
+  fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) already describe the accepted lean box.
+  This reverses the entry "Keep retained and live trimming geometry, measures, and residual evidence consistent after
+  leanness" of the "Fixed" section below. Boxes, statuses, and the after-trim fields do not change.
 
 ### Performance work from the audit of 2026-11-11
 
