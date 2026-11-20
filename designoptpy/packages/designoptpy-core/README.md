@@ -222,7 +222,7 @@ Each function has its own parameter payload, and metadata from both calls is ret
 
 - The mapping validates the whole prediction first, then selects. An index at or above the prediction width raises `ValueError` at the response.
   A design outside the trusted range gets `+inf` in every selected column.
-- `None` (default) keeps every column. An index must be a nonempty vector of nonnegative integers; an empty, real, Boolean, or negative index raises `ValueError`.
+- `None` (default) keeps every column. An index must be a nonempty vector of nonnegative integers; an empty, real, Boolean, or negative index raises `ValueError`, and so does an unsigned entry above the `int64` range.
 - For the model `[x0, 2 * x0, 3 * x0 + x1]`, the index `[2, 0, 0]` maps the design `[1, 0]` to `[3, 1, 1]`.
 
 A trusted range or a measure index needs the model of its group. A default row has no prediction to restrict, and it already describes the selected response.

@@ -1207,6 +1207,38 @@ def test_measure_index_must_be_a_nonempty_vector_of_nonnegative_integers(
         SurrogateMapping(performance_model=_three_measure_model, performance_measure_index=index)  # type: ignore[arg-type]
 
 
+def test_unsigned_measure_index_above_the_int64_range_raises() -> None:
+    """Construction rejects a ``uint64`` index entry that ``int64`` cannot hold.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The ``int64`` conversion wraps ``2**64 - 1`` to ``-1``, which selects the last prediction
+    column. The largest ``int64`` value still converts exactly, so it reaches the width check of
+    the response.
+
+    Regression: A large unsigned index wraps to a negative value and silently selects a column
+    from the end of the prediction.
+    """
+    with pytest.raises(ValueError, match="above the largest int64 value"):
+        SurrogateMapping(
+            performance_model=_three_measure_model,
+            performance_measure_index=np.array([0, 2**64 - 1], dtype=np.uint64),
+        )
+    largest = SurrogateMapping(
+        performance_model=_three_measure_model,
+        performance_measure_index=np.array([np.iinfo(np.int64).max], dtype=np.uint64),
+    )
+    with pytest.raises(ValueError, match="selects a column outside the prediction width"):
+        largest.response(np.array([[1.0, 0.0]]))
+
+
 @pytest.mark.parametrize(
     ("settings", "message"),
     [

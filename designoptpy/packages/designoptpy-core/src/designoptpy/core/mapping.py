@@ -795,9 +795,10 @@ class SurrogateMapping:
     ------
     ValueError
         If a trusted range is not a real ``(2, n)`` matrix without NaN, a measure index is not
-        a nonempty vector of nonnegative integers, or a trusted range or a measure index is
-        given without the model of its group. The model checks come after the format checks,
-        in this order: ``"performance_trusted_range requires a performance model"``,
+        a nonempty vector of nonnegative integers or has an entry above the ``int64`` range, or
+        a trusted range or a measure index is given without the model of its group. The model
+        checks come after the format checks, in this order:
+        ``"performance_trusted_range requires a performance model"``,
         ``"feasibility_trusted_range requires a feasibility model"``,
         ``"performance_measure_index requires a performance model"``, and
         ``"feasibility_measure_index requires a feasibility model"``.
@@ -1077,12 +1078,15 @@ def _measure_index(value: ArrayLike, name: str) -> IntArray:
     ------
     ValueError
         If the value is not one-dimensional, is empty, has a non-integer or Boolean entry, or has
-        a negative entry.
+        a negative entry. Also if an unsigned entry is above the largest ``int64`` value.
 
     Notes
     -----
     ``None`` already means "every column", so an empty index would give the same request a second
     spelling; it is rejected. A Boolean is not an integer index, also inside a list.
+    The conversion of a ``uint64`` entry above the ``int64`` range wraps it to a negative value,
+    which selects a column from the end. No prediction has that many columns, so the check
+    rejects the entry before the conversion.
     """
     entries = np.asarray(value, dtype=object).reshape(-1)
     index = np.asarray(value)
@@ -1094,6 +1098,11 @@ def _measure_index(value: ArrayLike, name: str) -> IntArray:
         or np.any(index < 0)
     ):
         raise ValueError(f"{name} must be None or a nonempty vector of nonnegative integers")
+    if index.dtype.kind == "u" and np.any(index > np.uint64(np.iinfo(np.int64).max)):
+        raise ValueError(
+            f"{name} has an entry above the largest int64 value; "
+            "no prediction has that many columns"
+        )
     return cast(IntArray, read_only_array(index, dtype=np.int64))
 
 

@@ -211,7 +211,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add `performance_measure_index` and `feasibility_measure_index` to `SurrogateMapping`: zero-based prediction columns to keep,
   in the given order, with repeats allowed. The mapping validates the whole prediction first and then selects; a design outside
   the trusted range gets `+inf` in every selected column. An index at or above the prediction width raises `ValueError` at the
-  response, and an empty, real, Boolean, or negative index raises at construction. `None` (default) keeps every column, as before.
+  response, and an empty, real, Boolean, or negative index raises at construction. An unsigned entry above the `int64` range
+  also raises at construction, because the `int64` conversion would wrap it to a negative column. `None` (default) keeps every
+  column, as before.
 - **Breaking:** a trusted range or a measure index of `SurrogateMapping` without the model of its group raises `ValueError` at
   construction (`"performance_trusted_range requires a performance model"`, then the feasibility range, then the two indices).
   Before, a range without its model was accepted and had no effect on the default row. Reason: an unused input is a defect.
