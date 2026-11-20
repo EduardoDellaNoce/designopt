@@ -1,0 +1,281 @@
+{
+ "description": "Workbook import row diagnostics. Each case lists the worksheets in workbook order; each sheet is a list of rows and each cell is tagged {kind: number | text | empty, value}. One sheet holds designs and measures, and quantity_columns lists its zero-based measure columns in measure order; the other columns are designs. Two sheets hold designs, then measures, and ignore quantity_columns. With has_header, the first row of each sheet holds the names. Each cell converts on its own: numbers keep their value, numeric text parses (\"inf\" is positive infinity), and unparseable text or an empty cell is NaN. The diagnostics use ascending zero-based data-row indices that skip the header row: invalid_design_rows and invalid_measure_rows hold the rows with at least one NaN or infinite value, complete_rows the rows finite in every column, and the by_column lists one list of nonfinite rows per column in name order. Compare indices and finite values exactly; NaN and infinity by tag.",
+ "cases": [
+  {
+   "name": "unparseable-design-text",
+   "has_header": true,
+   "quantity_columns": [
+    2
+   ],
+   "sheets": [
+    [
+     [
+      {
+       "kind": "text",
+       "value": "A"
+      },
+      {
+       "kind": "text",
+       "value": "B"
+      },
+      {
+       "kind": "text",
+       "value": "C"
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 1.0
+      },
+      {
+       "kind": "text",
+       "value": "3"
+      },
+      {
+       "kind": "number",
+       "value": 10.0
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 2.0
+      },
+      {
+       "kind": "text",
+       "value": "bad"
+      },
+      {
+       "kind": "number",
+       "value": 20.0
+      }
+     ]
+    ]
+   ],
+   "expected": {
+    "design_samples": [
+     [
+      1.0,
+      3.0
+     ],
+     [
+      2.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "measure_samples": [
+     [
+      10.0
+     ],
+     [
+      20.0
+     ]
+    ],
+    "design_variable_names": [
+     "A",
+     "B"
+    ],
+    "measure_names": [
+     "C"
+    ],
+    "invalid_design_rows": [
+     1
+    ],
+    "invalid_measure_rows": [],
+    "complete_rows": [
+     0
+    ],
+    "invalid_design_rows_by_column": [
+     [],
+     [
+      1
+     ]
+    ],
+    "invalid_measure_rows_by_column": [
+     []
+    ]
+   }
+  },
+  {
+   "name": "unparseable-measure-text",
+   "has_header": true,
+   "quantity_columns": [
+    1
+   ],
+   "sheets": [
+    [
+     [
+      {
+       "kind": "text",
+       "value": "Design"
+      },
+      {
+       "kind": "text",
+       "value": "Response"
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 1.0
+      },
+      {
+       "kind": "text",
+       "value": "1"
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 2.0
+      },
+      {
+       "kind": "text",
+       "value": "x"
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 3.0
+      },
+      {
+       "kind": "text",
+       "value": "3"
+      }
+     ]
+    ]
+   ],
+   "expected": {
+    "design_samples": [
+     [
+      1.0
+     ],
+     [
+      2.0
+     ],
+     [
+      3.0
+     ]
+    ],
+    "measure_samples": [
+     [
+      1.0
+     ],
+     [
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      3.0
+     ]
+    ],
+    "design_variable_names": [
+     "Design"
+    ],
+    "measure_names": [
+     "Response"
+    ],
+    "invalid_design_rows": [],
+    "invalid_measure_rows": [
+     1
+    ],
+    "complete_rows": [
+     0,
+     2
+    ],
+    "invalid_design_rows_by_column": [
+     []
+    ],
+    "invalid_measure_rows_by_column": [
+     [
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "headerless-infinite-text",
+   "has_header": false,
+   "quantity_columns": [],
+   "sheets": [
+    [
+     [
+      {
+       "kind": "number",
+       "value": 1.0
+      }
+     ],
+     [
+      {
+       "kind": "text",
+       "value": "inf"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "kind": "number",
+       "value": 5.0
+      }
+     ],
+     [
+      {
+       "kind": "number",
+       "value": 6.0
+      }
+     ]
+    ]
+   ],
+   "expected": {
+    "design_samples": [
+     [
+      1.0
+     ],
+     [
+      {
+       "state": "nonfinite",
+       "value": "positive_infinity"
+      }
+     ]
+    ],
+    "measure_samples": [
+     [
+      5.0
+     ],
+     [
+      6.0
+     ]
+    ],
+    "design_variable_names": [
+     "Column1"
+    ],
+    "measure_names": [
+     "Column1"
+    ],
+    "invalid_design_rows": [
+     1
+    ],
+    "invalid_measure_rows": [],
+    "complete_rows": [
+     0
+    ],
+    "invalid_design_rows_by_column": [
+     [
+      1
+     ]
+    ],
+    "invalid_measure_rows_by_column": [
+     []
+    ]
+   }
+  }
+ ]
+}

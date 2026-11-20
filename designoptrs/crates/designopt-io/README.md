@@ -42,6 +42,13 @@ Empty, date, error, and unparseable cells become NaN. Short rows remain aligned 
 Trailing wholly empty rows are removed. Header-only sheets retain their column count with zero samples.
 These numerical import rules do not change the lossless typed-cell workbook API.
 
+`WorkbookModelData` also reports row diagnostics of the converted values. Each method returns ascending zero-based
+data-row indices that skip the header row. `invalid_design_rows()` and `invalid_measure_rows()` return the rows with at
+least one NaN or infinite value. `complete_rows()` returns the rows finite in every design and measure column.
+`invalid_design_rows_by_column()` and `invalid_measure_rows_by_column()` return one list per column, in name order.
+The methods read the matrices and never change them. NaN and infinity stay in the matrices for inspection.
+Complete-case filtering, which keeps only the complete rows, is the job of the model fit.
+
 ## Staged output batches
 
 `outputs::staged_output_files(destinations, &OutputLimits, write)` supplies temporary sibling paths to a callback.
