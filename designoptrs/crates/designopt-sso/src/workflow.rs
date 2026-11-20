@@ -275,6 +275,8 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 /// thread, so that combination is an input error before any evaluation.
 /// After these checks and before its first draw, the run copies a `ChaCha8Rng` generator into
 /// `initial_rng_state`. Another generator type gives `None`. The generator type must own its state (`'static`).
+/// Then it records `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once
+/// for `evaluator_snapshot`, before the first batch. An error of the snapshot propagates.
 pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -310,6 +312,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     }
     let initial_rng_state = initial_generator_state(rng);
     let start_run = Instant::now();
+    // The run record states the executed options next to the requested ones.
+    let effective_options = options.effective_options()?;
+    // The snapshot records evaluator values before the first batch, also when no batch runs.
+    let evaluator_snapshot = evaluator.snapshot()?;
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&default_box_measure);
     let mut current = initial.clone();
     let mut current_measure = checked_measure(measure(&current, Some(1.0))?)?;
@@ -840,6 +846,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         design_space: domain.clone(),
         candidate_box: current,
         options: options.clone(),
+        effective_options,
+        evaluator_snapshot,
         iterations: history,
         n_iterations: total_iterations,
         evaluated_rows: total_rows,

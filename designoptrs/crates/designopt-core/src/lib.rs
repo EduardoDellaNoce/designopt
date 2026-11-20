@@ -420,6 +420,21 @@ pub trait DesignEvaluator {
     /// Evaluate finite sample rows and return both deficit groups or a typed failure.
     /// Return one deficit row per input row. The implementation defines the design dimension.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation>;
+
+    /// Return a caller-defined copy of evaluator values for a run record, or `None`.
+    ///
+    /// Input: the evaluator, read only. Output: `Ok(Some(value))` with any value that the implementation chooses, for
+    /// example its call count or its model parameters, or `Ok(None)` when it has nothing to record. The default
+    /// returns `Ok(None)`, and the closure implementation keeps the default. An error propagates to the caller of the run.
+    ///
+    /// Solution space optimization (SSO) calls it once per run, after its input checks and before the first batch,
+    /// also when no batch runs. The run stores the value unchanged in `evaluator_snapshot`; it copies no other
+    /// evaluator state. The method takes `&self`, so the run can call it while it holds the evaluator. A callback
+    /// stored in the run options could not borrow the evaluator that the run holds mutably, so the evaluator itself
+    /// supplies the snapshot. DesignOptPy passes the same function as the option `evaluator_snapshot`.
+    fn snapshot(&self) -> Result<Option<EvaluationMetadata>> {
+        Ok(None)
+    }
 }
 
 impl<F> DesignEvaluator for F

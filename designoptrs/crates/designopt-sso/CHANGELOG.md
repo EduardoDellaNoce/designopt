@@ -70,6 +70,15 @@
   fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) already describe the accepted lean box.
   This reverses the entry "Keep retained and live trimming geometry, measures, and residual evidence consistent after
   leanness" of the "Fixed" section below. Boxes, statuses, and the after-trim fields do not change.
+- Add `BoxSsoOptions::effective_options()` and `ComponentSsoOptions::effective_options()`, and the result fields
+  `effective_options` and `evaluator_snapshot` of `BoxOptimizationResult` and `ComponentOptimizationResult`.
+  The effective options state what ran: the allocated phase limits, their sum in `maximum_iterations`, the executed
+  phase sample schedules, one constant count restated in `number_samples` (component runs then clear
+  `sample_schedule`), and the clipped initial growth rate under adaptive growth. They are idempotent and match
+  DesignOptPy `CommonSsoOptions.effective_options`. `options` keeps the requested options. `evaluator_snapshot` holds
+  the value of the new `DesignEvaluator::snapshot` of `designopt-core`, called once before the first batch, also when
+  no batch runs; closures give `None`, and the value is not serialized. This corrects the README, which said that the
+  result recorded the effective options while it held only the requested ones. No run behavior changes.
 
 ### Progress records
 

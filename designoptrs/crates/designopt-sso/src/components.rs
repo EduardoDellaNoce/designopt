@@ -1881,6 +1881,64 @@ impl ComponentSsoOptions {
         })
     }
 
+    /// Return the options that a run executes: the effective options.
+    ///
+    /// Input: the requested options. Output: a validated copy with these rules applied:
+    ///
+    /// 1. The phase limits come from `phase_iterations`. Two explicit limits stay as given. Otherwise the total
+    ///    (`maximum_iterations`, default 40) gives `total / 2` to exploration and the rest to consolidation
+    ///    without explicit limits, and `max(0, total - explicit)` to the other phase with one explicit limit.
+    /// 2. `maximum_iterations` becomes the sum of the two phase limits.
+    /// 3. `exploration_samples` and `consolidation_samples` become the executed phase schedules: the phase
+    ///    schedule, else `sample_schedule`, else `ComponentCountSchedule::Fixed(number_samples)`.
+    /// 4. When both phase schedules state one constant count `c` (`Fixed(c)` or `Values(vec![c])`),
+    ///    `number_samples` becomes `c` and `sample_schedule` becomes `None`, so the generic schedule states `c`.
+    ///    Otherwise both keep their values.
+    /// 5. With `adaptive_growth`, `growth_rate` is clipped to `[minimum_growth_rate, maximum_growth_rate]`.
+    ///
+    /// Every other field keeps its value. A set shape type needs no step: `shape_exploration` and
+    /// `shape_consolidation` already state the executed shape policies. The rules are idempotent. The record states
+    /// what ran. It is not a template for a new run: its explicit phase fields take precedence over a later edit of
+    /// `maximum_iterations`, `sample_schedule`, or `number_samples`. `sample_schedule` and `number_samples` together
+    /// are the Rust form of the DesignOptPy `number_samples` schedule, so rule 4 matches DesignOptPy
+    /// `CommonSsoOptions.effective_options`.
+    ///
+    /// Errors: the input errors of `validate`.
+    pub fn effective_options(&self) -> Result<ComponentSsoOptions> {
+        let (exploration, consolidation) = self.phase_iterations()?;
+        let resolved = |phase| {
+            self.phase_schedule(phase)
+                .cloned()
+                .unwrap_or(ComponentCountSchedule::Fixed(self.number_samples))
+        };
+        let mut effective = self.clone();
+        effective.maximum_exploration_iterations = Some(exploration);
+        effective.maximum_consolidation_iterations = Some(consolidation);
+        effective.maximum_iterations = Some(exploration.saturating_add(consolidation));
+        effective.exploration_samples = Some(resolved(OptimizationPhase::Exploration));
+        effective.consolidation_samples = Some(resolved(OptimizationPhase::Consolidation));
+        // A schedule states one constant count when it is `Fixed(c)` or holds the single entry `c`.
+        let constant = |schedule: &Option<ComponentCountSchedule>| match schedule {
+            Some(ComponentCountSchedule::Fixed(count)) => Some(*count),
+            Some(ComponentCountSchedule::Values(values)) if values.len() == 1 => Some(values[0]),
+            _ => None,
+        };
+        if let (Some(first), Some(second)) = (
+            constant(&effective.exploration_samples),
+            constant(&effective.consolidation_samples),
+        ) && first == second
+        {
+            effective.number_samples = first;
+            effective.sample_schedule = None;
+        }
+        if self.adaptive_growth {
+            effective.growth_rate = self
+                .growth_rate
+                .clamp(self.minimum_growth_rate, self.maximum_growth_rate);
+        }
+        Ok(effective)
+    }
+
     /// Select the phase override, then the common schedule. None uses the fixed number_samples count.
     fn phase_schedule(&self, phase: OptimizationPhase) -> Option<&ComponentCountSchedule> {
         (if phase == OptimizationPhase::Exploration {
@@ -2186,8 +2244,17 @@ pub struct ComponentOptimizationResult {
     pub component_layout: ComponentLayout,
     /// Last accepted concrete region product.
     pub candidate_regions: Vec<Region>,
-    /// Requested run controls, copied before the run. Growth clipping and phase allocation are applied at run time.
+    /// Requested run controls, copied before the run. They can configure a new run, where an edit of a generic field,
+    /// such as `maximum_iterations`, takes effect.
     pub options: ComponentSsoOptions,
+    /// Effective run controls: the settings that the run executed, from `options.effective_options()`. They state the
+    /// allocated phase limits, the executed sample schedules, and the clipped initial growth rate. They are a record,
+    /// not a template: their explicit phase fields take precedence over a later edit of `maximum_iterations`.
+    pub effective_options: ComponentSsoOptions,
+    /// Value of `DesignEvaluator::snapshot`, taken once after the input checks and before the first batch, also when
+    /// no batch runs. `None` when the evaluator supplies no snapshot, as closures do. The value is not serialized.
+    #[serde(skip)]
+    pub evaluator_snapshot: Option<EvaluationMetadata>,
     /// Optional retained completed iteration records.
     pub iterations: Vec<ComponentIterationRecord>,
     /// Actual completed model iterations, independent of retention.
@@ -2465,7 +2532,9 @@ pub type ComponentProgress<'a> = dyn FnMut(&ComponentIterationRecord) -> bool + 
 /// Return the last accepted regions, ordinary termination signals, work counts, and requested diagnostics.
 /// Exploration grows before sampling. Consolidation samples without growth and can accept its purity threshold before trimming.
 /// The generator type must own its state (`'static`). After the input checks and before the first draw, the run
-/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`.
+/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`. Then it records
+/// `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once for
+/// `evaluator_snapshot`, before the first batch and also when no batch runs. An error of the snapshot propagates.
 pub fn optimize_components(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -2651,6 +2720,10 @@ fn run_components(
     // The checks above draw nothing, so this copy is the state before the first draw of the run.
     let initial_rng_state = crate::models::initial_generator_state(rng);
     let start = Instant::now();
+    // The run record states the executed options next to the requested ones.
+    let effective_options = options.effective_options()?;
+    // The snapshot records evaluator values before the first batch, also when no batch runs.
+    let evaluator_snapshot = evaluator.snapshot()?;
     let mut regions = initial_regions.to_vec();
     let mut iterations = Vec::new();
     let initial_measurement = measure_checked(
@@ -2679,6 +2752,8 @@ fn run_components(
                 component_layout: layout.clone(),
                 candidate_regions: regions,
                 options: options.clone(),
+                effective_options,
+                evaluator_snapshot,
                 iterations,
                 n_iterations: 0,
                 evaluated_rows: 0,
@@ -3519,6 +3594,8 @@ fn run_components(
         component_layout: layout.clone(),
         candidate_regions: regions,
         options: options.clone(),
+        effective_options,
+        evaluator_snapshot,
         iterations,
         n_iterations,
         evaluated_rows,

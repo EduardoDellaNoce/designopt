@@ -4,6 +4,12 @@ sources of the same repository:
 
 - G000-growth-rate-adaptation.json: growth_rate_adaptation_volume and
   growth_rate_adaptation_volume_conservative of designoptpy.sso.
+- G001-effective-options.json: CommonSsoOptions.effective_options of
+  designoptpy.sso, called on BoxSsoOptions.
+- G004-residual-exclusion-indices.json: trim_box of designoptpy.sso, with its
+  residual exclusion rows.
+- G007-change-ratios.json: the change ratios of postprocess_box of
+  designoptpy.sso.
 - G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
   without a start box, and bounding_boxes of designoptpy.core.geometry.
 - G055-canonicalize-with-arrays.json: canonicalize_assignment_with_arrays of

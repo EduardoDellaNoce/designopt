@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Archived effective options describe the executed run (result signal)
+
+- Result signal: the `effective_options_json` value of a diagnostic archive now holds the effective options of the
+  run (`BoxOptimizationResult::effective_options` of `designopt-sso`): the allocated phase limits and their sum, the
+  executed sample schedules, and the clipped initial growth rate. Before, it held the requested options, although the
+  key claimed the effective ones. Reason: DesignOptPy writes the effective options under the same key.
+
 ### Archived trimming measures describe the trim (result signal)
 
 - Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,

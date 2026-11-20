@@ -186,7 +186,12 @@ Measurements inside the trimmer remain in `trim`. `convergence` times the geomet
 Skipped stages remain zero.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
-The result records the final candidate, effective options, termination, evaluated rows, batches, and optional history.
+The result records the final candidate, termination, evaluated rows, batches, and optional history.
+`options` holds the requested options, and `effective_options` holds what ran (`effective_options()` of the request):
+the allocated phase limits and their sum, the executed phase sample schedules, and the clipped initial growth rate.
+The effective options are a record, not a template: their explicit phase limits ignore a later edit of
+`maximum_iterations`. `evaluator_snapshot` holds the value of `DesignEvaluator::snapshot`, which the run calls once before
+the first batch; the default and every closure give `None`.
 
 ### Exact trimming reuse and internal timing
 

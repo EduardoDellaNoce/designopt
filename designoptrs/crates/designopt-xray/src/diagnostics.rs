@@ -91,9 +91,10 @@ impl XRaySession {
             archive.missing("accepted_configuration_json");
             archive.missing("accepted_domain_revision");
         }
+        // The executed options: allocated phase limits, executed schedules, and the clipped initial growth rate.
         archive.text(
             "effective_options_json",
-            &serde_json::to_string(&native.options).map_err(json_error)?,
+            &serde_json::to_string(&native.effective_options).map_err(json_error)?,
         );
         archive.text(
             "termination_reason",

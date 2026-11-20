@@ -663,6 +663,55 @@ impl BoxSsoOptions {
         Ok(())
     }
 
+    /// Return the options that a run executes: the effective options.
+    ///
+    /// Input: the requested options. Output: a validated copy with these rules applied:
+    ///
+    /// 1. The phase limits come from `phase_iterations`. Two explicit limits stay as given. Otherwise the total
+    ///    (`maximum_iterations`, default 40) gives `total / 2` to exploration and the rest to consolidation
+    ///    without explicit limits, and `max(0, total - explicit)` to the other phase with one explicit limit.
+    /// 2. `maximum_iterations` becomes the sum of the two phase limits.
+    /// 3. `exploration_samples` and `consolidation_samples` become the executed phase schedules. An empty
+    ///    schedule becomes `vec![number_samples]`.
+    /// 4. `number_samples` becomes `c` when both phase schedules equal `vec![c]`. Otherwise it keeps its value.
+    /// 5. With `adaptive_growth`, `growth_rate` is clipped to `[minimum_growth_rate, maximum_growth_rate]`.
+    ///
+    /// Every other field keeps its value. The rules are idempotent: the effective options of effective options
+    /// are equal to them. The record states what ran. It is not a template for a new run: its explicit phase
+    /// fields take precedence over a later edit of `maximum_iterations` or `number_samples`. Rule 4 restates only
+    /// one constant count, because `number_samples` cannot hold a schedule; the phase fields always state the
+    /// executed schedules. DesignOptPy `CommonSsoOptions.effective_options` applies the same rules.
+    ///
+    /// Errors: the input errors of `validate`.
+    pub fn effective_options(&self) -> Result<BoxSsoOptions> {
+        let (exploration, consolidation) = self.phase_iterations()?;
+        let mut effective = self.clone();
+        effective.maximum_exploration_iterations = Some(exploration);
+        effective.maximum_consolidation_iterations = Some(consolidation);
+        effective.maximum_iterations = Some(exploration.saturating_add(consolidation));
+        for schedule in [
+            &mut effective.exploration_samples,
+            &mut effective.consolidation_samples,
+        ] {
+            if schedule.is_empty() {
+                *schedule = vec![self.number_samples];
+            }
+        }
+        if let ([first], [second]) = (
+            effective.exploration_samples.as_slice(),
+            effective.consolidation_samples.as_slice(),
+        ) && first == second
+        {
+            effective.number_samples = *first;
+        }
+        if self.adaptive_growth {
+            effective.growth_rate = self
+                .growth_rate
+                .clamp(self.minimum_growth_rate, self.maximum_growth_rate);
+        }
+        Ok(effective)
+    }
+
     /// Resolve a positive count for a zero-based phase iteration, repeating the final schedule entry.
     pub fn sample_count(&self, phase: OptimizationPhase, iteration: usize) -> usize {
         let sequence = match phase {
@@ -860,8 +909,17 @@ pub struct BoxOptimizationResult {
     pub design_space: DesignBox,
     /// Retained final candidate.
     pub candidate_box: DesignBox,
-    /// Requested options, copied before the run. Growth clipping and phase allocation are applied at run time.
+    /// Requested options, copied before the run. They can configure a new run, where an edit of a generic field,
+    /// such as `maximum_iterations`, takes effect.
     pub options: BoxSsoOptions,
+    /// Effective options: the settings that the run executed, from `options.effective_options()`. They state the
+    /// allocated phase limits, the executed sample schedules, and the clipped initial growth rate. They are a record,
+    /// not a template: their explicit phase fields take precedence over a later edit of `maximum_iterations`.
+    pub effective_options: BoxSsoOptions,
+    /// Value of `DesignEvaluator::snapshot`, taken once after the input checks and before the first batch, also when
+    /// no batch runs. `None` when the evaluator supplies no snapshot, as closures do. The value is not serialized.
+    #[serde(skip)]
+    pub evaluator_snapshot: Option<EvaluationMetadata>,
     /// Optional retained metrics and selected diagnostic arrays.
     pub iterations: Vec<BoxIterationRecord>,
     /// Actual completed sample batches, independent of retention.

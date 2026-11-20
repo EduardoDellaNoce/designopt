@@ -148,6 +148,37 @@ fn retained_archive_preserves_exact_arrays_missing_fields_and_producing_inputs()
     );
 }
 
+/// The archive key `effective_options_json` holds the options that the run executed.
+///
+/// The session requests one exploration and one consolidation iteration and no total, so the requested
+/// `maximum_iterations` is unavailable and the executed total is 2.
+/// Regression: the key that claims the effective options holds the requested options.
+#[test]
+fn archive_effective_options_state_the_executed_iteration_total() {
+    let session = retained_session();
+    let native = session
+        .optimization_result()
+        .unwrap()
+        .diagnostics
+        .as_ref()
+        .unwrap();
+    assert_eq!(native.options.maximum_iterations, None);
+    let archive = session.diagnostic_archive().unwrap();
+    let MetadataValue::Text(text) = &archive.metadata["effective_options_json"] else {
+        panic!("effective_options_json must be text");
+    };
+    let effective: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(effective["maximum_iterations"], serde_json::json!(2));
+    assert_eq!(
+        effective["maximum_exploration_iterations"],
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        effective["maximum_consolidation_iterations"],
+        serde_json::json!(1)
+    );
+}
+
 /// A portable JSON restoration retains summary evidence and cannot invent omitted live diagnostic arrays.
 #[test]
 fn portable_session_restoration_keeps_detailed_diagnostics_unavailable() {
