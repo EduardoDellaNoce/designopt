@@ -544,7 +544,9 @@ def evaluate_truss_bar_properties_fixed_material(
     )
 
 
-def movable_node_positions(designs: ArrayLike, definition: TrussApplicationDefinition) -> FloatArray:
+def movable_node_positions(
+    designs: ArrayLike, definition: TrussApplicationDefinition
+) -> FloatArray:
     """Fill the movable node coordinates of a truss definition with the values of each design.
 
     The base geometry ``definition.node_positions`` holds NaN at every movable coordinate, a
