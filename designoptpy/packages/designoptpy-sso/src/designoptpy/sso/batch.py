@@ -21,6 +21,8 @@ A typed options object stores validated named fields instead of unrestricted opt
 The module also prepares the data of the batch figures without Matplotlib:
 :func:`batch_box_metric_series` and :func:`batch_component_metric_series` return the plotted
 measure, purity, and evaluation series with finite-value masks and an availability status.
+:func:`sensitivity_selections` returns the runs of each one-option sensitivity view, with the
+option values that ran (``executed``) or the values of the cases (``declared``).
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluator, RequirementSpace
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
@@ -2917,3 +2919,390 @@ def batch_component_metric_series(
         box_series=None if box is None else _metric_series("box", box[0], normalization, box[1]),
         normalization=normalization,
     )
+
+
+class OptionValueSource(StrEnum):
+    """Source of the option values of a sensitivity selection.
+
+    - ``executed``: the options that each run used, after the batch case limits
+      (``BatchSsoRun.executed_options``, or the options passed to the optimizer).
+    - ``declared``: the option values of the batch cases (``BatchCase.options``). They can
+      differ from the options that ran, for example when case limits cap a setting.
+    """
+
+    EXECUTED = "executed"
+    DECLARED = "declared"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SensitivitySelection(ImmutableArrayRecord):
+    """Runs that show the effect of one numeric option against one reference case.
+
+    Attributes
+    ----------
+    reference_index : int
+        Zero-based position of the reference case in the given cases.
+    reference_id : str
+        ID of the reference case.
+    option_name : str
+        Option whose effect the selection shows.
+    value_source : OptionValueSource
+        Source of the option values: ``executed`` or ``declared``.
+    related_indices : IntArray
+        Shape ``(n_related,)``. Positions of the reference and of every case that names it as
+        reference and has a finite real value of the option, sorted by that value (stable for
+        ties). These runs can also change other options (the ``All`` group).
+    related_values : FloatArray
+        Shape ``(n_related,)``. Option values of the related cases, in the same order.
+    individual_indices : IntArray
+        Shape ``(n_individual,)``, at least 2. Positions of the reference and of the related
+        cases that differ from it in this option alone, sorted by value (the ``Individual``
+        group).
+    individual_values : FloatArray
+        Shape ``(n_individual,)``. Option values of the individual cases, in the same order.
+    """
+
+    reference_index: int
+    reference_id: str
+    option_name: str
+    value_source: OptionValueSource
+    related_indices: IntArray
+    related_values: FloatArray
+    individual_indices: IntArray
+    individual_values: FloatArray
+
+
+def _same_value(left: object, right: object) -> bool:
+    """Compare scalar or array option values, treating aligned NaNs as equal.
+
+    Parameters
+    ----------
+    left, right : object
+        Option values.
+
+    Returns
+    -------
+    bool
+        True when the values have the same shape and elements, NaN matching NaN. Values that
+        NumPy cannot compare fall back to ``==``. NumPy compares a Boolean as a number, so
+        ``True`` equals ``1``.
+    """
+    try:
+        return bool(np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True))
+    except TypeError:
+        return left == right
+
+
+def _numeric_scalar(value: object) -> float | None:
+    """Return a finite numeric scalar, or ``None`` when unsupported.
+
+    Parameters
+    ----------
+    value : object
+        Option value.
+
+    Returns
+    -------
+    float | None
+        The value for a finite real number that is not a Boolean; otherwise ``None``.
+    """
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    result = float(value)
+    return result if np.isfinite(result) else None
+
+
+def _single_entry(schedule: Schedule) -> Schedule:
+    """Return a one-entry sample schedule as its integer.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Sample count or tuple of per-iteration sample counts.
+
+    Returns
+    -------
+    Schedule
+        ``c`` for ``(c,)``; any other schedule unchanged. A run gives ``(c,)`` and ``c`` the
+        same samples, so the two forms must compare equal.
+    """
+    if isinstance(schedule, tuple) and len(schedule) == 1:
+        return schedule[0]
+    return schedule
+
+
+def _executed_option_value(
+    options: BoxSsoOptions | ComponentSsoOptions, name: str
+) -> tuple[bool, object]:
+    """Return whether an executed options record holds an option name, and its value.
+
+    Parameters
+    ----------
+    options : BoxSsoOptions or ComponentSsoOptions
+        Options that one run used.
+    name : str
+        Declared option name of a batch case.
+
+    Returns
+    -------
+    tuple of (bool, object)
+        ``(False, None)`` when ``name`` is not a field of ``type(options)``, such as a
+        ``<field>_options`` keyword name that is not a field. Otherwise ``(True, value)`` with
+        the executed value:
+
+        - ``maximum_iterations``: ``sum(options.phase_iterations())``, the total that runs;
+        - ``maximum_exploration_iterations`` and ``maximum_consolidation_iterations``: the
+          entries of ``options.phase_iterations()``;
+        - ``exploration_samples`` and ``consolidation_samples``: the phase schedule, or
+          ``number_samples`` when the phase has none;
+        - ``number_samples``: the common phase schedule when the two phase schedules are equal,
+          else ``options.number_samples``;
+        - any other field: its value.
+
+        A one-entry schedule is its integer, also before the ``number_samples`` comparison, so
+        ``(20,)`` and ``20`` count as equal schedules.
+
+    Notes
+    -----
+    The iteration and schedule rows agree with rules 1 to 3 of
+    :meth:`CommonSsoOptions.effective_options`. Three rows differ on purpose, because the
+    reference vectors of the selection follow this table:
+
+    - ``number_samples`` restates the common schedule also when it has several entries; rule 4
+      restates only one constant count.
+    - A one-entry schedule ``(20,)`` reads ``20``; ``effective_options()`` keeps the stored form.
+    - ``growth_rate`` is the requested rate. ``effective_options()`` clips it under adaptive
+      growth, but the sensitivity view shows a clipped start through the recorded first
+      exploration growth rate instead, and labels the axis "before clipping".
+
+    A component ``measure_options`` is a field, so it is held; a box ``measure_options`` is the
+    keyword mapping of the box ``measure`` function, so it is not held.
+    """
+    if name not in {item.name for item in fields(options)}:
+        return False, None
+    if name == "maximum_iterations":
+        return True, sum(options.phase_iterations())
+    if name == "maximum_exploration_iterations":
+        return True, options.phase_iterations()[0]
+    if name == "maximum_consolidation_iterations":
+        return True, options.phase_iterations()[1]
+    exploration = _single_entry(options._phase_schedule(OptimizationPhase.EXPLORATION))
+    consolidation = _single_entry(options._phase_schedule(OptimizationPhase.CONSOLIDATION))
+    if name == "exploration_samples":
+        return True, exploration
+    if name == "consolidation_samples":
+        return True, consolidation
+    if name == "number_samples":
+        same = _same_value(exploration, consolidation)
+        return True, exploration if same else _single_entry(options.number_samples)
+    return True, getattr(options, name)
+
+
+def _checked_executed_options(
+    executed_options: Sequence[BoxSsoOptions | ComponentSsoOptions] | None, count: int
+) -> tuple[BoxSsoOptions | ComponentSsoOptions, ...] | None:
+    """Return validated executed options, one record per case.
+
+    Parameters
+    ----------
+    executed_options : Sequence[BoxSsoOptions | ComponentSsoOptions] or None
+        Executed options aligned with the cases, or ``None``.
+    count : int
+        Number of cases.
+
+    Returns
+    -------
+    tuple of options records, or None
+        The records in case order, or ``None`` when none were given.
+
+    Raises
+    ------
+    ValueError
+        If the number of records differs from ``count``.
+    TypeError
+        If a record is neither ``BoxSsoOptions`` nor ``ComponentSsoOptions``.
+    """
+    if executed_options is None:
+        return None
+    records = tuple(executed_options)
+    if len(records) != count:
+        raise ValueError("executed_options must have one entry per case")
+    if any(not isinstance(record, BoxSsoOptions | ComponentSsoOptions) for record in records):
+        raise TypeError("executed_options must contain BoxSsoOptions or ComponentSsoOptions")
+    return records
+
+
+def sensitivity_selections(
+    cases: Sequence[BatchCase],
+    *,
+    executed_options: Sequence[BoxSsoOptions | ComponentSsoOptions] | None = None,
+) -> tuple[SensitivitySelection, ...]:
+    """Select the runs that show the effect of each numeric option, one reference at a time.
+
+    For each reference case and each option name, the function returns the related runs and
+    the runs that change this option alone. The sensitivity views of
+    :mod:`designoptpy.sso.batch_plotting` draw these selections. The function draws no figure,
+    runs no model, and draws no random number.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases with unique exact IDs. ``reference_id`` links a case to its reference; a
+        case can be its own reference. A ``reference_id`` that names no case forms no group.
+    executed_options : Sequence[BoxSsoOptions | ComponentSsoOptions] or None, default=None
+        Options that each case ran with, aligned with ``cases``, such as
+        ``BatchSsoRun.executed_options``. ``None`` reads the declared case options.
+
+    Returns
+    -------
+    tuple[SensitivitySelection, ...]
+        Groups in first-appearance order of their reference IDs, then option names in the
+        order of their first appearance in the case options. Empty for an empty batch. Indices
+        are zero-based positions in ``cases``, and values are finite float64 numbers.
+
+    Raises
+    ------
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``, or a record of ``executed_options``
+        is neither ``BoxSsoOptions`` nor ``ComponentSsoOptions``.
+    ValueError
+        If two case IDs are equal, or ``executed_options`` does not have one record per case.
+
+    Notes
+    -----
+    The selection follows these rules:
+
+    1. The option names are the union of the declared option names of all cases.
+    2. A group is a distinct ``reference_id`` that equals the ID of a case. IDs compare
+       exactly, as the batch runner compares them.
+    3. The reference value must be a finite real number that is not a Boolean.
+    4. The related runs are the reference and the cases of the group with a finite real value.
+    5. The individual runs are the reference and the related runs whose value differs from the
+       reference value while every other option name matches the reference. A missing name
+       differs from a present one. Values compare exactly, with NaN equal to NaN.
+    6. Each group is sorted by option value; ties keep the case order.
+    7. A selection exists only when the individual group has two or more runs. The related runs
+       alone cannot separate the effect of the option from the effects of the other options
+       that they change. Two individual runs always have two distinct values.
+
+    Value source: with ``executed_options``, an option name that is a field of every executed
+    record is held. Every case then has it, with its executed value, and the selection has
+    ``value_source="executed"``. Any other name, such as a ``<field>_options`` keyword name
+    that is not a field, keeps the declared presence and value and ``value_source="declared"``.
+    The executed values state what ran:
+
+    - ``maximum_iterations``: the sum of :meth:`CommonSsoOptions.phase_iterations`;
+    - ``maximum_exploration_iterations`` and ``maximum_consolidation_iterations``: its entries;
+    - ``exploration_samples`` and ``consolidation_samples``: the phase schedule, or
+      ``number_samples`` when the phase has none;
+    - ``number_samples``: the common phase schedule when the two are equal, else its value;
+    - any other field: its value, so ``growth_rate`` is the requested rate before clipping.
+
+    A one-entry schedule ``(c,)`` reads ``c``, also before the ``number_samples`` comparison.
+    The iteration and schedule rows agree with rules 1 to 3 of
+    :meth:`CommonSsoOptions.effective_options`; that method also clips ``growth_rate`` and
+    restates only a constant common count in ``number_samples``.
+
+    Executed values attribute an effect only to settings that ran. Example: cases with a
+    declared ``maximum_iterations`` of 40 and 20 under a batch iteration cap of 3 both run
+    3 + 3 iterations. Their executed totals are both 6, so no selection shows an effect of
+    ``maximum_iterations`` that the cap removed.
+    """
+    _check_case_ids(cases)
+    executed = _checked_executed_options(executed_options, len(cases))
+    if not cases:
+        return ()
+    names = tuple(dict.fromkeys(name for case in cases for name in case.options))
+    held = {
+        name: executed is not None
+        and all(_executed_option_value(record, name)[0] for record in executed)
+        for name in names
+    }
+
+    def read(index: int, name: str) -> tuple[bool, object]:
+        """Return the presence and value of an option name in one case.
+
+        Parameters
+        ----------
+        index : int
+            Case position.
+        name : str
+            Option name.
+
+        Returns
+        -------
+        tuple of (bool, object)
+            ``(True, executed value)`` for a held name; otherwise the declared presence and
+            value (``None`` when absent).
+        """
+        if executed is not None and held[name]:
+            return True, _executed_option_value(executed[index], name)[1]
+        return name in cases[index].options, cases[index].options.get(name)
+
+    table = [{name: read(index, name) for name in names} for index in range(len(cases))]
+    by_id = {case.id: index for index, case in enumerate(cases)}
+    selections: list[SensitivitySelection] = []
+    for reference_id in dict.fromkeys(case.reference_id for case in cases):
+        reference_index = by_id.get(reference_id)
+        if reference_index is None:
+            continue
+        reference = table[reference_index]
+        derived = [
+            index
+            for index, case in enumerate(cases)
+            if case.reference_id == reference_id and index != reference_index
+        ]
+        # The option names in which each derived case differs from the reference, by
+        # presence or by value. A case varies one option alone when no other name is here.
+        differences = {
+            index: {
+                name
+                for name in names
+                if table[index][name][0] != reference[name][0]
+                or not _same_value(table[index][name][1], reference[name][1])
+            }
+            for index in derived
+        }
+        for name in names:
+            if _numeric_scalar(reference[name][1]) is None:
+                continue
+            # The finite real values of the related runs: the reference first, then the
+            # derived cases in case order. A stable sort keeps that order for ties.
+            values = {
+                index: number
+                for index in (reference_index, *derived)
+                if (number := _numeric_scalar(table[index][name][1])) is not None
+            }
+            related = sorted(values, key=values.__getitem__)
+            individual = sorted(
+                (
+                    index
+                    for index in values
+                    if index == reference_index
+                    or (
+                        not _same_value(table[index][name][1], reference[name][1])
+                        and differences[index] <= {name}
+                    )
+                ),
+                key=values.__getitem__,
+            )
+            if len(individual) < 2:
+                # No run changes this option alone, so no view can show its effect.
+                continue
+            selections.append(
+                SensitivitySelection(
+                    reference_index=reference_index,
+                    reference_id=cases[reference_index].id,
+                    option_name=name,
+                    value_source=(
+                        OptionValueSource.EXECUTED if held[name] else OptionValueSource.DECLARED
+                    ),
+                    related_indices=np.asarray(related, dtype=np.int64),
+                    related_values=np.asarray([values[index] for index in related], dtype=float),
+                    individual_indices=np.asarray(individual, dtype=np.int64),
+                    individual_values=np.asarray(
+                        [values[index] for index in individual], dtype=float
+                    ),
+                )
+            )
+    return tuple(selections)

@@ -1306,13 +1306,25 @@ base,,100,[100 200],Inf,true,"{'mode','score-ascending'}"
 `batch_box_metric_series` and `batch_component_metric_series` return the compared measure, purity, and evaluation series of the selected cases without Matplotlib, with finite-value masks and an availability status per case.
 
 Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
+A `reference_id` names a case only when it equals the case ID exactly, as the batch runner compares IDs; the reference roles of the comparison views use the same rule.
 Only finite numeric option values are plotted.
 All includes related cases even when several recorded options differ.
 Individual includes the reference and cases changing the selected option while all other recorded option values and presence match.
+An option that no case changes alone gets no figure, because the related runs alone cannot separate its effect from the effects of the other options.
 Both compare the last sampled pre-trim measure, last sampled purity, and total evaluated-design count.
 All can mix several option effects; Individual controls only the other recorded options.
 Interpretation still depends on matching unrecorded problem inputs.
 These are comparisons of executed runs, not exact response curves or guarantees about returned geometry.
+
+The option values come from the options that each run used, when they are known, and otherwise from the batch cases.
+Pass the `executed_options` of the `BatchSsoRun` records to `plot_batch_box_metrics` or `plot_batch_component_metrics` (one record per case, aligned with the full batch).
+Without them, the plots use `result.options` when every result is an optimization result; in a batch run, these are the executed options after the case limits.
+An option name that is a field of the options record is then read from the record: `maximum_iterations` is the sum of the phase iteration limits that run, the phase limits and sample schedules are the resolved ones, `number_samples` is the common phase schedule when both phases share one, and a one-entry schedule `(c,)` reads `c`.
+A name that is not a field, such as a `<field>_options` keyword name, keeps its declared value.
+The axis label says which values it shows: `option <name> (executed)` or `option <name> (declared)`, and a caption line explains the source.
+Executed values attribute an effect only to settings that ran. For example, cases that declare 40 and 20 iterations under `BatchCaseLimits(maximum_iterations=3)` both run 3 + 3 iterations, so their executed totals are both 6, and no figure shows an iteration effect that the limits removed.
+The executed `growth_rate` is the requested rate: the run clips it at its start, and the plot shows the clipped start from the recorded first exploration growth rate, with the label `option growth_rate (<source>, before clipping)`.
+`sensitivity_selections(cases, executed_options=...)`, exported from `designoptpy.sso`, returns the selected runs of every figure without Matplotlib: per reference case and option, the zero-based positions and option values of the related and the individual runs, and the `OptionValueSource` (`executed` or `declared`).
 
 ## Product families
 
@@ -1702,6 +1714,7 @@ Each series has finite-value masks (`MetricAvailability`), so a missing value is
 The plots leave out a run whose series is `unavailable`, also the box run of a component batch, and name it in the comparison captions: "omitted (no retained history): <ID>, ...". Reference roles and sensitivity groups form over the drawn runs.
 A `processed-unavailable` run stays; its nonfinite values draw no marker and no value, and the final-value view keeps its row and name.
 The cross-run views are `PerformanceComparison-Evaluations` (measure and sample purity over the evaluations), `PerformanceComparison-Cost` (last measure against total evaluations, one labeled point per run), `PerformanceComparisonFinal` (one row per run: last measure, last purity, total evaluations), and one `OptionSensitivity/<option>/<reference ID>/Sensitivity` figure per numeric option and reference case.
+The sensitivity axis names the source of its values, `(executed)` or `(declared)`; `executed_options` supplies the executed values (see [Batch studies](#batch-studies)).
 In a large batch, the Cost view labels clusters of overlapping points with letters, named in a key below the plot.
 Reference runs are dark grey with diamonds. Up to six runs, each other run has its own color, line style, and marker; with more runs, the others become grey context lines. Open markers flag runs whose last sample purity is below 1.
 `plot_sso_comparison_box_component_metrics` draws up to nine views, including `ComparisonFinal` (the end values of each run by name); box runs are dashed lines and component runs solid, dotted, or dash-dot lines, and color and marker give the run position within each method.

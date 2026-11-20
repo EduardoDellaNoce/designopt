@@ -22,7 +22,13 @@ from matplotlib.text import Text
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray
-from designoptpy.sso import BatchCase, BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
+from designoptpy.sso import (
+    BatchCase,
+    BoxRunMetrics,
+    BoxSsoOptions,
+    ComponentRunMetrics,
+    OptimizationPhase,
+)
 from designoptpy.sso.batch_plotting import (
     plot_batch_box_metrics,
     plot_batch_component_metrics,
@@ -856,3 +862,39 @@ def test_runs_without_history_are_left_out_and_named() -> None:
     ]
     assert not any("empty" in label for label in labels)
     assert "omitted (no retained history): empty" in _caption_text(final)
+
+
+def test_sensitivity_axis_names_the_value_source() -> None:
+    """The sensitivity axis says whether it shows declared or executed option values.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``minimum_purity_reset`` is a field of the box options record, so executed options hold
+    it, and the axis ends with "(executed)". Without executed options and with precomputed
+    metrics, which hold no options, the values are the declared ones. The option
+    ``growth_rate`` is avoided, because the fixture metrics would mark it as clipped.
+
+    Regression: An axis that hides which values it shows.
+    """
+    _, box, _ = _metric_fixture()
+    cases = (
+        BatchCase("base", "base", {"minimum_purity_reset": 0.1}),
+        BatchCase("variant", "base", {"minimum_purity_reset": 0.2}),
+    )
+    (declared,) = plot_batch_box_metrics(cases, (box, box), plot_families=("sensitivity",))
+    assert declared.axes[-1].get_xlabel().endswith("(declared)")
+    executed_options = [
+        BoxSsoOptions(minimum_purity_reset=0.1),
+        BoxSsoOptions(minimum_purity_reset=0.2),
+    ]
+    (executed,) = plot_batch_box_metrics(
+        cases, (box, box), plot_families=("sensitivity",), executed_options=executed_options
+    )
+    assert executed.axes[-1].get_xlabel().endswith("(executed)")

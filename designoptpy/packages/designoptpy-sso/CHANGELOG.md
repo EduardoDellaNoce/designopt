@@ -246,6 +246,21 @@
   measures in a key below the plot; the front key says that it ignores the sample purity. The Sensitivity view of the
   option `growth_rate` marks requested rates that the optimizer clipped (hatched band, "(requested value)" axis, no line
   into those runs). Sensitivity figures are drawn only for a reference with at least one single-option variant.
+- The batch Sensitivity views read the options that each run used. `plot_batch_box_metrics` and
+  `plot_batch_component_metrics` gain `executed_options` (default `None`), one options record per case of the full
+  batch, such as `BatchSsoRun.executed_options`. Without it, they use `result.options` when every result is an
+  optimization result. A declared option name that is a field of the record takes its executed value: the total and
+  phase iteration limits that run, the resolved phase sample schedules, and the common phase schedule as
+  `number_samples`. Before, the views read only the declared case options, so case limits that made two cases run
+  alike still showed an option effect. Add `sensitivity_selections`, `SensitivitySelection`, and
+  `OptionValueSource`: the selected runs of every Sensitivity view without Matplotlib, with their positions, option
+  values, and value source.
+- Plots: the Sensitivity axis names the source of its values, `option <name> (executed)` or `option <name> (declared)`,
+  and a caption line explains it. A clipped growth rate gives `option growth_rate (<source>, before clipping)`. Before,
+  the label was `option <name>`, with ` (requested value)` for a clipped growth rate.
+- The batch views match reference IDs exactly: a `reference_id` names a case only when it equals the case ID, as the
+  batch runner compares IDs. This holds for the Sensitivity groups, the reference roles, and the reference families
+  of the final-value view. Before, the views compared the IDs after `str.casefold`, so `BASE` named the case `base`.
 - In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
 - X-Ray domain defaults follow the color roles. A violated quantity defaults to the red of bad designs (`#EE6677`; was
   pure red), also for a workbook violation cell without a resolved fill. The draggable bound lines default to the blue
