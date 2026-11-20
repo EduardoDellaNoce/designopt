@@ -1308,19 +1308,16 @@ pub(super) fn select_output_family(
 ) -> Result<(CandidatePair, Vec<GaussianFamilyScore>, usize)> {
     let kernels = callbacks.kernel_axis(options);
     let bases = callbacks.basis_axis(options);
-    let families: Vec<CandidatePair> = kernels
-        .iter()
-        .flat_map(|kernel| {
-            bases.iter().map(move |basis| CandidatePair {
-                kernel: kernel.clone(),
-                basis: basis.clone(),
-            })
-        })
-        .collect();
-    let first = families.first().cloned().ok_or_else(|| {
-        DesignOptError::InvalidInput("Gaussian-process family choices must be nonempty".into())
-    })?;
-    if families.len() == 1 {
+    let (Some(first_kernel), Some(first_basis)) = (kernels.first(), bases.first()) else {
+        return Err(DesignOptError::InvalidInput(
+            "Gaussian-process family choices must be nonempty".into(),
+        ));
+    };
+    let first = CandidatePair {
+        kernel: first_kernel.clone(),
+        basis: first_basis.clone(),
+    };
+    if kernels.len() == 1 && bases.len() == 1 {
         return Ok((first, Vec::new(), 0));
     }
     if x.nrows() < 2 {
@@ -1365,6 +1362,16 @@ pub(super) fn select_output_family(
         ));
     }
     score(callbacks, response, response, weights)?;
+    // Build the pairs only after the budget check, so an oversized request fails before it allocates them.
+    let families: Vec<CandidatePair> = kernels
+        .iter()
+        .flat_map(|kernel| {
+            bases.iter().map(move |basis| CandidatePair {
+                kernel: kernel.clone(),
+                basis: basis.clone(),
+            })
+        })
+        .collect();
     let mut template = options.clone();
     template.fit_failure_action = FitFailureAction::Error;
     let mut search = FamilySearch {
