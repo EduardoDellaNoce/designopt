@@ -10,7 +10,10 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::region_distances::nearest_distances;
-use crate::{DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result};
+use crate::{
+    DesignBox, DesignOptError, DistanceMetricSource, PreparedDistanceMetric, RegionDistanceOptions,
+    Result, StatisticalDistance, prepare_distance_metric,
+};
 
 /// Initial strategy for detecting a sampled state change along a bounded ray.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,8 +94,17 @@ pub struct HitAndRunOptions {
     pub line_search_batched_first_search: bool,
     /// Normalize pooled physical reference and thinning points by their bounding box before distance selection.
     pub thinning_normalize_dimensions: bool,
-    /// Fixed distance settings. Statistical metrics require explicit variance or inverse covariance.
-    pub thinning_distance_metric: DistanceMetric,
+    /// Distance settings of max-distance thinning. Default: supplied Euclidean distance.
+    ///
+    /// `Supplied` parameters stay authoritative. They are checked once before the chain, so invalid
+    /// parameters return an input error before any predicate call.
+    /// `Pooled(StandardizedEuclidean)` or `Pooled(Mahalanobis)` estimates the unbiased variance or covariance
+    /// at each max-distance selection, from the earlier returned rows and the states of that thinning group
+    /// (in this order), after the optional `thinning_normalize_dimensions` mapping. The estimate therefore
+    /// changes from one selection to the next. A singular estimate returns an input error at that selection
+    /// and stops the chain; a fixed box coordinate, for example, has zero pooled variance.
+    /// This equals the DesignOptPy metrics `"seuclidean"` and `"mahalanobis"` without `V` or `VI`.
+    pub thinning_distance_metric: DistanceMetricSource,
     /// Retain evaluated model points, their labels, and every transition state.
     pub retain_history: bool,
 }
@@ -123,7 +135,7 @@ impl Default for HitAndRunOptions {
             line_search_tolerance: None,
             line_search_batched_first_search: false,
             thinning_normalize_dimensions: true,
-            thinning_distance_metric: DistanceMetric::Euclidean,
+            thinning_distance_metric: DistanceMetricSource::default(),
             retain_history: false,
         }
     }
@@ -249,8 +261,14 @@ where
             "step limit exceeded: burn-in and thinning need {required_steps} chain steps, more than max_steps={cap}"
         )));
     }
-    let metric =
-        PreparedDistanceMetric::new(options.thinning_distance_metric.clone(), bounds.dimension())?;
+    // A supplied metric is checked before any predicate call. A pooled metric has no statistic yet:
+    // each max-distance selection estimates it from its own rows.
+    let metric = match &options.thinning_distance_metric {
+        DistanceMetricSource::Supplied(metric) => ThinningMetric::Supplied(
+            PreparedDistanceMetric::new(metric.clone(), bounds.dimension())?,
+        ),
+        DistanceMetricSource::Pooled(statistic) => ThinningMetric::Pooled(*statistic),
+    };
     let started = Instant::now();
     let free: Vec<bool> = (0..bounds.dimension())
         .map(|coordinate| bounds.lower()[coordinate] != bounds.upper()[coordinate])
@@ -1012,17 +1030,29 @@ fn physical_point(bounds: &DesignBox, unit: &Array1<f64>) -> Result<Array1<f64>>
         .to_owned())
 }
 
+/// Distance settings of max-distance thinning after the checks before the chain.
+enum ThinningMetric {
+    /// Supplied parameters, checked once before the first predicate call and reused at every selection.
+    Supplied(PreparedDistanceMetric),
+    /// A pooled statistic, estimated at each selection from the rows of that selection.
+    Pooled(StatisticalDistance),
+}
+
 /// Choose the thinning state with the largest nearest distance to previous returned physical points.
 ///
 /// `references` holds the physical returned rows. `candidates` holds the unit-coordinate thinning states.
-/// Pooled normalization, when requested, is fixed for this entire candidate comparison. Ties keep the first candidate.
+/// The pooled rows are the references, then the candidates in physical coordinates. Pooled normalization,
+/// when requested, maps them to their common bounding box; it is fixed for this entire candidate comparison.
+/// A `Pooled` metric estimates its variance or covariance from these pooled rows, after the normalization,
+/// and a singular estimate returns an input error. A `Supplied` metric is reused unchanged.
+/// Ties keep the first candidate.
 /// The batched nearest-distance routine validates the pooled rows once and reuses one workspace.
 /// It returns the same scalar minimum per candidate as one `metric.distance` call per pair, in the same pair order.
 fn select_thinning(
     bounds: &DesignBox,
     references: &[Array1<f64>],
     candidates: &[Array1<f64>],
-    metric: &PreparedDistanceMetric,
+    metric: &ThinningMetric,
     normalize: bool,
 ) -> Result<Array1<f64>> {
     let mut unit = Array2::zeros((candidates.len(), bounds.dimension()));
@@ -1055,6 +1085,19 @@ fn select_thinning(
         DesignBox::new(lower, upper)?.unit_coordinates(physical.view())?
     } else {
         physical
+    };
+    let pooled;
+    let metric = match metric {
+        ThinningMetric::Supplied(metric) => metric,
+        ThinningMetric::Pooled(statistic) => {
+            pooled = prepare_distance_metric(
+                points.view(),
+                &RegionDistanceOptions {
+                    metric: DistanceMetricSource::Pooled(*statistic),
+                },
+            )?;
+            &pooled
+        }
     };
     let mut pairs = 0;
     let nearest = nearest_distances(

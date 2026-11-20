@@ -15,6 +15,19 @@
 
 ## Unreleased
 
+### Pooled statistics in hit-and-run thinning (breaking)
+
+- Interface change: `HitAndRunOptions::thinning_distance_metric` is a `DistanceMetricSource` (was `DistanceMetric`).
+  The default stays supplied Euclidean distance. Wrap an existing metric as `DistanceMetricSource::Supplied(metric)`.
+  Supplied parameters are still checked before any predicate call. A serialized `HitAndRunOptions` writes the field
+  in the tagged form of `DistanceMetricSource`, for example `{"supplied": "euclidean"}`.
+- `DistanceMetricSource::Pooled(StandardizedEuclidean)` or `Pooled(Mahalanobis)` estimates the unbiased variance or
+  covariance at each max-distance selection, from the earlier returned rows and the states of that thinning group
+  (in this order), after the optional `thinning_normalize_dimensions` mapping. A singular estimate, such as the zero
+  variance of a fixed box coordinate, returns an input error at that selection and stops the chain.
+  This equals the DesignOptPy metrics `"seuclidean"` and `"mahalanobis"` without `V` or `VI`.
+  Result signal: none. Seeded results with supplied metrics are unchanged.
+
 ### Portable toolchain instructions (documentation)
 
 - The qualification section of the README no longer points to historical result logs in disposable `.artifacts`
