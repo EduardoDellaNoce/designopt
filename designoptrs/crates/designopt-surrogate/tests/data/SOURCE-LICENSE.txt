@@ -6,6 +6,9 @@ sources of the same repository:
   designoptpy.surrogate with a shared start and with one start per output.
 - G166-custom-kernel-candidates.json: GaussianProcessSurrogate of
   designoptpy.surrogate with two covariance callbacks in kernel_candidates.
+- G323-start-replacement.json: the start replacement rule of the
+  optimal-acquisition samplers of designoptpy.surrogate (the replacement masks
+  and the trial pools). The tests in optimal_sampling.rs read it.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime. Each test states its tolerance.

@@ -6,9 +6,16 @@ sources of the same repository:
   growth_rate_adaptation_volume_conservative of designoptpy.sso.
 - G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
   without a start box, and bounding_boxes of designoptpy.core.geometry.
+- G055-canonicalize-with-arrays.json: canonicalize_assignment_with_arrays of
+  designoptpy.sso.family.
+- G056-vectors-for-assignment-schemes.json: vectors_for_assignment_scheme and
+  vectors_for_assignment_schemes of designoptpy.sso.family.
+- G057-stirling-table.json: compute_bell_number of designoptpy.sso.family.
+- G058-commonality-pattern-order.json: all_commonality_patterns and its lazy
+  iterator of designoptpy.sso.family.
 
-Each file states its tolerance in its description field. The native tests read
-these files, so DesignOptRs keeps the DesignOptPy behavior without a Python runtime.
+Each file states its tolerance in its description field or in the test that
+reads it. The native tests read these files, so DesignOptRs keeps the
+DesignOptPy behavior without a Python runtime.
 
-The files are licensed under the MIT OR Apache-2.0 license, as is
-the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.
