@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Never
+from typing import Never, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -305,6 +305,75 @@ class PlanarClassifier:
             values described above.
         """
         return np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0
+
+
+class RowCountingSumModel:
+    """Predict the coordinate sum as one measure and record the rows of every call."""
+
+    def __init__(self, design_samples: FloatArray) -> None:
+        """Store the training designs and start an empty call record.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Training designs, one row per design; they define the plotted box.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.design_samples = np.asarray(design_samples, dtype=float)
+        self.calls: list[int] = []
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Record the row count of the call and return the coordinate sum of each row.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Query designs, one row per design.
+
+        Returns
+        -------
+        Prediction
+            One column: the coordinate sum of each queried design.
+        """
+        rows = np.asarray(design_samples, dtype=float)
+        self.calls.append(rows.shape[0])
+        return Prediction(np.sum(rows, axis=1, keepdims=True))
+
+
+class RowCountingPlanarClassifier(PlanarClassifier):
+    """Score designs as :class:`PlanarClassifier` and record the rows of every call."""
+
+    def __init__(self) -> None:
+        """Start an empty call record.
+
+        No inputs beyond the instance.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.calls: list[int] = []
+
+    def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+        """Record the row count of the call and return the planar scores.
+
+        Parameters
+        ----------
+        design_samples : np.ndarray
+            Query designs, one row per design.
+
+        Returns
+        -------
+        np.ndarray
+            The coordinate sum minus half the dimension, one score per design.
+        """
+        self.calls.append(design_samples.shape[0])
+        return super().decision_function(design_samples)
 
 
 class FirstCoordinateModel:
@@ -1157,6 +1226,141 @@ def test_bad_score_shape_is_rejected() -> None:
         plot_classifier_decision_boundary_2d(
             axes, BadClassifier(), [[0.0, 0.0], [1.0, 1.0]], resolution=5
         )
+
+
+def draw_batched_boundary(case: str, batch_size: int | None) -> tuple[list[int], np.ndarray]:
+    """Draw the boundary of one batching case on new axes and close the figure.
+
+    Parameters
+    ----------
+    case : str
+        ``"level set"`` (coordinate-sum model, two free coordinates, 5 points per axis),
+        ``"classifier 2d"`` (planar classifier, resolution 5), or ``"classifier 3d"``
+        (planar classifier, resolution 3).
+    batch_size : int | None
+        ``prediction_batch_size`` of the plot call.
+
+    Returns
+    -------
+    tuple[list[int], np.ndarray]
+        The row count of every model or classifier call, in call order, and the drawn
+        vertices: the contour path vertices in two dimensions, or the projected surface
+        path vertices after one draw in three dimensions.
+    """
+    unit = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    if case == "classifier 3d":
+        figure = plt.figure()
+        axes_3d = figure.add_subplot(projection="3d")
+        classifier = RowCountingPlanarClassifier()
+        surface = plot_classifier_decision_boundary_3d(
+            axes_3d, classifier, unit, resolution=3, prediction_batch_size=batch_size
+        )
+        figure.canvas.draw()
+        paths, calls = surface.get_paths(), classifier.calls
+    else:
+        figure, axes = plt.subplots()
+        if case == "level set":
+            model = RowCountingSumModel(unit[:, :2])
+            artists = plot_surrogate_boundary(
+                axes, model, 1.0, interpolation_points=5, prediction_batch_size=batch_size
+            )
+            calls = model.calls
+        else:
+            planar = RowCountingPlanarClassifier()
+            artists = plot_classifier_decision_boundary_2d(
+                axes, planar, unit[:, :2], resolution=5, prediction_batch_size=batch_size
+            )
+            calls = planar.calls
+        paths = cast(QuadContourSet, artists[0]).get_paths()
+    plt.close(figure)
+    return calls, np.concatenate([path.vertices for path in paths])
+
+
+@pytest.mark.parametrize(
+    "case,batch_size,expected",
+    [
+        ("level set", 10, [10, 10, 5]),
+        ("classifier 2d", 7, [7, 7, 7, 4]),
+        ("classifier 3d", 10, [10, 10, 7]),
+    ],
+)
+def test_boundary_plots_predict_in_bounded_batches(
+    case: str, batch_size: int, expected: list[int]
+) -> None:
+    """Each grid prediction call receives at most ``prediction_batch_size`` rows, in order.
+
+    Parameters
+    ----------
+    case : str
+        Plot function and grid of :func:`draw_batched_boundary`.
+    batch_size : int
+        Largest number of grid designs per call.
+    expected : list[int]
+        Row counts of the calls: the grid has 25 (5**2), 25 (5**2), or 27 (3**3) designs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A grid of ``n`` designs splits into ``ceil(n / b)`` consecutive batches, the last with
+    the remaining rows. The coordinate-sum model and the planar classifier compute each
+    row on its own, so the batched grid gives the same values, and the drawn contour or
+    surface equals the one of a single call (``prediction_batch_size=None``). The batch
+    counts are also cases of ``G151-prediction-batches.json``.
+
+    Regression: Prevent the boundary plots from predicting the whole grid in one call or
+    from writing the batch results back in another order.
+    """
+    calls, vertices = draw_batched_boundary(case, batch_size)
+    assert calls == expected
+    whole_calls, whole_vertices = draw_batched_boundary(case, None)
+    assert whole_calls == [sum(expected)]
+    assert_allclose(vertices, whole_vertices, atol=1e-12, rtol=0.0)
+
+
+@pytest.mark.parametrize("value,error", [(0, ValueError), (True, TypeError), (2.5, TypeError)])
+def test_boundary_batch_size_is_validated(value: object, error: type[Exception]) -> None:
+    """An invalid ``prediction_batch_size`` raises before any model or classifier call.
+
+    Parameters
+    ----------
+    value : object
+        Invalid batch size: zero, a Boolean, or a fraction.
+    error : type[Exception]
+        Expected exception type: ``ValueError`` for a value below one and ``TypeError`` for
+        a value that is not an integer.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The batch size is a count of rows, so a Boolean or a float is the wrong kind and zero
+    lies outside the domain.
+
+    Regression: Prevent invalid batch sizes from reaching the model, where they would
+    give empty or fractional row slices.
+    """
+    unit = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    model = RowCountingSumModel(unit[:, :2])
+    classifier = RowCountingPlanarClassifier()
+    _, axes = plt.subplots()
+    axes_3d = plt.figure().add_subplot(projection="3d")
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_surrogate_boundary(axes, model, 1.0, prediction_batch_size=value)
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_classifier_decision_boundary_2d(
+            axes, classifier, unit[:, :2], prediction_batch_size=value
+        )
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_classifier_decision_boundary_3d(axes_3d, classifier, unit, prediction_batch_size=value)
+    assert model.calls == []
+    assert classifier.calls == []
 
 
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:

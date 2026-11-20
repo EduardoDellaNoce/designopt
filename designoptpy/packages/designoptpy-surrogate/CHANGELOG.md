@@ -543,3 +543,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   construction, because a learning run changes the row count at every update. Tradeoff: `repartition=True` averages
   out the luck of one partition, but each score then mixes setting quality with partition luck, so a reliable
   choice needs more trials, about twice as many.
+
+### Surrogate figures and training progress (P26)
+
+- `prediction_batch_size` (new, default 10000) of `plot_surrogate_boundary`, `plot_classifier_decision_boundary_2d`,
+  and `plot_classifier_decision_boundary_3d`. Before, each plot predicted or scored its whole grid in one call, so the
+  default 3-D level set sent one million rows to one model call. Now each call receives at most this many consecutive
+  grid rows, in grid order, and each batch is checked before the next call. None restores one call per grid. The
+  option is a positive integer; 0 raises `ValueError`, and `True` or `2.5` raises `TypeError`, before any model call.
+  Tradeoff: the results agree with one call up to floating-point rounding, because a model can group the arithmetic
+  of different row counts differently. The default grids now make 100 calls for the 3-D level set (100**3 designs),
+  5 for the 2-D classifier boundary (201**2 designs), and 7 for the 3-D classifier boundary (41**3 designs).
+  `plot_classifier_slices` takes no new option and inherits the 2-D default, so each slice now makes two grid calls
+  (10,201 designs) instead of one; a slice without a crossing keeps its one-row side check.

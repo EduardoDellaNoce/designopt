@@ -1031,6 +1031,8 @@ The function never closes caller-created figures or axes.
 `plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
 Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.
 The three-dimensional default scores 68,921 designs.
+`prediction_batch_size` (default 10000) of `plot_surrogate_boundary` and of both classifier boundary plots sets the largest number of grid designs per model or classifier call; `None` predicts the whole grid in one call.
+Batches bound the working memory of each call, not the grid arrays, and the results agree with one call up to floating-point rounding.
 Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
 `plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
 It returns one new figure per measure and iteration that has a fitted model.

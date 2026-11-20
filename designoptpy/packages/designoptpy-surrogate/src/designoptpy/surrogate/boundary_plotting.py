@@ -15,7 +15,7 @@ surface.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -33,8 +33,10 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, item_color
+from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     RetainedPredictionModel,
     _real_numeric_array,
@@ -533,6 +535,71 @@ def _camera_toward(axes: Axes3D, lower: np.ndarray, upper: np.ndarray) -> np.nda
     return toward / length if length > 0.0 else np.array([0.0, 0.0, 1.0])
 
 
+def _prediction_batch_size(value: object) -> int | None:
+    """Validate the ``prediction_batch_size`` option of a grid plot.
+
+    Parameters
+    ----------
+    value : object
+        Candidate option value: a positive integer or None.
+
+    Returns
+    -------
+    int or None
+        The value as a built-in ``int``, in ``[1, +inf)``, or None (one call per grid).
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not None and not an integer, for example ``True`` or ``2.5``.
+    ValueError
+        If ``value`` is an integer below one.
+    """
+    return None if value is None else validate_integer(value, "prediction_batch_size", minimum=1)
+
+
+def _in_row_batches(
+    compute: Callable[[FloatArray], FloatArray], rows: FloatArray, batch_size: int | None
+) -> FloatArray:
+    """Apply a row-wise computation to consecutive batches of rows and join the results.
+
+    Parameters
+    ----------
+    compute : callable
+        Function of one ``(n_batch, n_columns)`` matrix of rows. It returns one result row
+        (or one value) per input row and validates its own output, so an invalid batch
+        raises before the next call.
+    rows : ndarray of shape (n_rows, n_columns)
+        Query rows in their order, for example the nodes of a plot grid. At least one row.
+    batch_size : int or None
+        Largest number of rows per call, at least one. None calls ``compute`` once with
+        all rows.
+
+    Returns
+    -------
+    ndarray
+        The results of all calls, joined along axis 0 in row order: row ``i`` of the
+        result belongs to row ``i`` of ``rows``.
+
+    Notes
+    -----
+    Behavior. The function calls ``compute`` on ``rows[0:b]``, ``rows[b:2b]``, and so on,
+    with ``b = batch_size``; the last batch holds the remaining rows. A grid of ``n`` rows
+    therefore makes ``ceil(n / b)`` calls. Exceptions of ``compute`` propagate, and no
+    later batch is computed.
+
+    Theory. Splitting a grid into batches is batching. It bounds the rows, and so the
+    working memory, of each model call; the grid arrays and the joined result keep their
+    full size. A model that computes each row independently returns the same values for
+    every batch size. A model can group the floating-point arithmetic of different row
+    counts differently, so other models can differ in the last digits.
+    """
+    if batch_size is None or rows.shape[0] <= batch_size:
+        return compute(rows)
+    starts = range(0, rows.shape[0], batch_size)
+    return np.concatenate([compute(rows[start : start + batch_size]) for start in starts], axis=0)
+
+
 def plot_surrogate_boundary(
     axes: Axes,
     model: RetainedPredictionModel,
@@ -544,6 +611,7 @@ def plot_surrogate_boundary(
     isosurface_points: int | None = None,
     y_value: float = 0.0,
     domain_bounds: np.ndarray | None = None,
+    prediction_batch_size: int | None = 10_000,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
     """Plot a learned boundary with up to three free design dimensions.
@@ -580,6 +648,14 @@ def plot_surrogate_boundary(
         Vertical coordinate used for the one-dimensional crossing markers.
     domain_bounds : ndarray of shape (2, n_dimensions), optional
         Finite ordered plotting bounds; defaults to training-data extrema.
+    prediction_batch_size : int or None, default=10000
+        Largest number of grid designs per model call, a positive integer. The grid is
+        predicted in consecutive batches of at most this many rows, in grid order. None
+        predicts the whole grid in one call. The option bounds the working memory of each
+        call, not the grid arrays. The results agree with one call up to floating-point
+        rounding, because a model can group the arithmetic of different row counts
+        differently. With the default, the default grids make one call in one and two free
+        coordinates (100 and 100**2 designs) and 100 calls in three (100**3 designs).
     **artist_options : object
         Keyword properties forwarded to :meth:`Axes.plot` in one dimension,
         :meth:`Axes.contour` in two dimensions, or
@@ -610,7 +686,11 @@ def plot_surrogate_boundary(
         If the model has no fitted design samples.
     ValueError
         If interpolation_points, isosurface_points, fixed_variables, or domain_bounds is
-        invalid, or if the level is not finite with three free coordinates.
+        invalid, if ``prediction_batch_size`` is below one, or if the level is not finite
+        with three free coordinates. Also if a prediction batch does not hold one finite
+        value per design.
+    TypeError
+        If ``prediction_batch_size`` is not None and not an integer.
     IndexError
         If measure_index is negative or outside the model prediction columns.
 
@@ -637,6 +717,8 @@ def plot_surrogate_boundary(
     other outputs. Otherwise a model that provides ``predict_selected`` computes only the
     plotted output. Other models predict every output, and the plot keeps the plotted
     column. On every route, a negative or unavailable index raises ``IndexError``.
+    Each prediction batch is checked for its row count and finiteness before the next
+    batch is predicted, so an invalid batch stops the plot before later model calls.
     An isosurface contains points with the same predicted response.
     Marching tetrahedra splits each grid cell into four-corner solids and interpolates
     edges crossing that response level.
@@ -657,6 +739,26 @@ def plot_surrogate_boundary(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < 2:
             raise ValueError(f"{name} must be at least two")
+    batch_size = _prediction_batch_size(prediction_batch_size)
+
+    def predict(rows: FloatArray) -> FloatArray:
+        """Return the checked mean of the plotted output for each grid row.
+
+        Parameters
+        ----------
+        rows : ndarray of shape (n_rows, n_dimensions)
+            Grid designs.
+
+        Returns
+        -------
+        ndarray of shape (n_rows,)
+            Finite predicted means of output ``measure_index``, from at most
+            ``prediction_batch_size`` rows per model call.
+        """
+        return _in_row_batches(
+            lambda batch: _selected_mean(model, batch, measure_index), rows, batch_size
+        )
+
     train = model.design_samples
     lower = np.min(train, axis=0)
     upper = np.max(train, axis=0)
@@ -691,7 +793,7 @@ def plot_surrogate_boundary(
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
         complete[:, free[0]] = intervals[0]
-        prediction = _selected_mean(model, complete, measure_index)
+        prediction = predict(complete)
         response_scale = max(float(np.max(np.abs(prediction))), abs(performance_limit)) or 1.0
         residual = prediction / response_scale - performance_limit / response_scale
         crossings = np.flatnonzero(
@@ -725,7 +827,7 @@ def plot_surrogate_boundary(
         complete = np.tile(fixed, (grids[0].size, 1))
         for values, index in zip(grids, free, strict=True):
             complete[:, index] = values.ravel()
-        prediction = _selected_mean(model, complete, measure_index).reshape(grids[0].shape)
+        prediction = predict(complete).reshape(grids[0].shape)
         triangles = marching_tetrahedra(
             grids[0],
             grids[1],
@@ -763,7 +865,7 @@ def plot_surrogate_boundary(
     complete = np.tile(fixed, (first.size, 1))
     complete[:, free[0]] = first.ravel()
     complete[:, free[1]] = second.ravel()
-    prediction = _selected_mean(model, complete, measure_index).reshape(first.shape)
+    prediction = predict(complete).reshape(first.shape)
     options = _with_defaults(_CONTOUR_STYLE, artist_options)
     # A contour set cannot carry a legend entry, so the label goes to a proxy line.
     label = str(options.pop("label", f"predicted {level_name}"))

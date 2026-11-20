@@ -48,8 +48,10 @@ from designoptpy.surrogate.boundary_plotting import (
     _camera_toward,
     _contour_legend_line,
     _hidden_behind,
+    _in_row_batches,
     _number,
     _oriented_triangles,
+    _prediction_batch_size,
     _prediction_range_outline,
     _ShadedSurface,
     _with_defaults,
@@ -101,6 +103,7 @@ def plot_classifier_decision_boundary_2d(
     resolution: int = 201,
     level: float = 0.0,
     score_index: int = 0,
+    prediction_batch_size: int | None = 10_000,
     show_predicted_sides: bool = False,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
@@ -122,6 +125,14 @@ def plot_classifier_decision_boundary_2d(
         Finite decision-score level to contour.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
+    prediction_batch_size : int or None, default=10000
+        Largest number of grid designs per ``decision_function`` call, a positive integer.
+        The grid is scored in consecutive batches of at most this many rows, in grid
+        order, and each batch is checked before the next call. None scores the whole grid
+        in one call. The option bounds the working memory of each call, not the grid
+        arrays. The scores agree with one call up to floating-point rounding, because a
+        classifier can group the arithmetic of different row counts differently. The
+        default grid (201**2 = 40,401 designs) makes 5 calls.
     show_predicted_sides : bool, default=False
         True shades the two predicted sides of the boundary: a light green fill where
         the score exceeds ``level`` (predicted accepted) and a light red fill with a red
@@ -145,7 +156,10 @@ def plot_classifier_decision_boundary_2d(
     Raises
     ------
     ValueError
-        If training_samples, resolution, level, score_index, or classifier scores are invalid.
+        If training_samples, resolution, level, score_index, or classifier scores are
+        invalid, or if ``prediction_batch_size`` is below one.
+    TypeError
+        If ``prediction_batch_size`` is not None and not an integer.
 
     Notes
     -----
@@ -181,10 +195,13 @@ def plot_classifier_decision_boundary_2d(
     the hatch is fainter, so the red crosses on it stay readable.
     """
 
+    batch_size = _prediction_batch_size(prediction_batch_size)
     samples, intervals = _grid_intervals(training_samples, 2, resolution)
     first, second = np.meshgrid(intervals[0], intervals[1], indexing="xy")
     query = np.column_stack((first.ravel(), second.ravel()))
-    scores = _signed_score(classifier, query, score_index).reshape(first.shape)
+    scores = _in_row_batches(
+        lambda rows: _signed_score(classifier, rows, score_index), query, batch_size
+    ).reshape(first.shape)
     if not crosses_level(scores, level):
         return ()
     contour_options = _with_defaults(_CONTOUR_STYLE, artist_options)
@@ -316,6 +333,7 @@ def plot_classifier_decision_boundary_3d(
     resolution: int = 41,
     level: float = 0.0,
     score_index: int = 0,
+    prediction_batch_size: int | None = 10_000,
     **artist_options: object,
 ) -> Poly3DCollection:
     """Plot a classifier's implicit decision surface over a 3-D domain.
@@ -339,6 +357,14 @@ def plot_classifier_decision_boundary_3d(
         Finite decision-score level extracted from the grid.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
+    prediction_batch_size : int or None, default=10000
+        Largest number of grid designs per ``decision_function`` call, a positive integer.
+        The grid is scored in consecutive batches of at most this many rows, in grid
+        order, and each batch is checked before the next call. None scores the whole grid
+        in one call. The option bounds the working memory of each call, not the grid
+        arrays. The scores agree with one call up to floating-point rounding, because a
+        classifier can group the arithmetic of different row counts differently. The
+        default grid (41**3 = 68,921 designs) makes 7 calls.
     **artist_options : object
         Keyword properties used to construct the surface collection. They replace the
         default blue face, 35 % opaque, shaded by a light from the upper left, without
@@ -358,7 +384,10 @@ def plot_classifier_decision_boundary_3d(
     Raises
     ------
     ValueError
-        If training_samples, resolution, level, score_index, or classifier scores are invalid.
+        If training_samples, resolution, level, score_index, or classifier scores are
+        invalid, or if ``prediction_batch_size`` is below one.
+    TypeError
+        If ``prediction_batch_size`` is not None and not an integer.
 
     Notes
     -----
@@ -381,10 +410,13 @@ def plot_classifier_decision_boundary_3d(
     camera. It changes no font or axis label.
     """
 
+    batch_size = _prediction_batch_size(prediction_batch_size)
     samples, intervals = _grid_intervals(training_samples, 3, resolution)
     first, second, third = np.meshgrid(*intervals, indexing="ij")
     query = np.column_stack((first.ravel(), second.ravel(), third.ravel()))
-    scores = _signed_score(classifier, query, score_index).reshape(first.shape)
+    scores = _in_row_batches(
+        lambda rows: _signed_score(classifier, rows, score_index), query, batch_size
+    ).reshape(first.shape)
     triangles = marching_tetrahedra(
         first,
         second,
@@ -1024,7 +1056,11 @@ def plot_classifier_slices(
         the training range of the third coordinate.
     resolution : int, default=101
         Grid coordinates per axis of each slice; at least two. Each slice scores
-        ``resolution**2`` designs.
+        ``resolution**2`` designs. The slices use the default ``prediction_batch_size``
+        of :func:`plot_classifier_decision_boundary_2d` (10000), so the default grid makes
+        two grid calls per slice (10,201 designs) instead of one; a slice without a
+        crossing keeps its one-row side check. The figure does not change beyond
+        floating-point rounding.
     level : float, default=0.0
         Decision-score level of the boundary.
     score_index : int, default=0
