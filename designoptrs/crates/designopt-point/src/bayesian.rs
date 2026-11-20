@@ -1,0 +1,1572 @@
+//! Gaussian-process Bayesian optimization of expensive bounded objectives with actual constraint
+//! evidence.
+//!
+//! The solver evaluates initial designs, fits a Gaussian process to the objective, and repeats:
+//! sample trial starts, optimize an acquisition from each start, evaluate the best new candidates,
+//! and refit. It returns the best feasible observation. Every objective and constraint row counts
+//! against one budget. Native seeds do not reproduce NumPy samples.
+
+#![doc = include_str!("../bayesian.md")]
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+mod acquisition;
+mod gaussian_process;
+
+pub use acquisition::{
+    AcquisitionOptimizerOutput, AcquisitionProblem, expected_improvement,
+    probability_of_improvement,
+};
+pub use gaussian_process::{
+    GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessFitOptions,
+    GaussianProcessPrediction, GaussianProcessSettings, SurrogateModel, UncertaintyKind,
+};
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::fmt;
+use std::rc::Rc;
+use std::time::Instant;
+
+use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, concatenate};
+use rand::{Rng, RngCore};
+use rand_chacha::ChaCha8Rng;
+
+use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
+use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonfiniteModelPolicy};
+use crate::evaluation::objective_channel;
+use crate::population::PopulationProblem;
+use crate::{EvaluationCounts, OptimizationStatus};
+
+/// Name the purpose of a sampler call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SamplingPhase {
+    /// The rows that fill the initial design up to `initial_evaluations`.
+    Initial,
+    /// The starts of the acquisition searches of one iteration.
+    Trial,
+}
+
+impl SamplingPhase {
+    /// Return the exact interface name: `initial` or `trial`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Trial => "trial",
+        }
+    }
+
+    /// Parse an exact interface name, or return `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Initial, Self::Trial]
+            .into_iter()
+            .find(|phase| phase.as_str() == name)
+    }
+}
+
+/// Return `count` finite design rows inside the box for the given phase.
+///
+/// The sampler receives the box, the row count (never zero), the caller's generator, and the
+/// phase. The solver checks the shape, the finiteness, and the box membership of the rows.
+pub type BayesianSampler<'a> =
+    dyn FnMut(&DesignBox, usize, &mut dyn RngCore, SamplingPhase) -> Result<Array2<f64>> + 'a;
+
+/// Return one finite nonnegative acquisition score per design row; larger scores are preferred.
+///
+/// The inputs are the design rows, the model fitted before this acquisition, the incumbent
+/// objective (`current_best`), and the exploration offset. Rust names this type
+/// `AcquisitionCallback` because `AcquisitionFunction` is the choice of built-in or custom.
+pub type AcquisitionCallback<'a> =
+    dyn FnMut(ArrayView2<'_, f64>, &dyn SurrogateModel, f64, f64) -> Result<Array1<f64>> + 'a;
+
+/// Minimize the negative acquisition of one `AcquisitionProblem` and return its output record.
+pub type AcquisitionOptimizer<'a> =
+    dyn FnMut(&mut AcquisitionProblem<'_>) -> Result<AcquisitionOptimizerOutput> + 'a;
+
+/// Return the next finite nonnegative exploration offset from the initial offset, the current
+/// offset, and the one-based iteration. The solver calls it from iteration 2. Return `current`
+/// for a constant schedule.
+pub type ExplorationUpdate<'a> = dyn FnMut(f64, f64, usize) -> Result<f64> + 'a;
+
+/// Fit a model to the training window: design rows, one response per row, and the run options.
+///
+/// The window holds the newest `max_training_samples` observations (all by default). The solver
+/// calls the trainer for the objective and, in surrogate mode, for each constraint column.
+pub type ModelTrainer<'a> = dyn FnMut(
+        ArrayView2<'_, f64>,
+        ArrayView1<'_, f64>,
+        &BayesianOptions,
+    ) -> Result<Rc<dyn SurrogateModel>>
+    + 'a;
+
+/// Observe each completed iteration record and return true to stop the run with `Stopped`.
+pub type BayesianStopCallback<'a> = dyn FnMut(&BayesianIteration) -> bool + 'a;
+
+/// Return the residuals of one design for an acquisition search (the type of
+/// `AcquisitionProblem::constraints`).
+type ResidualQuery<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals> + 'a;
+
+/// Choose the acquisition that scores candidate designs.
+#[derive(Default)]
+pub enum AcquisitionFunction<'a> {
+    /// `expected_improvement`, with latent uncertainty. This is the default.
+    #[default]
+    ExpectedImprovement,
+    /// `probability_of_improvement`, with latent uncertainty.
+    ProbabilityOfImprovement,
+    /// A caller-supplied acquisition. Its uncertainty kind is not declared, so the records report
+    /// `acquisition_uncertainty_kind: None`.
+    Custom(&'a mut AcquisitionCallback<'a>),
+}
+
+/// Bundle the optional collaborators of `bayesian_optimization_with_callbacks`.
+///
+/// A missing collaborator uses the native default: uniform box sampling (`sample_box`),
+/// expected improvement, the native SQP acquisition search, halving of the exploration offset,
+/// `GaussianProcess::fit`, and no stop request.
+#[derive(Default)]
+pub struct BayesianCallbacks<'a> {
+    /// Generates the missing initial rows and the trial starts of each iteration.
+    pub sampling_function: Option<&'a mut BayesianSampler<'a>>,
+    /// Scores candidate designs.
+    pub acquisition_function: AcquisitionFunction<'a>,
+    /// Minimizes the negative acquisition from one trial start.
+    pub acquisition_optimizer: Option<&'a mut AcquisitionOptimizer<'a>>,
+    /// Updates the exploration offset from iteration 2.
+    pub exploration_update: Option<&'a mut ExplorationUpdate<'a>>,
+    /// Fits the objective model and the surrogate constraint models.
+    pub model_trainer: Option<&'a mut ModelTrainer<'a>>,
+    /// Observes each completed iteration and can request a stop.
+    pub stop_callback: Option<&'a mut BayesianStopCallback<'a>>,
+}
+
+/// Configure Bayesian sampling, acquisition, the Gaussian-process fit, budgets, and retention.
+///
+/// The defaults equal those of DesignOptPy `BayesianOptions`: ten initial rows, 30 acquisition
+/// iterations, 100 trial starts, one newly evaluated candidate per iteration, and the initial
+/// exploration offset 0.2. The Gaussian process works on standardized data, so
+/// `kernel_length_scale`, `signal_variance`, and `noise` are in standardized units.
+#[derive(Clone, Debug)]
+pub struct BayesianOptions {
+    /// Maximum acquisition iterations. Zero evaluates only the initial observations.
+    pub max_iterations: usize,
+    /// Positive target initial observation count, including supplied designs. Exact
+    /// deduplication can reduce the evaluated count.
+    pub initial_evaluations: usize,
+    /// Positive number of trial starts (one acquisition search each) per iteration.
+    pub trial_batch_size: usize,
+    /// Positive number of top-ranked new candidates evaluated per iteration, at most
+    /// `trial_batch_size`.
+    pub evaluate_from_batch: usize,
+    /// Finite nonnegative offset subtracted from the built-in improvement target in iteration 1.
+    /// A custom acquisition can interpret it differently.
+    pub initial_exploration: f64,
+    /// Objective value at or below which a feasible incumbent stops the run. Any value except
+    /// NaN; negative infinity (the default) disables the early stop.
+    pub objective_threshold: f64,
+    /// Finite nonnegative feasibility tolerance for every residual column, or `None` (default)
+    /// for the tolerances of the problem's constraints (`DEFAULT_CONSTRAINT_TOLERANCE` when they
+    /// were omitted).
+    pub constraint_tolerance: Option<f64>,
+    /// False (default) removes exact duplicate initial rows and excludes known candidates. True
+    /// allows repeated evaluations, for example of a noisy objective.
+    pub allow_repeated_evaluations: bool,
+    /// False (default): the acquisition search evaluates the actual constraints, one budget row
+    /// per query. True: one model per residual column; the search uses the predicted means and no
+    /// budget row. Actual residuals decide feasibility in both modes.
+    pub use_surrogate_constraints: bool,
+    /// Kernel family of every built-in model (objective and surrogate constraints).
+    pub kernel: GaussianKernel,
+    /// Mean basis of every built-in model.
+    pub basis: GaussianBasis,
+    /// Finite positive starting (or fixed) rational-quadratic shape, or `None` to start at 1.
+    /// Only valid with `GaussianKernel::RationalQuadratic`; the fit then also chooses the shape.
+    pub rational_quadratic_alpha: Option<f64>,
+    /// Finite positive starting (or fixed) length scale, or `None` for the data-based start.
+    pub kernel_length_scale: Option<f64>,
+    /// Finite positive starting (or fixed) signal variance, or `None` for the data-based start.
+    pub signal_variance: Option<f64>,
+    /// Finite nonnegative starting (or fixed) noise variance, or `None` for the data-based start.
+    pub noise: Option<f64>,
+    /// Fit the covariance settings by maximum marginal likelihood after each batch (default true).
+    pub fit_hyperparameters: bool,
+    /// Finite nonnegative lower bound of the fitted noise standard deviation in response units,
+    /// or `None` for `max(1e-3, 0.01 * std(y))`.
+    pub noise_standard_deviation_lower_bound: Option<f64>,
+    /// Positive iteration limit of each likelihood search.
+    pub hyperparameter_max_iterations: usize,
+    /// Positive iteration limit of each default acquisition search.
+    pub acquisition_max_iterations: usize,
+    /// Positive number of newest observations used by each model fit, or `None` for all.
+    /// Incumbent selection and repeat exclusion always use all observations. A finite window
+    /// lowers the cubic fitting cost but can change acquisition choices and solution quality.
+    pub max_training_samples: Option<usize>,
+    /// True evaluates the selected design once more after the loop and returns that fresh
+    /// observation. Default false reuses the selected observation.
+    pub reevaluate_final_candidate: bool,
+    /// Keep the fitted models in the records and the result (default true). False keeps none and
+    /// skips every fit that no later acquisition needs.
+    pub retain_surrogates: bool,
+    /// Keep the trial starts, the candidates, and the optimizer outputs of each record (default
+    /// true). The acquisition scores stay in both cases.
+    pub retain_trial_points: bool,
+    /// Positive record spacing: keep the first, every `history_stride`-th, and the latest record.
+    pub history_stride: usize,
+    /// Optional cap on the newest retained records; `Some(0)` keeps no record. Counts and stop
+    /// callbacks stay complete.
+    pub history_limit: Option<usize>,
+    /// Maximum total objective and constraint callback rows recorded in the run ledger, including
+    /// the initial batch, direct acquisition queries, and the fresh final observation. `None`
+    /// (default) is unlimited. It applies together with the capacity of `evaluation_ledger`.
+    pub max_evaluations: Option<usize>,
+    /// Optional clone-shared row ledger of an enclosing run. `None` (default) starts an unlimited
+    /// ledger for this run. With a shared ledger, `max_evaluations` and the result `counts` refer
+    /// to the total rows of that ledger.
+    pub evaluation_ledger: Option<EvaluationLedger>,
+}
+
+impl Default for BayesianOptions {
+    /// Use the DesignOptPy defaults, no row limit, and a ledger of this run.
+    fn default() -> Self {
+        Self {
+            max_iterations: 30,
+            initial_evaluations: 10,
+            trial_batch_size: 100,
+            evaluate_from_batch: 1,
+            initial_exploration: 0.2,
+            objective_threshold: f64::NEG_INFINITY,
+            constraint_tolerance: None,
+            allow_repeated_evaluations: false,
+            use_surrogate_constraints: false,
+            kernel: GaussianKernel::default(),
+            basis: GaussianBasis::default(),
+            rational_quadratic_alpha: None,
+            kernel_length_scale: None,
+            signal_variance: None,
+            noise: None,
+            fit_hyperparameters: true,
+            noise_standard_deviation_lower_bound: None,
+            hyperparameter_max_iterations: 100,
+            acquisition_max_iterations: 100,
+            max_training_samples: None,
+            reevaluate_final_candidate: false,
+            retain_surrogates: true,
+            retain_trial_points: true,
+            history_stride: 1,
+            history_limit: None,
+            max_evaluations: None,
+            evaluation_ledger: None,
+        }
+    }
+}
+
+impl BayesianOptions {
+    /// Check every control before any callback or random draw.
+    ///
+    /// Errors (`InvalidInput`): a zero `initial_evaluations`, `trial_batch_size`,
+    /// `evaluate_from_batch`, `history_stride`, `hyperparameter_max_iterations`, or
+    /// `acquisition_max_iterations`; `evaluate_from_batch > trial_batch_size`;
+    /// `max_training_samples == Some(0)`; a negative or nonfinite `initial_exploration`,
+    /// `constraint_tolerance`, `noise`, or `noise_standard_deviation_lower_bound`; a nonpositive
+    /// or nonfinite `kernel_length_scale`, `signal_variance`, or `rational_quadratic_alpha`;
+    /// `rational_quadratic_alpha` with another kernel; a NaN `objective_threshold`.
+    /// `history_limit == Some(0)` is valid and keeps no record.
+    pub fn validate(&self) -> Result<()> {
+        for (name, value) in [
+            ("initial_evaluations", self.initial_evaluations),
+            ("trial_batch_size", self.trial_batch_size),
+            ("evaluate_from_batch", self.evaluate_from_batch),
+            ("history_stride", self.history_stride),
+            (
+                "hyperparameter_max_iterations",
+                self.hyperparameter_max_iterations,
+            ),
+            (
+                "acquisition_max_iterations",
+                self.acquisition_max_iterations,
+            ),
+        ] {
+            if value == 0 {
+                return input_error(&format!("{name} must be positive"));
+            }
+        }
+        if self.evaluate_from_batch > self.trial_batch_size {
+            return input_error("evaluate_from_batch must not exceed trial_batch_size");
+        }
+        if self.max_training_samples == Some(0) {
+            return input_error("max_training_samples must be positive when supplied");
+        }
+        let nonnegative = [
+            ("initial_exploration", Some(self.initial_exploration)),
+            ("constraint_tolerance", self.constraint_tolerance),
+            ("noise", self.noise),
+            (
+                "noise_standard_deviation_lower_bound",
+                self.noise_standard_deviation_lower_bound,
+            ),
+        ];
+        for (name, value) in nonnegative {
+            if value.is_some_and(|value| !(value.is_finite() && value >= 0.0)) {
+                return input_error(&format!("{name} must be finite and nonnegative"));
+            }
+        }
+        let positive = [
+            ("kernel_length_scale", self.kernel_length_scale),
+            ("signal_variance", self.signal_variance),
+            ("rational_quadratic_alpha", self.rational_quadratic_alpha),
+        ];
+        for (name, value) in positive {
+            if value.is_some_and(|value| !(value.is_finite() && value > 0.0)) {
+                return input_error(&format!("{name} must be finite and positive"));
+            }
+        }
+        if self.rational_quadratic_alpha.is_some()
+            && self.kernel != GaussianKernel::RationalQuadratic
+        {
+            return input_error(
+                "rational_quadratic_alpha applies only to kernel rational_quadratic",
+            );
+        }
+        if self.objective_threshold.is_nan() {
+            return input_error("objective_threshold must not be NaN");
+        }
+        Ok(())
+    }
+
+    /// Return the fit options of every built-in model of this run.
+    fn fit_options(&self) -> GaussianProcessFitOptions {
+        GaussianProcessFitOptions {
+            length_scale: self.kernel_length_scale,
+            signal_variance: self.signal_variance,
+            noise: self.noise,
+            kernel: self.kernel,
+            basis: self.basis,
+            rational_quadratic_alpha: self.rational_quadratic_alpha,
+            optimize_hyperparameters: self.fit_hyperparameters,
+            noise_standard_deviation_lower_bound: self.noise_standard_deviation_lower_bound,
+            max_iterations: self.hyperparameter_max_iterations,
+        }
+    }
+}
+
+/// Record one acquisition search, the evaluated batch, and the refit. `iteration` is one-based.
+///
+/// The scores come from `previous_surrogate` and `previous_best_value`; `surrogate` is the model
+/// refitted after this iteration's evaluations. An iteration whose search returned only known
+/// designs has zero evaluated rows; its `surrogate` is the unchanged current model.
+#[derive(Clone)]
+pub struct BayesianIteration {
+    /// One-based iteration number.
+    pub iteration: usize,
+    /// Incumbent design after this iteration.
+    pub point: Array1<f64>,
+    /// Incumbent objective after this iteration.
+    pub objective_value: f64,
+    /// Exploration offset of this acquisition.
+    pub exploration: f64,
+    /// Trial starts, `(trial_batch_size, d)`, or `(0, d)` when `retain_trial_points` is false.
+    pub trial_points: Array2<f64>,
+    /// Clipped candidates, one per start, or `(0, d)` when `retain_trial_points` is false.
+    pub candidate_points: Array2<f64>,
+    /// Acquisition score of each candidate under the pre-evaluation model. Always kept.
+    pub predicted_improvement: Array1<f64>,
+    /// One output per trial start, in start order; empty when `retain_trial_points` is false.
+    pub acquisition_optimizer_outputs: Vec<AcquisitionOptimizerOutput>,
+    /// Rows evaluated in this iteration, `(0, d)` when no new candidate existed.
+    pub evaluated_points: Array2<f64>,
+    /// Objective of each evaluated row.
+    pub evaluated_objectives: Array1<f64>,
+    /// Model after this iteration's evaluations, or `None` when `retain_surrogates` is false.
+    pub surrogate: Option<Rc<dyn SurrogateModel>>,
+    /// Model used for the scores, or `None` when `retain_surrogates` is false.
+    pub previous_surrogate: Option<Rc<dyn SurrogateModel>>,
+    /// Incumbent objective used for the scores.
+    pub previous_best_value: f64,
+    /// Number of observations before this iteration, independent of history retention.
+    pub evaluation_offset: usize,
+    /// `Some(Latent)` for the built-in acquisitions, `None` for a custom acquisition.
+    pub acquisition_uncertainty_kind: Option<UncertaintyKind>,
+    /// Observations used by the refit after this iteration, or `None` when no refit followed
+    /// (no later acquisition needed it and `retain_surrogates` is false).
+    pub training_sample_count: Option<usize>,
+}
+
+impl fmt::Debug for BayesianIteration {
+    /// Format the numerical evidence without the models, which need not implement `Debug`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BayesianIteration")
+            .field("iteration", &self.iteration)
+            .field("point", &self.point)
+            .field("objective_value", &self.objective_value)
+            .field("exploration", &self.exploration)
+            .field("trial_points", &self.trial_points)
+            .field("candidate_points", &self.candidate_points)
+            .field("predicted_improvement", &self.predicted_improvement)
+            .field(
+                "acquisition_optimizer_outputs",
+                &self.acquisition_optimizer_outputs,
+            )
+            .field("evaluated_points", &self.evaluated_points)
+            .field("evaluated_objectives", &self.evaluated_objectives)
+            .field("previous_best_value", &self.previous_best_value)
+            .field("evaluation_offset", &self.evaluation_offset)
+            .field(
+                "acquisition_uncertainty_kind",
+                &self.acquisition_uncertainty_kind,
+            )
+            .field("training_sample_count", &self.training_sample_count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Return the observations, the selected observation, the models, and the evidence of a run.
+///
+/// `Ok` means that the solver returned an outcome, not that it converged. `success` and
+/// `converged()` require a feasible objective-threshold result. `useful_completion` also accepts a
+/// finite feasible incumbent at the iteration limit or at a no-new-design stop.
+#[derive(Clone)]
+pub struct BayesianOptimizationResult {
+    /// Returned design: the selected observation, or the first planned design when the budget
+    /// denied the initial batch.
+    pub point: Array1<f64>,
+    /// Objective of the selected observation, or `None` when no observation exists.
+    pub objective_value: Option<f64>,
+    /// Incumbent after the initial batch.
+    pub initial_point: Array1<f64>,
+    /// Incumbent objective after the initial batch, or `None` when no observation exists.
+    pub initial_objective_value: Option<f64>,
+    /// Final status, including the budget and fresh-observation statuses.
+    pub status: OptimizationStatus,
+    /// Loop termination. It differs from `status` only when the budget denied the requested
+    /// fresh final observation.
+    pub solver_status: OptimizationStatus,
+    /// True only for `ObjectiveThreshold` with a feasible selected observation.
+    pub success: bool,
+    /// True for a finite feasible incumbent at `ObjectiveThreshold`, `MaxIterations`,
+    /// `NoFeasibleStep`, or `FinalObjectiveThresholdFailed`, also when `success` is false.
+    pub useful_completion: bool,
+    /// Box membership and feasibility of the selected observation under the run tolerances, or
+    /// `None` when no observation exists or the budget denied the requested fresh observation.
+    pub feasible: Option<bool>,
+    /// Human-readable termination evidence.
+    pub message: String,
+    /// Completed acquisition iterations, independent of history retention.
+    pub n_iterations: usize,
+    /// Actual objective and constraint rows and batches of the run ledger, including direct
+    /// acquisition queries and the fresh final observation.
+    pub counts: EvaluationCounts,
+    /// Wall-clock seconds of the whole call.
+    pub elapsed_seconds: f64,
+    /// Retained iteration records in iteration order.
+    pub history: Vec<BayesianIteration>,
+    /// Every observation row, including a fresh final observation as the last row.
+    pub evaluated_points: Array2<f64>,
+    /// Objective of each observation.
+    pub evaluated_objectives: Array1<f64>,
+    /// Residuals of each observation; empty vectors for a problem without constraints.
+    pub evaluated_constraints: Vec<ConstraintResiduals>,
+    /// Tolerances of the problem's constraints, or `None` without constraints and when the
+    /// residual widths of omitted tolerances were never observed.
+    pub constraint_tolerances: Option<ConstraintTolerances>,
+    /// Zero-based row of the returned observation, or `None` when no observation exists.
+    pub selected_observation_index: Option<usize>,
+    /// Objective model of the observations (excluding a fresh final observation), or `None` when
+    /// `retain_surrogates` is false or no model was fitted.
+    pub surrogate: Option<Rc<dyn SurrogateModel>>,
+    /// Objective model of the initial observations, or `None` when no model was kept.
+    pub initial_surrogate: Option<Rc<dyn SurrogateModel>>,
+    /// Initial design after sampling and deduplication, or `None` when no observation exists.
+    pub initial_points: Option<Array2<f64>>,
+    /// Objective threshold of the run.
+    pub objective_threshold: f64,
+    /// Uniform tolerance override of the run, or `None` for the problem's tolerances.
+    pub constraint_tolerance: Option<f64>,
+    /// Observations used by the last objective fit, or `None` when the run fitted no model.
+    pub training_sample_count: Option<usize>,
+    /// `None` without a requested fresh final observation; `Some(true)` when the returned
+    /// observation is the fresh one; `Some(false)` when the budget denied it.
+    pub final_reevaluated: Option<bool>,
+    /// Copy of the generator before the first draw of this run, when the generator is a
+    /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
+    /// deterministic callbacks, repeats the run. `None` for another generator type. Native seeds
+    /// do not reproduce NumPy samples.
+    pub initial_rng_state: Option<ChaCha8Rng>,
+}
+
+impl BayesianOptimizationResult {
+    /// Return whether a feasible objective threshold was reached: `success` and
+    /// `status == ObjectiveThreshold`.
+    pub fn converged(&self) -> bool {
+        self.success && self.status == OptimizationStatus::ObjectiveThreshold
+    }
+}
+
+impl fmt::Debug for BayesianOptimizationResult {
+    /// Format the numerical evidence without the models, which need not implement `Debug`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BayesianOptimizationResult")
+            .field("point", &self.point)
+            .field("objective_value", &self.objective_value)
+            .field("initial_point", &self.initial_point)
+            .field("initial_objective_value", &self.initial_objective_value)
+            .field("status", &self.status)
+            .field("solver_status", &self.solver_status)
+            .field("success", &self.success)
+            .field("useful_completion", &self.useful_completion)
+            .field("feasible", &self.feasible)
+            .field("message", &self.message)
+            .field("n_iterations", &self.n_iterations)
+            .field("counts", &self.counts)
+            .field("elapsed_seconds", &self.elapsed_seconds)
+            .field("history", &self.history)
+            .field("evaluated_points", &self.evaluated_points)
+            .field("evaluated_objectives", &self.evaluated_objectives)
+            .field("evaluated_constraints", &self.evaluated_constraints)
+            .field("constraint_tolerances", &self.constraint_tolerances)
+            .field(
+                "selected_observation_index",
+                &self.selected_observation_index,
+            )
+            .field("initial_points", &self.initial_points)
+            .field("objective_threshold", &self.objective_threshold)
+            .field("constraint_tolerance", &self.constraint_tolerance)
+            .field("training_sample_count", &self.training_sample_count)
+            .field("final_reevaluated", &self.final_reevaluated)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Minimize an expensive bounded objective with Gaussian-process Bayesian optimization.
+///
+/// This entry point uses the native collaborators (`BayesianCallbacks::default()`). See
+/// `bayesian_optimization_with_callbacks` for the inputs, the algorithm, and the result signals.
+pub fn bayesian_optimization(
+    problem: &mut PopulationProblem<'_, '_>,
+    initial_design: Option<ArrayView2<'_, f64>>,
+    rng: &mut (impl Rng + 'static),
+    options: &BayesianOptions,
+) -> Result<BayesianOptimizationResult> {
+    bayesian_optimization_with_callbacks(
+        problem,
+        initial_design,
+        rng,
+        options,
+        &mut BayesianCallbacks::default(),
+    )
+}
+
+/// Minimize an expensive bounded objective with Gaussian-process Bayesian optimization and
+/// caller-supplied collaborators.
+///
+/// # Inputs and outputs
+///
+/// `problem` binds the objective, the finite box, and optional constraints (inequalities
+/// `c <= tolerance`, equalities `abs(h) <= tolerance`); `integer_variables` must be empty.
+/// `initial_design` holds zero or more rows inside the box, at most `initial_evaluations`
+/// (`None` or zero rows: all initial rows are sampled). `rng` is the caller's generator.
+/// `callbacks` replaces native collaborators. The output holds every observation, the selected
+/// observation, the models, the counts, and the retained records.
+///
+/// # Algorithm
+///
+/// 1. Sample the missing initial rows (phase `Initial`); unless repeats are allowed, sort the rows
+///    lexicographically and remove exact duplicates. Evaluate the batch: the objective rows, then
+///    the constraint rows. The incumbent is the lowest objective among the feasible rows, else
+///    among all rows; ties keep the first row.
+/// 2. Each iteration: stop at a feasible incumbent at or below `objective_threshold`; refit a
+///    stale model on the newest `max_training_samples` rows; update the exploration offset
+///    (iteration 2 onward, halving by default); sample `trial_batch_size` starts (phase `Trial`);
+///    fit the surrogate constraint models (surrogate mode); run one acquisition search per start;
+///    clip each design to the box and score it; sort by score (descending, stable) and take the
+///    first `evaluate_from_batch` candidates that differ exactly from every observation and from
+///    each other; evaluate them; refit when models are kept; update the incumbent; record; call
+///    the stop callback. No new candidate stops the run with `NoFeasibleStep` after a record.
+/// 3. Optionally evaluate the selected design once more (`reevaluate_final_candidate`) and return
+///    that fresh observation. A fresh infeasible observation withdraws a threshold success with
+///    `FinalFeasibilityFailed`; a fresh objective above the threshold with
+///    `FinalObjectiveThresholdFailed`.
+/// 4. Qualify the result: `feasible` is the box membership and the feasibility of the selected
+///    row; `success` and `useful_completion` require `feasible == Some(true)`. No fresh constraint
+///    query runs.
+///
+/// # Budget and result signals
+///
+/// Every objective row, constraint row, direct acquisition query, and the fresh final observation
+/// counts against `max_evaluations` and the ledger. A denied batch ends the run with
+/// `MaxEvaluations`: a denied initial batch leaves no observation (`objective_value: None`,
+/// `selected_observation_index: None`, `feasible: None`, `point` the first planned design); a
+/// denial during an acquisition search or of the selected candidates keeps no record of that
+/// iteration and does not count it. Invoked objective rows of a batch whose constraint rows were
+/// denied stay counted.
+///
+/// # Errors
+///
+/// `InvalidInput` before any callback or draw for invalid options, integer variables,
+/// `NonfiniteModelPolicy::Reject` constraints, or an invalid initial design. `Evaluation` for a
+/// nonfinite objective or residual, or a callback output that breaks its contract (sampler rows,
+/// scores, optimizer design, exploration offset, prediction length). Callback errors propagate.
+pub fn bayesian_optimization_with_callbacks(
+    problem: &mut PopulationProblem<'_, '_>,
+    initial_design: Option<ArrayView2<'_, f64>>,
+    rng: &mut (impl Rng + 'static),
+    options: &BayesianOptions,
+    callbacks: &mut BayesianCallbacks<'_>,
+) -> Result<BayesianOptimizationResult> {
+    let started = Instant::now();
+    options.validate()?;
+    let bounds: &DesignBox = problem.bounds;
+    let dimension = bounds.dimension();
+    let supplied = validate_problem(problem, initial_design, options)?;
+    let initial_rng_state = (&*rng as &dyn std::any::Any)
+        .downcast_ref::<ChaCha8Rng>()
+        .cloned();
+    let run = RunBudget {
+        ledger: options
+            .evaluation_ledger
+            .clone()
+            .unwrap_or_else(|| EvaluationLedger::new(EvaluationBudget::default())),
+        max_evaluations: options.max_evaluations,
+    };
+
+    // Step 1: complete, deduplicate, and evaluate the initial design.
+    let sampled = bayesian_samples(
+        bounds,
+        options.initial_evaluations - supplied.nrows(),
+        rng,
+        SamplingPhase::Initial,
+        &mut callbacks.sampling_function,
+    )?;
+    let mut points = stack_rows(supplied.view(), sampled.view());
+    if !options.allow_repeated_evaluations {
+        points = unique_rows(points);
+    }
+    let initial_points = points.clone();
+    let (mut objectives, mut constraints) = match observe(&run, problem, points.view())? {
+        Observation::Recorded(objectives, constraints) => (objectives, constraints),
+        Observation::Denied { channel, .. } => {
+            return Ok(denied_initial_result(
+                problem,
+                &points,
+                &run,
+                options,
+                format!("The evaluation budget denied the initial {channel} batch."),
+                initial_rng_state,
+                started,
+            ));
+        }
+    };
+    // The first residual records sized omitted tolerances, so the run tolerances are known now.
+    let run_tolerances = run_tolerances(problem, options);
+    let mut feasible_rows = constraints
+        .iter()
+        .map(|residuals| observation_feasible(residuals, run_tolerances.as_ref()))
+        .collect::<Result<Vec<bool>>>()?;
+    let (mut best_index, mut feasible_exists) = incumbent(&objectives, &feasible_rows);
+    let mut best_value = objectives[best_index];
+    let initial_point = points.row(best_index).to_owned();
+    let initial_objective_value = best_value;
+
+    // Step 2: fit only when an acquisition needs the model or the options keep it.
+    let mut model: Option<Rc<dyn SurrogateModel>> = None;
+    let mut model_is_current = false;
+    let mut training_sample_count = None;
+    if options.retain_surrogates {
+        let (fitted, count) = train_model(
+            points.view(),
+            objectives.view(),
+            options,
+            &mut callbacks.model_trainer,
+        )?;
+        model = Some(fitted);
+        model_is_current = true;
+        training_sample_count = Some(count);
+    }
+    let initial_model = model.clone();
+    let built_in = !matches!(
+        callbacks.acquisition_function,
+        AcquisitionFunction::Custom(_)
+    );
+    let uncertainty_kind = built_in.then_some(UncertaintyKind::Latent);
+    let residual_columns = run_tolerances
+        .as_ref()
+        .is_some_and(|tolerances| tolerances.inequality.len() + tolerances.equality.len() > 0);
+    let mut history = VecDeque::new();
+    let mut completed = 0;
+    let mut status = OptimizationStatus::MaxIterations;
+    let mut budget_message = String::new();
+    let mut exploration = options.initial_exploration;
+
+    // Step 3: acquisition iterations.
+    for iteration in 1..=options.max_iterations {
+        if feasible_exists && best_value <= options.objective_threshold {
+            status = OptimizationStatus::ObjectiveThreshold;
+            break;
+        }
+        // A stale model is refit before use. This iteration either ends the run or evaluates a
+        // batch, which makes every model stale again, so the flag needs no update here.
+        let current_model = match (&model, model_is_current) {
+            (Some(current), true) => current.clone(),
+            _ => {
+                let (fitted, count) = train_model(
+                    points.view(),
+                    objectives.view(),
+                    options,
+                    &mut callbacks.model_trainer,
+                )?;
+                model = Some(fitted.clone());
+                training_sample_count = Some(count);
+                fitted
+            }
+        };
+        if iteration > 1 {
+            exploration = match callbacks.exploration_update.as_deref_mut() {
+                None => exploration / 2.0,
+                Some(update) => update(options.initial_exploration, exploration, iteration)?,
+            };
+            if !(exploration.is_finite() && exploration >= 0.0) {
+                return evaluation_error(
+                    "exploration_update must return a finite nonnegative value",
+                );
+            }
+        }
+        let trial_points = bayesian_samples(
+            bounds,
+            options.trial_batch_size,
+            rng,
+            SamplingPhase::Trial,
+            &mut callbacks.sampling_function,
+        )?;
+        let constraint_models = if options.use_surrogate_constraints && residual_columns {
+            Some(constraint_models(
+                &points,
+                &constraints,
+                options,
+                &mut callbacks.model_trainer,
+            )?)
+        } else {
+            None
+        };
+        let mut candidate_points = Array2::zeros((options.trial_batch_size, dimension));
+        let mut improvements = Array1::zeros(options.trial_batch_size);
+        let mut optimizer_outputs = Vec::with_capacity(options.trial_batch_size);
+        // A failed reservation of a direct query sets this flag; the sticky ledger flag alone
+        // could come from enclosing work on a shared ledger.
+        let query_denied = Cell::new(false);
+        for (index, start) in trial_points.rows().into_iter().enumerate() {
+            let returned = {
+                let acquisition = &mut callbacks.acquisition_function;
+                let scoring_model: &dyn SurrogateModel = &*current_model;
+                let mut negative_acquisition = |point: ArrayView1<'_, f64>| -> Result<f64> {
+                    Ok(-single_score(
+                        acquisition,
+                        point,
+                        scoring_model,
+                        best_value,
+                        exploration,
+                    )?)
+                };
+                let mut direct = problem.constraints.as_deref_mut().map(|source| {
+                    let run = &run;
+                    let query_denied = &query_denied;
+                    move |point: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
+                        let Some(mut reservation) = run.reserve(0, 1) else {
+                            query_denied.set(true);
+                            return evaluation_error(
+                                "the evaluation budget denied a direct acquisition constraint query",
+                            );
+                        };
+                        reservation.begin_constraints(1)?;
+                        source.evaluate(point)
+                    }
+                });
+                let mut surrogate = constraint_models.as_ref().map(|(inequality, equality)| {
+                    move |point: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
+                        ConstraintResiduals::new(
+                            predicted_means(inequality, point)?,
+                            predicted_means(equality, point)?,
+                        )
+                    }
+                });
+                let search_constraints: Option<&mut ResidualQuery<'_>> = if !residual_columns {
+                    None
+                } else if let Some(surrogate) = surrogate.as_mut() {
+                    Some(surrogate)
+                } else {
+                    direct
+                        .as_mut()
+                        .map(|direct| direct as &mut ResidualQuery<'_>)
+                };
+                let mut acquisition_problem = AcquisitionProblem {
+                    negative_acquisition: &mut negative_acquisition,
+                    start,
+                    bounds,
+                    constraints: search_constraints,
+                    constraint_tolerances: if residual_columns {
+                        run_tolerances.as_ref()
+                    } else {
+                        None
+                    },
+                };
+                match callbacks.acquisition_optimizer.as_deref_mut() {
+                    None => acquisition::sequential_quadratic_search(
+                        &mut acquisition_problem,
+                        options.acquisition_max_iterations,
+                    ),
+                    Some(optimizer) => optimizer(&mut acquisition_problem),
+                }
+            };
+            // A denied query ends the run, whether the optimizer returned Ok or Err.
+            if query_denied.get() {
+                break;
+            }
+            let output = returned?;
+            if output.design.len() != dimension
+                || output.design.iter().any(|value| !value.is_finite())
+            {
+                return evaluation_error(
+                    "acquisition_optimizer must return one finite design vector",
+                );
+            }
+            output.validate().map_err(as_evaluation)?;
+            let candidate = Array1::from_iter(
+                output
+                    .design
+                    .iter()
+                    .zip(bounds.lower().iter().zip(bounds.upper()))
+                    .map(|(&value, (&lower, &upper))| value.clamp(lower, upper)),
+            );
+            improvements[index] = single_score(
+                &mut callbacks.acquisition_function,
+                candidate.view(),
+                &*current_model,
+                best_value,
+                exploration,
+            )?;
+            candidate_points.row_mut(index).assign(&candidate);
+            optimizer_outputs.push(output);
+        }
+        if query_denied.get() {
+            status = OptimizationStatus::MaxEvaluations;
+            budget_message = "The evaluation budget denied a constraints batch of 1 rows during \
+                              the acquisition search."
+                .into();
+            break;
+        }
+        if improvements
+            .iter()
+            .any(|value| !(value.is_finite() && *value >= 0.0))
+        {
+            return evaluation_error(
+                "acquisition_function must return finite nonnegative predicted improvement",
+            );
+        }
+        let selected = select_candidates(&candidate_points, &improvements, &points, options);
+        let retained = |rows: Array2<f64>| {
+            if options.retain_trial_points {
+                rows
+            } else {
+                Array2::zeros((0, dimension))
+            }
+        };
+        let retained_outputs = |outputs: Vec<AcquisitionOptimizerOutput>| {
+            if options.retain_trial_points {
+                outputs
+            } else {
+                Vec::new()
+            }
+        };
+        if selected.nrows() == 0 {
+            // The search ran, but every candidate is known. This iteration counts and keeps a
+            // record; the incumbent and the model stay.
+            completed = iteration;
+            let kept = options.retain_surrogates.then(|| current_model.clone());
+            let record = BayesianIteration {
+                iteration,
+                point: points.row(best_index).to_owned(),
+                objective_value: best_value,
+                exploration,
+                trial_points: retained(trial_points),
+                candidate_points: retained(candidate_points),
+                predicted_improvement: improvements,
+                acquisition_optimizer_outputs: retained_outputs(optimizer_outputs),
+                evaluated_points: Array2::zeros((0, dimension)),
+                evaluated_objectives: Array1::zeros(0),
+                surrogate: kept.clone(),
+                previous_surrogate: kept,
+                previous_best_value: best_value,
+                evaluation_offset: points.nrows(),
+                acquisition_uncertainty_kind: uncertainty_kind,
+                training_sample_count: training_sample_count.filter(|_| options.retain_surrogates),
+            };
+            // A stop request of the completed iteration takes priority.
+            let stop = request_stop(&mut callbacks.stop_callback, &record);
+            retain_record(&mut history, record, options);
+            status = if stop {
+                OptimizationStatus::Stopped
+            } else {
+                OptimizationStatus::NoFeasibleStep
+            };
+            break;
+        }
+        let previous_best_value = best_value;
+        let evaluation_offset = points.nrows();
+        let (new_objectives, new_constraints) = match observe(&run, problem, selected.view())? {
+            Observation::Recorded(objectives, constraints) => (objectives, constraints),
+            Observation::Denied { channel, rows } => {
+                status = OptimizationStatus::MaxEvaluations;
+                budget_message = format!(
+                    "The evaluation budget denied a {channel} batch of {rows} rows of the \
+                     selected candidates."
+                );
+                break;
+            }
+        };
+        for residuals in &new_constraints {
+            feasible_rows.push(observation_feasible(residuals, run_tolerances.as_ref())?);
+        }
+        points = stack_rows(points.view(), selected.view());
+        objectives = concatenate(Axis(0), &[objectives.view(), new_objectives.view()])
+            .expect("objective vectors are one-dimensional");
+        constraints.extend(new_constraints);
+        // The model no longer covers the newest observations. Refit now only for kept models;
+        // otherwise the next acquisition, if any, refits at its start.
+        model_is_current = false;
+        let mut record_training_count = None;
+        if options.retain_surrogates {
+            let (fitted, count) = train_model(
+                points.view(),
+                objectives.view(),
+                options,
+                &mut callbacks.model_trainer,
+            )?;
+            model = Some(fitted);
+            model_is_current = true;
+            training_sample_count = Some(count);
+            record_training_count = Some(count);
+        }
+        (best_index, feasible_exists) = incumbent(&objectives, &feasible_rows);
+        best_value = objectives[best_index];
+        let record = BayesianIteration {
+            iteration,
+            point: points.row(best_index).to_owned(),
+            objective_value: best_value,
+            exploration,
+            trial_points: retained(trial_points),
+            candidate_points: retained(candidate_points),
+            predicted_improvement: improvements,
+            acquisition_optimizer_outputs: retained_outputs(optimizer_outputs),
+            evaluated_points: selected,
+            evaluated_objectives: new_objectives,
+            surrogate: model.clone().filter(|_| options.retain_surrogates),
+            previous_surrogate: options.retain_surrogates.then_some(current_model),
+            previous_best_value,
+            evaluation_offset,
+            acquisition_uncertainty_kind: uncertainty_kind,
+            training_sample_count: record_training_count,
+        };
+        completed = iteration;
+        let stop = request_stop(&mut callbacks.stop_callback, &record);
+        retain_record(&mut history, record, options);
+        if stop {
+            status = OptimizationStatus::Stopped;
+            break;
+        }
+    }
+    if status == OptimizationStatus::MaxIterations
+        && feasible_exists
+        && best_value <= options.objective_threshold
+    {
+        status = OptimizationStatus::ObjectiveThreshold;
+    }
+    // The returned model describes all observations: every batch was refit when models are kept.
+    let final_model = model.filter(|_| options.retain_surrogates);
+
+    // Step 4: optionally replace the selected observation by a fresh complete observation. For a
+    // noisy or stateful objective, only a fresh observation shows that the design still meets the
+    // target. It does not refit the kept models.
+    let mut solver_status = status;
+    let mut final_reevaluated = None;
+    if options.reevaluate_final_candidate {
+        let fresh_point = points
+            .slice_axis(Axis(0), Slice::from(best_index..best_index + 1))
+            .to_owned();
+        match observe(&run, problem, fresh_point.view())? {
+            Observation::Denied { .. } => {
+                final_reevaluated = Some(false);
+                status = OptimizationStatus::MaxEvaluations;
+                budget_message = "The evaluation budget denied the requested fresh final \
+                                  observation; the result keeps the selected observation without \
+                                  final feasibility evidence."
+                    .into();
+            }
+            Observation::Recorded(fresh_objectives, fresh_constraints) => {
+                final_reevaluated = Some(true);
+                feasible_exists =
+                    observation_feasible(&fresh_constraints[0], run_tolerances.as_ref())?;
+                feasible_rows.push(feasible_exists);
+                points = stack_rows(points.view(), fresh_point.view());
+                objectives = concatenate(Axis(0), &[objectives.view(), fresh_objectives.view()])
+                    .expect("objective vectors are one-dimensional");
+                constraints.extend(fresh_constraints);
+                best_index = points.nrows() - 1;
+                best_value = fresh_objectives[0];
+                let fresh_threshold_reached =
+                    feasible_exists && best_value <= options.objective_threshold;
+                if solver_status == OptimizationStatus::ObjectiveThreshold && !feasible_exists {
+                    status = OptimizationStatus::FinalFeasibilityFailed;
+                } else if solver_status == OptimizationStatus::ObjectiveThreshold
+                    && !fresh_threshold_reached
+                {
+                    status = OptimizationStatus::FinalObjectiveThresholdFailed;
+                } else if fresh_threshold_reached && solver_status != OptimizationStatus::Stopped {
+                    // A stop request keeps Stopped and claims no success.
+                    status = OptimizationStatus::ObjectiveThreshold;
+                }
+                solver_status = status;
+            }
+        }
+    }
+    let loop_useful = feasible_exists
+        && best_value.is_finite()
+        && matches!(
+            status,
+            OptimizationStatus::ObjectiveThreshold
+                | OptimizationStatus::MaxIterations
+                | OptimizationStatus::NoFeasibleStep
+                | OptimizationStatus::FinalObjectiveThresholdFailed
+        );
+    // Final qualification from the selected observation, without a fresh constraint query. The
+    // threshold status requires a feasible incumbent under the same tolerances, so this check
+    // cannot withdraw it; it guards `success` and `useful_completion`.
+    let point = points.row(best_index).to_owned();
+    let feasible = (final_reevaluated != Some(false)).then(|| {
+        feasible_rows[best_index]
+            && bounds
+                .contains(point.view().insert_axis(Axis(0)))
+                .is_ok_and(|inside| inside[0])
+    });
+    Ok(BayesianOptimizationResult {
+        point,
+        objective_value: Some(best_value),
+        initial_point,
+        initial_objective_value: Some(initial_objective_value),
+        status,
+        solver_status,
+        success: status == OptimizationStatus::ObjectiveThreshold && feasible == Some(true),
+        useful_completion: loop_useful && feasible == Some(true),
+        feasible,
+        message: status_message(status, &budget_message),
+        n_iterations: completed,
+        counts: run.ledger.counts(),
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+        history: history.into(),
+        evaluated_points: points,
+        evaluated_objectives: objectives,
+        evaluated_constraints: constraints,
+        constraint_tolerances: source_tolerances(problem),
+        selected_observation_index: Some(best_index),
+        surrogate: final_model,
+        initial_surrogate: initial_model,
+        initial_points: Some(initial_points),
+        objective_threshold: options.objective_threshold,
+        constraint_tolerance: options.constraint_tolerance,
+        training_sample_count,
+        final_reevaluated,
+        initial_rng_state,
+    })
+}
+
+/// Return an `InvalidInput` error with `message`.
+fn input_error<T>(message: &str) -> Result<T> {
+    Err(DesignOptError::InvalidInput(message.into()))
+}
+
+/// Return an `Evaluation` error with `message`: a callback broke its output contract.
+fn evaluation_error<T>(message: &str) -> Result<T> {
+    Err(DesignOptError::Evaluation(message.into()))
+}
+
+/// Convert the record check of a callback output into the `Evaluation` error of a broken contract.
+fn as_evaluation(error: DesignOptError) -> DesignOptError {
+    match error {
+        DesignOptError::InvalidInput(message) => DesignOptError::Evaluation(message),
+        other => other,
+    }
+}
+
+/// Check the problem and the initial design before any callback, and return the supplied rows.
+///
+/// Errors (`InvalidInput`): integer variables, constraints with `NonfiniteModelPolicy::Reject`
+/// (the solver has no rejected-design state), more rows than `initial_evaluations`, a row of
+/// another width, or a row outside the box.
+fn validate_problem(
+    problem: &PopulationProblem<'_, '_>,
+    initial_design: Option<ArrayView2<'_, f64>>,
+    options: &BayesianOptions,
+) -> Result<Array2<f64>> {
+    if !problem.integer_variables.is_empty() {
+        return input_error("bayesian_optimization requires continuous variables");
+    }
+    if problem
+        .constraints
+        .as_ref()
+        .is_some_and(|constraints| constraints.nonfinite_policy == NonfiniteModelPolicy::Reject)
+    {
+        return input_error("bayesian_optimization requires finite model values");
+    }
+    let dimension = problem.bounds.dimension();
+    let supplied =
+        initial_design.map_or_else(|| Array2::zeros((0, dimension)), |rows| rows.to_owned());
+    if supplied.nrows() > options.initial_evaluations {
+        return input_error("initial designs cannot exceed initial_evaluations");
+    }
+    if supplied.ncols() != dimension {
+        return input_error("initial designs must have one column per design variable");
+    }
+    if problem
+        .bounds
+        .contains(supplied.view())?
+        .iter()
+        .any(|inside| !inside)
+    {
+        return input_error("initial designs must be finite and lie inside the bounds");
+    }
+    Ok(supplied)
+}
+
+/// Hold the run ledger and the separate row cap of the options.
+struct RunBudget {
+    /// Ledger of this run, or a clone of the enclosing ledger.
+    ledger: EvaluationLedger,
+    /// Optional cap on the total rows recorded in the ledger.
+    max_evaluations: Option<usize>,
+}
+
+impl RunBudget {
+    /// Reserve a complete callback batch, or return `None` when the cap or the ledger denies it.
+    fn reserve(
+        &self,
+        objective_rows: usize,
+        constraint_rows: usize,
+    ) -> Option<EvaluationReservation> {
+        let rows = objective_rows.checked_add(constraint_rows)?;
+        if self
+            .max_evaluations
+            .is_some_and(|limit| rows > limit.saturating_sub(self.ledger.counts().total()))
+        {
+            return None;
+        }
+        self.ledger.reserve(objective_rows, constraint_rows).ok()
+    }
+}
+
+/// Result of one observation batch.
+enum Observation {
+    /// The objective values and the residual records, one per row.
+    Recorded(Array1<f64>, Vec<ConstraintResiduals>),
+    /// The budget denied a batch of `rows` rows of `channel` (`objective` or `constraints`).
+    Denied {
+        /// Callback kind of the denied batch.
+        channel: &'static str,
+        /// Requested rows of the denied batch.
+        rows: usize,
+    },
+}
+
+/// Evaluate one observation batch: reserve and evaluate the objective rows, then the constraint rows.
+///
+/// A denial before the objective adds no observation. A denial before the constraints keeps the
+/// invoked objective rows in the counts and adds no observation. Row-batch callbacks receive the
+/// batch in one call. Errors: `Evaluation` for a nonfinite objective, and every callback error.
+fn observe(
+    run: &RunBudget,
+    problem: &mut PopulationProblem<'_, '_>,
+    points: ArrayView2<'_, f64>,
+) -> Result<Observation> {
+    let rows = points.nrows();
+    let Some(mut reservation) = run.reserve(rows, 0) else {
+        return Ok(Observation::Denied {
+            channel: "objective",
+            rows,
+        });
+    };
+    let objectives = objective_channel(&mut *problem.objective, points, &mut reservation)?;
+    drop(reservation);
+    if objectives.len() != rows || objectives.iter().any(|value| !value.is_finite()) {
+        return evaluation_error("bayesian objective must return one finite scalar per point");
+    }
+    let constraints = match problem.constraints.as_deref_mut() {
+        None => vec![empty_residuals(); rows],
+        Some(source) => {
+            let Some(mut reservation) = run.reserve(0, rows) else {
+                return Ok(Observation::Denied {
+                    channel: "constraints",
+                    rows,
+                });
+            };
+            source.evaluate_channel(points, &mut reservation)?
+        }
+    };
+    Ok(Observation::Recorded(objectives, constraints))
+}
+
+/// Return the residual record of a problem without constraints.
+fn empty_residuals() -> ConstraintResiduals {
+    ConstraintResiduals {
+        inequality: Array1::zeros(0),
+        equality: Array1::zeros(0),
+    }
+}
+
+/// Return the tolerances of the problem's constraints once their widths are known, else `None`.
+fn source_tolerances(problem: &PopulationProblem<'_, '_>) -> Option<ConstraintTolerances> {
+    problem
+        .constraints
+        .as_ref()
+        .filter(|constraints| constraints.rows_known())
+        .map(|constraints| constraints.tolerances.clone())
+}
+
+/// Return the feasibility tolerances of the run: the uniform override, or the source tolerances.
+fn run_tolerances(
+    problem: &PopulationProblem<'_, '_>,
+    options: &BayesianOptions,
+) -> Option<ConstraintTolerances> {
+    let source = source_tolerances(problem)?;
+    Some(match options.constraint_tolerance {
+        None => source,
+        Some(tolerance) => ConstraintTolerances {
+            inequality: Array1::from_elem(source.inequality.len(), tolerance),
+            equality: Array1::from_elem(source.equality.len(), tolerance),
+        },
+    })
+}
+
+/// Return whether every inequality is at most and every equality magnitude at most its tolerance.
+fn observation_feasible(
+    residuals: &ConstraintResiduals,
+    tolerances: Option<&ConstraintTolerances>,
+) -> Result<bool> {
+    tolerances.map_or(Ok(true), |tolerances| residuals.feasible(tolerances))
+}
+
+/// Return the incumbent row and whether any row is feasible.
+///
+/// The incumbent is the lowest objective among the feasible rows, or among all rows when none is
+/// feasible (an infeasible fallback with separate evidence). Ties keep the first row.
+fn incumbent(objectives: &Array1<f64>, feasible: &[bool]) -> (usize, bool) {
+    let any_feasible = feasible.contains(&true);
+    let mut best: Option<usize> = None;
+    for (index, &value) in objectives.iter().enumerate() {
+        if (!any_feasible || feasible[index]) && best.is_none_or(|row| value < objectives[row]) {
+            best = Some(index);
+        }
+    }
+    (
+        best.expect("every run holds at least one observation here"),
+        any_feasible,
+    )
+}
+
+/// Return `count` checked design rows from the default or the custom sampler.
+///
+/// A zero count returns a `(0, d)` matrix without a sampler call. The default sampler draws
+/// independent uniform coordinates (`sample_box`). Errors: `Evaluation` when the rows have another
+/// shape, a nonfinite value, or lie outside the box; and every sampler error.
+fn bayesian_samples<R: Rng>(
+    bounds: &DesignBox,
+    count: usize,
+    rng: &mut R,
+    phase: SamplingPhase,
+    sampler: &mut Option<&mut BayesianSampler<'_>>,
+) -> Result<Array2<f64>> {
+    if count == 0 {
+        return Ok(Array2::zeros((0, bounds.dimension())));
+    }
+    let samples = match sampler.as_deref_mut() {
+        None => sample_box(bounds, count, rng)?,
+        Some(sampler) => sampler(bounds, count, rng, phase)?,
+    };
+    if samples.dim() != (count, bounds.dimension())
+        || samples.iter().any(|value| !value.is_finite())
+    {
+        return evaluation_error(
+            "sampling_function must return the requested number of finite bounded points",
+        );
+    }
+    if bounds
+        .contains(samples.view())?
+        .iter()
+        .any(|inside| !inside)
+    {
+        return evaluation_error("sampling_function returned points outside the design bounds");
+    }
+    Ok(samples)
+}
+
+/// Stack two row blocks of equal width.
+fn stack_rows(first: ArrayView2<'_, f64>, second: ArrayView2<'_, f64>) -> Array2<f64> {
+    concatenate(Axis(0), &[first, second]).expect("observation rows share the design width")
+}
+
+/// Sort rows lexicographically and remove exact duplicates, as `numpy.unique(axis=0)` does.
+fn unique_rows(points: Array2<f64>) -> Array2<f64> {
+    let mut rows: Vec<Vec<f64>> = points.rows().into_iter().map(|row| row.to_vec()).collect();
+    rows.sort_by(|left, right| {
+        left.iter()
+            .zip(right)
+            .map(|(a, b)| a.partial_cmp(b).expect("design rows are finite"))
+            .find(|order| order.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.dedup();
+    let width = points.ncols();
+    Array2::from_shape_fn((rows.len(), width), |(row, column)| rows[row][column])
+}
+
+/// Fit the objective or a constraint model to the newest training window.
+///
+/// Inputs: all observation rows, one response per row, the options, and the optional trainer.
+/// Output: the model and the window size `min(n, max_training_samples)`.
+fn train_model(
+    points: ArrayView2<'_, f64>,
+    values: ArrayView1<'_, f64>,
+    options: &BayesianOptions,
+    trainer: &mut Option<&mut ModelTrainer<'_>>,
+) -> Result<(Rc<dyn SurrogateModel>, usize)> {
+    let rows = points.nrows();
+    let count = options
+        .max_training_samples
+        .map_or(rows, |limit| limit.min(rows));
+    let window = Slice::from(rows - count..);
+    let window_points = points.slice_axis(Axis(0), window);
+    let window_values = values.slice_axis(Axis(0), window);
+    let model: Rc<dyn SurrogateModel> = match trainer.as_deref_mut() {
+        Some(trainer) => trainer(window_points, window_values, options)?,
+        None => Rc::new(GaussianProcess::fit(
+            window_points,
+            window_values,
+            &options.fit_options(),
+        )?),
+    };
+    Ok((model, count))
+}
+
+/// Fit one model per inequality column and one per equality column, with the objective window.
+type ConstraintModels = (Vec<Rc<dyn SurrogateModel>>, Vec<Rc<dyn SurrogateModel>>);
+
+/// Return the surrogate constraint models of the current observations.
+///
+/// Predicted means restrict only the acquisition search; actual residuals decide feasibility.
+fn constraint_models(
+    points: &Array2<f64>,
+    constraints: &[ConstraintResiduals],
+    options: &BayesianOptions,
+    trainer: &mut Option<&mut ModelTrainer<'_>>,
+) -> Result<ConstraintModels> {
+    let first = &constraints[0];
+    let mut fit_columns = |width: usize,
+                           column: &dyn Fn(&ConstraintResiduals, usize) -> f64|
+     -> Result<Vec<Rc<dyn SurrogateModel>>> {
+        (0..width)
+            .map(|index| {
+                let values =
+                    Array1::from_iter(constraints.iter().map(|record| column(record, index)));
+                Ok(train_model(points.view(), values.view(), options, trainer)?.0)
+            })
+            .collect()
+    };
+    let inequality = fit_columns(first.inequality.len(), &|record, index| {
+        record.inequality[index]
+    })?;
+    let equality = fit_columns(first.equality.len(), &|record, index| {
+        record.equality[index]
+    })?;
+    Ok((inequality, equality))
+}
+
+/// Return the predicted response means of constraint models at one design.
+///
+/// Errors: a model error, or `Evaluation` when a prediction does not hold one value.
+fn predicted_means(
+    models: &[Rc<dyn SurrogateModel>],
+    point: ArrayView1<'_, f64>,
+) -> Result<Array1<f64>> {
+    models
+        .iter()
+        .map(|model| {
+            let prediction =
+                model.predict(point.insert_axis(Axis(0)), UncertaintyKind::Response)?;
+            if prediction.mean().len() != 1 {
+                return evaluation_error(
+                    "surrogate model prediction must hold one value per query row",
+                );
+            }
+            Ok(prediction.mean()[0])
+        })
+        .collect()
+}
+
+/// Return the acquisition score of one design.
+///
+/// Errors: the acquisition error, or `Evaluation` when it does not return exactly one value.
+fn single_score(
+    acquisition: &mut AcquisitionFunction<'_>,
+    point: ArrayView1<'_, f64>,
+    model: &dyn SurrogateModel,
+    current_best: f64,
+    exploration: f64,
+) -> Result<f64> {
+    let points = point.insert_axis(Axis(0));
+    let scores = match acquisition {
+        AcquisitionFunction::ExpectedImprovement => {
+            expected_improvement(points, model, current_best, exploration)?
+        }
+        AcquisitionFunction::ProbabilityOfImprovement => {
+            probability_of_improvement(points, model, current_best, exploration)?
+        }
+        AcquisitionFunction::Custom(callback) => {
+            (**callback)(points, model, current_best, exploration)?
+        }
+    };
+    if scores.len() != 1 {
+        return evaluation_error("acquisition_function must contain one scalar value");
+    }
+    Ok(scores[0])
+}
+
+/// Return the candidates to evaluate: the best-scored rows that are new.
+///
+/// The candidates are sorted by score, descending and stable. Unless repeats are allowed, a
+/// candidate equal to an observation or to an earlier selected candidate (exact coordinate
+/// equality) is skipped. The first `evaluate_from_batch` rows are returned; zero rows mean that no
+/// new candidate exists.
+fn select_candidates(
+    candidates: &Array2<f64>,
+    improvements: &Array1<f64>,
+    observations: &Array2<f64>,
+    options: &BayesianOptions,
+) -> Array2<f64> {
+    let mut order: Vec<usize> = (0..improvements.len()).collect();
+    order.sort_by(|&left, &right| {
+        improvements[right]
+            .partial_cmp(&improvements[left])
+            .expect("scores are finite")
+    });
+    let mut selected: Vec<usize> = Vec::new();
+    for index in order {
+        let candidate = candidates.row(index);
+        if !options.allow_repeated_evaluations {
+            let known = observations.rows().into_iter().any(|row| row == candidate);
+            let repeated = selected
+                .iter()
+                .any(|&chosen| candidates.row(chosen) == candidate);
+            if known || repeated {
+                continue;
+            }
+        }
+        selected.push(index);
+        if selected.len() == options.evaluate_from_batch {
+            break;
+        }
+    }
+    candidates.select(Axis(0), &selected)
+}
+
+/// Call the optional stop callback with a completed record and return its stop request.
+fn request_stop(
+    stop_callback: &mut Option<&mut BayesianStopCallback<'_>>,
+    record: &BayesianIteration,
+) -> bool {
+    stop_callback
+        .as_deref_mut()
+        .is_some_and(|callback| callback(record))
+}
+
+/// Keep the first, the stride-aligned, and the latest records, then apply the optional cap.
+fn retain_record(
+    history: &mut VecDeque<BayesianIteration>,
+    record: BayesianIteration,
+    options: &BayesianOptions,
+) {
+    if history.back().is_some_and(|last| {
+        last.iteration != 1 && !last.iteration.is_multiple_of(options.history_stride)
+    }) {
+        history.pop_back();
+    }
+    history.push_back(record);
+    if let Some(limit) = options.history_limit {
+        while history.len() > limit {
+            history.pop_front();
+        }
+    }
+}
+
+/// Return the result message of a status. `budget_message` describes the denied batch.
+fn status_message(status: OptimizationStatus, budget_message: &str) -> String {
+    match status {
+        OptimizationStatus::ObjectiveThreshold => "Objective threshold reached.".into(),
+        OptimizationStatus::Stopped => "Stopped by callback.".into(),
+        OptimizationStatus::NoFeasibleStep => "Acquisition returned no unevaluated design.".into(),
+        OptimizationStatus::MaxIterations => "Maximum iterations reached.".into(),
+        OptimizationStatus::FinalFeasibilityFailed => "The fresh final observation violates the \
+                                                       constraints, so it withdraws the earlier \
+                                                       objective-threshold success."
+            .into(),
+        OptimizationStatus::FinalObjectiveThresholdFailed => "The fresh final objective is above \
+                                                              the threshold, so it withdraws the \
+                                                              earlier objective-threshold success."
+            .into(),
+        _ => budget_message.into(),
+    }
+}
+
+/// Return the budget-stop result of a run whose initial observation batch was denied.
+///
+/// No observation exists, so no incumbent, model, or feasibility evidence exists either. The
+/// result holds the first planned design, `objective_value: None`, no observation,
+/// `selected_observation_index: None`, `feasible: None`, and status `MaxEvaluations`.
+fn denied_initial_result(
+    problem: &PopulationProblem<'_, '_>,
+    planned: &Array2<f64>,
+    run: &RunBudget,
+    options: &BayesianOptions,
+    message: String,
+    initial_rng_state: Option<ChaCha8Rng>,
+    started: Instant,
+) -> BayesianOptimizationResult {
+    let dimension = problem.bounds.dimension();
+    BayesianOptimizationResult {
+        point: planned.row(0).to_owned(),
+        objective_value: None,
+        initial_point: planned.row(0).to_owned(),
+        initial_objective_value: None,
+        status: OptimizationStatus::MaxEvaluations,
+        solver_status: OptimizationStatus::MaxEvaluations,
+        success: false,
+        useful_completion: false,
+        feasible: None,
+        message,
+        n_iterations: 0,
+        counts: run.ledger.counts(),
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+        history: Vec::new(),
+        evaluated_points: Array2::zeros((0, dimension)),
+        evaluated_objectives: Array1::zeros(0),
+        evaluated_constraints: Vec::new(),
+        constraint_tolerances: source_tolerances(problem),
+        selected_observation_index: None,
+        surrogate: None,
+        initial_surrogate: None,
+        initial_points: None,
+        objective_threshold: options.objective_threshold,
+        constraint_tolerance: options.constraint_tolerance,
+        training_sample_count: None,
+        final_reevaluated: None,
+        initial_rng_state,
+    }
+}

@@ -1,0 +1,612 @@
+{
+ "description": "Fixed-setting point Gaussian process predictions, profile log marginal likelihood (response units), and generalized least-squares basis coefficients (standardized response units) for each kernel and basis family. Inputs are standardized by the column mean and sample standard deviation (a column with deviation below sqrt(eps) keeps center 0 and scale 1); responses by the sample mean (0 for the zero basis) and the sample standard deviation. length_scale, signal_variance, and noise are in standardized units. Basis column order: [1, u_1..u_d, u_1**2..u_d**2]. constant_mean is null for every basis except constant. Tolerance: rtol 1e-9, atol 1e-12.",
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 1e-12
+ },
+ "cases": [
+  {
+   "name": "squared_exponential-constant",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "squared_exponential",
+    "basis": "constant",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6668952742799448,
+    -0.08312519430761423,
+    1.385400268319406
+   ],
+   "latent_standard_deviation": [
+    0.030619477587535134,
+    0.03244280483261168,
+    0.659114032247263
+   ],
+   "response_standard_deviation": [
+    0.037047974407969544,
+    0.03856858288046026,
+    0.6594439381063761
+   ],
+   "log_marginal_likelihood": -3.0417137624697377,
+   "basis_coefficients": [
+    0.5335750892877332
+   ],
+   "constant_mean": 0.9519169412235783
+  },
+  {
+   "name": "exponential-constant",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "exponential",
+    "basis": "constant",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6556639700514405,
+    0.0889282008333998,
+    0.9767555729626984
+   ],
+   "latent_standard_deviation": [
+    0.4466261082291545,
+    0.48541589755096287,
+    0.7747468109085682
+   ],
+   "response_standard_deviation": [
+    0.4471128275412375,
+    0.4858637603230013,
+    0.7750274969399451
+   ],
+   "log_marginal_likelihood": -4.7105061995496325,
+   "basis_coefficients": [
+    0.2583291258170182
+   ],
+   "constant_mean": 0.770379760246757
+  },
+  {
+   "name": "matern32-constant",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "matern32",
+    "basis": "constant",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6817950783301969,
+    -0.057096585300886904,
+    1.149348999985972
+   ],
+   "latent_standard_deviation": [
+    0.18918890997351065,
+    0.23229905297214792,
+    0.7504686972363979
+   ],
+   "response_standard_deviation": [
+    0.19033508257009563,
+    0.23323346674899978,
+    0.7507584601799012
+   ],
+   "log_marginal_likelihood": -4.254678482236476,
+   "basis_coefficients": [
+    0.38162534593878567
+   ],
+   "constant_mean": 0.8516992024785945
+  },
+  {
+   "name": "matern52-constant",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "matern52",
+    "basis": "constant",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6804936787332627,
+    -0.07570058680396963,
+    1.2167726985864586
+   ],
+   "latent_standard_deviation": [
+    0.11362115063543214,
+    0.14569689025011348,
+    0.736055398136568
+   ],
+   "response_standard_deviation": [
+    0.11551954757407754,
+    0.14718214507389682,
+    0.7363508329091383
+   ],
+   "log_marginal_likelihood": -3.9804150646293897,
+   "basis_coefficients": [
+    0.4285555683682767
+   ],
+   "constant_mean": 0.8826518100120069
+  },
+  {
+   "name": "rational_quadratic-constant",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "rational_quadratic",
+    "basis": "constant",
+    "rational_quadratic_alpha": 0.7
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6800525602555612,
+    -0.07612232098626359,
+    1.3606973221247642
+   ],
+   "latent_standard_deviation": [
+    0.0780002436347914,
+    0.10155799417551345,
+    0.6468387437942689
+   ],
+   "response_standard_deviation": [
+    0.0807405598635953,
+    0.10367751048782771,
+    0.6471749071722017
+   ],
+   "log_marginal_likelihood": -4.227345040907376,
+   "basis_coefficients": [
+    0.568561929617313
+   ],
+   "constant_mean": 0.9749923472518081
+  },
+  {
+   "name": "squared_exponential-zero",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "squared_exponential",
+    "basis": "zero",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6743682410482481,
+    -0.08452487540679353,
+    0.8663093974041878
+   ],
+   "latent_standard_deviation": [
+    0.030619477587535134,
+    0.03244280483261168,
+    0.659114032247263
+   ],
+   "response_standard_deviation": [
+    0.037047974407969544,
+    0.03856858288046026,
+    0.6594439381063761
+   ],
+   "log_marginal_likelihood": -4.632487306382271,
+   "basis_coefficients": [],
+   "constant_mean": null
+  },
+  {
+   "name": "squared_exponential-linear",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "squared_exponential",
+    "basis": "linear",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6713288237066611,
+    -0.07926378000663237,
+    1.6079231509279928
+   ],
+   "latent_standard_deviation": [
+    0.030619477587535134,
+    0.03244280483261168,
+    0.659114032247263
+   ],
+   "response_standard_deviation": [
+    0.037047974407969544,
+    0.03856858288046026,
+    0.6594439381063761
+   ],
+   "log_marginal_likelihood": -2.989279367559904,
+   "basis_coefficients": [
+    0.5246340433647715,
+    0.2087571873334747
+   ],
+   "constant_mean": null
+  },
+  {
+   "name": "squared_exponential-quadratic",
+   "training_points": [
+    [
+     0.0
+    ],
+    [
+     0.2
+    ],
+    [
+     0.45
+    ],
+    [
+     0.7
+    ],
+    [
+     1.0
+    ]
+   ],
+   "training_values": [
+    1.0,
+    0.3,
+    -0.2,
+    0.4,
+    1.5
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "squared_exponential",
+    "basis": "quadratic",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.1
+    ],
+    [
+     0.55
+    ],
+    [
+     1.4
+    ]
+   ],
+   "mean": [
+    0.6532288285376077,
+    -0.0757912436198882,
+    3.4305702840624335
+   ],
+   "latent_standard_deviation": [
+    0.030619477587535134,
+    0.03244280483261168,
+    0.659114032247263
+   ],
+   "response_standard_deviation": [
+    0.037047974407969544,
+    0.03856858288046026,
+    0.6594439381063761
+   ],
+   "log_marginal_likelihood": -1.768755994863088,
+   "basis_coefficients": [
+    -0.6861739477547205,
+    0.15161179083770127,
+    0.8523824553186237
+   ],
+   "constant_mean": null
+  },
+  {
+   "name": "matern52-linear-two-variables",
+   "training_points": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0
+    ],
+    [
+     0.5,
+     0.5
+    ],
+    [
+     0.25,
+     0.75
+    ]
+   ],
+   "training_values": [
+    0.0,
+    1.0,
+    2.0,
+    2.5,
+    1.2,
+    1.6
+   ],
+   "settings": {
+    "length_scale": 0.8,
+    "signal_variance": 1.5,
+    "noise": 0.001,
+    "kernel": "matern52",
+    "basis": "linear",
+    "rational_quadratic_alpha": null
+   },
+   "query_points": [
+    [
+     0.5,
+     0.2
+    ],
+    [
+     1.2,
+     -0.1
+    ]
+   ],
+   "mean": [
+    0.7436229684997447,
+    0.9525696000566521
+   ],
+   "latent_standard_deviation": [
+    0.75240101175966,
+    0.6841830711663219
+   ],
+   "response_standard_deviation": [
+    0.7529016862536746,
+    0.6847336281629866
+   ],
+   "log_marginal_likelihood": -5.514607950519603,
+   "basis_coefficients": [
+    0.013932154639095277,
+    0.3963719924227029,
+    0.9245903074222537
+   ],
+   "constant_mean": null
+  }
+ ]
+}
