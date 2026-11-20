@@ -2091,10 +2091,13 @@ def corner_removal_candidates(
         # they are not a proposal that removes no rows.
         return np.empty((points.shape[0], 0), dtype=bool), ()
     # The exact integer count needs no table, so the cap refuses an exponential enumeration
-    # before any allocation.
+    # before any allocation. The message writes the count in power notation: Python refuses
+    # the decimal text of an integer above 4300 digits, which 2**d passes near 14,300
+    # coordinates, and that refusal would replace the work-limit error.
     count = 1 << points.shape[1] if mode == "all" else 1
+    count_text = f"2**{points.shape[1]}" if mode == "all" else "1"
     _check_candidate_count(
-        count, options.maximum_candidates, f"corner trimming needs {count} orientations"
+        count, options.maximum_candidates, f"corner trimming needs {count_text} orientations"
     )
     remove = points[remove_index]
     if mode == "all":

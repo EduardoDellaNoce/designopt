@@ -779,6 +779,37 @@ def test_maximum_candidates_rejects_enumerations_above_the_cap(
         CornerTrimmingOptions(maximum_candidates=-1)
 
 
+@pytest.mark.parametrize("maximum_candidates", [1, 2**14_999], ids=["small-cap", "large-cap"])
+def test_maximum_candidates_refuses_counts_beyond_decimal_text(maximum_candidates: int) -> None:
+    """Give the work-limit error for a corner count or a cap with too many decimal digits.
+
+    Parameters
+    ----------
+    maximum_candidates : int
+        Cap below the count ``2**15000``: a small cap, and a cap whose decimal text also
+        exceeds the Python digit limit.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Two rows with 15000 coordinates ask for ``2**15000`` orientations, an integer of 4516
+    decimal digits. Python refuses decimal text above 4300 digits with a ``ValueError``.
+    The check runs before the orientation table exists, so the call is fast.
+
+    Regression: Prevents the error message from replacing the work-limit error with a plain
+    ``ValueError`` when it formats a large count or cap.
+    """
+    samples = np.zeros((2, 15_000))
+    samples[1] = 1.0
+    with pytest.raises(GeometryUnavailableError, match=r"2\*\*15000") as caught:
+        corner_removal_candidates(samples, 0, [False, True], maximum_candidates=maximum_candidates)
+    assert caught.value.status == "work-limit"
+
+
 @pytest.mark.parametrize(
     "region",
     [

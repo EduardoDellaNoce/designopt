@@ -259,8 +259,9 @@ def _check_candidate_count(count: int, maximum_candidates: int | None, work: str
         Validated nonnegative cap, or ``None`` for no cap.
     work : str
         Start of the error message that names the count, such as
-        ``"planar trimming needs 4 candidates"``. The message ends with the cap, such as
-        ``", above maximum_candidates=3"``.
+        ``"planar trimming needs 4 candidates"`` or ``"corner trimming needs 2**3 orientations"``.
+        The caller formats the count, so an exponential count can use power notation. The
+        message ends with the cap, such as ``", above maximum_candidates=3"``.
 
     Returns
     -------
@@ -272,10 +273,20 @@ def _check_candidate_count(count: int, maximum_candidates: int | None, work: str
     GeometryUnavailableError
         ``count`` exceeds ``maximum_candidates`` (status ``work-limit``). This is a work limit,
         not a :class:`~designoptpy.sso.regions.base.TrimmingGeometryUnavailableError`.
+
+    Notes
+    -----
+    Python refuses the decimal text of an integer above its digit limit (4300 digits by
+    default) with a ``ValueError``. A cap that large is named by its bit length instead, so
+    every cap failure gives the work-limit error.
     """
     if maximum_candidates is not None and count > maximum_candidates:
+        try:
+            cap_text = f"={maximum_candidates}"
+        except ValueError:
+            cap_text = f" (an integer of {maximum_candidates.bit_length()} bits)"
         raise GeometryUnavailableError(
-            f"{work}, above maximum_candidates={maximum_candidates}", status="work-limit"
+            f"{work}, above maximum_candidates{cap_text}", status="work-limit"
         )
 
 
