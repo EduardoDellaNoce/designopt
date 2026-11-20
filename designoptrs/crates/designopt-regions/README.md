@@ -305,7 +305,8 @@ The affine rank counts singular values of the offsets from the first row above `
 An unavailable rank (offsets or singular values outside the float64 range) returns `ArithmeticUnavailable`.
 A rank below `d` returns `Degenerate`, with a message that states `d` and the rank.
 One coordinate gives the facets `[first row of the minimum]` and `[first row of the maximum]`, and the measure `max - min`.
-More coordinates use the construction of `ConvexHullRegion` (steps 1 to 8 above) on all rows, in the coordinates of their bounding box.
+More coordinates use the construction of `ConvexHullRegion` (the simplex selection of step 1, then steps 2 to 8 above)
+on all rows, in the coordinates of their bounding box.
 Both callers share one crate-private function, so the two hulls agree.
 The construction drops boundary points that are not vertices, and it returns no facet of zero volume, also above three coordinates.
 `GeometryWorkPolicy::maximum_facets` limits the live facets exactly as in a region fit (`WorkLimit`).
