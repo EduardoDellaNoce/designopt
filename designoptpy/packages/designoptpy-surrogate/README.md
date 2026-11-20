@@ -694,6 +694,7 @@ The `cadence` counts completed model updates:
 | `FULL_MODELS` (default) | A deep copy of the model at every update |
 
 The default keeps every pre-update model, so a reader can plot iteration progress and reconstruct earlier predictions from any run.
+Sparse policies give observation-only progress figures for the rounds without a snapshot.
 Select `SnapshotMode.METRICS_ONLY` for long runs or large models when that history is not needed. The fitted models and selected designs do not change.
 Deep copying recursively copies nested data, so later model updates cannot change the saved state.
 The final post-update model is always `result.model`.
@@ -1035,9 +1036,15 @@ The three-dimensional default scores 68,921 designs.
 Batches bound the working memory of each call, not the grid arrays, and the results agree with one call up to floating-point rounding.
 Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
 `plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
-It returns one new figure per measure and iteration that has a fitted model.
-The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset; None, the default, plots all.
+It returns one new figure per selected measure and selected iteration record.
+The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset.
+`measure_indices=None`, the default, plots every output; `iterations=None`, the default, plots the rounds that evaluated a design or keep a model snapshot.
 A selection skips the grid predictions and isosurface extractions of the other figures. The figures keep the order by measure, then by iteration.
+A record without a model snapshot (a sparse `snapshot_policy` or `METRICS_ONLY`) gives an observation-only figure: the designs measured before the round and the selected designs, without predicted boundaries, because a boundary needs the pre-update model.
+The call then emits one `MissingModelSnapshotWarning` that names these iterations. A snapshot kept only in `result.final_checkpoint` is used for its iteration.
+`maximum_figures` (default 512) raises `ValueError` before any figure, prediction, or warning when the selection requests more figures; each open figure keeps its artists in memory.
+`figure_options` (default None) is a mapping of Matplotlib figure properties applied to every created figure, such as `{"dpi": 72}`.
+`prediction_batch_size` (default 10000) bounds the grid designs per model call, and each batch is checked for its row and column count.
 In three dimensions, `slices=k` replaces the isosurface view by `k` two-dimensional maps at fixed values of the third design variable, each with the designs of its slab; `max_columns` (default 3) sets the panels per row; the figure keeps its width, so 2 gives larger panels in a taller figure.
 The isosurface view dims a marker that lies behind the shaded lower-limit surface (a core blended toward the surface tone with a thin light halo), so the figure shows its depth; a legend key shows the dimmed look.
 `plot_top_down_learning_history` shows, per iteration, the share of the design space where a model snapshot predicts another limit status than the final model, and the number of designs evaluated per round.

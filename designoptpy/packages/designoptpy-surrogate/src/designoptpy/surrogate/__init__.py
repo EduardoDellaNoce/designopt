@@ -49,6 +49,7 @@ from designoptpy.surrogate.learning_boundaries import (
 )
 from designoptpy.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
+    MissingModelSnapshotWarning,
     ModelParameterSnapshotter,
     SnapshotMode,
 )
@@ -132,6 +133,7 @@ __all__: list[str] = [
     "LearningStopReason",
     "LimitCandidateStrategy",
     "LinearSurrogate",
+    "MissingModelSnapshotWarning",
     "ModelParameterSnapshotter",
     "ModelSelectionPolicy",
     "NonlinearSurrogate",

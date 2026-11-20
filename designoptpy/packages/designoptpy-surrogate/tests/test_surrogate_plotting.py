@@ -11,6 +11,7 @@ Each test closes the figures it creates and leaves caller figures open.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Never, cast
@@ -37,6 +38,7 @@ from designoptpy.surrogate import (
     CandidateSelection,
     GaussianProcessSurrogate,
     LinearSurrogate,
+    MissingModelSnapshotWarning,
     PolynomialSurrogate,
     Prediction,
     SnapshotMode,
@@ -1944,8 +1946,93 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
             assert_allclose([vertices[:, 1].min(), vertices[:, 1].max()], [0.0, 1.0], atol=1e-12)
 
 
-def test_top_down_progress_plot_requires_model_snapshots() -> None:
-    """A metrics-only run explains how to keep the history that progress plots need.
+def gid_offsets(figure: Figure, gid: str) -> np.ndarray:
+    """Return the offsets of the first scatter of a figure that carries an identifier.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure whose axes collections are searched.
+    gid : str
+        Public artist group identifier, as passed in ``training_options`` or
+        ``evaluated_options``.
+
+    Returns
+    -------
+    np.ndarray
+        Marker positions, one row per marker, shape ``(n_markers, 2)`` in a map.
+    """
+    collections = [item for axis in figure.axes for item in axis.collections]
+    return np.asarray(next(item for item in collections if item.get_gid() == gid).get_offsets())
+
+
+def progress_record(
+    iteration: int,
+    selected: list[list[float]],
+    model: CoordinateSumModel | RowCountingSumModel | None,
+) -> TopDownIteration:
+    """Build one hand-made learning record on the unit square.
+
+    Parameters
+    ----------
+    iteration : int
+        One-based iteration number.
+    selected : list[list[float]]
+        Selected designs of the round, one row per design; an empty list for none.
+    model : CoordinateSumModel | RowCountingSumModel | None
+        Snapshot model stored in ``model_before_update``; None for no snapshot.
+
+    Returns
+    -------
+    TopDownIteration
+        Record whose selected measures are the coordinate sums of the selected designs.
+    """
+    designs = np.asarray(selected, dtype=float).reshape(-1, 2)
+    return TopDownIteration(
+        iteration=iteration,
+        mode=CandidateMode.LIMIT,
+        selected_designs=designs,
+        selected_measures=np.sum(designs, axis=1, keepdims=True),
+        acquisition=np.zeros(designs.shape[0]),
+        candidate_selections=(),
+        model_before_update=model,
+    )
+
+
+def unit_square_history(
+    records: tuple[TopDownIteration, ...], final_checkpoint: TopDownIteration | None = None
+) -> TopDownActiveLearningResult:
+    """Build a hand-made top-down result: unit square, one measure, limits 0.5 and 1.5.
+
+    Parameters
+    ----------
+    records : tuple[TopDownIteration, ...]
+        Round records of the result.
+    final_checkpoint : TopDownIteration | None, default=None
+        Record of the final model update with its pre-update model.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        Result whose initial designs are ``[[0, 0], [1, 1]]`` with their coordinate sums.
+    """
+    initial = np.array([[0.0, 0.0], [1.0, 1.0]])
+    return TopDownActiveLearningResult(
+        model=CoordinateSumModel(initial),
+        design_samples=initial,
+        measures=np.sum(initial, axis=1, keepdims=True),
+        lower_limits=np.array([0.5]),
+        upper_limits=np.array([1.5]),
+        initial_rng_state={},
+        iterations=records,
+        design_space=Box(np.zeros(2), np.ones(2)),
+        initial_designs=initial,
+        final_checkpoint=final_checkpoint,
+    )
+
+
+def test_progress_plot_without_snapshots_warns_and_shows_observed_designs() -> None:
+    """A metrics-only run gives an observation-only figure and one missing-snapshot warning.
 
     No inputs.
 
@@ -1956,10 +2043,13 @@ def test_top_down_progress_plot_requires_model_snapshots() -> None:
 
     Notes
     -----
-    The default policy keeps full models; this run selects metrics only explicitly.
+    The run keeps no model state (``METRICS_ONLY``), so its one record has no snapshot.
+    The figure shows the measured designs before the round, which are the initial designs
+    ``[[0, 0], [1, 1]]``, and the selected design ``[0.5, 0.5]``, and it draws no
+    predicted contour.
 
-    Regression: Prevent progress plots from attempting model-boundary reconstruction without
-    retained model snapshots.
+    Regression: Prevent progress plots from raising or silently skipping rounds without a
+    retained model, so that sparse histories can be inspected.
     """
     result = train_top_down(
         FirstCoordinateModel,
@@ -1974,10 +2064,132 @@ def test_top_down_progress_plot_requires_model_snapshots() -> None:
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY),
     )
     assert result.iterations[0].model_before_update is None
-    assert result.iterations[0].model_parameters_before_update is None
-    assert result.snapshot_policy.mode is SnapshotMode.METRICS_ONLY
-    with pytest.raises(ValueError, match="snapshot_policy"):
-        plot_top_down_iteration_progress(result, interpolation_points=8)
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[1\]"):
+        (figure,) = plot_top_down_iteration_progress(
+            result,
+            interpolation_points=8,
+            training_options={"gid": "observed"},
+            evaluated_options={"gid": "selected"},
+        )
+    assert not contours_of([figure])
+    assert "model snapshot unavailable" in figure.axes[0].get_title()
+    assert_allclose(gid_offsets(figure, "observed"), result.initial_designs, atol=1e-12)
+    assert_allclose(gid_offsets(figure, "observed"), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
+    assert_allclose(gid_offsets(figure, "selected"), [[0.5, 0.5]], atol=1e-12)
+
+
+def test_progress_plot_default_selection_and_final_checkpoint() -> None:
+    """The default draws rounds with designs or a snapshot, and reads the final checkpoint.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Iteration 1 keeps a snapshot and one selected design, iteration 2 one selected design
+    without a snapshot, and iteration 3 neither, so the default draws iterations 1 and 2.
+    The observed designs of iteration 2 are the initial designs followed by the design
+    selected in iteration 1. When ``final_checkpoint`` holds the snapshot of iteration 2,
+    as a sparse policy with ``retain_final=True`` keeps it, both figures have predicted
+    contours and no warning is emitted. An explicit selection draws iteration 3 too.
+
+    Regression: Prevent the default selection from drawing empty rounds, and prevent a
+    snapshot kept only in ``final_checkpoint`` from being ignored.
+    """
+    initial = np.array([[0.0, 0.0], [1.0, 1.0]])
+    model = CoordinateSumModel(initial)
+    second = progress_record(2, [[0.75, 0.5]], None)
+    records = (
+        progress_record(1, [[0.25, 0.5]], model),
+        second,
+        progress_record(3, [], None),
+    )
+    options = {"training_options": {"gid": "observed"}, "interpolation_points": 5}
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
+        figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
+    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    assert titles == ["Iteration 1: $f_{1}$", "Iteration 2: $f_{1}$"]
+    assert contours_of(figures[:1])
+    assert not contours_of(figures[1:])
+    assert "model snapshot unavailable" in figures[1].axes[0].get_title()
+    assert_allclose(
+        gid_offsets(figures[1], "observed"), [[0.0, 0.0], [1.0, 1.0], [0.25, 0.5]], atol=1e-12
+    )
+    checkpoint = replace(second, model_before_update=model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MissingModelSnapshotWarning)
+        checkpointed = plot_top_down_iteration_progress(
+            unit_square_history(records, final_checkpoint=checkpoint), **options
+        )
+    assert len(checkpointed) == 2
+    assert all(contours_of([figure]) for figure in checkpointed)
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[3\]"):
+        (explicit,) = plot_top_down_iteration_progress(
+            unit_square_history(records), iterations=[3], **options
+        )
+    assert "model snapshot unavailable" in explicit.axes[0].get_title()
+    assert not contours_of([explicit])
+
+
+def test_progress_plot_figure_budget_raises_before_drawing() -> None:
+    """Two requested figures with ``maximum_figures=1`` raise before any figure or prediction.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both records hold the same counting model, so a prediction before the budget check
+    would show in its call record.
+
+    Regression: Prevent the budget from being checked after figures are opened or models
+    are queried.
+    """
+    model = RowCountingSumModel(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    records = (progress_record(1, [[0.5, 0.5]], model), progress_record(2, [[0.25, 0.5]], model))
+    before = plt.get_fignums()
+    with pytest.raises(ValueError, match=r"maximum_figures \(1\)"):
+        plot_top_down_iteration_progress(unit_square_history(records), maximum_figures=1)
+    assert plt.get_fignums() == before
+    assert model.calls == []
+
+
+def test_progress_plot_applies_figure_options_and_prediction_batches() -> None:
+    """A 5 x 5 map with batch size 10 makes calls of 10, 10, and 5 rows at the given dpi.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The map grid has 25 designs, so batches of at most 10 rows give the calls 10, 10, 5
+    (also a case of ``G151-prediction-batches.json``). The figure properties are applied
+    to the created figure. A sequence of pairs is not a mapping.
+
+    Regression: Prevent the progress plot from ignoring its figure options or from
+    predicting the whole grid in one call.
+    """
+    model = RowCountingSumModel(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    result = unit_square_history((progress_record(1, [[0.5, 0.5]], model),))
+    (figure,) = plot_top_down_iteration_progress(
+        result, interpolation_points=5, prediction_batch_size=10, figure_options={"dpi": 72}
+    )
+    assert model.calls == [10, 10, 5]
+    assert figure.dpi == 72
+    with pytest.raises(TypeError, match="figure_options"):
+        plot_top_down_iteration_progress(result, figure_options=[("dpi", 72)])
 
 
 def test_cross_validation_residual_panels_show_prediction_minus_observation() -> None:
