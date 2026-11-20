@@ -307,6 +307,7 @@ Restricted enumeration shares its state budget; results retain requested/process
 `enumerate_assignment_schemes` gives the unrestricted enumeration the same state budget, with `complete`, `stop_reason`, and `visited_states`.
 The assignment utilities follow DesignOptPy: relabeling with companion column blocks, multi-input value packing, the Bell number with its Stirling table, and both commonality-pattern orders.
 A caller outer search (`FamilyAssignmentSearch::Custom` with `FamilyExecution::metaheuristic`) can replace the genetic heuristic; the nested common-design and cost solves stay.
+Genetic and custom searches report `final_status`; on zero component regions they return an `empty-family` result without model work.
 Variant-score weights, rules, and callbacks (`variant_score_policy`, `variant_score_weights`, `VariantScorers`) rank witnesses and coverage columns; each group uses the weights of its members, and membership alone decides feasibility.
 Call-local conclusive memo answers retain insertion-order summaries. Search misses remain unresolved.
 Random grouping filters actual physical coverage and exposes its chosen search policy.

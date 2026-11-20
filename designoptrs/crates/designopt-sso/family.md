@@ -366,6 +366,22 @@ After the search returns, the call decodes the selected labels and requests that
 A metaheuristic with another search, or the custom search without one, is an input error before model work.
 Explicit assignment lists and `optimize_product_family_runs` do not take the custom search.
 
+`FamilyOptimizationResult::final_status` (`FamilyFinalStatus`) reports the status of a `Genetic` or `Custom` search:
+`feasible`, `certified-infeasible`, `search-miss`, or `empty-family`. It is `None` for the exhaustive search,
+which has no final status in DesignOptPy either.
+The custom search reports the outcome of its selected assignment, from the last evaluation of that assignment
+in the call, or `search-miss` when the call stopped before any evaluation of it. DesignOptPy uses the same rule.
+The genetic search reports `feasible` when `best` holds a verified candidate, `certified-infeasible` when at
+least one entry was processed and every processed entry was certified infeasible, and `search-miss` otherwise.
+DesignOptRs reports the cheapest verified candidate, not a genetic selection, so this rule never claims more than
+the record shows. Without a feasible assignment, DesignOptPy reports the outcome of its selected assignment, which
+can be `certified-infeasible` where the genetic rule gives `search-miss`.
+A `Genetic` or `Custom` search with component geometry and zero regions returns an empty family: no candidate,
+no work, a complete traversal, and `empty-family`. It first checks every input that needs no region, as a
+nonempty call does, and it runs no model callback and no metaheuristic. `optimize_product_family_runs` returns one
+such result per generator and still calls `run_started` for each run. The exhaustive search and box geometry
+keep their input error for an empty family.
+
 `FamilyOptimizationOptions::reuse_search_misses` (default false) reuses missed group searches and missed
 assignment solves inside one call, with the same thoroughness tradeoff as in grouping.
 During one assignment solve, `reuse_group_evaluations` (default true) keeps the coverage score, the

@@ -552,6 +552,62 @@ pub struct AssignmentResult {
     pub status: SearchOutcome,
 }
 
+/// Final status of a metaheuristic family search (`FamilyAssignmentSearch::Genetic` or `Custom`).
+///
+/// The names are those of `SearchOutcome` plus `empty-family`. The status describes the reported design:
+/// - `Custom`: the outcome of the selected assignment, from its last evaluation in the call
+///   (`SearchMiss` when the call stopped before any evaluation of it). DesignOptPy uses this rule.
+/// - `Genetic`: `Feasible` when `best` holds a verified candidate; `CertifiedInfeasible` when at least
+///   one entry was processed and every processed entry was certified infeasible; `SearchMiss` otherwise.
+///   DesignOptRs reports the cheapest verified candidate, not the genetic selection, so this rule never
+///   claims more than the record shows. Without a feasible assignment, DesignOptPy reports the outcome of
+///   its selected assignment instead, which can be `certified-infeasible` where this rule gives `SearchMiss`.
+/// - `EmptyFamily`: component geometry with zero product variants. No model callback runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FamilyFinalStatus {
+    /// The reported design is a verified feasible design.
+    Feasible,
+    /// The reported assignment is certified infeasible: a group has no common design.
+    CertifiedInfeasible,
+    /// The search found no verified design. This does not prove infeasibility.
+    SearchMiss,
+    /// The family has no product variant, so no assignment exists.
+    EmptyFamily,
+}
+
+impl FamilyFinalStatus {
+    /// Return the hyphenated name that DesignOptPy also uses.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Feasible => "feasible",
+            Self::CertifiedInfeasible => "certified-infeasible",
+            Self::SearchMiss => "search-miss",
+            Self::EmptyFamily => "empty-family",
+        }
+    }
+
+    /// Parse an exact name, or return None for an unsupported name. No aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "feasible" => Some(Self::Feasible),
+            "certified-infeasible" => Some(Self::CertifiedInfeasible),
+            "search-miss" => Some(Self::SearchMiss),
+            "empty-family" => Some(Self::EmptyFamily),
+            _ => None,
+        }
+    }
+
+    /// Return the status of one assignment outcome.
+    fn from_outcome(outcome: SearchOutcome) -> Self {
+        match outcome {
+            SearchOutcome::Feasible => Self::Feasible,
+            SearchOutcome::CertifiedInfeasible => Self::CertifiedInfeasible,
+            SearchOutcome::SearchMiss => Self::SearchMiss,
+        }
+    }
+}
+
 /// Family output, including an optional candidate history and always-available conclusive summaries.
 #[derive(Debug, Clone, Serialize)]
 pub struct FamilyOptimizationResult {
@@ -573,6 +629,11 @@ pub struct FamilyOptimizationResult {
     /// Output text of the `Custom` outer search. `None` for the built-in searches, and when the
     /// metaheuristic returned no text.
     pub metaheuristic_output: Option<String>,
+    /// Final status of a `Genetic` or `Custom` search, or `EmptyFamily` for component geometry without a
+    /// product variant (see [`FamilyFinalStatus`] for the rules). `None` for the `Exhaustive` search, which
+    /// has no final status in DesignOptPy either. Without a feasible assignment, the `Genetic` rule can give
+    /// `SearchMiss` where DesignOptPy reports `certified-infeasible` for its selected assignment.
+    pub final_status: Option<FamilyFinalStatus>,
 }
 
 /// Build a truthful unavailable assignment record before any continuous work.
@@ -1157,7 +1218,45 @@ fn new_family_result(options: &FamilyOptimizationOptions) -> FamilyOptimizationR
         assignment_results: Vec::new(),
         selected_assignment: None,
         metaheuristic_output: None,
+        final_status: None,
     }
+}
+
+/// Return true for a metaheuristic search (`Genetic` or `Custom`) on component geometry without regions.
+fn empty_metaheuristic_family(
+    geometry: &FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+) -> bool {
+    matches!(geometry, FamilyGeometry::Components { regions } if regions.is_empty())
+        && matches!(
+            options.assignment_search,
+            FamilyAssignmentSearch::Genetic(_) | FamilyAssignmentSearch::Custom
+        )
+}
+
+/// Reject a group physical constraint in the nested common-design callbacks of a family call.
+/// The group searches inherit the physical constraint of the family call.
+fn validate_nested_constraint(execution: &FamilyExecution<'_>) -> Result<()> {
+    if execution.common.common.constraint.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "set constraint_function on the family; common-design preparation inherits it".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Return the result of a metaheuristic search on zero product variants: no candidate, no work, a complete
+/// traversal, and the final status `EmptyFamily`. `started` is the start of the measured elapsed time.
+/// The caller validated every input that needs no region; no model callback runs.
+fn empty_family_result(
+    options: &FamilyOptimizationOptions,
+    started: Instant,
+) -> FamilyOptimizationResult {
+    let mut result = new_family_result(options);
+    result.traversal_complete = true;
+    result.final_status = Some(FamilyFinalStatus::EmptyFamily);
+    result.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
+    result
 }
 
 /// Check explicit assignments and prepared bounds and starts against `variants` products and
@@ -1232,6 +1331,10 @@ pub fn optimize_product_family<R: Rng>(
 /// order (the default), or one stream per requested entry. `options.workers` must be one, because the
 /// callbacks are mutable and run on the calling thread; `optimize_box_product_family_parallel` takes
 /// thread-safe models for several workers.
+///
+/// A `Genetic` or `Custom` search on component geometry with zero regions returns the empty-family result
+/// (`FamilyFinalStatus::EmptyFamily`, no candidate, no work) after the checks that need no region. No model
+/// callback and no metaheuristic runs. The exhaustive search and box geometry need at least one product.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, traversal, numerical controls, generator, callbacks, and execution state are distinct inputs."
@@ -1254,12 +1357,15 @@ pub fn optimize_product_family_with_execution<R: Rng>(
         ));
     }
     validate_family_variant_scoring(&geometry, options, execution)?;
-    let (variants, width) = geometry.dimensions()?;
-    if execution.common.common.constraint.is_some() {
-        return Err(DesignOptError::InvalidInput(
-            "set constraint_function on the family; common-design preparation inherits it".into(),
-        ));
+    if empty_metaheuristic_family(&geometry, options) {
+        // Zero product variants: check the inputs that need no region, then return without model work.
+        let started = Instant::now();
+        validate_nested_constraint(execution)?;
+        validate_assignment_inputs(assignments, options, &execution.prepared_assignments, 0, 0)?;
+        return Ok(empty_family_result(options, started));
     }
+    let (variants, width) = geometry.dimensions()?;
+    validate_nested_constraint(execution)?;
     validate_assignment_inputs(
         assignments,
         options,
@@ -1298,7 +1404,8 @@ pub fn optimize_product_family_with_execution<R: Rng>(
 /// `generators`, and an optional `run_started` callback. `run_started` receives the zero-based run index
 /// before each run starts, so a caller can report each run as it occurs.
 /// Output: one family result per run, in run order. A cancelled run ends the call, so the output then
-/// ends with that run.
+/// ends with that run. Component geometry with zero regions gives one empty-family result per run, without
+/// model work; `run_started` still reports each run.
 ///
 /// Conditions, checked as input errors before any model work: the search must be genetic,
 /// `options.workers` must be one, and every solve must be repeatable. A repeatable solve draws no random
@@ -1371,12 +1478,22 @@ pub fn optimize_product_family_runs<R: Rng>(
     validate_metaheuristic_pairing(options, execution)?;
     validate_repeatable_solves(&geometry, options, execution)?;
     validate_family_variant_scoring(&geometry, options, execution)?;
-    let (variants, width) = geometry.dimensions()?;
-    if execution.common.common.constraint.is_some() {
-        return Err(DesignOptError::InvalidInput(
-            "set constraint_function on the family; common-design preparation inherits it".into(),
-        ));
+    if empty_metaheuristic_family(&geometry, options) {
+        // Zero product variants: one empty result per run, without model work. The progress callback
+        // still reports each run, and each run measures its own time after that report.
+        validate_nested_constraint(execution)?;
+        validate_assignment_inputs(None, options, &execution.prepared_assignments, 0, 0)?;
+        let mut results = Vec::with_capacity(generators.len());
+        for run in 0..generators.len() {
+            if let Some(callback) = run_started.as_mut() {
+                callback(run);
+            }
+            results.push(empty_family_result(options, Instant::now()));
+        }
+        return Ok(results);
     }
+    let (variants, width) = geometry.dimensions()?;
+    validate_nested_constraint(execution)?;
     validate_assignment_inputs(
         None,
         options,
@@ -1488,6 +1605,11 @@ fn run_family_search<R: Rng>(
     let mut result = new_family_result(options);
     let mut memo = SearchMemo::default();
     let mut candidates = options.retain_candidates.then(Vec::new);
+    // Evidence of the final status: the processed entries that were certified infeasible (genetic rule),
+    // and the outcome of the last evaluation of each assignment (custom rule).
+    let mut certified_entries = 0_usize;
+    let mut last_outcomes = matches!(options.assignment_search, FamilyAssignmentSearch::Custom)
+        .then(BTreeMap::<AssignmentScheme, SearchOutcome>::new);
     // The request closure below borrows `execution` for the solves, so the outer search leaves it first.
     // It returns to `execution` before this function returns.
     let mut metaheuristic = execution.metaheuristic.take();
@@ -1538,6 +1660,12 @@ fn run_family_search<R: Rng>(
             candidate
         };
         account_entry(&mut result, &candidate)?;
+        if candidate.outcome == SearchOutcome::CertifiedInfeasible {
+            add_count(&mut certified_entries, 1)?;
+        }
+        if let Some(outcomes) = last_outcomes.as_mut() {
+            outcomes.insert(assignment.clone(), candidate.outcome);
+        }
         Ok(Some(candidate))
     };
     // Each arm returns the selection of the custom outer search: its decoded assignment and output text.
@@ -1725,6 +1853,29 @@ fn run_family_search<R: Rng>(
         result.selected_assignment = Some(assignment);
         result.metaheuristic_output = output;
     }
+    // See `FamilyFinalStatus` for the rules and the difference of the genetic rule to DesignOptPy.
+    result.final_status = match &options.assignment_search {
+        FamilyAssignmentSearch::Exhaustive => None,
+        FamilyAssignmentSearch::Genetic(_) => Some(if result.best.is_some() {
+            FamilyFinalStatus::Feasible
+        } else if result.processed_assignments > 0
+            && certified_entries == result.processed_assignments
+        {
+            FamilyFinalStatus::CertifiedInfeasible
+        } else {
+            FamilyFinalStatus::SearchMiss
+        }),
+        FamilyAssignmentSearch::Custom => Some(
+            result
+                .selected_assignment
+                .as_ref()
+                .and_then(|assignment| last_outcomes.as_ref()?.get(assignment).copied())
+                .map_or(
+                    FamilyFinalStatus::SearchMiss,
+                    FamilyFinalStatus::from_outcome,
+                ),
+        ),
+    };
     result.stop_reason = stop_reason(result.termination);
     result.candidates = candidates;
     result.subset_results = memo.results();
@@ -1820,6 +1971,7 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
                 assignment_results: Vec::new(),
                 selected_assignment: None,
                 metaheuristic_output: None,
+                final_status: None,
             }
         };
         add_count(&mut processed, result.processed_assignments)?;

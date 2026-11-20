@@ -552,12 +552,9 @@ fn pooled_row_counts_match_reference_vectors() -> Result<()> {
             ..Default::default()
         };
         let rows = &case["physical_residual_rows"];
-        let residual_rows = rows.get("matrix").map(|matrix| {
-            (
-                matrix_rows(matrix),
-                finite_vector(&rows["rhs"]),
-            )
-        });
+        let residual_rows = rows
+            .get("matrix")
+            .map(|matrix| (matrix_rows(matrix), finite_vector(&rows["rhs"])));
         let mut physical = |point: ArrayView1<'_, f64>| -> Result<Vec<f64>> {
             let (coefficients, offsets) = residual_rows.as_ref().expect("residual rows exist");
             Ok(coefficients
