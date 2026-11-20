@@ -150,8 +150,44 @@ A run that ends after an accepted step sweeps fresh derivatives at its new desig
 An LP that ends without an optimum cannot certify stationarity.
 Failed verification changes a convergence claim to `Stalled`.
 A denied probe changes it to `MaxEvaluations`.
-An all-fixed feasible design needs no derivative or verification LP.
+An all-fixed feasible design needs no derivative or verification LP. Its evidence reports the threshold `tolerance`,
+because the projected start gradient of a fixed design is zero, so the scale is exactly one.
 These checks establish tolerance-limited first-order evidence. They do not prove a minimum.
+
+`ConstrainedOptimizationResult::stationarity_evidence` keeps the `StationarityEvidence` of the final check:
+the verdict `stationary`, the descent rate `measure` (`None` when the LP value is not finite), the `threshold`,
+the LP `direction` and `directional_derivative`, the `linearization` (design, objective gradient, and both Jacobians),
+the masks `active_inequalities`, `active_lower_bounds`, and `active_upper_bounds`, the `linear_program` result,
+and the counts `gradient_evaluations` and `jacobian_evaluations`.
+A count is one when the check computed that derivative, analytically or numerically, and zero when every coordinate
+is fixed, when SLP or SQP reused the derivatives of its last sweep, or (for the Jacobians) without residual rows.
+A blocked direction set that is not all fixed computes the derivatives and the masks, solves no LP, and is stationary.
+The evidence is `None` when the check did not run (no convergence claim, an infeasible design, or `verify: false`),
+when it did not complete, and for the augmented Lagrangian, which uses its own KKT checks.
+`stationarity` and `stationarity_threshold` of these results are `measure` and `threshold` of the evidence.
+The default `StationarityOptions::simplex_options` keeps no pivot record, so the evidence holds the LP result
+without pivot history. A caller's `retain_history`, `retain_tableau`, and `history_limit` apply to that LP and
+never change its verdict.
+
+`verify_constrained_stationarity` runs the same check at one caller design, outside a solver.
+`verify_constrained_stationarity_with` adds analytic `gradient` and `jacobian` providers from `ConstrainedCallbacks`;
+it uses no other field.
+`StationarityCheck` supplies the inputs that do not come from the callbacks:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scale` | `1` | Positive finite scale of the threshold `tolerance * scale`. The solvers use `max(1, ||pg_0||_inf)`. |
+| `objective_value` | `None` | Known objective at the design, the stencil base value. `None` evaluates it once, unless every coordinate is fixed. |
+| `constraint_values` | `None` | Known residuals at the design. `None` evaluates them once, also when every coordinate is fixed. |
+| `inequality_multipliers` | `None` | Nonnegative estimates, one per inequality residual, for the barrier activity rule. |
+| `gradient_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical objective gradient, `h = step * max(|x_i|, 1)`. |
+| `jacobian_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical residual Jacobians. |
+
+The numerical derivatives always use central differences, whatever the difference scheme of a solver.
+A problem without residual rows uses `NonlinearConstraints::bound_only`, and the check is the projected-gradient test.
+`options.verify` is ignored, and no evaluation budget applies. Invalid inputs return `InvalidInput` before any
+callback. An unavailable derivative (a rejected or nonfinite probe or base observation) returns `Numerical`.
+DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the steps.
 
 ## Penalty and barrier continuation
 

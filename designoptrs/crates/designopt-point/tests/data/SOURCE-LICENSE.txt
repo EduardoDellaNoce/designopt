@@ -3,6 +3,9 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-point):
 
+- G073-stationarity-evidence.json: the verdict and the evidence of the public
+  constrained first-order stationarity check. The tests in
+  constrained_stationarity_evidence.rs read it.
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.

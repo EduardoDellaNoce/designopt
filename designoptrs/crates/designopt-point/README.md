@@ -295,6 +295,8 @@ Constrained methods accept `PointBounds` and one total objective-plus-constraint
 The removed per-channel constrained caps have no aliases.
 Final first-order verification solves a native feasible-direction linear program.
 Its result is local stationarity evidence, not a global certificate.
+Penalty, barrier, SLP, SQP, and MMA results keep that evidence in `stationarity_evidence` (`StationarityEvidence`).
+`verify_constrained_stationarity` runs the same check at one caller design, with `StationarityCheck` inputs.
 Sequential linear programming uses elastic merit models and actual/predicted reduction ratios.
 Default move limit is 0.5 of coordinate width, update factor 0.5, and minimum move limit `1e-6`.
 Sequential quadratic programming defaults to diagonal curvature shifts and `use_bfgs=false`.
