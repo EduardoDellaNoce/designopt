@@ -5,16 +5,21 @@
 
 Each logger instance records its own calls, values, and evaluated row count.
 A retention limit discards earlier calls but keeps the count of every evaluated row.
+A failed call counts; a budget-denied call does not; history keeps successful calls only.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.point import ConstraintLogger, ObjectiveLogger
 from designoptpy.point.problem import NonlinearConstraints
+from designoptpy.point.results import EvaluationBudgetExceededError
 
 
 def test_instance_loggers_preserve_exact_calls_and_flattened_history() -> None:
@@ -239,3 +244,127 @@ def test_interleaved_constraint_loggers_keep_independent_residual_histories() ->
 
     inequality_logger.reset()
     np.testing.assert_allclose(equality_logger.history.equality, [[-3]], atol=1e-12)
+
+
+def _failing_on_second_call(
+    error: Exception,
+) -> tuple[
+    Callable[[FloatArray], FloatArray], Callable[[FloatArray], tuple[FloatArray, FloatArray]]
+]:
+    """Return an objective and a combined constraint callback that raise on their second call.
+
+    Parameters
+    ----------
+    error : Exception
+        Error that each callback raises on its second call.
+
+    Returns
+    -------
+    tuple[Callable, Callable]
+        The objective ``x0`` and the combined constraint ``(x0 - 1, empty)``.
+    """
+    calls = {"objective": 0, "constraints": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return the first coordinate, or raise on the second call.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, n_variables).
+
+        Returns
+        -------
+        FloatArray
+            First coordinate of each row.
+        """
+        calls["objective"] += 1
+        if calls["objective"] == 2:
+            raise error
+        return points[:, 0]
+
+    def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return ``x0 - 1`` and an empty equality group, or raise on the second call.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, n_variables).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality residuals (n_samples, 1) and equality residuals (n_samples, 0).
+        """
+        calls["constraints"] += 1
+        if calls["constraints"] == 2:
+            raise error
+        return points[:, :1] - 1.0, np.empty((len(points), 0))
+
+    return objective, combined
+
+
+def test_loggers_count_failed_calls_but_record_only_successful_calls() -> None:
+    """A callback call that raises counts as model work but adds no history entry.
+
+    Regression: failed model work disappears from the counts.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Each logger sees two one-row calls. The second call raises inside the callback, after the
+    model may have done work, so both calls and both rows count, as the accounting boundary
+    counts them. Only the first call returned values, so the history holds one entry.
+    """
+    objective, combined = _failing_on_second_call(RuntimeError("model failure"))
+    objective_logger = ObjectiveLogger(objective)
+    constraint_logger = ConstraintLogger(NonlinearConstraints(combined=combined))
+    for logger in (objective_logger, constraint_logger):
+        logger(np.array([[0.5]]))
+        with pytest.raises(RuntimeError, match="model failure"):
+            logger(np.array([[0.7]]))
+        history = logger.history
+        assert history.number_of_calls == 2
+        assert history.number_of_evaluations == 2
+        assert len(history.inputs) == 1
+        logger.reset()
+        assert logger.history.number_of_calls == 0
+
+
+def test_loggers_do_not_count_a_budget_denied_call() -> None:
+    """A call that the evaluation budget denies counts neither as a call nor as rows.
+
+    Regression: a denied batch is counted as model work.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Inside the workflow policies, a logger wraps the counted callbacks of the accounting
+    boundary. That boundary raises ``EvaluationBudgetExceededError`` inside the wrapped
+    callback before any model work. The callbacks here raise the same error on their second
+    call, so only the first call counts.
+    """
+    denial = EvaluationBudgetExceededError("objective", 1, {"objective": 1}, {"objective": 1})
+    objective, combined = _failing_on_second_call(denial)
+    objective_logger = ObjectiveLogger(objective)
+    constraint_logger = ConstraintLogger(NonlinearConstraints(combined=combined))
+    for logger in (objective_logger, constraint_logger):
+        logger(np.array([[0.5]]))
+        with pytest.raises(EvaluationBudgetExceededError):
+            logger(np.array([[0.7]]))
+        history = logger.history
+        assert history.number_of_calls == 1
+        assert history.number_of_evaluations == 1
+        assert len(history.inputs) == 1

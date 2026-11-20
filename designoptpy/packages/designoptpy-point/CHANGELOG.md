@@ -546,3 +546,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   computed twice. Each group follows the rules of its separate mapper (raw `-inf` provenance for the inequality group, finite
   equalities, fixed widths); `None` or an empty vector is an absent group, and one zero-row call learns both widths.
   `combined` together with `inequality` or `equality` raises `ValueError` before any model call.
+- Result-signal change: `ObjectiveLogger` and `ConstraintLogger` count a call and its rows before they invoke the callback.
+  Before, a failed callback call was not counted. Now it counts, as the accounting boundary counts it. A call that raises
+  `EvaluationBudgetExceededError` is not counted, because the budget denied it before any model work; history keeps successful
+  calls only. `ObjectiveLog` and `ConstraintLog` have the new field `number_of_calls` (attempted, permitted calls, including calls
+  dropped from retained history), and `number_of_evaluations` now counts the rows of these calls. A refinement log sums the call
+  counts of both phases. Completed `solve` runs report the same counts as before, because a failed call ends the run with its error.

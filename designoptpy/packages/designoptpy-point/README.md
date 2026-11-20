@@ -725,6 +725,7 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
 - `log_evaluations=True` records every objective and nonlinear constraint call in `objective_log` and `constraint_log`.
   `ObjectiveLogger` and `ConstraintLogger` retain the exact call history. For a direct solver call, pass the logger as the objective and `ConstraintLogger.logged_constraints` as the nonlinear constraints.
   `log_history_limit` caps the retained calls of both logs; the full row counters remain.
+  Each log counts the attempted calls (`number_of_calls`) and their rows (`number_of_evaluations`) before the callback runs, so a call that raises still counts, as the accounting boundary counts it; a call that the evaluation budget denies does not count, and only successful calls enter the history.
   It is `None` (keep every call) or a nonnegative integer; zero keeps no call, as `history_limit=0` does in the
   SciPy adapters.
   The loggers keep the callback layout: a `combined` callback stays one combined callback, and separate `inequality` and `equality` callbacks stay separate.

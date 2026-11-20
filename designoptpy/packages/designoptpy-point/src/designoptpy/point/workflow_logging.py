@@ -3,23 +3,31 @@
 
 """Record objective and constraint calls in separate logger instances.
 
-The loggers keep exact call layouts, flattened sample rows, and total evaluated row counts. The
+The loggers keep exact call layouts, flattened sample rows, and total call and row counts. The
 constraint logger keeps the callback layout of its source, so each user callback runs as often with
 logging as without it. Retained-call limits discard old records without reducing counters or sharing
 state across nested solver calls.
+
+Counting rule: a logger counts a call and its rows before it invokes the callback. A call that
+raises still counts, because the model may have done work, and the accounting boundary of a solver
+counts it too. A call that raises ``EvaluationBudgetExceededError`` does not count: the budget
+denied it before any model work. History keeps successful calls only.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import NonlinearConstraints, ObjectiveFunction, as_points
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # Residuals that one constraint-callback call returned: (inequality, equality). None marks a
 # group that the call did not evaluate, for example the equality group of a separate
@@ -41,15 +49,20 @@ class ObjectiveLog(ImmutableArrayRecord):
     values : tuple[FloatArray, ...]
         Responses corresponding to the recorded samples.
     number_of_evaluations : int or None
-        Total objective rows, including dropped calls; ``None`` when unrecorded.
+        Total objective rows of the attempted calls that the budget permitted, including calls
+        that raised and calls dropped from retained history; ``None`` when unrecorded.
     truncated : bool
         Whether any successful call was dropped from retained history.
+    number_of_calls : int or None
+        Number of attempted objective calls that the budget permitted, with the same rule as
+        ``number_of_evaluations``; ``None`` when unrecorded.
     """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[FloatArray, ...]
     number_of_evaluations: int | None = None
     truncated: bool = False
+    number_of_calls: int | None = None
 
     @property
     def samples(self) -> FloatArray:
@@ -98,7 +111,9 @@ class ObjectiveLogger:
     """Log objective calls after real input/output validation.
 
     The logger records successful real-valued objective calls without changing their input or
-    output layout.
+    output layout. It counts every attempted call and its rows before the callback runs, so a
+    call that raises still counts. A call that raises ``EvaluationBudgetExceededError`` does not
+    count, because the budget denied it before any model work.
     Separate logger instances keep nested solver histories independent.
 
     Inputs obey :func:`as_points`; the callback keeps its original vector or
@@ -137,6 +152,7 @@ class ObjectiveLogger:
             history_limit = validate_integer(history_limit, "history_limit", minimum=0)
         self.objective = objective
         self.history_limit = history_limit
+        self._number_of_calls = 0
         self._number_of_evaluations = 0
         self._truncated = False
         # Bounded queues keep the newest history_limit calls; an append to a full queue drops
@@ -147,9 +163,11 @@ class ObjectiveLogger:
     def __call__(self, points: FloatArray) -> FloatArray | float:
         """Evaluate and retain one exact call without changing its layout.
 
-        The logger invokes the callback with the original input layout, validates real output,
-        and copies both arrays into history. It increments evaluated row counts and discards the
-        oldest retained call when the cap is exceeded.
+        The logger validates the input, counts the call and its rows, invokes the callback with
+        the original input layout, and validates real output. On success it copies both arrays
+        into history and discards the oldest retained call when the cap is exceeded. A call that
+        raises keeps its counts and adds no history; a call that raises
+        ``EvaluationBudgetExceededError`` removes its counts again, because the budget denied it.
 
         Parameters
         ----------
@@ -162,19 +180,26 @@ class ObjectiveLogger:
         FloatArray | float
             Real callback values in their original layout, converted to float64. A scalar remains
             scalar. The logger retains independent copies for history.
+
+        Raises
+        ------
+        Exception
+            Any error of the callback or of the output validation, unchanged.
         """
 
         # as_points validates the input once and counts its samples; a vector is one sample.
         # The log keeps the original layout of the call.
         validated = as_points(points)
         samples = validated.reshape(np.shape(points))
-        values = as_float_array(self.objective(points), name="objective")
+        rows = validated.shape[0]
+        values = _counted_call(
+            self, rows, lambda: as_float_array(self.objective(points), name="objective")
+        )
         if len(self._inputs) == self._inputs.maxlen:
             # The append below drops the oldest retained call.
             self._truncated = True
         self._inputs.append(samples.copy())
         self._values.append(values.copy())
-        self._number_of_evaluations += validated.shape[0]
         return float(values) if values.ndim == 0 else values
 
     @property
@@ -189,8 +214,8 @@ class ObjectiveLogger:
         Independent array copies also protect numeric values from later changes to the logger.
         These retained arrays and fixed tuple entries form an immutable snapshot.
 
-        No explicit inputs. It reads ``_inputs``, ``_number_of_evaluations``, ``_truncated``,
-        ``_values`` from this ObjectiveLogger instance.
+        No explicit inputs. It reads ``_inputs``, ``_number_of_calls``,
+        ``_number_of_evaluations``, ``_truncated``, ``_values`` from this ObjectiveLogger instance.
 
         Returns
         -------
@@ -200,7 +225,11 @@ class ObjectiveLogger:
         """
 
         return ObjectiveLog(
-            tuple(self._inputs), tuple(self._values), self._number_of_evaluations, self._truncated
+            tuple(self._inputs),
+            tuple(self._values),
+            self._number_of_evaluations,
+            self._truncated,
+            self._number_of_calls,
         )
 
     def reset(self) -> None:
@@ -220,6 +249,7 @@ class ObjectiveLogger:
 
         self._inputs.clear()
         self._values.clear()
+        self._number_of_calls = 0
         self._number_of_evaluations = 0
         self._truncated = False
 
@@ -249,16 +279,21 @@ class ConstraintLog(ImmutableArrayRecord):
         ``(inequality, equality)`` residual matrices of each call, with one row per design row
         of the call. None marks a group that the call did not evaluate.
     number_of_evaluations : int or None
-        Total design rows sent to the constraint callbacks, including dropped calls; ``None``
-        when unrecorded. Each separate callback counts its own rows.
+        Total design rows of the attempted constraint-callback calls that the budget permitted,
+        including calls that raised and calls dropped from retained history; ``None`` when
+        unrecorded. Each separate callback counts its own rows.
     truncated : bool
         Whether any successful call was dropped from retained history.
+    number_of_calls : int or None
+        Number of attempted user-callback calls that the budget permitted, with the same rule
+        as ``number_of_evaluations``; ``None`` when unrecorded.
     """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[ConstraintCallValues, ...]
     number_of_evaluations: int | None = None
     truncated: bool = False
+    number_of_calls: int | None = None
 
     @property
     def samples(self) -> FloatArray:
@@ -350,6 +385,8 @@ class ConstraintLogger:
     changes neither the design nor the counts.
 
     Separate state provides independent histories for nested or sequential solver calls.
+    Each recorder counts the call and its rows before the user callback runs, with the counting
+    rule of :class:`ObjectiveLogger`.
 
     Attributes
     ----------
@@ -368,8 +405,8 @@ class ConstraintLogger:
         """Wrap each constraint callback with a recorder, with optional newest-call retention.
 
         The constructor stores the nonlinear constraint provider and optional nonnegative
-        latest-call cap. Zero retains no call. Counters measure all successful rows even when older
-        records are removed.
+        latest-call cap. Zero retains no call. Counters measure every attempted call that the
+        budget permitted, also after older records are removed.
 
         Parameters
         ----------
@@ -404,6 +441,7 @@ class ConstraintLogger:
             combined=None if constraints.combined is None else self._log_combined,
             tolerance=constraints.tolerance,
         )
+        self._number_of_calls = 0
         self._number_of_evaluations = 0
         self._truncated = False
         # Bounded queues keep the newest history_limit calls; an append to a full queue drops
@@ -447,7 +485,8 @@ class ConstraintLogger:
             Copies of the validated inequality and equality residual matrices.
         """
 
-        values = self.constraints.evaluate(points)
+        rows = as_points(points).shape[0]
+        values = _counted_call(self, rows, lambda: self.constraints.evaluate(points))
         self._record(points, (values.inequality, values.equality))
         return values.inequality.copy(), values.equality.copy()
 
@@ -465,7 +504,10 @@ class ConstraintLogger:
             Validated inequality residuals.
         """
 
-        residuals = self.constraints.evaluate_group(points, "inequality")
+        rows = as_points(points).shape[0]
+        residuals = _counted_call(
+            self, rows, lambda: self.constraints.evaluate_group(points, "inequality")
+        )
         self._record(points, (residuals.copy(), None))
         return residuals
 
@@ -483,16 +525,20 @@ class ConstraintLogger:
             Validated equality residuals.
         """
 
-        residuals = self.constraints.evaluate_group(points, "equality")
+        rows = as_points(points).shape[0]
+        residuals = _counted_call(
+            self, rows, lambda: self.constraints.evaluate_group(points, "equality")
+        )
         self._record(points, (None, residuals.copy()))
         return residuals
 
     def _record(self, points: FloatArray, values: ConstraintCallValues) -> None:
-        """Retain one successful callback call and count its design rows.
+        """Retain one successful callback call.
 
         A recorder calls this method only after the callback output passed validation, so a
-        failed call leaves the history unchanged. The method discards the oldest retained call
-        when the retention cap is exceeded; the row counter keeps every call.
+        failed call leaves the history unchanged. The recorder has already counted the call and
+        its rows. The method discards the oldest retained call when the retention cap is
+        exceeded; the counters keep every call.
 
         Parameters
         ----------
@@ -505,8 +551,7 @@ class ConstraintLogger:
         Returns
         -------
         None
-            The method appends retained call evidence, updates evaluated-row counts, and discards
-            oldest records when required.
+            The method appends retained call evidence and discards oldest records when required.
         """
 
         samples = as_points(points)
@@ -515,7 +560,6 @@ class ConstraintLogger:
             self._truncated = True
         self._inputs.append(samples.copy())
         self._values.append(values)
-        self._number_of_evaluations += samples.shape[0]
 
     @property
     def history(self) -> ConstraintLog:
@@ -528,8 +572,9 @@ class ConstraintLogger:
         Independent residual copies protect numeric evidence from later changes to the logger.
         These retained arrays and fixed tuple entries form an immutable snapshot.
 
-        No explicit inputs. It reads ``_inputs``, ``_number_of_evaluations``, ``_truncated``,
-        ``_values`` from this ConstraintLogger instance.
+        No explicit inputs. It reads ``_inputs``, ``_number_of_calls``,
+        ``_number_of_evaluations``, ``_truncated``, ``_values`` from this ConstraintLogger
+        instance.
 
         Returns
         -------
@@ -539,7 +584,11 @@ class ConstraintLogger:
         """
 
         return ConstraintLog(
-            tuple(self._inputs), tuple(self._values), self._number_of_evaluations, self._truncated
+            tuple(self._inputs),
+            tuple(self._values),
+            self._number_of_evaluations,
+            self._truncated,
+            self._number_of_calls,
         )
 
     def reset(self) -> None:
@@ -559,8 +608,52 @@ class ConstraintLogger:
 
         self._inputs.clear()
         self._values.clear()
+        self._number_of_calls = 0
         self._number_of_evaluations = 0
         self._truncated = False
+
+
+def _counted_call[T](
+    logger: ObjectiveLogger | ConstraintLogger, rows: int, call: Callable[[], T]
+) -> T:
+    """Count one callback call and its rows, then run it; undo the count for a budget denial.
+
+    The function adds one call and ``rows`` rows to the counters of ``logger`` before it runs
+    ``call``. An exception of ``call`` propagates unchanged. ``EvaluationBudgetExceededError``
+    removes the count again, because the accounting boundary raised it inside the wrapped
+    callback before any model work. Every other exception keeps the count, as the accounting
+    boundary counts a permitted call that fails.
+
+    Parameters
+    ----------
+    logger : ObjectiveLogger | ConstraintLogger
+        Logger whose ``_number_of_calls`` and ``_number_of_evaluations`` counters change.
+    rows : int
+        Nonnegative number of design rows of the call.
+    call : Callable[[], T]
+        Callback call with its arguments bound.
+
+    Returns
+    -------
+    T
+        Return value of ``call``.
+
+    Raises
+    ------
+    Exception
+        Any exception of ``call``, unchanged.
+    """
+    # The results module imports this module, so the error class is imported on use.
+    from designoptpy.point.results import EvaluationBudgetExceededError
+
+    logger._number_of_calls += 1
+    logger._number_of_evaluations += rows
+    try:
+        return call()
+    except EvaluationBudgetExceededError:
+        logger._number_of_calls -= 1
+        logger._number_of_evaluations -= rows
+        raise
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
@@ -635,7 +728,7 @@ def _merge_logs[Log: (ObjectiveLog, ConstraintLog)](
 ) -> Log | None:
     """Merge the call logs of two sequential phases under one final retained-call cap.
 
-    The function concatenates the available phase logs in phase order, sums known evaluation
+    The function concatenates the available phase logs in phase order, sums known row and call
     counts, and keeps the newest ``history_limit`` calls. If any available count is None, the
     combined count is None, because a missing count must not become a numeric estimate. It keeps
     truncation evidence from either phase or from the final cap. Objective logs and constraint logs
@@ -660,16 +753,30 @@ def _merge_logs[Log: (ObjectiveLog, ConstraintLog)](
         return None
     inputs = tuple(value for log in logs for value in log.inputs)
     values = tuple(value for log in logs for value in log.values)
-    counts = [log.number_of_evaluations for log in logs]
-    number = (
-        None
-        if any(count is None for count in counts)
-        else sum(count for count in counts if count is not None)
-    )
+    number = _sum_known_counts([log.number_of_evaluations for log in logs])
+    calls = _sum_known_counts([log.number_of_calls for log in logs])
     truncated = any(log.truncated for log in logs)
     if history_limit is not None and len(inputs) > history_limit:
         # Slice from the start index; a negative slice -0 would keep every call.
         first = len(inputs) - history_limit
         inputs, values = inputs[first:], values[first:]
         truncated = True
-    return type(logs[0])(inputs, values, number, truncated)
+    return type(logs[0])(inputs, values, number, truncated, calls)
+
+
+def _sum_known_counts(counts: list[int | None]) -> int | None:
+    """Return the sum of phase counts, or None when any count is unavailable.
+
+    Parameters
+    ----------
+    counts : list[int | None]
+        Nonnegative counts of the phases, or None for an unrecorded count.
+
+    Returns
+    -------
+    int | None
+        The sum, or None when any entry is None.
+    """
+    if any(count is None for count in counts):
+        return None
+    return sum(count for count in counts if count is not None)
