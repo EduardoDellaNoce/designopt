@@ -1,7 +1,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sampled curve and surface primitives for numerical geometry displays.
+//! Sampled curve and surface primitives and supplied convex hull facets for numerical geometry displays.
 
 use crate::diagnostic::{DiagnosticExtras, diagnostic_layout};
 use crate::style::BLUE;
@@ -9,6 +9,7 @@ use crate::{
     CoordinateOrder, FieldLimits, PlotOptions, Result, Scene3d, Series2d, SeriesStyle, SvgPlot,
     Triangle3d, invalid,
 };
+use ndarray::ArrayView2;
 
 /// Draw a rotated ellipse, including a circle when both radii are equal.
 /// Center and rotation are finite; radii are finite and nonnegative. At least eight segments are required.
@@ -65,6 +66,148 @@ pub fn ellipse_svg(
             ..DiagnosticExtras::default()
         },
     )
+}
+
+/// Check the inputs of a hull figure: finite points of `coordinates` columns and nonempty facets of that width
+/// whose indices select point rows. Return the facet count. The figure draws supplied geometry only, so this
+/// check does not test whether the facets form a hull.
+fn hull_facet_count(
+    points: ArrayView2<'_, f64>,
+    facet_indices: ArrayView2<'_, usize>,
+) -> Result<usize> {
+    if points.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("hull points must be finite"));
+    }
+    if facet_indices.nrows() == 0 || facet_indices.ncols() != points.ncols() {
+        return Err(invalid(
+            "hull facets need at least one facet with one point index per coordinate",
+        ));
+    }
+    if facet_indices.iter().any(|&index| index >= points.nrows()) {
+        return Err(invalid("a hull facet index lies outside the point rows"));
+    }
+    Ok(facet_indices.nrows())
+}
+
+/// Draw the supplied facets of a convex hull in one or two coordinates.
+///
+/// Inputs: `points` with one finite point per row and one or two columns; `facet_indices` with one facet per row,
+/// one zero-based point row per coordinate, and at least one facet, such as the facets of
+/// `designopt_regions::compute_convex_hull`; and the plot options. Output: an SVG whose `plotted` count is the
+/// number of facet rows and whose `skipped` count is zero.
+/// The figure draws the supplied geometry. It does not compute, check, or repair a hull.
+///
+/// One coordinate: a horizontal segment at `y = 0` from the smallest to the largest indexed value, with a
+/// marker at each end. The vertical axis carries no data, so it spans `[-1, 1]` unless `y_limits` is given, and
+/// the two axes keep their own scales. Two coordinates: each facet (an edge) is one separate solid segment, so the
+/// facet order cannot create diagonal chords. Both axes use one scale, as for every geometry view, and
+/// `PlotOptions::equal_aspect` does not apply. The line is 1.8 pixels wide in `style::BLUE`, the first item
+/// color, which carries no good or bad meaning; no legend entry is drawn. The count note names the facets.
+/// Errors: invalid options, nonfinite points, no facet, a facet width other than the coordinate count, an index
+/// outside the points, more than `max_points / 2` facets, or three or more coordinates (use
+/// [`convex_hull_scene`]).
+pub fn convex_hull_svg(
+    points: ArrayView2<'_, f64>,
+    facet_indices: ArrayView2<'_, usize>,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    if points.ncols() >= 3 {
+        return Err(invalid(
+            "convex_hull_svg draws one or two coordinates; use convex_hull_scene for three",
+        ));
+    }
+    let facets = hull_facet_count(points, facet_indices)?;
+    if facets > options.max_points / 2 {
+        return Err(invalid("hull facets exceed the plot point limit"));
+    }
+    let mut expanded = options.clone();
+    let mut extras = DiagnosticExtras {
+        line_width: Some(1.8),
+        items: "records",
+        gap_marks: false,
+        ..DiagnosticExtras::default()
+    };
+    let series = if points.ncols() == 1 {
+        let (low, high) = facet_indices
+            .iter()
+            .map(|&index| points[[index, 0]])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+                (low.min(value), high.max(value))
+            });
+        // The vertical axis carries no data unit, so it keeps a fixed range and its own scale.
+        expanded.y_limits = options.y_limits.or(Some((-1.0, 1.0)));
+        Series2d {
+            label: String::new(),
+            points: vec![[low, 0.0], [high, 0.0]],
+            color: BLUE,
+            style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
+            dashed: false,
+        }
+    } else {
+        // One record per endpoint and one `[NaN, NaN]` separator per facet, so each edge is a separate segment.
+        // Separators are rendering control records, so the point limit grows by one record per facet.
+        let mut records = Vec::with_capacity(3 * facets);
+        for facet in facet_indices.rows() {
+            for &index in facet {
+                records.push([points[[index, 0]], points[[index, 1]]]);
+            }
+            records.push([f64::NAN, f64::NAN]);
+        }
+        expanded.max_points = options
+            .max_points
+            .checked_add(facets)
+            .ok_or_else(|| invalid("hull size overflow"))?;
+        extras.equal_aspect = true;
+        Series2d {
+            label: String::new(),
+            points: records,
+            color: BLUE,
+            style: SeriesStyle::Line(CoordinateOrder::AsProvided),
+            dashed: false,
+        }
+    };
+    let mut plot = diagnostic_layout(&[series], &[], &[], &expanded, &extras)?;
+    // The layout counts endpoint records and separators. The figure reports facets instead.
+    plot.svg = plot.svg.replace(
+        &crate::frame::count_note("records", plot.plotted, plot.skipped),
+        &crate::frame::count_note("facets", facets, 0),
+    );
+    plot.plotted = facets;
+    plot.skipped = 0;
+    Ok(plot)
+}
+
+/// Convert the supplied triangular facets of a three-dimensional convex hull to a scene.
+///
+/// Inputs: `points` with one finite point per row and three columns, and `facet_indices` with one facet per row,
+/// three zero-based point rows per facet, and at least one facet, such as the facets of
+/// `designopt_regions::compute_convex_hull`. Output: a scene with one [`Triangle3d`] per facet, in
+/// `style::BLUE` at opacity 0.15, and no lines. Front and back faces overlap, so the view shows about twice that
+/// opacity, and points inside the hull stay visible. Render it with [`crate::scene3d_svg`].
+/// The scene holds the supplied geometry. It does not compute, check, or repair a hull.
+/// Errors: points that are not finite or not three columns, no facet, a facet width other than three, or an
+/// index outside the points.
+pub fn convex_hull_scene(
+    points: ArrayView2<'_, f64>,
+    facet_indices: ArrayView2<'_, usize>,
+) -> Result<Scene3d> {
+    if points.ncols() != 3 {
+        return Err(invalid(
+            "convex_hull_scene draws three coordinates; use convex_hull_svg for one or two",
+        ));
+    }
+    hull_facet_count(points, facet_indices)?;
+    let mut scene = Scene3d::default();
+    for facet in facet_indices.rows() {
+        let vertex = |k: usize| std::array::from_fn(|j| points[[facet[k], j]]);
+        scene.triangles.push(Triangle3d {
+            points: [vertex(0), vertex(1), vertex(2)],
+            color: BLUE,
+            opacity: 0.15,
+        });
+    }
+    Ok(scene)
 }
 
 /// Build a triangulated ellipsoid from a center and three supplied semi-axis vectors.

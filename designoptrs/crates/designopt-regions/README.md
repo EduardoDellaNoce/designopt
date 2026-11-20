@@ -280,6 +280,79 @@ The explicit normalization option selects domain-scaled growth directions.
 Each step stops at its first outer-domain face.
 Refitting includes original and moved vertices, so growth contains the prior hull.
 
+### Point-matrix hull functions
+
+These functions take a plain point matrix, one point per row. They need no `DesignBox`, no labels, and no region.
+DesignOptPy has functions with the same names and contracts. Indices are zero-based.
+
+- `compute_convex_hull(points, policy)` returns `ConvexHullFacets { facet_indices, measure }`.
+  `facet_indices` has one facet per row and `d` input-row indices per facet.
+  The measure (length, area, volume, or hypervolume) lies in `[0, +inf]`.
+  `+inf` means only that the measure exceeds the float64 range; the facets stay valid.
+- `find_facet_reference_point_normal(facet_vertices, facet_indices, face_point_preference)` returns
+  `FacetReferences { reference_points, normals }` for caller-supplied facets.
+  `FacePointPreference::Center` (`"center"`, default) takes `sum(v / d)` over the facet vertices.
+  `FacePointPreference::Vertex` (`"vertex"`) takes the first indexed vertex. Normal signs are arbitrary.
+- `find_convex_hull_facet_normal_inside(points, policy)` returns `InwardHullFacets` with facet centers,
+  inward unit normals, facet indices, the measure, and the facet offsets.
+- `is_in_convex_hull_with_facet_normal(facet_points, inward_normals, query_points, &FacetMembershipOptions)`
+  returns a `RegionClassification`. The `_with_callbacks` variant also takes custom good and bad deficit scorers.
+- `is_in_convex_hull_linear_programming(hull_points, query_points, &LinearProgrammingMembershipOptions, policy)`
+  returns `LinearProgrammingMembership` with labels, categorical scores, and work counts.
+
+`compute_convex_hull` first tests the affine rank of the unique rows, in lexicographic order.
+The affine rank counts singular values of the offsets from the first row above `(max(rows, d) * eps) * s_max`.
+An unavailable rank (offsets or singular values outside the float64 range) returns `ArithmeticUnavailable`.
+A rank below `d` returns `Degenerate`, with a message that states `d` and the rank.
+One coordinate gives the facets `[first row of the minimum]` and `[first row of the maximum]`, and the measure `max - min`.
+More coordinates use the construction of `ConvexHullRegion` (the simplex selection of step 1, then steps 2 to 8 above)
+on all rows, in the coordinates of their bounding box.
+Both callers share one crate-private function, so the two hulls agree.
+The construction drops boundary points that are not vertices, and it returns no facet of zero volume, also above three coordinates.
+`GeometryWorkPolicy::maximum_facets` limits the live facets exactly as in a region fit (`WorkLimit`).
+Facet order and the triangulation of a flat face are not part of the contract.
+
+`find_facet_reference_point_normal` divides each edge from the first facet vertex by its largest absolute entry,
+then by its Euclidean norm. The unit edges must have rank `d - 1` (singular values above `s_max * d * eps`).
+Unit edges make this test depend on edge angles, not on edge lengths.
+The normal is the right singular vector of the smallest singular value.
+A zero or nonfinite edge, or a lower rank, returns `Degenerate`. A nonfinite reference point or normal returns
+`ArithmeticUnavailable`. The error names the first failing facet; reference points are checked first.
+
+`find_convex_hull_facet_normal_inside` reverses each normal `n` of facet center `p` with `(p - c) . n > 0`,
+where `c = sum(x / n_points)` is the point mean. Every normal then points into the hull.
+The offset of a facet is `max(0, max over all input points x of -((x - p) . n))`.
+It moves the plane outward to the outermost input point, so every input point classifies inside for any
+nonnegative tolerance. For a valid hull the offsets are at the rounding level.
+
+Facet-normal membership forms the deficit `-(q - p) . n - o - t` of query `q` at facet reference `p` with inward
+normal `n`, offset `o` (`FacetMembershipOptions::facet_offset`, default none), and tolerance `t`.
+A query is inside when every deficit is at most zero. The default score is the largest deficit of a row.
+Each projection adds its coordinate products in coordinate order (the fixed-order projection), so a row gets the
+same projection in every call and batch, and an offset that places a plane at a point keeps that point inside.
+`tolerance: None` selects the automatic tolerance `K * spacing(max(|q - p| . |n|, |n| . w, tiny))`, with
+`K = max(10, d + 2)`, `w` the range of the facet reference points per coordinate, and `tiny` the smallest positive
+normal float64. It exceeds the forward error bound of the projection, so a query exactly on a facet plane is
+inside. Each facet uses its own scale, and the rule does not depend on a common translation.
+An explicit tolerance replaces it and also works where the automatic allowance overflows.
+`FacetMembershipOptions::scoring` (a `RegionScoringOptions`, as `HullRegionOptions::scoring`) passes the deficit
+matrix to the shared deficit scorer when `enabled`; labels do not change. Without scoring, no rows-by-facets
+matrix is formed. A score callback with scoring disabled returns `InvalidInput`.
+Shapes, nonfinite values, zero facets, a zero normal row, an invalid tolerance, and an offset vector without one
+finite nonnegative value per facet return `InvalidInput`. A projection, an allowance, or a deficit that is not
+finite returns `ArithmeticUnavailable`, never a label.
+
+Linear-programming membership solves one feasibility program per query over the weights `w` of the hull points:
+`w >= 0`, `sum(w) = 1`, and `sum_j w_j * (p_j - p_0) = q - p_0`. A feasible program proves that the query is a
+convex combination of the points. No rank test applies, so segments, planes, and single points are supported.
+The native two-phase simplex method uses Bland's rule and the tolerance `max(tolerance, 1e-10)` (default
+`tolerance` `1e-9`). A qualified feasible program gives label true and score `-1`, a certified infeasible program
+gives false and `1`, and every other end (for example the pivot cap `maximum_linear_program_iterations`) gives
+false and NaN. NaN is inconclusive; it does not prove that the query is outside.
+`hull_vertices_only` first reduces the points to the vertices of `compute_convex_hull`, so each program is smaller;
+a query within the tolerance of the boundary can then change its label.
+The result reports `linear_programs` (one per query), `pivots`, and `elapsed_seconds`.
+
 ### Planar region
 
 `PlanarRegion` intersects an explicit containing envelope with retained half-spaces.

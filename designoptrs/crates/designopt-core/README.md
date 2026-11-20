@@ -203,6 +203,12 @@ Optional `max_steps` preflights `burn_in_steps + count*thinning_steps` before pr
 Fixed coordinates remain exact. Optional history keeps actual predicate evaluations and completed transitions.
 A failed initialization returns no rows and the status `InitializationFailed`.
 Distance-based thinning selects the state farthest from previous samples under explicit metric settings.
+`thinning_distance_metric` is a `DistanceMetricSource`. Supplied parameters stay authoritative and are checked before the chain.
+`Pooled(StandardizedEuclidean)` or `Pooled(Mahalanobis)` estimates the unbiased variance or covariance at each selection,
+from the earlier returned rows and the states of that thinning group, after the optional normalization.
+Pooled standardized distance divides each coordinate by its pooled standard deviation, so coordinate units cancel.
+A singular estimate returns an input error at that selection and stops the chain.
+For example, a fixed box coordinate has zero pooled variance, so pooled standardized distance fails there.
 More transitions and ray probes cost more model evaluations and can change the returned sample quality.
 Adaptation, local ray evidence, and distance selection do not guarantee independent or uniformly distributed samples.
 

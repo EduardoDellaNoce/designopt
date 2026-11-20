@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Point-matrix convex hulls and linear-programming membership
+
+- Add `compute_convex_hull(points, policy)`, which returns `ConvexHullFacets { facet_indices, measure }` for a plain point matrix without a design domain or labels. It tests the affine rank of the unique rows (`ArithmeticUnavailable` when unavailable, `Degenerate` below the coordinate count), uses the endpoints in one coordinate, and otherwise the native construction of `ConvexHullRegion`. The measure lies in `[0, +inf]`; `+inf` means only that it exceeds the float64 range.
+- `ConvexHullRegion::fit` and `compute_convex_hull` share one crate-private construction (incremental facets, consistency checks, removal of non-vertex points, cone volume). No result signal changes: region labels, measures, and statuses are bit-identical.
+- Add `find_facet_reference_point_normal` with `FacePointPreference` (`"center"`, default, or `"vertex"`), which returns a reference point and a unit normal for each supplied facet, and names the first degenerate facet.
+- Add `find_convex_hull_facet_normal_inside`, which returns facet centers, inward unit normals, facet indices, the measure, and the facet offsets that keep every input point inside for any nonnegative tolerance.
+- Add `is_in_convex_hull_with_facet_normal` with `FacetMembershipOptions` (`tolerance`, `facet_offset`, `scoring`) and `is_in_convex_hull_with_facet_normal_with_callbacks` with custom deficit scorers. The automatic tolerance is `max(10, d + 2) * spacing(max(|q - p| . |n|, |n| . w, tiny))` per query and facet. Without scoring, no rows-by-facets matrix is formed.
+- Add `is_in_convex_hull_linear_programming` with `LinearProgrammingMembershipOptions` (`tolerance` 1e-9, `hull_vertices_only` false). One feasibility program per query decides membership also for segments, planes, and single points: score `-1` for a feasible program, `1` for certified infeasibility, NaN for an inconclusive end such as the pivot cap. The result reports `linear_programs`, `pivots`, and `elapsed_seconds`. `GeometryWorkPolicy::maximum_linear_program_iterations` also caps these programs.
+- The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`. The `serde_json` dev-dependency enables `float_roundtrip`, so these files read back exactly.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

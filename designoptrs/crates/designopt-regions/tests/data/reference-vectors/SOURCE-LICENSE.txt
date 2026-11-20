@@ -1,0 +1,19 @@
+The JSON files in this folder are reference vectors: small deterministic inputs
+and the expected outputs of one behavior each. They were generated from the
+public DesignOptPy functions of the same names (designoptpy.core.geometry) at
+the repository commit c588b4ab1d3632a091f9889c018de5c85af13516:
+
+- G168-compute-convex-hull.json: compute_convex_hull
+- G168-facet-reference-normal.json: find_facet_reference_point_normal
+- G168-inward-hull-facets.json: find_convex_hull_facet_normal_inside
+- G168-facet-normal-membership.json: is_in_convex_hull_with_facet_normal
+- G169-linear-programming-membership.json: is_in_convex_hull_linear_programming
+
+Each file has a "description" field that states the behavior and the test
+tolerance. A nonfinite value is written as {"state": "nonfinite", "value":
+"nan" | "positive_infinity" | "negative_infinity"}, and an omitted value as
+{"state": "unavailable"}. The tests in point_hull_functions.rs and
+hull_linear_programming.rs read these files.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

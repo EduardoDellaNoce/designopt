@@ -1,0 +1,183 @@
+{
+ "description": "find_convex_hull_facet_normal_inside(points) of DesignOptPy: per facet, keyed by its sorted vertex set, the center reference point, the inward unit normal, and the nonnegative facet offset max(0, max over points x of -((x - p) . n)); and the hull measure. Tolerance: points and normals absolute 1e-12; offsets in [0, 1e-12] in both implementations; measure relative 1e-12.",
+ "cases": [
+  {
+   "name": "five-point-triangle",
+   "points": [
+    [
+     0.1,
+     0.2
+    ],
+    [
+     0.7,
+     0.3
+    ],
+    [
+     0.4,
+     0.9
+    ],
+    [
+     0.35,
+     0.45
+    ],
+    [
+     0.3,
+     0.6
+    ]
+   ],
+   "measure": 0.19499999999999998,
+   "facets": [
+    {
+     "vertex_set": [
+      0,
+      1
+     ],
+     "facet_point": [
+      0.39999999999999997,
+      0.25
+     ],
+     "inward_normal": [
+      -0.16439898730535726,
+      0.9863939238321437
+     ],
+     "facet_offset": 6.938893903907228e-18
+    },
+    {
+     "vertex_set": [
+      0,
+      2
+     ],
+     "facet_point": [
+      0.25,
+      0.55
+     ],
+     "inward_normal": [
+      0.9191450300180579,
+      -0.39391929857916774
+     ],
+     "facet_offset": 0.0
+    },
+    {
+     "vertex_set": [
+      1,
+      2
+     ],
+     "facet_point": [
+      0.55,
+      0.6
+     ],
+     "inward_normal": [
+      -0.894427190999916,
+      -0.44721359549995787
+     ],
+     "facet_offset": 0.0
+    }
+   ]
+  },
+  {
+   "name": "tetrahedron-with-interior-point",
+   "points": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     0.1,
+     0.1,
+     0.1
+    ]
+   ],
+   "measure": 0.16666666666666669,
+   "facets": [
+    {
+     "vertex_set": [
+      0,
+      1,
+      2
+     ],
+     "facet_point": [
+      0.3333333333333333,
+      0.3333333333333333,
+      0.0
+     ],
+     "inward_normal": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "facet_offset": -0.0
+    },
+    {
+     "vertex_set": [
+      0,
+      1,
+      3
+     ],
+     "facet_point": [
+      0.3333333333333333,
+      0.0,
+      0.3333333333333333
+     ],
+     "inward_normal": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "facet_offset": -0.0
+    },
+    {
+     "vertex_set": [
+      0,
+      2,
+      3
+     ],
+     "facet_point": [
+      0.0,
+      0.3333333333333333,
+      0.3333333333333333
+     ],
+     "inward_normal": [
+      1.0,
+      1.1102230246251565e-16,
+      0.0
+     ],
+     "facet_offset": 3.700743415417188e-17
+    },
+    {
+     "vertex_set": [
+      1,
+      2,
+      3
+     ],
+     "facet_point": [
+      0.3333333333333333,
+      0.3333333333333333,
+      0.3333333333333333
+     ],
+     "inward_normal": [
+      -0.5773502691896257,
+      -0.5773502691896258,
+      -0.5773502691896257
+     ],
+     "facet_offset": 1.1102230246251565e-16
+    }
+   ]
+  }
+ ]
+}

@@ -19,5 +19,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# Exact float parsing, so the reference vectors read back bit for bit (as in designopt-xray).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
 [lints]
 workspace = true

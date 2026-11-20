@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Convex hull figures
+
+- Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two
+  coordinates: a segment at `y = 0` between the smallest and the largest indexed value (vertical range
+  `[-1, 1]` unless `y_limits` is given), or one separate segment per edge on one scale. The line is 1.8
+  pixels wide in the first item color. `plotted` counts the facets.
+- Add `convex_hull_scene(points, facet_indices)`, which turns supplied triangular facets in three
+  coordinates into a `Scene3d` with one triangle per facet at opacity 0.15. Render it with `scene3d_svg`.
+- Both figures draw the supplied geometry only. They reject nonfinite points, an empty facet list, a facet
+  width other than the coordinate count, and an index outside the points.
+
 ### Figure appearance, second pass
 
 - Interface change: `PlotOptions` gains `color_label` (names the color key of `heatmap_svg` and

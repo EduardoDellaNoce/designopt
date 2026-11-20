@@ -482,7 +482,9 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                 }
                 "thinning_distance_metric" => {
                     options.thinning_distance_metric =
-                        metric_from_python(Some(value.cast::<PyDict>()?))?
+                        designopt_core::DistanceMetricSource::Supplied(metric_from_python(Some(
+                            value.cast::<PyDict>()?,
+                        ))?)
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(

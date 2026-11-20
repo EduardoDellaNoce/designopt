@@ -110,8 +110,10 @@ pub struct GeometryWorkPolicy {
     pub maximum_cells: Option<usize>,
     /// Maximum convex-distance linear programs per complete comparison. None disables this count cap.
     pub maximum_linear_programs: Option<usize>,
-    /// Maximum simplex pivots per convex-distance solve. A zero cap permits no pivot work.
-    /// None uses a limit that grows with the size of the program.
+    /// Maximum simplex pivots per convex-distance solve, and per program of the linear-programming
+    /// membership test (`is_in_convex_hull_linear_programming`). A zero cap permits no pivot work.
+    /// None uses a limit that grows with the size of the program. A convex distance that reaches the cap
+    /// reports `WorkLimit`. A membership program that reaches it gives that query the inconclusive score NaN.
     pub maximum_linear_program_iterations: Option<usize>,
 }
 

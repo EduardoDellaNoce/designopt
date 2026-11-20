@@ -8,6 +8,7 @@
 //! It inserts each remaining point by replacing visible facets with facets on the horizon.
 //! The horizon contains ridges shared by one visible and one retained facet.
 //! A final closed-boundary and point-containment check rejects inconsistent geometry.
+//! The construction (`native_hull`) also serves the point-matrix hull functions of `point_hull`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -131,60 +132,10 @@ impl ConvexHullRegion {
         }
         // A positive rank proves positive evidence spans. Construction tolerances are relative to these spans.
         let spans = envelope.lengths();
-        let scaled = Array2::from_shape_fn(points.dim(), |(i, j)| {
-            (points[[i, j]] - envelope.lower()[j]) / spans[j]
-        });
-        validate_points(scaled.view(), dimension)?;
-        let tolerance = 128.0 * f64::EPSILON * (dimension as f64).powf(1.5);
-        let (mut facets, mut interior) = build_facets(scaled.view(), tolerance, policy)?;
-        validate_hull(scaled.view(), &facets, tolerance)?;
-        // A point in the middle of a flat face is not a vertex, so it is dropped.
-        // Growth moves every vertex, so such a point would otherwise bulge past its neighbors.
-        let extreme = extreme_points(scaled.nrows(), &facets, dimension, tolerance);
-        if extreme.len() < facet_vertices(&facets).len()
-            && let Ok((simplified, center)) =
-                build_facets(scaled.select(Axis(0), &extreme).view(), tolerance, policy)
-        {
-            let mut simplified = simplified;
-            for face in &mut simplified {
-                for vertex in &mut face.vertices {
-                    *vertex = extreme[*vertex];
-                }
-            }
-            // A failed check keeps the complete triangulation, which describes the same set.
-            if validate_hull(scaled.view(), &simplified, tolerance).is_ok() {
-                facets = simplified;
-                interior = center;
-            }
-        }
-        // Each boundary simplex and the fixed interior point form a disjoint volume cone.
-        let mut scaled_measure = 0.0;
-        let mut compensation = 0.0;
-        let factorial = (1..=dimension)
-            .try_fold(1.0_f64, |product, i| {
-                let next = product * i as f64;
-                next.is_finite().then_some(next)
-            })
-            .ok_or_else(|| {
-                unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "hull dimension factorial overflowed",
-                )
-            })?;
-        for face in &facets {
-            let entry = |row: usize, col: usize| scaled[[face.vertices[col], row]] - interior[row];
-            let cone = cone_determinant(dimension, entry).abs() / factorial;
-            if !cone.is_finite() || cone == 0.0 {
-                return Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "hull volume cone is unrepresentable",
-                ));
-            }
-            let adjusted = cone - compensation;
-            let next = scaled_measure + adjusted;
-            compensation = (next - scaled_measure) - adjusted;
-            scaled_measure = next;
-        }
+        let NativeHull {
+            mut facets,
+            scaled_measure,
+        } = native_hull(points.view(), envelope.lower().view(), spans.view(), policy)?;
         // The facets and the membership use evidence-box and unit coordinates, so they do not depend on this product.
         // A volume outside the floating-point range therefore makes only the measure unavailable.
         // A zero cone above is different: it is a degenerate facet, and it makes the fit unavailable.
@@ -522,6 +473,98 @@ fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
         == dimension)
 }
 
+/// Facets and volume of the native hull construction, in the coordinates of the bounding box of its rows.
+pub(crate) struct NativeHull {
+    /// Simplicial boundary facets. Vertices index the input rows. Normals and offsets use box coordinates.
+    pub(crate) facets: Vec<HullFacet>,
+    /// Hull volume in box coordinates: the compensated sum of the cones from the interior point to each facet.
+    pub(crate) scaled_measure: f64,
+}
+
+/// Build the native convex hull of finite full-rank rows in the coordinates of a box.
+///
+/// Inputs: `points` with one row per point; the box `lower` corner and its finite positive `spans`, one per column.
+/// Use the bounding box of the rows, so construction tolerances are relative to the rows.
+/// `ConvexHullRegion` fits and the point-matrix function `compute_convex_hull` share these steps:
+/// 1. Map each row to box coordinates `(x - lower) / span` and require finite values.
+/// 2. Build the facets by incremental visible-facet insertion (`build_facets`).
+/// 3. Check the closed boundary and the containment of every row (`validate_hull`).
+/// 4. Drop rows that are not extreme points, such as a point in the middle of a flat face. A failed rebuild or
+///    check keeps the complete triangulation, which describes the same set.
+/// 5. Sum the volume cones from the fixed interior point to each facet, with compensated summation.
+///
+/// Output: the facets, whose vertex indices refer to the input rows, and the volume in box coordinates.
+/// Multiply by the spans (`physical_measure`) for the physical volume. No facet has zero volume: `make_facet`
+/// rejects a facet whose unit edges lack rank `d - 1`, and a zero cone makes the construction unavailable.
+/// Errors: `InvalidInput` for box coordinates that are not finite; `Degenerate`, `HullConsistency`, and
+/// `ArithmeticUnavailable` for unreliable geometry; `WorkLimit` when the live facets exceed `policy.maximum_facets`.
+pub(crate) fn native_hull(
+    points: ArrayView2<'_, f64>,
+    lower: ArrayView1<'_, f64>,
+    spans: ArrayView1<'_, f64>,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<NativeHull> {
+    let dimension = points.ncols();
+    let scaled = Array2::from_shape_fn(points.dim(), |(i, j)| {
+        (points[[i, j]] - lower[j]) / spans[j]
+    });
+    validate_points(scaled.view(), dimension)?;
+    let tolerance = 128.0 * f64::EPSILON * (dimension as f64).powf(1.5);
+    let (mut facets, mut interior) = build_facets(scaled.view(), tolerance, policy)?;
+    validate_hull(scaled.view(), &facets, tolerance)?;
+    // A point in the middle of a flat face is not a vertex, so it is dropped.
+    // Growth moves every vertex, so such a point would otherwise bulge past its neighbors.
+    let extreme = extreme_points(scaled.nrows(), &facets, dimension, tolerance);
+    if extreme.len() < facet_vertices(&facets).len()
+        && let Ok((simplified, center)) =
+            build_facets(scaled.select(Axis(0), &extreme).view(), tolerance, policy)
+    {
+        let mut simplified = simplified;
+        for face in &mut simplified {
+            for vertex in &mut face.vertices {
+                *vertex = extreme[*vertex];
+            }
+        }
+        // A failed check keeps the complete triangulation, which describes the same set.
+        if validate_hull(scaled.view(), &simplified, tolerance).is_ok() {
+            facets = simplified;
+            interior = center;
+        }
+    }
+    // Each boundary simplex and the fixed interior point form a disjoint volume cone.
+    let mut scaled_measure = 0.0;
+    let mut compensation = 0.0;
+    let factorial = (1..=dimension)
+        .try_fold(1.0_f64, |product, i| {
+            let next = product * i as f64;
+            next.is_finite().then_some(next)
+        })
+        .ok_or_else(|| {
+            unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "hull dimension factorial overflowed",
+            )
+        })?;
+    for face in &facets {
+        let entry = |row: usize, col: usize| scaled[[face.vertices[col], row]] - interior[row];
+        let cone = cone_determinant(dimension, entry).abs() / factorial;
+        if !cone.is_finite() || cone == 0.0 {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "hull volume cone is unrepresentable",
+            ));
+        }
+        let adjusted = cone - compensation;
+        let next = scaled_measure + adjusted;
+        compensation = (next - scaled_measure) - adjusted;
+        scaled_measure = next;
+    }
+    Ok(NativeHull {
+        facets,
+        scaled_measure,
+    })
+}
+
 /// Build simplicial facets of finite full-rank rows with incremental visible-facet insertion.
 /// Return the facets, whose vertices index `points`, and the interior point of the initial simplex.
 /// The policy limits live facets before each complete insertion. It does not approximate the hull.
@@ -681,7 +724,9 @@ fn cone_determinant(dimension: usize, entry: impl Fn(usize, usize) -> f64) -> f6
 
 /// Convert a measure in evidence-box coordinates to a physical measure by a direct product.
 /// A logarithm sum replaces the product only when the product in this order overflows or underflows.
-fn physical_measure(scaled_measure: f64, spans: ArrayView1<'_, f64>) -> f64 {
+/// For a positive finite measure and finite positive spans, the result lies in `[0, +inf]`: a volume above
+/// the floating-point range gives `+inf`, and a positive volume below it rounds to zero.
+pub(crate) fn physical_measure(scaled_measure: f64, spans: ArrayView1<'_, f64>) -> f64 {
     let direct = spans
         .iter()
         .fold(scaled_measure, |product, span| product * span);

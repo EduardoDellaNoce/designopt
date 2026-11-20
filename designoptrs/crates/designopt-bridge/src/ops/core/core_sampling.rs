@@ -264,7 +264,8 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
             }
             "line_search_first_search" => o.line_search_first_search = ray(v.as_text()?, key)?,
             "thinning_distance_metric" => {
-                o.thinning_distance_metric = super::distance::metric(Some(v))?
+                o.thinning_distance_metric =
+                    DistanceMetricSource::Supplied(super::distance::metric(Some(v))?)
             }
             _ => unreachable!("checked keys"),
         }

@@ -58,8 +58,8 @@ Layout rules:
 - In a history or a curve with an increasing x order, a value with a finite coordinate and a missing
   response is marked by an open triangle on the horizontal axis, outside the data area, and counted in the
   legend. Curves with `CoordinateOrder::AsProvided` and scatters can use such records as line breaks.
-- Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `surrogate_svg`, 3D
-  scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
+- Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `convex_hull_svg` with two
+  coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
   "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
 
@@ -139,6 +139,7 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
+| `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -291,6 +292,24 @@ Mean-depth sorting approximates occlusion. Intersecting triangles can render wit
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
 `ellipsoid_scene` builds a bounded surface from a center and three semi-axis vectors.
 Equal orthogonal semi-axis vectors produce a sphere. Segment counts control the approximation detail.
+
+The two hull figures draw supplied convex hull facets, for example those of
+`designopt_regions::compute_convex_hull`. They do not compute, check, or repair a hull.
+Each facet is one row of zero-based point indices, with one index per coordinate.
+Finite points, at least one facet, a facet width equal to the coordinate count, and indices below the
+point count are required. Other input is an error.
+
+- `convex_hull_svg` takes one or two coordinates. With one coordinate, it draws one horizontal
+  segment at `y = 0` from the smallest to the largest indexed value, with a marker at each end.
+  The vertical axis carries no data, so it spans `[-1, 1]` unless `y_limits` is given.
+  With two coordinates, each facet (edge) is one separate solid segment, so the facet order cannot
+  create diagonal chords, and both axes use one scale. The line is 1.8 pixels wide in the first item
+  color, which has no good or bad meaning, and has no legend entry.
+  `plotted` counts the facets, and the count note names them. More than `max_points / 2` facets, or
+  three or more coordinates, are an error.
+- `convex_hull_scene` takes exactly three coordinates. It returns a `Scene3d` with one translucent
+  triangle per facet (opacity 0.15) and no lines, so points inside the hull stay visible.
+  Render it with `scene3d_svg`.
 
 ## Structural diagnostic diagrams
 
