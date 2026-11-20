@@ -569,6 +569,23 @@ These sample-derived region utilities do not certify a physical feasible region.
 `grow_positive_label_region` remains an existing native extension after removal of the target Python helper.
 Its continued availability is not a target-parity claim.
 
+## Masked-subset positions
+
+A Boolean mask over a full list selects a subset: its true entries, in their order.
+`convert_index_base(is_in_subset, query, direction)` translates zero-based positions between the two lists.
+`IndexBaseDirection::SubsetToFull` (`"subset-to-full"`) reads subset positions and returns full-list positions
+through the list of true positions. `IndexBaseDirection::FullToSubset` (`"full-to-subset"`) reads full-list positions
+and returns subset positions through the running count of true entries minus one, a prefix sum.
+For the mask `[true, false, true, false, true]`, subset positions `[0, 1, 2]` map to `[0, 2, 4]`, and full positions
+`[0, 1, 2, 3, 4]` map to `[0, None, 1, None, 2]`. On the selected entries the two maps are inverse, and the conversion is exact.
+`IndexQuery::Positions` holds positions, one query per column; each entry is converted on its own, so shape, order,
+and repetitions stay. `IndexQuery::Mask` holds a Boolean mask over the source list, one query per column; its result has
+`k` rows, the largest true count of one column, and shorter columns end with `None` padding.
+`IndexBaseConversion::positions` marks an unavailable position with `None`: a full position outside the subset, or padding.
+`IndexBaseConversion::mask` is the `(n_destination, p)` destination mask of every available position; it cannot show order.
+The direction has no default, and its names are exact. A one-dimensional query is one column.
+An empty mask, a position at or above the source length, and a Boolean query without one row per source entry are input errors.
+
 ## Structured grids and classification
 
 `compute_design_space_grid_value` evaluates scalar primary and optional secondary outputs over one to three free coordinates.

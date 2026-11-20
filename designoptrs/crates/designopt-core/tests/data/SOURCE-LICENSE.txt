@@ -12,6 +12,9 @@ DesignOptPy implementation of the same behavior (package designoptpy-core):
 - G182-distance-function-selectors.json: the four region selectors of
   designoptpy.core.regions with a weighted city-block distance function. The
   tests in custom_distance_functions.rs read it.
+- G189-index-base-conversion.json: the position conversion between a full
+  list and its masked subset (designoptpy.core.arrays.convert_index_base).
+  The tests in index_base_conversion.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

@@ -84,6 +84,8 @@ pub use hit_and_run::{
     HitAndRunHistory, HitAndRunOptions, HitAndRunProposal, HitAndRunResult, HitAndRunTermination,
     HitAndRunThinning, HitAndRunTransition, RaySearchStrategy, sample_hit_and_run,
 };
+mod indexing;
+pub use indexing::{IndexBaseConversion, IndexBaseDirection, IndexQuery, convert_index_base};
 mod latin;
 pub use latin::{
     LatinCandidateDiagnostics, LatinHypercubeCriterion, LatinHypercubeOptions,

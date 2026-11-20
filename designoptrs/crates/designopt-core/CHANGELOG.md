@@ -29,6 +29,12 @@
   another shape is `InvalidInput`, and a NaN, infinite, or negative distance is `Numerical`. Pair counts are the sums of
   the requested block sizes. A function adds no entry to `effective_metrics`, and `effective_metric` stays `None`.
   This covers metrics without a named variant, such as Hamming or Spearman distance. The plain functions do not change.
+- Add `convert_index_base(is_in_subset, IndexQuery, IndexBaseDirection) -> IndexBaseConversion { positions, mask }`,
+  which translates zero-based positions between a full list and the subset that a Boolean mask selects.
+  `IndexBaseDirection` has the exact names `"subset-to-full"` and `"full-to-subset"` (`as_str`, `from_name`) and no
+  default. `IndexQuery::Positions` converts every entry and keeps shape, order, and repetitions; `IndexQuery::Mask`
+  selects source positions per column and pads shorter columns. `None` marks a full position outside the subset or
+  padding. An empty mask, an out-of-range position, and a Boolean query of another row count return `InvalidInput`.
 - The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`; `tests/data/SOURCE-LICENSE.txt`
   describes them.
 
