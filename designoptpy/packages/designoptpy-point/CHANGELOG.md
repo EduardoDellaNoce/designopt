@@ -124,6 +124,11 @@ This distribution provides point optimization: the search for one best design. I
 - `DifferentialEvolutionIteration` has the new required field `recombination_factors`, the uniform draws that binomial crossover compared with `CR`,
   and the properties `base_vectors` (`x_r1`) and `difference_vectors` (`x_r2 - x_r3`, unscaled and unclipped).
   Before, the record kept only the mask, so the draw behind a decision was lost. The random stream and seeded results do not change.
+- `PopulationOptions.retain_evaluations` and `CovarianceMatrixAdaptationOptions.retain_evaluations` (default False) keep the objective decomposition (`ObjectiveEvaluation`) of every evaluated row.
+  The records fill `PopulationIteration.population_evaluations` and `evaluation` (the incumbent; it was always None before), `DifferentialEvolutionIteration.trial_evaluations`,
+  and `PopulationOptimizationResult.initial_population_evaluations` and `final_evaluation`. Each entry explains the value at the same index; `None` marks a skipped objective.
+  `ObjectiveEvaluator.values_constraints_and_records` and `constraints_then_feasible_records` are the record paths of `values_and_constraints` and `constraints_then_feasible_values`; they make the same callback calls.
+  Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row. Counts, draws, designs, and statuses do not change.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

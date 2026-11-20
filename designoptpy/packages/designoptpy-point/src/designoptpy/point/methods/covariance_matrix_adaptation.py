@@ -85,7 +85,12 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations, with_row_cap
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designoptpy.point.methods.population import _ranks_before, _selection_excess
+from designoptpy.point.methods.population import (
+    EvaluationRecords,
+    _evaluate_batch,
+    _ranks_before,
+    _selection_excess,
+)
 from designoptpy.point.options import (
     ConstraintSelection,
     _validate_constraint_selection,
@@ -154,6 +159,16 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     rows, the callback order becomes constraints first, and ``max_evaluations`` still reserves
     ``1 + problem.constraints.callback_count`` rows per design. Contract: a row-independent
     objective callback. In the mapped workflows the option adds model rows; keep it off there.
+
+    retain_evaluations (default False) selects whether the records keep the objective
+    decomposition (``ObjectiveEvaluation``) of the evaluated designs. True runs the penalty and
+    barrier policies of ``evaluation`` for every evaluated row, also with
+    ``penalty_constant=0``, and keeps one record per row: ``population_evaluations`` (the
+    offspring) and ``evaluation`` (the incumbent) of each generation record, and
+    ``initial_population_evaluations`` (the evaluated initial mean) and ``final_evaluation``
+    (the returned design) of the result. A ``None`` entry marks an objective that
+    ``skip_infeasible_objectives`` skipped. It changes no callback row count, no random draw, no
+    design, and no status. Tradeoff: policy work and memory grow with the evaluated rows.
     """
 
     max_iterations: int = 300
@@ -170,6 +185,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     constraint_selection: ConstraintSelection = "feasible-first"
     reuse_eigendecomposition: bool = False
     skip_infeasible_objectives: bool = False
+    retain_evaluations: bool = False
 
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
@@ -209,6 +225,8 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
             raise TypeError("evaluation must be EvaluationOptions.")
         if not isinstance(self.reuse_eigendecomposition, bool):
             raise TypeError("reuse_eigendecomposition must be a boolean.")
+        if not isinstance(self.retain_evaluations, bool):
+            raise TypeError("retain_evaluations must be a boolean.")
         _validate_constraint_selection(self.constraint_selection, self.evaluation)
         _validate_skip_infeasible_objectives(
             self.skip_infeasible_objectives, self.constraint_selection
@@ -372,35 +390,44 @@ def _bounded_covariance_matrix_adaptation(
         used = evaluator.objective_evaluations + evaluator.constraint_evaluations
         return (options.max_evaluations - used) // rows_per_design
 
-    def evaluate(designs: FloatArray) -> tuple[FloatArray, ConstraintValues]:
-        """Return the merits and the constraint values of a batch.
+    def evaluate(
+        designs: FloatArray,
+    ) -> tuple[FloatArray, ConstraintValues, EvaluationRecords | None]:
+        """Return the merits, the constraint values, and the optional records of a batch.
 
         With ``skip_infeasible_objectives`` the evaluator calls the constraints first and the
         objective only at the feasible rows; an infeasible row has the unavailable merit
-        positive infinity.
+        positive infinity. With ``retain_evaluations`` the same batches also give one
+        decomposition record per row.
 
         Parameters
         ----------
         designs : FloatArray
-            One design vector or design rows, shape (n_rows, n_variables).
+            Design rows, shape (n_rows, n_variables).
 
         Returns
         -------
-        tuple[FloatArray, ConstraintValues]
-            Merits, shape (n_rows,), and the constraint values of the same rows.
+        tuple[FloatArray, ConstraintValues, EvaluationRecords | None]
+            Merits, shape (n_rows,), the constraint values of the same rows, and their records
+            (None at a skipped objective), or None without ``retain_evaluations``.
         """
-        if options.skip_infeasible_objectives:
-            values, constraints, _ = evaluator.constraints_then_feasible_values(designs)
-            return values, constraints
-        return evaluator.values_and_constraints(designs)
+        return _evaluate_batch(
+            evaluator,
+            designs,
+            skip_infeasible_objectives=options.skip_infeasible_objectives,
+            retain_evaluations=options.retain_evaluations,
+        )
 
     initial_values: FloatArray | None = None
     # The one-row batch of the initial mean gives its constraint witness directly.
     initial_witness: ConstraintValues | None = None
+    initial_records: EvaluationRecords | None = None
     unevaluated_message = "max_evaluations admits no complete design evaluation."
     if remaining_designs() >= 1:
         try:
-            initial_values, initial_witness = evaluate(initial_point)
+            initial_values, initial_witness, initial_records = evaluate(
+                initial_point.reshape(1, -1)
+            )
         except EvaluationBudgetExceededError as error:
             unevaluated_message = (
                 f"Evaluation budget denied the initial {error.callback_kind} batch."
@@ -433,6 +460,8 @@ def _bounded_covariance_matrix_adaptation(
     # constraint values observed in the same callback batch.
     best_point, best_value, best_witness = initial_point.copy(), initial_value, initial_witness
     best_excess = float(_selection_excess(best_witness, options.constraint_selection)[0])
+    # With retain_evaluations, the incumbent also carries the record of its observation.
+    best_record = None if initial_records is None else initial_records[0]
     initial_population = initial_point.reshape(1, -1)
     population, values = initial_population.copy(), initial_values.copy()
     history: list[CovarianceMatrixAdaptationIteration] = []
@@ -496,7 +525,7 @@ def _bounded_covariance_matrix_adaptation(
             offspring = np.tile(initial_point, (population_size, 1))
             offspring[:, free] = lower[free] + normalized_population * width[free]
             try:
-                offspring_values, offspring_constraints = evaluate(offspring)
+                offspring_values, offspring_constraints, offspring_records = evaluate(offspring)
             except EvaluationBudgetExceededError as error:
                 # Keep the last evaluated population; the denied generation has no values.
                 status = OptimizationStatus.MAX_EVALUATIONS
@@ -509,6 +538,8 @@ def _bounded_covariance_matrix_adaptation(
                 best_point, best_value = population[ordering[0]].copy(), float(values[ordering[0]])
                 best_excess = float(excess[ordering[0]])
                 best_witness = offspring_constraints.row(int(ordering[0]))
+                if offspring_records is not None:
+                    best_record = offspring_records[int(ordering[0])]
             selected = ordering[:parent_count]
             selected_steps = (normalized_population[selected] - mean) / step_size
             mean_step = np.sum(weights[:, None] * selected_steps, axis=0)
@@ -554,6 +585,10 @@ def _bounded_covariance_matrix_adaptation(
                     population=population,
                     population_objectives=values,
                     population_constraint_excess=excess,
+                    evaluation=best_record,
+                    population_evaluations=(
+                        None if offspring_records is None else tuple(offspring_records)
+                    ),
                     free_indices=free,
                     starting_mean=starting_mean,
                     mean=physical_mean,
@@ -612,4 +647,8 @@ def _bounded_covariance_matrix_adaptation(
         # The witness of the accepted observation of the incumbent qualifies it.
         final_constraints=best_witness,
         initial_rng_state=initial_rng_state,
+        initial_population_evaluations=(
+            None if initial_records is None else tuple(initial_records)
+        ),
+        final_evaluation=best_record,
     )

@@ -109,6 +109,7 @@ from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
+    ObjectiveEvaluation,
     OptimizationStatus,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -231,6 +232,12 @@ class DifferentialEvolutionIteration(PopulationIteration):
         generation the row indexes ``trial_vectors``. A trial evaluated in this generation names
         this generation and its own row. A trial equal to its target requests no observation and
         holds (-1, -1). None when the run kept no store.
+    trial_evaluations : tuple[ObjectiveEvaluation | None, ...] | None
+        With ``retain_evaluations=True``: one decomposition record per row of ``trial_vectors``,
+        the record of the observation behind the trial value. A trial equal to its target takes
+        its target's record, and a trial served by the exact-design store takes the stored
+        record. A ``None`` entry marks an objective that ``skip_infeasible_objectives`` skipped.
+        None when not retained (the default).
     """
 
     donor_indices: IntArray
@@ -242,6 +249,7 @@ class DifferentialEvolutionIteration(PopulationIteration):
     accepted: BoolArray
     evaluation_is_reused: BoolArray | None = None
     evaluation_origin: IntArray | None = None
+    trial_evaluations: tuple[ObjectiveEvaluation | None, ...] | None = None
 
     @property
     def base_vectors(self) -> FloatArray:
@@ -386,14 +394,16 @@ def differential_evolution(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, records = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, _, _, records = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
     initial_values = values.copy()
+    # With retain_evaluations, each target carries the record of the observation of its value.
+    initial_records = None if records is None else list(records)
     best_index = _best_index(values, excess)
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
@@ -441,13 +451,15 @@ def differential_evolution(
         is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
         trial_excess = excess.copy()
+        # A trial equal to its target also keeps its target's record.
+        trial_records = None if records is None else list(records)
         # Store diagnostics: a trial equal to its target requests no observation.
         reused = np.zeros(size, dtype=bool)
         origins = np.full((size, 2), -1, dtype=np.int64)
         if np.any(is_new):
             try:
                 if store is None:
-                    trial_values[is_new], trial_excess[is_new] = _values_and_excess(
+                    trial_values[is_new], trial_excess[is_new], new_records = _values_and_excess(
                         evaluator, trials[is_new], options
                     )
                 else:
@@ -456,17 +468,24 @@ def differential_evolution(
                         trial_excess[is_new],
                         reused[is_new],
                         origins[is_new],
+                        new_records,
                     ) = store.evaluate(evaluator, trials[is_new], iteration, rows[is_new])
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
                 break
+            if trial_records is not None and new_records is not None:
+                for trial_row, record in zip(np.flatnonzero(is_new), new_records, strict=True):
+                    trial_records[trial_row] = record
 
         # Step 4: Selection. Replace a target only when its trial ranks strictly before it.
         accepted = _ranks_before(trial_values, trial_excess, values, excess)
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]
         excess[accepted] = trial_excess[accepted]
+        if records is not None and trial_records is not None:
+            for target in np.flatnonzero(accepted):
+                records[target] = trial_records[target]
         best_index = _best_index(values, excess)
         best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
         history.append(
@@ -487,6 +506,9 @@ def differential_evolution(
                 accepted=accepted,
                 evaluation_is_reused=None if store is None else reused,
                 evaluation_origin=None if store is None else origins,
+                evaluation=None if records is None else records[best_index],
+                population_evaluations=None if records is None else tuple(records),
+                trial_evaluations=None if trial_records is None else tuple(trial_records),
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -526,6 +548,8 @@ def differential_evolution(
         values,
         initial_rng_state,
         None if store is None else store.reused_rows,
+        initial_population_evaluations=initial_records,
+        final_evaluation=None if records is None else records[best_index],
     )
 
 

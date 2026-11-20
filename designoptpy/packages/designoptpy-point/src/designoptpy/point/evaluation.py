@@ -959,6 +959,44 @@ class ObjectiveEvaluator:
             constraints = ConstraintValues.empty(values.shape[0])
         return values, constraints
 
+    def values_constraints_and_records(
+        self, points: object
+    ) -> tuple[FloatArray, ConstraintValues, Callable[[int], ObjectiveEvaluation]]:
+        """Evaluate designs like :meth:`values_and_constraints` and also return a record builder.
+
+        The method makes the same callback calls and returns the same merits and constraint
+        values as :meth:`values_and_constraints`. It also runs the penalty and barrier policies
+        of the decomposition, also with ``penalty_constant=0``, so their errors surface here.
+        The record builder is the one of :meth:`evaluate_deferred`: ``record(i)`` returns the
+        :class:`ObjectiveEvaluation` of row i, equal to the record of :meth:`evaluate`. A
+        population method uses this method when it retains one record per evaluated row.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Scalar merits with shape (n_samples,), the values of :meth:`values_and_constraints`.
+        constraints : ConstraintValues
+            Constraint values with one row per design, in the supplied row order, with the
+            tolerance of each constraint source; zero-column groups without constraints.
+        record : Callable[[int], ObjectiveEvaluation]
+            Record builder. ``record(i)`` takes a row index ``0 <= i < n_samples``.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, policy outputs, or raw numerical values are
+            invalid.
+        """
+        values, constraints, record = self._evaluate(points, include_records=True)
+        # A record always computes the constraint values, also the zero-column ones.
+        assert constraints is not None and record is not None
+        return values, constraints, record
+
     def constraints_then_feasible_values(
         self, points: object
     ) -> tuple[FloatArray, ConstraintValues, BoolArray]:
@@ -1001,6 +1039,84 @@ class ObjectiveEvaluator:
             The evaluation policy has a constraint term, or the callbacks, the scalarizer, or the
             raw values are invalid.
         """
+        values, constraints, evaluated, _ = self._constraints_then_feasible(
+            points, include_records=False
+        )
+        return values, constraints, evaluated
+
+    def constraints_then_feasible_records(
+        self, points: object
+    ) -> tuple[FloatArray, ConstraintValues, BoolArray, Callable[[int], ObjectiveEvaluation]]:
+        """Evaluate like :meth:`constraints_then_feasible_values` and build feasible-row records.
+
+        The method makes the same callback calls as :meth:`constraints_then_feasible_values`:
+        the constraints of every row, then the objective of the feasible rows only. It also
+        computes the decomposition of each evaluated row from the constraint values that this
+        call already observed, so no callback runs twice. It runs the penalty and barrier
+        policies of these rows, also with ``penalty_constant=0``. A skipped row has no
+        objective, so it has no record.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Merit per row, shape (n_samples,): the merit at a feasible row, and positive infinity
+            (unavailable) at an infeasible row. ``record(i).objective`` equals ``values[i]``.
+        constraints : ConstraintValues
+            Constraint values of every row, in the supplied row order, with source tolerances.
+        evaluated : BoolArray
+            True for a row whose objective was evaluated, shape (n_samples,).
+        record : Callable[[int], ObjectiveEvaluation]
+            Record builder. ``record(i)`` takes the batch index of an evaluated row and returns
+            its :class:`ObjectiveEvaluation`, whose ``constraints`` is the row of
+            ``constraints``.
+
+        Raises
+        ------
+        ValueError
+            The evaluation policy has a constraint term, the callbacks, the scalarizer, the
+            policies, or the raw values are invalid, or ``record`` receives a skipped row.
+        """
+        values, constraints, evaluated, record = self._constraints_then_feasible(
+            points, include_records=True
+        )
+        assert record is not None  # include_records=True always gives a record builder.
+        return values, constraints, evaluated, record
+
+    def _constraints_then_feasible(
+        self, points: object, *, include_records: bool
+    ) -> tuple[
+        FloatArray, ConstraintValues, BoolArray, Callable[[int], ObjectiveEvaluation] | None
+    ]:
+        """Share the constraints-first evaluation with and without decomposition records.
+
+        :meth:`constraints_then_feasible_values` documents the behavior and
+        :meth:`constraints_then_feasible_records` the records.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+        include_records : bool
+            True runs the decomposition of the evaluated rows and returns a record builder.
+
+        Returns
+        -------
+        values, constraints, evaluated
+            As :meth:`constraints_then_feasible_values` returns them.
+        record : Callable[[int], ObjectiveEvaluation] | None
+            Builder that takes a batch index of an evaluated row, or None without records.
+
+        Raises
+        ------
+        ValueError
+            The evaluation policy has a constraint term, or a callback, the scalarizer, a policy,
+            or a raw value is invalid.
+        """
         constraint_terms = self.options.penalty_constant > 0.0 or any(
             np.any(np.asarray(getattr(self.options, name)) != 0.0)
             for name in (
@@ -1023,9 +1139,49 @@ class ObjectiveEvaluator:
             )
         evaluated = constraints.violation(None) == 0.0
         values = np.full(samples.shape[0], np.inf)
-        if np.any(evaluated):
-            _, values[evaluated] = self._scalarized_objective(samples[evaluated])
-        return values, constraints, evaluated
+        if not include_records:
+            if np.any(evaluated):
+                _, values[evaluated] = self._scalarized_objective(samples[evaluated])
+            return values, constraints, evaluated, None
+        rows = np.flatnonzero(evaluated)
+        subset_record: Callable[[int], ObjectiveEvaluation] | None = None
+        if rows.size:
+            base, unconstrained = self._scalarized_objective(samples[rows])
+            # The decomposition of the evaluated rows reads the constraint rows of this call.
+            subset = ConstraintValues(
+                constraints.inequality[rows],
+                constraints.equality[rows],
+                inequality_tolerance=constraints.inequality_tolerance,
+                equality_tolerance=constraints.equality_tolerance,
+            )
+            values[rows], subset_record = self._merit(
+                samples[rows], base, unconstrained, subset, include_records=True
+            )
+        position = {int(row): index for index, row in enumerate(rows)}
+
+        def record(index: int) -> ObjectiveEvaluation:
+            """Build the decomposition record of one evaluated row of the batch.
+
+            Parameters
+            ----------
+            index : int
+                Batch index of an evaluated (feasible) row.
+
+            Returns
+            -------
+            ObjectiveEvaluation
+                New read-only record of the row.
+
+            Raises
+            ------
+            ValueError
+                The row was skipped, so it has no objective and no record.
+            """
+            if subset_record is None or index not in position:
+                raise ValueError("a skipped row has no objective and no evaluation record.")
+            return subset_record(position[index])
+
+        return values, constraints, evaluated, record
 
     def _scalarized_objective(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
         """Evaluate the objective callback once and scalarize its columns.
@@ -1170,7 +1326,53 @@ class ObjectiveEvaluator:
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
+        objective, record = self._merit(
+            samples, base, unconstrained, constraints, include_records=include_records
+        )
+        return objective, constraints, record
 
+    def _merit(
+        self,
+        samples: FloatArray,
+        base: FloatArray,
+        unconstrained: FloatArray,
+        constraints: ConstraintValues,
+        *,
+        include_records: bool,
+    ) -> tuple[FloatArray, Callable[[int], ObjectiveEvaluation] | None]:
+        """Add the configured constraint terms to scalarized objectives and build the records.
+
+        :meth:`_evaluate` documents the merit formula. This method holds its constraint-term
+        part, so the evaluation of all rows and the constraints-first evaluation of the
+        feasible rows (:meth:`constraints_then_feasible_records`) share one formula.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Validated design rows, shape (n_samples, n_variables).
+        base : FloatArray
+            Raw objective matrix of these rows, shape (n_samples, n_objectives).
+        unconstrained : FloatArray
+            Scalarized objective of these rows, shape (n_samples,).
+        constraints : ConstraintValues
+            Constraint values of these rows, one row per sample.
+        include_records : bool
+            True runs the penalty and barrier policies also with ``penalty_constant=0`` and
+            returns a record builder.
+
+        Returns
+        -------
+        objective : FloatArray
+            Merit per row, shape (n_samples,): finite or positive infinity.
+        record : Callable[[int], ObjectiveEvaluation] | None
+            Record builder of these rows, or None when ``include_records`` is False.
+
+        Raises
+        ------
+        ValueError
+            A policy returns invalid values, or the merit contains NaN or negative infinity.
+        """
+        penalty_terms = self.options.penalty_constant > 0.0 or include_records
         # The row sums of the penalty and barrier terms stay zero unless this branch computes them.
         inequality_penalty = equality_penalty = barrier = np.zeros(samples.shape[0])
         if penalty_terms:
@@ -1232,7 +1434,7 @@ class ObjectiveEvaluator:
             raise ValueError("merit must contain finite values or positive infinity.")
 
         if not include_records:
-            return objective, constraints, None
+            return objective, None
 
         # The builder can run after later callback calls, so it keeps its own copies of the
         # design rows and of the raw objectives, which can alias a reused callback buffer. The
@@ -1265,7 +1467,7 @@ class ObjectiveEvaluator:
                 barrier=float(barrier[index]),
             )
 
-        return objective, constraints, record
+        return objective, record
 
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.

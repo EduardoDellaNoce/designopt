@@ -547,12 +547,21 @@ class PopulationIteration(IterationRecord):
         Largest tolerance-adjusted constraint excess that selection used for each recorded row,
         shape (n_population,). It explains a survivor with a worse objective. Under
         ``constraint_selection="scalar-merit"`` selection ignores the excess, so it is all zeros.
+    population_evaluations : tuple[ObjectiveEvaluation | None, ...] | None
+        With ``retain_evaluations=True``: one decomposition record per row of ``population``,
+        the record of the observation that supplied the aligned ``population_objectives``
+        value, so ``population_evaluations[i].objective == population_objectives[i]``. A row
+        whose value comes from an earlier observation (a kept member, a repeated design, or the
+        exact-design store) holds the record of that observation. A ``None`` entry marks an
+        objective that ``skip_infeasible_objectives`` skipped. None when not retained (the
+        default). The inherited ``evaluation`` then holds the record of ``point``.
     """
 
     starting_population: FloatArray | None = None
     population: FloatArray
     population_objectives: FloatArray
     population_constraint_excess: FloatArray | None = None
+    population_evaluations: tuple[ObjectiveEvaluation | None, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -907,6 +916,20 @@ class PopulationOptimizationResult(OptimizationResult):
         Number of requested design rows that the exact-design store of
         ``reuse_evaluated_designs=True`` served from an earlier observation of the run instead
         of a new evaluation. None means that the run kept no such store (the default).
+    initial_population_evaluations : tuple[ObjectiveEvaluation | None, ...] | None
+        With ``retain_evaluations=True``: one decomposition record per row of
+        ``initial_population`` (covariance matrix adaptation: the one evaluated initial mean),
+        aligned with ``initial_population_objectives``. A ``None`` entry marks an objective that
+        ``skip_infeasible_objectives`` skipped. None when not retained, and when the evaluation
+        budget denied the initial population.
+    final_evaluation : ObjectiveEvaluation | None
+        With ``retain_evaluations=True``: the decomposition record of the solver observation of
+        the returned ``point``, so ``final_evaluation.objective`` equals the solver value of
+        ``objective_value``. None when not retained, when no design was evaluated, or when
+        ``skip_infeasible_objectives`` skipped the objective of the returned design. This is an
+        :class:`ObjectiveEvaluation`, not a mapping ``ResponseRecord``: a mapped workflow that
+        replaces ``objective_value`` after its final qualification keeps this field as the
+        solver observation.
     """
 
     initial_population: FloatArray
@@ -915,6 +938,8 @@ class PopulationOptimizationResult(OptimizationResult):
     final_population_objectives: FloatArray
     final_constraints: ConstraintValues | None = None
     reused_design_rows: int | None = None
+    initial_population_evaluations: tuple[ObjectiveEvaluation | None, ...] | None = None
+    final_evaluation: ObjectiveEvaluation | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

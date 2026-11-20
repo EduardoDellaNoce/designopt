@@ -505,6 +505,11 @@ Constraint selection:
 - A problem without constraints gives the same run in both modes. This includes the subproblems of `penalty_barrier`.
 - Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
 - Each iteration record keeps the excess that selection used in `population_constraint_excess`.
+- `retain_evaluations` (default False) keeps the objective decomposition (`ObjectiveEvaluation`: design, raw objective columns, scalarized objective, constraint values, penalty and barrier sums) of every evaluated row.
+  It fills `population_evaluations` and `evaluation` (the incumbent) of each iteration record, `trial_evaluations` of differential evolution, and `initial_population_evaluations` and `final_evaluation` of the result.
+  Each entry is the record of the observation behind the value at the same index, so `population_evaluations[i].objective == population_objectives[i]`; a kept member, a trial equal to its target, and a reused design keep the record of their original observation.
+  A `None` entry marks an objective that `skip_infeasible_objectives` skipped. The records come from the same callback batches and change no count, draw, design, or status.
+  Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row.
 - A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
 - `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
   Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
@@ -803,6 +808,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
 | Direct sampling | `sampling_optimization(problem, options=SamplingOptions(...))`; `max_evaluations` (`1000`; `0` evaluates nothing), `batch_size` (`None`: `ceil(sqrt(n))`), `lazy_sampling` (`False`), `retain_populations` (`True`) |
+| Population methods (DE, PSO, GA) | `PopulationOptions(...)`; `constraint_selection` (`"feasible-first"`), `retain_evaluations` (`False`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -816,7 +822,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
 | Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table) |
-| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level) |
+| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level), `retain_evaluations` (`False`) |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
@@ -1432,6 +1438,8 @@ Genetic fitness belongs to the parent population; the stored population follows 
 The random decision draws are part of the records: `DifferentialEvolutionIteration.recombination_factors` (one draw per coordinate, compared with `CR`),
 and `GeneticIteration.crossover_factors` (one per couple) and `mutation_factors` (one per member).
 `DifferentialEvolutionIteration.base_vectors` and `difference_vectors` give the mutation vectors before scaling and projection, computed from `starting_population` and `donor_indices`.
+With `retain_evaluations=True`, population records also explain their values: `population_evaluations` holds one `ObjectiveEvaluation` per population row,
+`evaluation` holds the record of `point`, and differential evolution adds `trial_evaluations`, one per trial. By default these fields are None.
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
@@ -1763,6 +1771,7 @@ pattern, sampling, and Pareto methods. Solver options take `None` or a positive 
 the exception is `BayesianOptions`, which also accepts `0` (see below).
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
+`PopulationOptions` and `CovarianceMatrixAdaptationOptions` have `retain_evaluations` too, default False: it keeps one decomposition record per evaluated population row, so its memory grows with the evaluated rows.
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
 `LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).

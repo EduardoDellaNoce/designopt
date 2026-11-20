@@ -46,6 +46,17 @@ row of each original observation; the result reports ``reused_design_rows``. The
 deterministic, row-independent callbacks and a row-independent scalarization policy, because the
 callbacks receive smaller batches in another composition. The random stream does not change.
 
+Decomposition records. ``retain_evaluations=True`` (default False) keeps one
+:class:`~designoptpy.point.results.ObjectiveEvaluation` per evaluated row: the design, the raw
+objective columns, the scalarized objective, the constraint values, and the penalty and barrier
+sums that explain its merit. The records come from the same callback batches, so they change no
+row count, draw, design, or status; the penalty and barrier policies then also run with
+``penalty_constant=0``. Each record travels with the value that it explains: a kept member, a
+trial equal to its target, a repeated design, and a row of the exact-design store take the record
+of the observation behind their value. So every ``*_evaluations`` entry explains the value at the
+same index, and ``evaluation`` of an iteration record explains its ``point``. A ``None`` entry
+marks an objective that ``skip_infeasible_objectives`` skipped.
+
 Fixed domain. When every coordinate is fixed, no generation can change a design. The methods then
 stop after the initial evaluation with zero generations. The status is CONVERGED, or
 NO_FINITE_CANDIDATE when the only design has no finite objective.
@@ -111,11 +122,16 @@ from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
+    ObjectiveEvaluation,
     OptimizationStatus,
     PopulationOptimizationResult,
 )
 
 IndexArray = NDArray[np.int64]
+
+# Decomposition records aligned with the rows of a batch or a population. None marks an objective
+# that skip_infeasible_objectives skipped.
+type EvaluationRecords = list[ObjectiveEvaluation | None]
 
 # Default tolerance of the one-member convergence rule, equal to that of best_objective_change.
 _SINGLETON_CHANGE_TOLERANCE = 1e-6
@@ -364,15 +380,76 @@ def _selection_excess(constraints: ConstraintValues, selection: str) -> FloatArr
     return constraints.violation(None)
 
 
-def _values_and_excess(
-    evaluator: ObjectiveEvaluator, designs: FloatArray, options: PopulationOptions
-) -> tuple[FloatArray, FloatArray]:
-    """Evaluate a batch and return the merit and the selection excess of each row.
+def _evaluate_batch(
+    evaluator: ObjectiveEvaluator,
+    designs: FloatArray,
+    *,
+    skip_infeasible_objectives: bool,
+    retain_evaluations: bool,
+) -> tuple[FloatArray, ConstraintValues, EvaluationRecords | None]:
+    """Evaluate a batch and return the merits, the constraint values, and optional records.
 
     By default the evaluator calls the objective and then the constraints of every row. With
-    ``options.skip_infeasible_objectives``, it calls the constraints first and the objective
-    only at the feasible rows; an infeasible row then has the unavailable merit positive
-    infinity and a positive excess.
+    ``skip_infeasible_objectives``, it calls the constraints first and the objective only at
+    the feasible rows; an infeasible row then has the unavailable merit positive infinity. With
+    ``retain_evaluations``, the same callback batches also give one decomposition record per
+    evaluated row, so the records change no callback row count.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the run.
+    designs : FloatArray
+        Projected design rows, shape (n_rows, n_variables).
+    skip_infeasible_objectives : bool
+        True evaluates the objective only at the feasible rows.
+    retain_evaluations : bool
+        True also returns the decomposition records.
+
+    Returns
+    -------
+    values : FloatArray
+        Merit of each row, shape (n_rows,).
+    constraints : ConstraintValues
+        Constraint values of each row, with source tolerances.
+    records : EvaluationRecords | None
+        One :class:`ObjectiveEvaluation` per row, with ``records[i].objective == values[i]``,
+        and None at a skipped objective. None when ``retain_evaluations`` is False.
+
+    Raises
+    ------
+    EvaluationBudgetExceededError
+        The evaluation budget denied a callback batch.
+    ValueError
+        The evaluator rejected a callback output or a policy output.
+    """
+    if skip_infeasible_objectives:
+        if not retain_evaluations:
+            values, constraints, _ = evaluator.constraints_then_feasible_values(designs)
+            return values, constraints, None
+        values, constraints, evaluated, record = evaluator.constraints_then_feasible_records(
+            designs
+        )
+        return (
+            values,
+            constraints,
+            [record(row) if evaluated[row] else None for row in range(values.shape[0])],
+        )
+    if not retain_evaluations:
+        values, constraints = evaluator.values_and_constraints(designs)
+        return values, constraints, None
+    values, constraints, record = evaluator.values_constraints_and_records(designs)
+    return values, constraints, [record(row) for row in range(values.shape[0])]
+
+
+def _values_and_excess(
+    evaluator: ObjectiveEvaluator, designs: FloatArray, options: PopulationOptions
+) -> tuple[FloatArray, FloatArray, EvaluationRecords | None]:
+    """Evaluate a batch and return the merit, the selection excess, and the records of each row.
+
+    The options select the objective skip, the excess rule, and the record retention (see
+    :func:`_evaluate_batch`). An infeasible row with a skipped objective has the unavailable
+    merit positive infinity and a positive excess.
 
     Parameters
     ----------
@@ -381,7 +458,7 @@ def _values_and_excess(
     designs : FloatArray
         Projected design rows, shape (n_rows, n_variables).
     options : PopulationOptions
-        Options of the run; they select the excess rule and the objective skip.
+        Options of the run; they select the excess rule, the objective skip, and the records.
 
     Returns
     -------
@@ -389,6 +466,9 @@ def _values_and_excess(
         Merit of each row, shape (n_rows,).
     excess : FloatArray
         Selection excess of each row, shape (n_rows,).
+    records : EvaluationRecords | None
+        Decomposition record of each row (None at a skipped objective), or None when
+        ``options.retain_evaluations`` is False.
 
     Raises
     ------
@@ -397,11 +477,13 @@ def _values_and_excess(
     ValueError
         The evaluator rejected a callback output.
     """
-    if options.skip_infeasible_objectives:
-        values, constraints, _ = evaluator.constraints_then_feasible_values(designs)
-    else:
-        values, constraints = evaluator.values_and_constraints(designs)
-    return values, _selection_excess(constraints, options.constraint_selection)
+    values, constraints, records = _evaluate_batch(
+        evaluator,
+        designs,
+        skip_infeasible_objectives=options.skip_infeasible_objectives,
+        retain_evaluations=options.retain_evaluations,
+    )
+    return values, _selection_excess(constraints, options.constraint_selection), records
 
 
 def _validate_skipped_objectives(
@@ -464,7 +546,8 @@ class _DesignObservationStore:
     scalarization policy. The evaluator receives smaller batches in another composition, so a
     callback or a scalarizer whose value of one row depends on the other rows of its batch
     returns other values. A denied batch (evaluation budget) leaves the store unchanged. Memory
-    grows with the number of distinct evaluated designs.
+    grows with the number of distinct evaluated designs. With ``retain_evaluations`` the store
+    also keeps the decomposition record of each observation and serves it with the stored merit.
 
     Attributes
     ----------
@@ -493,6 +576,7 @@ class _DesignObservationStore:
         self._values: list[float] = []
         self._excess: list[float] = []
         self._origins: list[tuple[int, int]] = []
+        self._records: EvaluationRecords = []
 
     def evaluate(
         self,
@@ -500,7 +584,7 @@ class _DesignObservationStore:
         designs: FloatArray,
         generation: int,
         rows: IndexArray | None = None,
-    ) -> tuple[FloatArray, FloatArray, BoolArray, IndexArray]:
+    ) -> tuple[FloatArray, FloatArray, BoolArray, IndexArray, EvaluationRecords | None]:
         """Return the merit and the excess of each design, evaluating only new distinct designs.
 
         Parameters
@@ -526,6 +610,9 @@ class _DesignObservationStore:
         origins : IndexArray
             Generation and candidate row of the observation of each design, shape (n_rows, 2).
             A new design names this generation and its own row.
+        records : EvaluationRecords | None
+            Decomposition record of the observation of each design (the stored record for a
+            reused design), or None when ``retain_evaluations`` is False.
 
         Raises
         ------
@@ -551,10 +638,12 @@ class _DesignObservationStore:
             entries[index] = entry
         # Step 2: Evaluate the new distinct designs as one batch and store their observations.
         if new_rows:
-            values, excess = _values_and_excess(evaluator, designs[new_rows], self.options)
+            values, excess, records = _values_and_excess(evaluator, designs[new_rows], self.options)
             self._values.extend(values.tolist())
             self._excess.extend(excess.tolist())
             self._origins.extend((generation, int(rows[index])) for index in new_rows)
+            if records is not None:
+                self._records.extend(records)
             self._entry_of_design.update(new_entries)
         # Step 3: Fill every row from its stored observation.
         reused = np.ones(designs.shape[0], dtype=bool)
@@ -566,6 +655,9 @@ class _DesignObservationStore:
             np.array([self._excess[entry] for entry in entries], dtype=np.float64),
             reused,
             origins.reshape(designs.shape[0], 2),
+            [self._records[entry] for entry in entries]
+            if self.options.retain_evaluations
+            else None,
         )
 
 
@@ -845,6 +937,9 @@ def _population_result(
     final_values: FloatArray,
     initial_rng_state: Mapping[str, Any],
     reused_design_rows: int | None = None,
+    *,
+    initial_population_evaluations: EvaluationRecords | None = None,
+    final_evaluation: ObjectiveEvaluation | None = None,
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories.
 
@@ -886,6 +981,11 @@ def _population_result(
     reused_design_rows : int | None
         Rows served by the exact-design store of ``reuse_evaluated_designs``, or None (default)
         when the run kept no store.
+    initial_population_evaluations : EvaluationRecords | None
+        Decomposition records of the initial population rows, or None (default) when the run
+        retains no records.
+    final_evaluation : ObjectiveEvaluation | None
+        Decomposition record of the observation of ``best_point``, or None (default).
 
     Returns
     -------
@@ -927,6 +1027,12 @@ def _population_result(
         final_population_objectives=final_values,
         initial_rng_state=initial_rng_state,
         reused_design_rows=reused_design_rows,
+        initial_population_evaluations=(
+            None
+            if initial_population_evaluations is None
+            else tuple(initial_population_evaluations)
+        ),
+        final_evaluation=final_evaluation,
     )
 
 
