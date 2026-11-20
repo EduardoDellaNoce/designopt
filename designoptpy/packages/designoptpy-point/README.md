@@ -736,6 +736,12 @@ Stationarity test of both methods:
 - Gauss-Newton accepts an Armijo trial also at an equal cost, as `backtracking_search` does. The stationarity test still decides success.
 - A rejected search stops with `NO_FEASIBLE_STEP`. An accepted step that cannot change the stored design stops with `NO_REPRESENTABLE_PROGRESS`.
 
+Final-design diagnostics, independent of history retention:
+
+- `LeastSquaresResult.gradient_norm` is the projected-gradient norm of the last stationarity test when that test ran at the returned design, and `None` otherwise, for example after `MAX_ITERATIONS` that follows an accepted step.
+- `levenberg_marquardt` returns `LevenbergMarquardtResult`. Its `final_damping` is the damping of the next trial: `initial_damping` when no trial completed, else `next_damping` of the last completed trial, also after `STOPPED`.
+  A trial rejected at `maximum_damping` gives `maximum_damping`. A budget denial or a numerical stop inside a trial keeps the `next_damping` of the previous trial.
+
 ## Workflow options of solve
 
 Four independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
@@ -1565,6 +1571,7 @@ Final-design diagnostics of the local derivative methods do not depend on histor
   They are `None` when the solver computed no gradient at exactly that design, for example after `MAX_ITERATIONS` that follows a moving step, or after a denied initial evaluation.
   `CONVERGED` and `STALLED` always have a value. `return_best_feasible=True` sets the field of a selected earlier design to `None`.
 - `trust_region` returns a `TrustRegionResult` with `final_radius`, the radius of the next trial (see [Trust region and limited-memory BFGS](#trust-region-and-limited-memory-bfgs)).
+- `levenberg_marquardt` returns a `LevenbergMarquardtResult` with `final_damping`, the damping of the next trial (see [Least-squares problems](#least-squares-problems)).
 
 `scipy_minimize` translates the numeric SciPy status code of each method, not its message text.
 A SciPy work limit gives `MAX_ITERATIONS` or `MAX_EVALUATIONS`, so `budget_exhausted` is `True`:

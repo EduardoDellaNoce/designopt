@@ -263,6 +263,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - New result type `TrustRegionResult` (a `GradientOptimizationResult`) with `final_radius`, returned by `trust_region`.
   Before, the radius existed only in retained `TrustRegionIteration` records, so a thinned history or `max_iterations=0` lost it.
   `final_radius` is the radius of the next trial: `initial_radius` without a completed trial, else `next_trust_radius` of the last completed trial, also after `STOPPED`.
+- New result type `LevenbergMarquardtResult` (a `LeastSquaresResult`) with `final_damping`, returned by `levenberg_marquardt`.
+  Before, the damping existed only in retained `LevenbergMarquardtIteration` records.
+  `final_damping` is the damping of the next trial: `initial_damping` without a completed trial, else `next_damping` of the last completed trial.
+  A stop request reports the `next_damping` of the stopped trial. No other control flow changes.
 - New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.

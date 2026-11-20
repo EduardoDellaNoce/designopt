@@ -106,6 +106,7 @@ from designoptpy.point.methods.genetic_algorithm import (
 from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
     LevenbergMarquardtOptions,
+    LevenbergMarquardtResult,
     levenberg_marquardt,
 )
 from designoptpy.point.methods.limited_memory_bfgs import (
@@ -259,6 +260,7 @@ __all__ = [
     "LeastSquaresResult",
     "LevenbergMarquardtIteration",
     "LevenbergMarquardtOptions",
+    "LevenbergMarquardtResult",
     "LimitedMemoryBFGSIteration",
     "LimitedMemoryBFGSOptions",
     "LineSearchResult",

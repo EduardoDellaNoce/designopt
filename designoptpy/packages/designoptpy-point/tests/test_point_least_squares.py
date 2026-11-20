@@ -1274,3 +1274,38 @@ def test_least_squares_gradient_norm_is_unavailable_after_an_unlinearized_move(
     assert moved.status is OptimizationStatus.MAX_ITERATIONS
     assert not np.array_equal(moved.point, problem.initial_design)
     assert moved.gradient_norm is None
+
+
+def test_levenberg_marquardt_reports_the_damping_of_the_next_trial() -> None:
+    """The Levenberg-Marquardt result keeps the next damping independent of history and stops.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    ``final_damping`` is ``next_damping`` of the last completed trial, or ``initial_damping``
+    when no trial completed (``max_iterations=0``). A one-record history gives the same value.
+    The first trial on the linear residuals agrees well with its model, so it halves the damping;
+    a stop request after that trial reports the halved damping, not the damping that generated
+    the trial.
+
+    Regression: the damping exists only in records, or a stop reports the old damping.
+    """
+    problem = _scaled_offset_residuals()
+    full = levenberg_marquardt(problem)
+    assert full.final_damping == full.history[-1].next_damping
+    initial = levenberg_marquardt(problem, options=LevenbergMarquardtOptions(max_iterations=0))
+    assert initial.final_damping == LevenbergMarquardtOptions().initial_damping
+    short = levenberg_marquardt(problem, options=LevenbergMarquardtOptions(history_limit=1))
+    assert short.final_damping == full.final_damping
+    stopped = levenberg_marquardt(
+        problem, options=LevenbergMarquardtOptions(stop_callback=lambda _: True)
+    )
+    assert stopped.status is OptimizationStatus.STOPPED
+    assert stopped.final_damping == stopped.history[0].next_damping
+    assert stopped.final_damping != stopped.history[0].damping
