@@ -68,6 +68,10 @@
   axis labels, give the measure panel two ticks, and widen the value panels; the Cost key has two tables side by side
   instead of three; `PurityNormalizedMeasure` has two small panels per row instead of three; and the comparison
   final-value rows name the component method "comp.". An unknown name raises `ValueError` before any figure is drawn.
+- `plot_sso_comparison_box_component_metrics` returns no figure when no run has a retained iteration, as
+  `plot_box_metrics` does for one such run. Before, it drew eight empty figures with the Matplotlib warning "Attempting
+  to set identical low and high xlims". The inputs are still validated first: no run, or a per-run label, color,
+  marker, or line style count that does not match the run count, still raises `ValueError`.
 - `plot_box_metrics` and `plot_component_metrics` read the target purity of `GrowthRate` from the options of an
   optimization result (when its growth rate adapts): `target_accepted_fraction=None` now draws the run's own target
   (before: no target), and a caller value that differs from it, or is given for a run without growth adaptation,

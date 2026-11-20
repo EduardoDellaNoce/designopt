@@ -5254,7 +5254,8 @@ def plot_sso_comparison_box_component_metrics(
     -------
     tuple[Figure, ...]
         The views in the order above: nine at most; ``NumberSamples`` and
-        ``EvaluationsPurityNormalizedMeasure`` are left out in the cases described above.
+        ``EvaluationsPurityNormalizedMeasure`` are left out in the cases described above;
+        an empty tuple when no run has a retained iteration.
 
     Raises
     ------
@@ -5269,6 +5270,12 @@ def plot_sso_comparison_box_component_metrics(
     ``save_folder`` or with ``Figure.savefig``. A normalized measure that a run did not
     record draws nothing for that run. The sample purity is the fraction of good samples of
     one iteration, an estimate from samples.
+
+    Runs without retained iterations give no view, as in
+    :func:`designoptpy.sso.plotting.plot_box_metrics`: the
+    inputs are validated first, and then no figure is drawn or saved, because empty axes
+    would read as a result. A run without iterations among runs with iterations draws no
+    curve and keeps its row of unavailable values in ``ComparisonFinal``.
     """
 
     # Every explicit size below, also of the run styles, follows the print width; an
@@ -5305,6 +5312,9 @@ def plot_sso_comparison_box_component_metrics(
             component_line_styles,
             {**general, **({} if component_options is None else component_options)},
         )
+        if longest_run == 0:
+            # No run has a retained iteration, so no view has evidence to draw.
+            return ()
         series = (
             *((item, style) for item, style in zip(boxes, box_style, strict=True)),
             *((item, style) for item, style in zip(components, component_style, strict=True)),

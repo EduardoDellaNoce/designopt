@@ -1694,6 +1694,7 @@ The cross-run views are `PerformanceComparison-Evaluations` (measure and sample 
 In a large batch, the Cost view labels clusters of overlapping points with letters, named in a key below the plot.
 Reference runs are dark grey with diamonds. Up to six runs, each other run has its own color, line style, and marker; with more runs, the others become grey context lines. Open markers flag runs whose last sample purity is below 1.
 `plot_sso_comparison_box_component_metrics` draws up to nine views, including `ComparisonFinal` (the end values of each run by name); box runs are dashed lines and component runs solid, dotted, or dash-dot lines, and color and marker give the run position within each method.
+When no run has a retained iteration, it validates its inputs and then returns no view, as `plot_box_metrics` does for one such run.
 With more than four runs of both methods, the history views stack the two methods in separate blocks.
 `plot_batch_box_metrics`, `plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics` take the same `column` option as the per-run plotters, and pass it on to the per-run views.
 `column="single"` draws every batch view 3.4 inches wide with 9-point text and no text below 7 points.

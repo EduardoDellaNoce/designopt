@@ -10,6 +10,7 @@ only.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -665,6 +666,47 @@ def test_comparison_final_view_names_every_run() -> None:
     assert len(figures) == 9
     labels = [label.get_text() for label in figures[-1].axes[0].get_yticklabels()]
     assert labels == ["box 1", "component 1", "component 2"]
+
+
+def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
+    """Runs without a retained iteration give no comparison view, after validation.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The box run of :func:`_metric_fixture` loses its nine per-iteration series, so no run
+    has an iteration to draw. The comparison then returns no figure and no warning. A
+    second box label for one run is still rejected, because validation comes first.
+    ``warnings.catch_warnings`` restores the warning filters after the check.
+
+    Regression: eight empty figures and an "identical low and high xlims" warning for runs
+    without evidence, or validation skipped for such runs (decision P20.2).
+    """
+    _, box, _ = _metric_fixture()
+    empty = replace(
+        box,
+        phase=(),
+        evaluations=np.array([], dtype=int),
+        cumulative_evaluations=np.array([], dtype=int),
+        purity=np.array([]),
+        measure_before_trim=np.array([]),
+        measure_after_trim=np.array([]),
+        normalized_measure=np.array([]),
+        growth_rate=np.array([]),
+        cumulative_time=np.array([]),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert plot_sso_comparison_box_component_metrics((empty,), ()) == ()
+    assert caught == []
+    with pytest.raises(ValueError, match="must match run count"):
+        plot_sso_comparison_box_component_metrics((empty,), (), box_labels=("a", "b"))
 
 
 def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
