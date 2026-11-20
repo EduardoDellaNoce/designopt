@@ -67,6 +67,7 @@ from .models import (
     ComponentRunMetrics,
     ComponentSsoOptions,
     DesignLabels,
+    FinalizationTimings,
     GrowthRateUpdate,
     IterationTimings,
     LeannessPolicy,
@@ -982,6 +983,8 @@ def optimize_components(
     initial_state = copy.deepcopy(generator.bit_generator.state)
     if component_layout.dimension != design_space.dimension:
         raise ValueError("component layout and design space dimensions differ")
+    # The run time includes the construction of the initial regions.
+    run_start = perf_counter()
     regions, initial = _initial_component_regions(
         initial_design,
         design_space,
@@ -1632,6 +1635,11 @@ def optimize_components(
                 exploration_converged = phase is OptimizationPhase.EXPLORATION
                 consolidation_converged = phase is OptimizationPhase.CONSOLIDATION
                 break
+    # Final processing: final leanness, the final measures, the witness check, the stop
+    # classification, and the final geometry evidence. FinalizationTimings keeps its seconds
+    # apart from the iteration records.
+    finalization_start = perf_counter()
+    final_leanness_seconds: float | None = None
     # Final leanness follows the same rule as box SSO: it applies after every stop reason.
     # A stop never replaces the regions before it records them, so `regions` and
     # `last_trimming_data` come from the same completed iteration.
@@ -1639,6 +1647,7 @@ def optimize_components(
         config.apply_leanness in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
         and last_trimming_data is not None
     ):
+        start = perf_counter()
         last_record = records[-1]
         final_lean_work = _TrimWork(
             config.save_trimming_diagnostics,
@@ -1655,6 +1664,7 @@ def optimize_components(
             generator,
             final_lean_work,
         )
+        final_leanness_seconds = perf_counter() - start
         records[-1] = replace(
             last_record,
             trimming_candidates_proposed=final_lean_work.proposed,
@@ -1734,6 +1744,10 @@ def optimize_components(
             "component SSO found no acceptable sampled design in any iteration; "
             "check that the initial design satisfies the requirements"
         )
+    final_geometry_evidence = tuple(
+        geometry_change_evidence(region, region, policy=config.geometry_work) for region in regions
+    )
+    finalization_end = perf_counter()
     return ComponentOptimizationResult(
         initial_design=initial,
         design_space=design_space,
@@ -1755,6 +1769,10 @@ def optimize_components(
             last_batch_invalid=last_joint_count == 0,
             trimming_search_incomplete=trimming_search_incomplete,
         ),
+        finalization_timings=FinalizationTimings(
+            leanness=final_leanness_seconds, total=finalization_end - finalization_start
+        ),
+        elapsed_seconds=finalization_end - run_start,
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
@@ -1764,10 +1782,7 @@ def optimize_components(
         termination_reasons=termination_reasons,
         final_component_measure=final_components,
         final_measure=_finite_product(final_components),
-        final_geometry_evidence=tuple(
-            geometry_change_evidence(region, region, policy=config.geometry_work)
-            for region in regions
-        ),
+        final_geometry_evidence=final_geometry_evidence,
         trimming_geometry_evidence=tuple(
             evidence for record in records for evidence in record.trimming_geometry_evidence
         ),

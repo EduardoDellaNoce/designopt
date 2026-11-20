@@ -1115,6 +1115,32 @@ class TrimmingTimings:
     apply: float = 0.0
 
 
+@dataclass(frozen=True, slots=True)
+class FinalizationTimings:
+    """Wall-clock seconds of the final processing of one solution space optimization (SSO) run.
+
+    Final processing starts after the last iteration of the phase loops. It applies the final
+    leanness when the policy asks for it, checks the retained useful evidence (the witness
+    check), classifies the stop, and measures the returned geometry. Iteration records do not
+    contain this work.
+
+    Attributes
+    ----------
+    leanness : float or None, default=None
+        Seconds of the final leanness pass, including its removal order. ``None`` means that
+        final leanness did not run: the policy is ``never``, or the run has no accepted
+        evaluated evidence. A recorded ``0.0`` is a measured duration.
+    total : float, default=0.0
+        Seconds from the end of the phase loops until the final record is built: the final
+        leanness, the witness check, the stop classification, and the final measures (for
+        component runs also the final measure estimates and the final geometry evidence).
+        ``total`` includes ``leanness``.
+    """
+
+    leanness: float | None = None
+    total: float = 0.0
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class SsoIterationRecord(ImmutableArrayRecord):
     """Common retained state and metrics of one solution space optimization (SSO) iteration.
@@ -1383,6 +1409,14 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         convergence, invalid-batch, and incomplete-search facts of the run. The optimizers
         always fill it, also without retained history; ``None`` appears only in a hand-built
         result.
+    finalization_timings : FinalizationTimings or None, default=None
+        Seconds of the final processing after the phase loops, with the final leanness
+        separate. ``None`` appears only in a hand-built result.
+    elapsed_seconds : float or None, default=None
+        Wall-clock seconds of the whole run, measured with :func:`time.perf_counter`: from the
+        start of the run, after the first argument checks, to the end of final processing. It
+        is at least the sum of the iteration totals plus ``finalization_timings.total``.
+        ``None`` appears only in a hand-built result.
     initial_rng_state : Mapping[str, Any]
         ``bit_generator.state`` of the run's random number generator (RNG) before the first
         draw. A bit generator is the NumPy object that produces the raw random bits of a
@@ -1422,6 +1456,8 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         default=None, kw_only=True, metadata={"immutable": "opaque"}
     )
     operation_summary: SsoOperationSummary | None = field(default=None, kw_only=True)
+    finalization_timings: FinalizationTimings | None = field(default=None, kw_only=True)
+    elapsed_seconds: float | None = field(default=None, kw_only=True)
 
 
 class SsoTerminationReason(StrEnum):

@@ -1008,6 +1008,9 @@ Run records:
   The facts are the exhausted total and phase budgets, the exhausted phase iteration limits, the consolidation purity of the last batch, the convergence of each phase, an invalid last batch, and a trimming search that stopped at a work limit.
   A budget is exhausted when its rows reached it or when it refused a scheduled batch. A cap of `None` is never exhausted, and a zero iteration limit is exhausted.
   The flags do not depend on the status priority, so a fact that `termination_reasons` omits can still appear here.
+- `result.elapsed_seconds` is the wall-clock time of the whole run. `result.finalization_timings` (`FinalizationTimings`) times the final processing after the phase loops.
+  Its `total` covers the final leanness, the witness check, the stop classification, and the final measures; its `leanness` is the final leanness alone, including its removal order.
+  `leanness` is `None` when final leanness did not run (policy `never`, or no accepted evidence). Iteration records hold iteration work only.
 
 Incomplete trimming and unavailable geometry:
 

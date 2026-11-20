@@ -441,6 +441,11 @@ The [README](README.md) states the method, the options, the result signals, and 
   batch, and a trimming search that stopped at a work limit. Before, a cap that refused a batch before it was reached showed
   only in `termination_reasons`, and only when its phase could name the status. Both optimizers fill it, also without
   retained history.
+- Add `FinalizationTimings` and the result fields `finalization_timings` and `elapsed_seconds`. `elapsed_seconds` is the
+  wall-clock time of the run. `finalization_timings.total` times the work after the phase loops (final leanness, witness
+  check, stop classification, final measures), and `finalization_timings.leanness` times the final leanness with its removal
+  order, or is `None` when it did not run. Before, no run-level time existed, and the final leanness ran untimed after the
+  last iteration record.
 
 ### Evaluation records and names
 

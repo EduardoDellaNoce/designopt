@@ -22,6 +22,7 @@ from designoptpy.sso import (
     BoxSsoOptions,
     ComponentLayout,
     ComponentSsoOptions,
+    LeannessPolicy,
     SsoOperationSummary,
     SsoTerminationReason,
     optimize_box,
@@ -402,3 +403,66 @@ def test_component_operation_summary_reports_cap_refusal() -> None:
         rng=0,
     )
     assert result.operation_summary == _CAP_REFUSAL_SUMMARY
+
+
+@pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
+def test_finalization_timings_separate_final_leanness(component: bool) -> None:
+    """Final leanness has its own time inside the final processing time of the run.
+
+    Parameters
+    ----------
+    component : bool
+        Whether the run is a component run with two one-variable components.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The disk fixture accepts its first batch, so a run with ``apply_leanness="always"`` has
+    evidence for final leanness. The final processing contains the final leanness, and the run
+    contains every iteration and the final processing, so the three times are ordered. With
+    ``"never"``, no final leanness runs, so its time is unavailable, not zero.
+
+    Regression: final leanness time hides inside an untimed tail of the run.
+    """
+    for policy in ("always", "never"):
+        result = (
+            optimize_components(
+                _disk,
+                _INITIAL_BOX,
+                _DESIGN_SPACE,
+                _TWO_COMPONENTS,
+                options=ComponentSsoOptions(
+                    maximum_exploration_iterations=2,
+                    maximum_consolidation_iterations=2,
+                    number_samples=20,
+                    apply_leanness=LeannessPolicy(policy),
+                ),
+                rng=1,
+            )
+            if component
+            else optimize_box(
+                _disk,
+                _INITIAL_BOX,
+                _DESIGN_SPACE,
+                options=BoxSsoOptions(
+                    maximum_exploration_iterations=2,
+                    maximum_consolidation_iterations=2,
+                    number_samples=20,
+                    apply_leanness=LeannessPolicy(policy),
+                ),
+                rng=1,
+            )
+        )
+        timings = result.finalization_timings
+        assert timings is not None and result.elapsed_seconds is not None
+        if policy == "always":
+            assert timings.leanness is not None
+            assert 0.0 <= timings.leanness <= timings.total
+        else:
+            assert timings.leanness is None
+        assert result.elapsed_seconds >= timings.total
+        assert result.elapsed_seconds >= sum(record.timings.total for record in result.iterations)

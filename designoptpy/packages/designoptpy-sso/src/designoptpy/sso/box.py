@@ -50,6 +50,7 @@ from .models import (
     BoxRunMetrics,
     BoxSsoOptions,
     DesignLabels,
+    FinalizationTimings,
     GrowthRateUpdate,
     IterationTimings,
     LeannessPolicy,
@@ -1627,8 +1628,8 @@ def _end_box_leanness(
     options: BoxSsoOptions,
     rng: np.random.Generator,
     orderer: Callable[..., np.ndarray],
-) -> Box:
-    """Apply the optional final leanness pass when the last sample is valid.
+) -> tuple[Box, float | None]:
+    """Apply the optional final leanness pass when the last sample is valid, and time it.
 
     Parameters
     ----------
@@ -1645,16 +1646,20 @@ def _end_box_leanness(
 
     Returns
     -------
-    Box
+    box : Box
         Lean box for ``ALWAYS`` or ``END_ONLY`` with a valid last sample; otherwise
         ``current``.
+    seconds : float or None
+        Wall-clock seconds of the pass, including its removal order, or ``None`` when the
+        pass did not run.
     """
 
     if (
         options.apply_leanness not in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
         or last_data is None
     ):
-        return current
+        return current, None
+    start = perf_counter()
     samples, labels = last_data
     lean_order = orderer(
         ~labels.is_useful,
@@ -1662,13 +1667,14 @@ def _end_box_leanness(
         mode=TrimmingOrderMode.SCORE_ASCENDING,
         rng=rng,
     )
-    return make_box_lean(
+    lean = make_box_lean(
         samples,
         labels.is_acceptable_and_useful,
         lean_order,
         current,
         slack=options.trimming_slack,
     )
+    return lean, perf_counter() - start
 
 
 def optimize_box(
@@ -1756,6 +1762,7 @@ def optimize_box(
         raise ValueError("initial_box and design_space dimensions differ")
     if np.any(initial.lower < design_space.lower) or np.any(initial.upper > design_space.upper):
         raise ValueError("initial_box must lie within design_space")
+    run_start = perf_counter()
     initial_state = copy.deepcopy(generator.bit_generator.state)
     # The run record states the executed options next to the requested ones.
     effective_options = config.effective_options()
@@ -2043,7 +2050,10 @@ def optimize_box(
                 trimming_search_incomplete = True
             if invalid_consolidation_sample:
                 break
-    current = _end_box_leanness(
+    # Final processing: final leanness, the witness check, the stop classification, and the
+    # final measure. FinalizationTimings keeps its seconds apart from the iteration records.
+    finalization_start = perf_counter()
+    current, final_leanness_seconds = _end_box_leanness(
         current,
         last_leanness_data,
         config,
@@ -2088,6 +2098,8 @@ def optimize_box(
             "box SSO found no acceptable sampled design in any iteration; "
             "check that the initial design satisfies the requirements"
         )
+    final_measure = _available_measure(measure_fn, current)
+    finalization_end = perf_counter()
     return BoxOptimizationResult(
         initial_design=initial,
         design_space=design_space,
@@ -2109,13 +2121,17 @@ def optimize_box(
             last_batch_invalid=last_joint_count == 0,
             trimming_search_incomplete=trimming_search_incomplete,
         ),
+        finalization_timings=FinalizationTimings(
+            leanness=final_leanness_seconds, total=finalization_end - finalization_start
+        ),
+        elapsed_seconds=finalization_end - run_start,
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,
         termination_reasons=termination_reasons,
-        final_measure=_available_measure(measure_fn, current),
+        final_measure=final_measure,
     )
 
 
