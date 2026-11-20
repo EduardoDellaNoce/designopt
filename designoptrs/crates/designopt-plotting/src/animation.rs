@@ -5,7 +5,7 @@
 //! `NAME/frame_0000.svg`, `NAME/frame_0001.svg`, ... (zero-based, at least four digits) and a
 //! manifest [`FRAME_MANIFEST_FILE`] into a staging folder, and then replaces an earlier `NAME`
 //! folder as one set. [`crate::output::write_gallery_index`] shows such a folder as one figure with
-//! a slider and a play button. With the Cargo feature `gif-export`, [`GifWriter`] and [`write_gif`]
+//! a slider and a play button. With the Cargo feature `gif-export`, `GifWriter` and `write_gif`
 //! render the same frames to pixels and write one animated GIF file. No video is written.
 //!
 //! Theory: a view computes its layout from the whole data record, not from the shown frame, so

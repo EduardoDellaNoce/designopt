@@ -1,0 +1,731 @@
+{
+ "description": "Gradient progress view: the drawing multipliers of the gradient and search-direction arrows (cases of kind arrow_scales) and the local-window limits of each frame (cases of kind local_windows, read from the left axes after AnimationController.set_frame(k), one [low, high] pair per coordinate). Compare numbers with relative tolerance 1e-12. Generated with Python 3.13.5, Matplotlib 3.11.1, NumPy 2.5.2.",
+ "source": "DesignOptPy designoptpy.point.plotting.gradient._frame_arrow_scales and plot_point_gradient_progress(animate=True, show_contour=False), commit 612b43c14",
+ "cases": [
+  {
+   "kind": "arrow_scales",
+   "name": "given scale",
+   "arrow_scale": 0.25,
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient": [
+    -2.0,
+    0.0
+   ],
+   "search_direction": [
+    3.0,
+    4.0
+   ],
+   "bound_spans": [
+    4.0,
+    4.0
+   ],
+   "gradient_scale": 0.25,
+   "direction_scale": 0.25
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "automatic",
+   "arrow_scale": null,
+   "step": [
+    1.0,
+    1.0
+   ],
+   "gradient": [
+    -2.0,
+    0.0
+   ],
+   "search_direction": [
+    3.0,
+    4.0
+   ],
+   "bound_spans": [
+    4.0,
+    4.0
+   ],
+   "gradient_scale": 0.7071067811865476,
+   "direction_scale": 0.282842712474619
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "zero step, finite spans",
+   "arrow_scale": null,
+   "step": [
+    0.0,
+    0.0
+   ],
+   "gradient": [
+    -2.0,
+    0.0
+   ],
+   "search_direction": [
+    3.0,
+    4.0
+   ],
+   "bound_spans": [
+    4.0,
+    2.0
+   ],
+   "gradient_scale": 0.1,
+   "direction_scale": 0.04
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "zero step, one infinite span",
+   "arrow_scale": null,
+   "step": [
+    0.0,
+    0.0
+   ],
+   "gradient": [
+    1.0,
+    1.0
+   ],
+   "search_direction": [
+    0.0,
+    2.0
+   ],
+   "bound_spans": [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    0.5
+   ],
+   "gradient_scale": 0.035355339059327376,
+   "direction_scale": 0.025
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "zero step, infinite spans",
+   "arrow_scale": null,
+   "step": [
+    0.0,
+    0.0
+   ],
+   "gradient": [
+    1.0,
+    1.0
+   ],
+   "search_direction": [
+    0.0,
+    2.0
+   ],
+   "bound_spans": [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ],
+   "gradient_scale": 0.7071067811865475,
+   "direction_scale": 0.5
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "zero vector",
+   "arrow_scale": null,
+   "step": [
+    0.3,
+    0.4
+   ],
+   "gradient": [
+    0.0,
+    0.0
+   ],
+   "search_direction": [
+    0.6,
+    0.8
+   ],
+   "bound_spans": [
+    4.0,
+    4.0
+   ],
+   "gradient_scale": 1.0,
+   "direction_scale": 0.5
+  },
+  {
+   "kind": "arrow_scales",
+   "name": "three variables",
+   "arrow_scale": null,
+   "step": [
+    1.0,
+    2.0,
+    2.0
+   ],
+   "gradient": [
+    0.5,
+    0.0,
+    0.0
+   ],
+   "search_direction": [
+    0.0,
+    0.0,
+    6.0
+   ],
+   "bound_spans": [
+    2.0,
+    2.0,
+    2.0
+   ],
+   "gradient_scale": 6.0,
+   "direction_scale": 0.5
+  },
+  {
+   "kind": "local_windows",
+   "name": "three steps, automatic",
+   "initial_point": [
+    0.0,
+    0.0
+   ],
+   "steps": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      0.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      1.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      1.0
+     ],
+     "gradient": [
+      0.0,
+      -1.0
+     ],
+     "search_direction": [
+      0.0,
+      1.0
+     ]
+    },
+    {
+     "iteration": 3,
+     "starting_point": [
+      1.0,
+      1.0
+     ],
+     "point": [
+      2.0,
+      1.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    }
+   ],
+   "lower": [
+    -1.0,
+    -1.0
+   ],
+   "upper": [
+    3.0,
+    3.0
+   ],
+   "arrow_scale": null,
+   "use_design_space_as_axis_limits": true,
+   "frames": [
+    {
+     "frame": 0,
+     "limits": [
+      [
+       -1.4,
+       1.4
+      ],
+      [
+       -1.4,
+       1.4
+      ]
+     ]
+    },
+    {
+     "frame": 1,
+     "limits": [
+      [
+       -0.3999999999999999,
+       2.4
+      ],
+      [
+       -1.4,
+       1.4
+      ]
+     ]
+    },
+    {
+     "frame": 2,
+     "limits": [
+      [
+       -0.3999999999999999,
+       2.4
+      ],
+      [
+       -0.3999999999999999,
+       2.4
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "local_windows",
+   "name": "three steps, given scale",
+   "initial_point": [
+    0.0,
+    0.0
+   ],
+   "steps": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      0.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      1.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      1.0
+     ],
+     "gradient": [
+      0.0,
+      -1.0
+     ],
+     "search_direction": [
+      0.0,
+      1.0
+     ]
+    },
+    {
+     "iteration": 3,
+     "starting_point": [
+      1.0,
+      1.0
+     ],
+     "point": [
+      2.0,
+      1.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    }
+   ],
+   "lower": [
+    -1.0,
+    -1.0
+   ],
+   "upper": [
+    3.0,
+    3.0
+   ],
+   "arrow_scale": 0.5,
+   "use_design_space_as_axis_limits": true,
+   "frames": [
+    {
+     "frame": 0,
+     "limits": [
+      [
+       -0.7999999999999998,
+       1.2999999999999998
+      ],
+      [
+       -1.0499999999999998,
+       1.0499999999999998
+      ]
+     ]
+    },
+    {
+     "frame": 1,
+     "limits": [
+      [
+       -0.04999999999999982,
+       2.05
+      ],
+      [
+       -0.7999999999999998,
+       1.2999999999999998
+      ]
+     ]
+    },
+    {
+     "frame": 2,
+     "limits": [
+      [
+       0.20000000000000018,
+       2.3
+      ],
+      [
+       -0.04999999999999982,
+       2.05
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "local_windows",
+   "name": "three steps, path limits",
+   "initial_point": [
+    0.0,
+    0.0
+   ],
+   "steps": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      0.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      1.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      1.0
+     ],
+     "gradient": [
+      0.0,
+      -1.0
+     ],
+     "search_direction": [
+      0.0,
+      1.0
+     ]
+    },
+    {
+     "iteration": 3,
+     "starting_point": [
+      1.0,
+      1.0
+     ],
+     "point": [
+      2.0,
+      1.0
+     ],
+     "gradient": [
+      -1.0,
+      0.0
+     ],
+     "search_direction": [
+      1.0,
+      0.0
+     ]
+    }
+   ],
+   "lower": [
+    -1.0,
+    -1.0
+   ],
+   "upper": [
+    3.0,
+    3.0
+   ],
+   "arrow_scale": null,
+   "use_design_space_as_axis_limits": false,
+   "frames": [
+    {
+     "frame": 0,
+     "limits": [
+      [
+       -1.4,
+       1.4
+      ],
+      [
+       -1.4,
+       1.4
+      ]
+     ]
+    },
+    {
+     "frame": 1,
+     "limits": [
+      [
+       -0.3999999999999999,
+       2.4
+      ],
+      [
+       -1.4,
+       1.4
+      ]
+     ]
+    },
+    {
+     "frame": 2,
+     "limits": [
+      [
+       -0.3999999999999999,
+       2.4
+      ],
+      [
+       -0.3999999999999999,
+       2.4
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "local_windows",
+   "name": "zero step and zero gradient, one infinite bound",
+   "initial_point": [
+    0.5,
+    0.5
+   ],
+   "steps": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.5,
+      0.5
+     ],
+     "point": [
+      0.25,
+      0.75
+     ],
+     "gradient": [
+      2.0,
+      -1.0
+     ],
+     "search_direction": [
+      -0.5,
+      0.5
+     ]
+    },
+    {
+     "iteration": 4,
+     "starting_point": [
+      0.25,
+      0.75
+     ],
+     "point": [
+      0.25,
+      0.75
+     ],
+     "gradient": [
+      0.0,
+      0.0
+     ],
+     "search_direction": [
+      -1.0,
+      3.0
+     ]
+    }
+   ],
+   "lower": [
+    {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    0.0
+   ],
+   "upper": [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0
+   ],
+   "arrow_scale": null,
+   "use_design_space_as_axis_limits": true,
+   "frames": [
+    {
+     "frame": 0,
+     "limits": [
+      [
+       0.1367544467966324,
+       0.9294733192202056
+      ],
+      [
+       0.1495836222840039,
+       0.9423024947075771
+      ]
+     ]
+    },
+    {
+     "frame": 1,
+     "limits": [
+      [
+       0.1677807808356222,
+       0.300596442562694
+      ],
+      [
+       0.7310263340389896,
+       0.8638419957660616
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "local_windows",
+   "name": "three variables",
+   "initial_point": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "steps": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "point": [
+      1.0,
+      0.0,
+      0.5
+     ],
+     "gradient": [
+      -1.0,
+      0.0,
+      -0.5
+     ],
+     "search_direction": [
+      2.0,
+      0.0,
+      1.0
+     ]
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      1.0,
+      0.0,
+      0.5
+     ],
+     "point": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "gradient": [
+      0.0,
+      -3.0,
+      -1.5
+     ],
+     "search_direction": [
+      0.0,
+      1.0,
+      0.5
+     ]
+    }
+   ],
+   "lower": [
+    -1.0,
+    -1.0,
+    -1.0
+   ],
+   "upper": [
+    3.0,
+    3.0,
+    3.0
+   ],
+   "arrow_scale": null,
+   "use_design_space_as_axis_limits": true,
+   "frames": [
+    {
+     "frame": 0,
+     "limits": [
+      [
+       -1.4,
+       1.4
+      ],
+      [
+       -1.4,
+       1.4
+      ],
+      [
+       -1.4,
+       1.4
+      ]
+     ]
+    },
+    {
+     "frame": 1,
+     "limits": [
+      [
+       -0.3999999999999999,
+       2.4
+      ],
+      [
+       -1.4,
+       1.4
+      ],
+      [
+       -0.8999999999999999,
+       1.9
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

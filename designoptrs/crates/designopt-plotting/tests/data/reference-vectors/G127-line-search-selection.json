@@ -1,0 +1,172 @@
+{
+ "description": "Line-search progress view: selection kind (accepted, criterion-unmet, no-motion-fallback), zero-based selected trial index (null when the selection marker sits at the record objective), phase category of every other trial (null for the selected trial), and the maximum step size (upper horizontal limit), read from the artist labels and offsets of the static view. Compare labels and indices exactly and steps with absolute tolerance 1e-15. Generated with Python 3.13.5, Matplotlib 3.11.1, NumPy 2.5.2.",
+ "source": "DesignOptPy designoptpy.point.plotting.gradient.plot_point_line_search_progress(plot_objective_value_along_line=False), commit 612b43c14",
+ "cases": [
+  {
+   "name": "converged",
+   "trials": [
+    {
+     "step_size": 0.5,
+     "objective_value": 0.8,
+     "phase": "bracketing"
+    },
+    {
+     "step_size": 1.0,
+     "objective_value": 0.9,
+     "phase": "bracketing"
+    },
+    {
+     "step_size": 0.8,
+     "objective_value": 0.6,
+     "phase": "sectioning"
+    },
+    {
+     "step_size": 0.7,
+     "objective_value": 0.55,
+     "phase": "sectioning"
+    }
+   ],
+   "search_step_size": 0.7,
+   "design_step_size": 0.7,
+   "converged": true,
+   "selected_objective_value": 0.55,
+   "selection": "accepted",
+   "selected_trial": 3,
+   "categories": [
+    "bracketing",
+    "bracketing",
+    "sectioning",
+    null
+   ],
+   "maximum_step": 1.0
+  },
+  {
+   "name": "criterion unmet",
+   "trials": [
+    {
+     "step_size": 1.0,
+     "objective_value": 1.2,
+     "phase": "backtracking"
+    },
+    {
+     "step_size": 0.5,
+     "objective_value": 0.9,
+     "phase": "backtracking"
+    }
+   ],
+   "search_step_size": 0.5,
+   "design_step_size": 0.5,
+   "converged": false,
+   "selected_objective_value": 0.9,
+   "selection": "criterion-unmet",
+   "selected_trial": 1,
+   "categories": [
+    "backtracking",
+    null
+   ],
+   "maximum_step": 1.0
+  },
+  {
+   "name": "no-motion fallback",
+   "trials": [
+    {
+     "step_size": 0.0,
+     "objective_value": 1.0,
+     "phase": "bracketing"
+    },
+    {
+     "step_size": 0.25,
+     "objective_value": 1.1,
+     "phase": "armijo"
+    },
+    {
+     "step_size": 0.125,
+     "objective_value": 1.05,
+     "phase": "armijo"
+    }
+   ],
+   "search_step_size": 0.0,
+   "design_step_size": 0.0,
+   "converged": false,
+   "selected_objective_value": 1.0,
+   "selection": "no-motion-fallback",
+   "selected_trial": 0,
+   "categories": [
+    null,
+    "backtracking",
+    "backtracking"
+   ],
+   "maximum_step": 0.25
+  },
+  {
+   "name": "tiny rejected trial",
+   "trials": [
+    {
+     "step_size": 1e-17,
+     "objective_value": 1.0000001,
+     "phase": "backtracking"
+    },
+    {
+     "step_size": 0.0,
+     "objective_value": 1.0,
+     "phase": "zero_length"
+    },
+    {
+     "step_size": 0.3,
+     "objective_value": 1.2,
+     "phase": "backtracking"
+    }
+   ],
+   "search_step_size": 0.3,
+   "design_step_size": 0.0,
+   "converged": false,
+   "selected_objective_value": 1.0,
+   "selection": "no-motion-fallback",
+   "selected_trial": 1,
+   "categories": [
+    "backtracking",
+    null,
+    "backtracking"
+   ],
+   "maximum_step": 0.3
+  },
+  {
+   "name": "custom phases without a matching trial",
+   "trials": [
+    {
+     "step_size": 0.4,
+     "objective_value": 0.7,
+     "phase": "quadratic_interpolation"
+    },
+    {
+     "step_size": 0.9,
+     "objective_value": 0.95,
+     "phase": "custom_probe"
+    },
+    {
+     "step_size": 0.2,
+     "objective_value": 0.85,
+     "phase": "Sectioning_golden"
+    },
+    {
+     "step_size": 0.6,
+     "objective_value": 0.65,
+     "phase": "Bracket_expand"
+    }
+   ],
+   "search_step_size": 0.5,
+   "design_step_size": 0.5,
+   "converged": true,
+   "selected_objective_value": 0.6,
+   "selection": "accepted",
+   "selected_trial": null,
+   "categories": [
+    "quadratic interpolation",
+    "custom probe",
+    "sectioning",
+    "bracketing"
+   ],
+   "maximum_step": 0.9
+  }
+ ]
+}

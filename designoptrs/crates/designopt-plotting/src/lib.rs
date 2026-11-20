@@ -23,6 +23,7 @@ mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+mod progress;
 mod scene;
 pub mod style;
 mod truss_diagnostic;
@@ -50,6 +51,13 @@ pub use field::{
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use progress::{
+    ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
+    GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
+    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, PairContour,
+    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
+    objective_progress_pairs, objective_progress_svg,
+};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,

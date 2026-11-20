@@ -1,0 +1,550 @@
+//! Line-search trial progress view of one retained line search.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::{
+    at_end, check_records, end_result, entry, finite_limits, group, panel_options, ring_svg,
+    shown_frame,
+};
+use crate::diagnostic::label_check;
+use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_marker_svg};
+use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
+use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use std::fmt::Write;
+
+/// One trial of a line search.
+#[derive(Clone, Debug)]
+pub struct LineSearchTrial<'a> {
+    /// Trial multiplier; nonfinite values omit and count the trial.
+    pub step_size: f64,
+    /// Observed scalar, or `None` when the proposal was not evaluated.
+    pub objective_value: Option<f64>,
+    /// Saved phase name, for example `LineSearchPhase::as_str()` of `designopt-point`.
+    pub phase: &'a str,
+}
+
+/// Retained trace of one line search and the solver record that it ends.
+#[derive(Clone, Debug)]
+pub struct LineSearchTrace<'a> {
+    /// One-based iteration of the enclosing solver record.
+    pub iteration: usize,
+    /// Trials in evaluation order; at least one.
+    pub trials: &'a [LineSearchTrial<'a>],
+    /// Step returned by the search (`ScalarLineSearchResult::step_size`). The selected step equals
+    /// it, except for a no-motion fallback, whose selected step is zero.
+    pub search_step_size: f64,
+    /// Design-update step of the solver record (`GradientIteration::step_size`); zero after a
+    /// rejected search.
+    pub design_step_size: f64,
+    /// Completion test of the search (`ScalarLineSearchResult::converged`).
+    pub converged: bool,
+    /// Objective of the solver record at the retained design.
+    pub selected_objective_value: f64,
+}
+
+/// Kind of the selected step of a line search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineSearchSelection {
+    /// The completion test of the search passed; the selected step is the returned step.
+    Accepted,
+    /// The search returned a step without passing its completion test.
+    CriterionUnmet,
+    /// The search was rejected and the design did not move; the selected step is zero.
+    NoMotionFallback,
+}
+
+impl LineSearchSelection {
+    /// Return the interface name: `accepted`, `criterion-unmet`, or `no-motion-fallback`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::CriterionUnmet => "criterion-unmet",
+            Self::NoMotionFallback => "no-motion-fallback",
+        }
+    }
+
+    /// Return the selection kind of an exact interface name, or `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "accepted" => Some(Self::Accepted),
+            "criterion-unmet" => Some(Self::CriterionUnmet),
+            "no-motion-fallback" => Some(Self::NoMotionFallback),
+            _ => None,
+        }
+    }
+
+    /// Return the legend text of the selection marker.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::CriterionUnmet => "accepted (criterion unmet)",
+            Self::NoMotionFallback => "no-motion fallback (search rejected)",
+        }
+    }
+}
+
+impl LineSearchTrace<'_> {
+    /// Return the number of animation frames: one per trial.
+    pub fn frame_count(&self) -> usize {
+        self.trials.len()
+    }
+
+    /// Return the kind of the selected step.
+    ///
+    /// A search that did not converge and returned step zero, or whose solver record has step
+    /// zero, is a no-motion fallback: the design did not move. A search that did not converge
+    /// otherwise selected its step with the criterion unmet. A converged search accepted its step.
+    pub fn selection(&self) -> LineSearchSelection {
+        if !self.converged && (self.search_step_size == 0.0 || self.design_step_size == 0.0) {
+            LineSearchSelection::NoMotionFallback
+        } else if !self.converged {
+            LineSearchSelection::CriterionUnmet
+        } else {
+            LineSearchSelection::Accepted
+        }
+    }
+
+    /// Return the zero-based index of the selected trial, if a trial matches the selected step.
+    ///
+    /// For a no-motion fallback, the last trial with step exactly zero, because zero identifies the
+    /// unchanged design and a tiny rejected trial is different evidence. Otherwise the last trial
+    /// with `|step - search_step_size| <= 1e-14 + 1e-12 |search_step_size|`.
+    pub fn selected_trial(&self) -> Option<usize> {
+        let fallback = self.selection() == LineSearchSelection::NoMotionFallback;
+        let target = self.search_step_size;
+        self.trials.iter().rposition(|trial| {
+            if fallback {
+                trial.step_size == 0.0
+            } else {
+                (trial.step_size - target).abs() <= 1e-14 + 1e-12 * target.abs()
+            }
+        })
+    }
+
+    /// Return the selected step: zero for a no-motion fallback, else the returned step.
+    fn selected_step(&self) -> f64 {
+        if self.selection() == LineSearchSelection::NoMotionFallback {
+            0.0
+        } else {
+            self.search_step_size
+        }
+    }
+
+    /// Return the largest of the finite trial steps, the returned step, and zero.
+    fn maximum_step(&self) -> f64 {
+        self.trials
+            .iter()
+            .map(|trial| trial.step_size)
+            .filter(|step| step.is_finite())
+            .fold(self.search_step_size.max(0.0), f64::max)
+    }
+
+    /// Return the step sizes of a reference curve: `discretization` equally spaced values from 0 to
+    /// the maximum step (the largest of the finite trial steps, the returned step, and zero), as
+    /// NumPy `linspace(0, maximum_step, discretization)`.
+    ///
+    /// The caller evaluates its objective at `starting_point + step * search_direction` for each
+    /// value and passes the values as `curve` to [`line_search_progress_svg`].
+    ///
+    /// Errors: an input error when `discretization < 2` or `search_step_size` is not finite.
+    pub fn curve_step_sizes(&self, discretization: usize) -> Result<Vec<f64>> {
+        if discretization < 2 {
+            return Err(invalid("curve discretization must be at least 2"));
+        }
+        if !self.search_step_size.is_finite() {
+            return Err(invalid("search_step_size must be finite"));
+        }
+        Ok(linspace(self.maximum_step(), discretization))
+    }
+}
+
+/// Return `count >= 2` values from 0 to `end` with the NumPy `linspace` rounding: value `i` is
+/// `i * (end / (count - 1))`, and the last value is `end` exactly.
+fn linspace(end: f64, count: usize) -> Vec<f64> {
+    let step = end / (count - 1) as f64;
+    let mut values: Vec<f64> = (0..count).map(|i| i as f64 * step).collect();
+    values[count - 1] = end;
+    values
+}
+
+/// Return the phase category of a saved phase name: case-folded names that start with `bracket`
+/// are `bracketing`; `backtracking` or `armijo`, `backtracking`; `section`, `sectioning`; other
+/// names keep their spelling with `_` replaced by a space (DesignOptPy rule).
+pub(crate) fn phase_category(phase: &str) -> String {
+    let folded = phase.to_lowercase();
+    if folded.starts_with("bracket") {
+        "bracketing".into()
+    } else if folded.starts_with("backtracking") || folded.starts_with("armijo") {
+        "backtracking".into()
+    } else if folded.starts_with("section") {
+        "sectioning".into()
+    } else {
+        phase.replace('_', " ")
+    }
+}
+
+/// Return the marker shape and color of a phase category: bracketing cyan circles, sectioning
+/// yellow squares, backtracking purple downward triangles, other phases grey diamonds.
+fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
+    match category {
+        "bracketing" => (Shape::Circle, item_color(1)),
+        "sectioning" => (Shape::Square, item_color(2)),
+        "backtracking" => (Shape::Triangle, item_color(3)),
+        _ => (Shape::Diamond, PHASE_COLOR),
+    }
+}
+
+/// Draw the trials of one retained line search: step size against objective value, with the
+/// selected step and an optional reference curve.
+///
+/// Inputs: `trace` holds at least one trial, the returned and the design step (finite), the
+/// completion flag, and the record objective. `curve`, when given, holds at least two objective
+/// values along the search direction at the steps `trace.curve_step_sizes(curve.len())`, evaluated
+/// by the caller (DesignOptPy samples 100). `frame: None` draws the static view; `frame: Some(j)`
+/// draws animation frame `j < trials.len()`. `plot.width` and `plot.height` are the size of the
+/// panel, `plot.max_points` bounds the records, and a nonempty `plot.title` sets the figure title.
+/// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
+/// `plot.equal_aspect` are not used, because the view names and limits its own panel.
+///
+/// Output: one panel with the horizontal axis "step size α" from 0 to the maximum step and the
+/// vertical axis "objective". Each trial is a marker of its phase category, legend "{phase}
+/// trial": bracketing cyan circles, sectioning yellow squares, backtracking purple downward
+/// triangles, other phases (`quadratic interpolation`, `zero length`, or a custom label with `_`
+/// as a space) grey diamonds. A faint dotted vertical guide marks every trial step ("trial step
+/// size"). The selected trial leaves its phase group: an accepted step is a large green filled
+/// circle with a green dashed reference line "accepted step, {α}"; a step selected with its
+/// criterion unmet is a large open green circle with a grey reference "selected step, {α}"; a
+/// no-motion fallback is a red cross with a grey reference "selected no-motion step, {α}". Without
+/// a matching trial, the selection marker sits at the selected step and the record objective. The
+/// blue curve is "objective along the search direction". The legend title is "iteration {k}: {n}
+/// trials". Frame `j` reveals trials `0..=j` and their guides, rings the newest trial when finite
+/// ("current trial"), and titles the legend "iteration {k}, trial {j+1} of {n}: {phase}" with the
+/// saved phase name of trial `j`; the reference line is drawn in every frame and its legend entry
+/// reads "(end result)"; the selection marker appears when its trial is revealed, or in the last
+/// frame without a matching trial, and its legend entry reads "(at end)". Animate a trace with the
+/// slider label "trial".
+///
+/// Counts: `plotted` counts the revealed trials with a finite step and a finite objective, the
+/// shown selection marker without a matching trial, and the finite curve values. `skipped` counts
+/// revealed trials with a nonfinite step (no guide), trials without an available or finite
+/// objective (their guide stays), and nonfinite curve values, which break the curve.
+///
+/// Errors (`InvalidInput`): "line-search trace needs at least one trial", a nonfinite returned or
+/// design step, "curve needs at least two values", a phase name that is not bounded valid XML
+/// text, a frame outside the trials, more records than `plot.max_points`, and the errors of
+/// `plot.validate()`.
+///
+/// Theory: backtracking tests sufficient decrease; sectioning refines an interval; neither phase
+/// implies that a trial was accepted. A rejected search leaves the design unchanged, so the view
+/// marks it as a fallback with red, the color of rejection.
+pub fn line_search_progress_svg(
+    trace: &LineSearchTrace<'_>,
+    curve: Option<&[f64]>,
+    frame: Option<usize>,
+    plot: &PlotOptions,
+) -> Result<SvgPlot> {
+    plot.validate()?;
+    if trace.trials.is_empty() {
+        return Err(invalid("line-search trace needs at least one trial"));
+    }
+    if !trace.search_step_size.is_finite() || !trace.design_step_size.is_finite() {
+        return Err(invalid(
+            "search_step_size and design_step_size must be finite",
+        ));
+    }
+    if curve.is_some_and(|values| values.len() < 2) {
+        return Err(invalid("curve needs at least two values"));
+    }
+    for trial in trace.trials {
+        label_check(trial.phase)?;
+    }
+    check_records(
+        trace.trials.len() + 1 + curve.map_or(0, <[f64]>::len),
+        plot.max_points,
+    )?;
+    let j = shown_frame(frame, trace.frame_count())?;
+    let animated = frame.is_some();
+    let count = trace.trials.len();
+    let selection = trace.selection();
+    let selected = trace.selected_trial();
+    let selected_step = trace.selected_step();
+    let maximum = trace.maximum_step();
+    let curve_steps = curve.map(|values| linspace(maximum, values.len()));
+    // Categories in the order of their first trial; the selected trial leaves its group.
+    let mut categories: Vec<String> = Vec::new();
+    let trial_categories: Vec<String> = trace
+        .trials
+        .iter()
+        .map(|trial| phase_category(trial.phase))
+        .collect();
+    for (index, category) in trial_categories.iter().enumerate() {
+        if Some(index) != selected && !categories.contains(category) {
+            categories.push(category.clone());
+        }
+    }
+    let objective = |trial: &LineSearchTrial<'_>| trial.objective_value.filter(|v| v.is_finite());
+    let marker_value = match selected {
+        Some(index) => objective(&trace.trials[index]),
+        None => Some(trace.selected_objective_value).filter(|v| v.is_finite()),
+    };
+    // Vertical range from the whole record, so every frame keeps one layout.
+    let y_values: Vec<f64> = trace
+        .trials
+        .iter()
+        .filter(|trial| trial.step_size.is_finite())
+        .filter_map(objective)
+        .chain(curve.into_iter().flatten().copied())
+        .chain(marker_value)
+        .collect();
+    let x_limits = finite_limits(0.0, maximum);
+    let panel = panel_options(
+        plot,
+        (plot.width, plot.height),
+        ("step size α", "objective"),
+        (Some(x_limits), None),
+    );
+    let mut panel = panel;
+    panel.title = plot.title.clone();
+    let reference_text = match selection {
+        LineSearchSelection::Accepted => format!("accepted step, {}", number(selected_step)),
+        LineSearchSelection::CriterionUnmet => format!("selected step, {}", number(selected_step)),
+        LineSearchSelection::NoMotionFallback => {
+            format!("selected no-motion step, {}", number(selected_step))
+        }
+    };
+    let reference_color = if selection == LineSearchSelection::Accepted {
+        GOOD_COLOR
+    } else {
+        NEUTRAL_COLOR
+    };
+    let mut legend = Vec::new();
+    if curve.is_some() {
+        legend.push(entry(
+            "objective along the search direction",
+            Handle::Line {
+                color: BLUE,
+                width: 1.6,
+                dash: None,
+                marker: None,
+            },
+        ));
+    }
+    for category in &categories {
+        let (shape, color) = phase_marker(category);
+        legend.push(entry(
+            &format!("{category} trial"),
+            Handle::Marker { color, shape },
+        ));
+    }
+    let selection_text = if animated {
+        at_end(selection.label())
+    } else {
+        selection.label().to_string()
+    };
+    legend.push(entry(&selection_text, selection_handle(selection)));
+    if trace.trials.iter().any(|trial| trial.step_size.is_finite()) {
+        legend.push(entry(
+            "trial step size",
+            Handle::Line {
+                color: PHASE_COLOR,
+                width: 0.9,
+                dash: Some("1.5 3"),
+                marker: None,
+            },
+        ));
+    }
+    if animated {
+        legend.push(entry("current trial", Handle::Ring));
+    }
+    // The reference markup keeps the number markup of its value.
+    legend.push(crate::frame::LegendEntry {
+        text: if animated {
+            end_result(&reference_text)
+        } else {
+            reference_text
+        },
+        handle: Handle::Line {
+            color: reference_color,
+            width: 1.4,
+            dash: Some("5 3"),
+            marker: None,
+        },
+    });
+    let note = if animated {
+        format!(
+            "iteration {}, trial {} of {count}: {}",
+            trace.iteration,
+            j + 1,
+            escape(&trace.trials[j].phase.replace('_', " "))
+        )
+    } else {
+        format!("iteration {}: {count} trials", trace.iteration)
+    };
+    let decor = Decor {
+        legend,
+        note,
+        items: "records",
+        ..Decor::default()
+    };
+    let x = Axis {
+        low: x_limits.0,
+        high: x_limits.1,
+    };
+    let y = Axis::from_values(y_values.iter().copied(), None);
+    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    let revealed = if animated { j + 1 } else { count };
+    let (mut plotted, mut skipped) = (0usize, 0usize);
+    // Guides of the revealed trials with a finite step.
+    let mut guides = String::new();
+    for trial in &trace.trials[..revealed] {
+        if !trial.step_size.is_finite() {
+            continue;
+        }
+        let (px, _) = canvas.point(trial.step_size, y.low);
+        write!(
+            guides,
+            "<path d=\"M{px:.2},{:.2}v{:.2}\" stroke=\"{}\" stroke-width=\"0.9\" stroke-dasharray=\"1.5 3\" fill=\"none\"/>",
+            canvas.top,
+            canvas.height,
+            hex(PHASE_COLOR)
+        )
+        .unwrap();
+    }
+    group(&mut canvas.svg, "trial-guide", &guides);
+    if let (Some(values), Some(steps)) = (curve, &curve_steps) {
+        let mut path = String::new();
+        let mut active = false;
+        for (&step, &value) in steps.iter().zip(values) {
+            if !value.is_finite() {
+                skipped += 1;
+                active = false;
+                continue;
+            }
+            plotted += 1;
+            let (px, py) = canvas.point(step, value);
+            write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
+            active = true;
+        }
+        let mut line = String::new();
+        write!(
+            line,
+            "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"1.6\" fill=\"none\" stroke-linejoin=\"round\"/>",
+            hex(BLUE)
+        )
+        .unwrap();
+        group(&mut canvas.svg, "line-curve", &line);
+    }
+    let (rx, _) = canvas.point(selected_step, y.low);
+    let mut reference = String::new();
+    write!(
+        reference,
+        "<path d=\"M{rx:.2},{:.2}v{:.2}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\" fill=\"none\"/>",
+        canvas.top,
+        canvas.height,
+        hex(reference_color)
+    )
+    .unwrap();
+    group(&mut canvas.svg, "selected-step-line", &reference);
+    // Count the revealed trials once each, the selected trial included: a drawn marker, or an
+    // omitted value.
+    for trial in &trace.trials[..revealed] {
+        if trial.step_size.is_finite() && objective(trial).is_some() {
+            plotted += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    for category in &categories {
+        let (shape, color) = phase_marker(category);
+        let mut marks = String::new();
+        for (index, trial) in trace.trials[..revealed].iter().enumerate() {
+            if Some(index) == selected || &trial_categories[index] != category {
+                continue;
+            }
+            if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
+                let (px, py) = canvas.point(trial.step_size, value);
+                marker_svg(&mut marks, shape, px, py, 4.0, color, 1.0);
+            }
+        }
+        group(
+            &mut canvas.svg,
+            &format!("trial-{}", category.replace(' ', "-")),
+            &marks,
+        );
+    }
+    // The selection marker: with its trial once revealed (counted above), or at the record
+    // objective in the last frame when no trial matches (a record of its own).
+    let marker = match selected {
+        Some(index) if index < revealed => {
+            let trial = &trace.trials[index];
+            objective(trial)
+                .filter(|_| trial.step_size.is_finite())
+                .map(|value| (trial.step_size, value))
+        }
+        Some(_) => None,
+        None if revealed == count => {
+            if marker_value.is_some() {
+                plotted += 1;
+            } else {
+                skipped += 1;
+            }
+            marker_value.map(|value| (selected_step, value))
+        }
+        None => None,
+    };
+    let mut marks = String::new();
+    if let Some((step, value)) = marker {
+        let (px, py) = canvas.point(step, value);
+        match selection {
+            LineSearchSelection::Accepted => {
+                crate::frame::marker_with_edge(
+                    &mut marks,
+                    Shape::Circle,
+                    px,
+                    py,
+                    6.5,
+                    GOOD_COLOR,
+                    1.0,
+                    Some([255, 255, 255]),
+                );
+            }
+            LineSearchSelection::CriterionUnmet => {
+                open_marker_svg(&mut marks, OpenShape::Circle, px, py, 6.5, GOOD_COLOR, 2.0);
+            }
+            LineSearchSelection::NoMotionFallback => {
+                marker_svg(&mut marks, Shape::Cross, px, py, 6.0, BAD_COLOR, 1.0);
+            }
+        }
+    }
+    group(&mut canvas.svg, "selected-step", &marks);
+    if animated {
+        let newest = &trace.trials[j];
+        if let (true, Some(value)) = (newest.step_size.is_finite(), objective(newest)) {
+            let (px, py) = canvas.point(newest.step_size, value);
+            let mut ring = String::new();
+            ring_svg(&mut ring, px, py);
+            group(&mut canvas.svg, "current-trial", &ring);
+        }
+    }
+    Ok(canvas.finish(plotted, skipped))
+}
+
+/// Return the legend symbol of a selection kind: a green filled circle, an open green circle, or
+/// a red cross.
+fn selection_handle(selection: LineSearchSelection) -> Handle {
+    match selection {
+        LineSearchSelection::Accepted => Handle::Marker {
+            color: GOOD_COLOR,
+            shape: Shape::Circle,
+        },
+        LineSearchSelection::CriterionUnmet => Handle::OpenMarker {
+            edge: GOOD_COLOR,
+            shape: OpenShape::Circle,
+        },
+        LineSearchSelection::NoMotionFallback => Handle::Marker {
+            color: BAD_COLOR,
+            shape: Shape::Cross,
+        },
+    }
+}

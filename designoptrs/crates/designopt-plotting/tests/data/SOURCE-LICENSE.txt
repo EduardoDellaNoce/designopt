@@ -1,0 +1,24 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository (commit 612b43c14, Python 3.13.5, Matplotlib
+3.11.1, NumPy 2.5.2):
+
+- G126-gradient-arrow-scales.json: _frame_arrow_scales and the local-window
+  limits of plot_point_gradient_progress (read from the left axes after
+  AnimationController.set_frame) of designoptpy.point.plotting.gradient.
+- G127-line-search-selection.json: the selection kind, the selected trial, the
+  phase categories, and the maximum step of plot_point_line_search_progress of
+  designoptpy.point.plotting.gradient, read from its artist labels and offsets.
+- G128-constraint-reference-arrow.json: the reference arrow, the symmetric
+  logarithmic violation-axis decision, and the tolerance-line decision of
+  plot_constraint_optimization_progress of designoptpy.point.plotting.progress.
+- G130-objective-progress-pairs.json: the shown pairs, the available pair
+  count, the title, and the triangle layout of plot_objective_value_progress_nd
+  of designoptpy.point.plotting.progress.
+- G130-design-limits.json: _design_limits of designoptpy.point.plotting.base.
+
+Each file states its tolerance in its description field and in the test that
+reads it. The native tests read these files, so DesignOptRs keeps the
+DesignOptPy behavior without a Python runtime.
+
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

@@ -583,7 +583,7 @@ fn polylines(segments: &[&ContourSegment], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>
 /// Return the color of contour level `index` of the ascending `levels`: the diverging map when
 /// the levels have both signs (zero grey, the extremes kept away from near-black), otherwise the
 /// sequential ramp of [`level_color`].
-fn contour_color(index: usize, levels: &[f64]) -> [u8; 3] {
+pub(crate) fn contour_color(index: usize, levels: &[f64]) -> [u8; 3] {
     let (low, high) = (levels[0], levels[levels.len() - 1]);
     if low < 0.0 && high > 0.0 {
         let level = levels[index];
