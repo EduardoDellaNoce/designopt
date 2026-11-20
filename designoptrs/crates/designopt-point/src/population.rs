@@ -604,6 +604,39 @@ impl Default for ParticleSwarmOptions {
     }
 }
 
+impl ParticleSwarmOptions {
+    /// Reject controls that do not need a box: the population size (at least one), the history
+    /// settings, the tolerances, a negative or nonfinite `inertia`, `cognitive`, or `social`
+    /// weight, and velocity limits that are negative, nonfinite, or unordered. Return an input
+    /// error before any model work. The solver also checks the box widths, the initial rows, and
+    /// the velocity-limit lengths against the box.
+    pub fn validate(&self) -> Result<()> {
+        validate_population_controls(&self.population, 1)?;
+        nonnegative(self.inertia, "inertia")?;
+        nonnegative(self.cognitive, "cognitive")?;
+        nonnegative(self.social, "social")?;
+        match &self.velocity_bounds {
+            VelocityBounds::Magnitude(value) => nonnegative(*value, "velocity magnitude"),
+            VelocityBounds::PerCoordinate(values) => values
+                .iter()
+                .try_for_each(|value| nonnegative(*value, "velocity magnitude")),
+            VelocityBounds::Explicit { lower, upper } => {
+                if lower.len() != upper.len()
+                    || lower
+                        .iter()
+                        .zip(upper)
+                        .any(|(a, b)| !a.is_finite() || !b.is_finite() || a > b)
+                {
+                    return input_error(
+                        "explicit velocity bounds must be finite ordered dimension vectors",
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Minimize a scalar with bounded particle motion and remembered best designs.
 ///
 /// Inputs are a mutable scalar objective, finite-width box, optional feasible initial rows,
@@ -1158,6 +1191,29 @@ impl Default for GeneticAlgorithmOptions {
     }
 }
 
+impl GeneticAlgorithmOptions {
+    /// Reject controls that do not need a box: the population size (at least one), the history
+    /// settings, the tolerances, `crossover_rate` or `mutation_rate` outside `[0, 1]`, a negative
+    /// or nonfinite normalized-fitness exponent, a zero tournament size, and a negative or
+    /// nonfinite Gaussian mutation scale. Return an input error before any model work. The domain
+    /// entry points also reject `reuse_equal_designs` and an objective skip at infeasible designs.
+    pub fn validate(&self) -> Result<()> {
+        validate_population_controls(&self.population, 1)?;
+        probability(self.crossover_rate, "crossover_rate")?;
+        probability(self.mutation_rate, "mutation_rate")?;
+        if let GeneticFitness::Normalized { exponent } = self.fitness {
+            nonnegative(exponent, "fitness exponent")?;
+        }
+        if self.selection == (GeneticSelection::Tournament { size: 0 }) {
+            return input_error("tournament size must be positive");
+        }
+        if let GeneticMutation::Gaussian { relative_scale } = self.mutation {
+            nonnegative(relative_scale, "mutation relative_scale")?;
+        }
+        Ok(())
+    }
+}
+
 /// Minimize a scalar with fitness selection, crossover, mutation, and age-based survival.
 ///
 /// Inputs are a mutable objective, finite-width box, optional feasible initial rows, mutable RNG,
@@ -1580,6 +1636,23 @@ impl Default for CovarianceMatrixAdaptationOptions {
     }
 }
 
+impl CovarianceMatrixAdaptationOptions {
+    /// Reject controls that do not need a box: a nonpositive or nonfinite `initial_step_size`, a
+    /// negative or nonfinite `point_tolerance` or `objective_tolerance`, the history settings, and
+    /// a `population_size` below four. Return an input error before any model work. The solver
+    /// also checks the box widths and the initial mean against the box.
+    pub fn validate(&self) -> Result<()> {
+        positive(self.initial_step_size, "initial_step_size")?;
+        nonnegative(self.point_tolerance, "point_tolerance")?;
+        nonnegative(self.objective_tolerance, "objective_tolerance")?;
+        validate_history(&self.history)?;
+        if self.population_size.is_some_and(|n| n < 4) {
+            return input_error("CMA-ES population_size must be at least four");
+        }
+        Ok(())
+    }
+}
+
 /// Minimize a scalar with positive-weight full-covariance CMA-ES over a finite-width box.
 ///
 /// Inputs are a mutable objective, box, one feasible initial mean, mutable RNG, options, and optional
@@ -1947,6 +2020,22 @@ impl Default for BruteForceOptions {
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
         }
+    }
+}
+
+impl BruteForceOptions {
+    /// Reject controls that do not need a box: the history settings, `batch_size == Some(0)`,
+    /// and a NaN `objective_threshold`. Return an input error before any model work. The solver
+    /// also checks the box widths and the explicit and initial rows against the box.
+    pub fn validate(&self) -> Result<()> {
+        validate_history(&self.history)?;
+        if self.batch_size == Some(0) {
+            return input_error("batch_size must be positive when supplied");
+        }
+        if self.objective_threshold.is_some_and(f64::is_nan) {
+            return input_error("objective_threshold must not be NaN");
+        }
+        Ok(())
     }
 }
 
@@ -7174,6 +7263,24 @@ fn validate_population(
     }
     validate_initial(bounds, initial, options.population_size)?;
     validate_matrix_size(options.population_size, bounds.dimension())
+}
+
+/// Validate the population controls that need no box: the size, the history, and the tolerances.
+///
+/// The checks and messages are those of `validate_population`, which also checks the box and
+/// the initial rows. The `validate` methods of the option records call this function.
+fn validate_population_controls(options: &PopulationOptions, minimum: usize) -> Result<()> {
+    if options.population_size < minimum {
+        return input_error(&format!("population_size must be at least {minimum}"));
+    }
+    validate_history(&options.history)?;
+    if let Some(tolerance) = options.population_tolerance {
+        nonnegative(tolerance, "population_tolerance")?;
+    }
+    if let Some(tolerance) = options.convergence_tolerance {
+        nonnegative(tolerance, "convergence tolerance")?;
+    }
+    Ok(())
 }
 
 /// Reject box-width overflow because displacement algorithms require finite physical differences.

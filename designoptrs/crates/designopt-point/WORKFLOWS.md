@@ -42,8 +42,10 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
 - a population, sampling, pattern-search, Nelder-Mead, or MMA solver with an infinite bound;
 - an `evaluation_ledger` in the solver options or a `BruteForceOptions::initial_designs`, because
   `solve` owns both (`"{name} options must not carry {field}; solve owns it"`);
-- the `validate` errors of the options of each phase. PSO, GA, CMA-ES, and sampling options have no
-  `validate` method; their solver checks them at its call, before its first callback.
+- the `validate` errors of the options of each phase, the refinement phase included, so an invalid
+  refinement option runs no search callback. Checks that need the box, the start rows, or the
+  population domain policies (for example velocity-limit lengths) run when the phase starts, before
+  its first callback, as the DesignOptPy solvers check them.
 
 ```rust
 use designopt_core::Result;
@@ -109,7 +111,10 @@ a phase result reports its own rows and the rows of its policy checks.
   on a tie) when it is strictly lower than the final objective or the final design is infeasible.
   A replacement reports `BestFeasibleSelected`, `success == false`, and keeps `solver_status`. Its
   verdict comes from the candidate residuals under a finite budget and from one counted constraint
-  query at an unlimited budget. A custom solver gives the start and the final design only.
+  query at an unlimited budget. A custom solver gives the start and the final design only. When the
+  budget denies the candidate batch, `solve` returns an `Evaluation` error with the denial message,
+  as DesignOptPy raises `EvaluationBudgetExceededError`; a denied final check is a
+  `MaxEvaluations` result instead.
 - `reuse_history_residuals` (default true) reuses the residuals that records hold: constrained
   iterations, constrained pattern-search polls, the start of a constrained pattern search,
   population candidates, and the witness (`final_constraints`) of the final design. The other
@@ -132,6 +137,12 @@ at its design with one counted constraint query. Otherwise the search design is 
 neither phase qualified. The top-level design, objective, status, and witness come from the
 returned phase; `initial_point` comes from the search phase; counts, iterations, and logs cover both
 phases. `ReturnedPhase::as_str` gives `"search"` or `"refinement"`.
+
+The phase verdicts only select the phase. The returned design is then qualified once more, as the
+DesignOptPy workflow boundary does: under a finite budget the witness of the returned phase decides;
+otherwise one counted constraint query decides. `feasible` and `success` describe this final check,
+a converged design that fails it becomes `Infeasible`, and a denied query gives `MaxEvaluations`.
+A noisy or stateful model can therefore fail a design that its phase accepted.
 
 ```rust
 use designopt_core::Result;

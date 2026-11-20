@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-use designopt_core::Result;
+use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, PenaltyFunction,
 };
@@ -210,4 +210,29 @@ fn zero_penalty_constant_skips_policy_callbacks_for_values() {
     assert_eq!(merits, array![0.0, 1.0]);
     assert_eq!(records[1].inequality_penalty, 0.5);
     assert_eq!(records[0].inequality_penalty, 0.0);
+}
+
+/// The default row sum of finite objective columns must stay finite.
+///
+/// Two columns of `1e308` overflow to an infinite sum. No column is infinite, and no rejection
+/// policy applies, so the sum is an invalid scalarization, as DesignOptPy reports it.
+/// Regression: an overflowing sum becomes a positive-infinite merit, which a solver would treat
+/// as a rejected design.
+#[test]
+fn overflowing_default_row_sum_is_an_evaluation_error() {
+    let mut objective =
+        |_: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(array![1e308, 1e308]) };
+    let mut evaluator = ObjectiveEvaluator::with_vector_objective(
+        &mut objective,
+        None,
+        EvaluationOptions::default(),
+    )
+    .unwrap();
+    let error = evaluator.values(array![[0.0]].view()).unwrap_err();
+    assert_eq!(
+        error,
+        DesignOptError::Evaluation(
+            "scalarizer must return one finite scalar per design row".into()
+        )
+    );
 }

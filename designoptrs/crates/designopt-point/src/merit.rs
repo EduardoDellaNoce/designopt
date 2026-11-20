@@ -88,7 +88,8 @@ impl Scalarizer {
 /// multipliers and merit weights. See the module documentation for the merit formula.
 #[derive(Clone, Debug)]
 pub struct EvaluationOptions {
-    /// Reduction of two or more objective columns. `None` uses the row sum. One column passes unchanged.
+    /// Reduction of two or more objective columns. `None` uses the row sum, which must be finite:
+    /// an overflowing sum of finite columns is an `Evaluation` error. One column passes unchanged.
     pub scalarizer: Option<Scalarizer>,
     /// Finite nonnegative penalty constant `r`. For `r > 0` the merit adds `r * barrier` and
     /// `(inequality_penalty + equality_penalty) / r`. Zero disables both. Default `0.0`.
@@ -255,9 +256,9 @@ pub struct ObjectiveEvaluation {
 /// two or more finite columns. Output: the record; its `objective` field is the merit.
 ///
 /// Errors: `Evaluation` for an objective without columns, a NaN or `-inf` objective value, a
-/// scalarizer value that is not one finite number, a multiplier or weight vector whose width fits
-/// neither one value nor one per residual of a nonempty group, a policy value that is NaN or `-inf`
-/// or has another length, and a merit that is NaN or `-inf`.
+/// scalarizer value or default row sum that is not one finite number, a multiplier or weight
+/// vector whose width fits neither one value nor one per residual of a nonempty group, a policy
+/// value that is NaN or `-inf` or has another length, and a merit that is NaN or `-inf`.
 ///
 /// A rejected observation (a `+inf` objective, a `+inf` inequality, or an infinite equality) gets
 /// merit `+inf` and zero terms, and runs no policy. An inactive `-inf` inequality is left out of
@@ -399,20 +400,29 @@ pub(crate) fn merit_record(
 /// Reduce the finite objective columns of one design to its scalar `u`.
 ///
 /// One column passes unchanged. Two or more columns use the scalarizer of `options`, or the
-/// row sum. Error: `Evaluation` when the scalarizer does not return one finite value.
+/// row sum. Error: `Evaluation` when the scalarizer, or the default row sum, does not give one
+/// finite value. Finite columns can still overflow to an infinite sum (for example two values
+/// of `1e308`); that sum is an invalid scalarization, not a rejected design, as in DesignOptPy.
 fn scalarized(base_objectives: ArrayView1<'_, f64>, options: &EvaluationOptions) -> Result<f64> {
     if base_objectives.len() == 1 {
         return Ok(base_objectives[0]);
     }
-    let Some(scalarizer) = &options.scalarizer else {
-        return Ok(base_objectives.iter().sum());
+    let value = match &options.scalarizer {
+        None => base_objectives.iter().sum(),
+        Some(scalarizer) => {
+            let values = scalarizer.call(base_objectives.insert_axis(Axis(0)))?;
+            match values.as_slice() {
+                Some([value]) => *value,
+                _ => f64::NAN,
+            }
+        }
     };
-    let values = scalarizer.call(base_objectives.insert_axis(Axis(0)))?;
-    match values.as_slice() {
-        Some([value]) if value.is_finite() => Ok(*value),
-        _ => Err(DesignOptError::Evaluation(
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(DesignOptError::Evaluation(
             "scalarizer must return one finite scalar per design row".into(),
-        )),
+        ))
     }
 }
 

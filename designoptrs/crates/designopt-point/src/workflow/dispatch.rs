@@ -289,19 +289,19 @@ impl PointSolver {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                Ok(())
+                solver.options.validate()
             }
             Self::GeneticAlgorithm(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                Ok(())
+                solver.options.validate()
             }
             Self::CovarianceMatrixAdaptation(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                Ok(())
+                solver.options.validate()
             }
             Self::Sampling(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
@@ -310,7 +310,7 @@ impl PointSolver {
                 if solver.options.initial_designs.is_some() {
                     return owned("initial_designs");
                 }
-                Ok(())
+                solver.options.validate()
             }
         }
     }
@@ -529,7 +529,10 @@ impl Default for WorkflowOptions {
 /// pattern-search, Nelder-Mead, or MMA solver with an infinite bound (`"{name} requires finite
 /// bounds"`); an `evaluation_ledger` in the solver options or `BruteForceOptions::initial_designs`
 /// (`"{name} options must not carry {field}; solve owns it"`); and the `validate` errors of the
-/// options of every phase that has such a method. Callback errors propagate unchanged.
+/// options of every phase, the refinement phase included, so an invalid refinement option runs no
+/// search callback. Checks that need the box, the start rows, or the population domain policies
+/// (for example velocity-limit lengths or a box-width overflow) run when the phase starts, as the
+/// DesignOptPy solvers check them. Callback errors propagate unchanged.
 ///
 /// # Algorithm and limits
 ///
@@ -551,13 +554,18 @@ impl Default for WorkflowOptions {
 ///   tie) when it is strictly lower than the final objective or the final design is infeasible.
 ///   A replacement reports `BestFeasibleSelected` and `success == false`; `solver_status` keeps the
 ///   run termination. Its verdict comes from the candidate residuals under a finite budget, and
-///   from one counted constraint query at an unlimited budget. A denied selection batch keeps the
-///   solver design and reports `MaxEvaluations`.
+///   from one counted constraint query at an unlimited budget. A denied selection batch returns an
+///   `Evaluation` error with the denial message and runs no callback, as DesignOptPy raises
+///   `EvaluationBudgetExceededError` there.
 /// - Refinement. The refinement solver starts from the returned design, clipped into the bounds.
 ///   It is returned only when its verdict is true and (the search verdict is not true, or its
 ///   objective is at most the search objective). A tie keeps the refinement. A phase without a
-///   verdict is checked at its design with one counted constraint query. Both phase results stay;
-///   `initial_point` comes from the search phase; counts, iterations, and logs cover both phases.
+///   verdict is checked at its design with one counted constraint query. The phase verdicts only
+///   select the phase: the returned design is then qualified once more, with the rules of a custom
+///   solver below (the witness of the returned phase under a finite budget, otherwise one counted
+///   query), so `feasible`, `success`, and an `Infeasible` or `MaxEvaluations` status describe that
+///   final check. Both phase results stay; `initial_point` comes from the search phase; counts,
+///   iterations, and logs cover both phases and the final check.
 /// - Custom solvers. `solve` counts their callback rows on the ledger and passes the remaining
 ///   rows as `evaluation_budget`. It qualifies the returned design: no query without an objective
 ///   value; a design outside the bounds or the integer lattice is infeasible without a query; the
@@ -606,37 +614,41 @@ pub fn solve(
     let refinement_verdict = policies::phase_verdict(problem, &refined, &ledger)?;
     let refinement_returned =
         policies::refinement_is_returned(&search, search_verdict, &refined, refinement_verdict);
-    let (returned, phase, verdict) = if refinement_returned {
-        (&refined, ReturnedPhase::Refinement, refinement_verdict)
+    let (returned, phase) = if refinement_returned {
+        (&refined, ReturnedPhase::Refinement)
     } else {
-        (&search, ReturnedPhase::Search, search_verdict)
+        (&search, ReturnedPhase::Search)
     };
-    let mut counts = ledger_rows(ledger.counts());
-    counts.gradient = search.counts.gradient + refined.counts.gradient;
-    counts.hessian = search.counts.hessian + refined.counts.hessian;
-    counts.subproblems = search.counts.subproblems + refined.counts.subproblems;
-    counts.analytic_gradient = sum_available(
-        search.counts.analytic_gradient,
-        refined.counts.analytic_gradient,
-    );
-    counts.analytic_hessian = sum_available(
-        search.counts.analytic_hessian,
-        refined.counts.analytic_hessian,
-    );
-    counts.analytic_constraint_jacobian = sum_available(
-        search.counts.analytic_constraint_jacobian,
-        refined.counts.analytic_constraint_jacobian,
-    );
-    let mut combined = SolveResult {
+    // Derivative and subproblem work of both phases; the row counts follow the final check.
+    let phase_counts = EvaluationCounts {
+        gradient: search.counts.gradient + refined.counts.gradient,
+        hessian: search.counts.hessian + refined.counts.hessian,
+        subproblems: search.counts.subproblems + refined.counts.subproblems,
+        analytic_gradient: sum_available(
+            search.counts.analytic_gradient,
+            refined.counts.analytic_gradient,
+        ),
+        analytic_hessian: sum_available(
+            search.counts.analytic_hessian,
+            refined.counts.analytic_hessian,
+        ),
+        analytic_constraint_jacobian: sum_available(
+            search.counts.analytic_constraint_jacobian,
+            refined.counts.analytic_constraint_jacobian,
+        ),
+        ..EvaluationCounts::default()
+    };
+    let combined = SolveResult {
         point: returned.point.clone(),
         objective_value: returned.objective_value,
         status: returned.status,
         solver_status: returned.solver_status,
-        success: returned.success && verdict == Some(true),
-        feasible: verdict,
+        success: returned.success,
+        // The final check below decides the verdict of the returned design.
+        feasible: None,
         message: returned.message.clone(),
         n_iterations: search.n_iterations + refined.n_iterations,
-        counts,
+        counts: phase_counts,
         initial_point: search.initial_point.clone(),
         initial_objective_value: search.initial_objective_value,
         final_constraints: returned.final_constraints.clone(),
@@ -656,6 +668,20 @@ pub fn solve(
         refinement_result: None,
         returned_phase: Some(phase),
         details: SolverDetails::Sequential,
+    };
+    // Qualify the returned design once more, as the DesignOptPy accounting boundary of the
+    // two-phase workflow does. A phase verdict decided only the phase selection. The witness of
+    // the returned phase decides under a finite budget; otherwise one counted query decides, and a
+    // noisy or stateful model can then fail a design that its phase accepted.
+    let mut combined =
+        policies::qualify_returned_design(problem, combined, &ledger, finite_budget, false)?;
+    let rows = ledger.counts();
+    combined.counts = EvaluationCounts {
+        objective: rows.objective,
+        objective_batches: rows.objective_batches,
+        constraints: rows.constraints,
+        constraint_batches: rows.constraint_batches,
+        ..phase_counts
     };
     combined.search_result = Some(Box::new(search));
     combined.refinement_result = Some(Box::new(refined));
@@ -798,17 +824,6 @@ fn capped(own: Option<usize>, remaining: Option<usize>) -> Option<usize> {
         (Some(own), Some(remaining)) => Some(own.min(remaining)),
         (own, None) => own,
         (None, remaining) => remaining,
-    }
-}
-
-/// Keep only the callback rows and batches of counts.
-fn ledger_rows(counts: EvaluationCounts) -> EvaluationCounts {
-    EvaluationCounts {
-        objective: counts.objective,
-        objective_batches: counts.objective_batches,
-        constraints: counts.constraints,
-        constraint_batches: counts.constraint_batches,
-        ..EvaluationCounts::default()
     }
 }
 
@@ -1364,7 +1379,9 @@ impl ConstraintCallback for CountedProblemConstraints<'_> {
 }
 
 /// Convert a budget denial into the callback error that a custom solver receives.
-fn budget_error(denial: EvaluationBudgetExceeded) -> DesignOptError {
+///
+/// The best-feasible selection also returns this error for a denied candidate batch.
+pub(super) fn budget_error(denial: EvaluationBudgetExceeded) -> DesignOptError {
     DesignOptError::Evaluation(denial.to_string())
 }
 

@@ -15,7 +15,7 @@
 use designopt_core::Result;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use super::dispatch::{PointProblem, SolveResult, SolverDetails};
+use super::dispatch::{PointProblem, SolveResult, SolverDetails, budget_error};
 use crate::accounting::EvaluationLedger;
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
 use crate::results::{QualificationEvidence, qualify_result};
@@ -154,9 +154,12 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
 /// Inputs: the problem with the caller's callbacks, the solver result, whether a custom solver
 /// produced it, the residual-reuse switch, and the solve ledger. Output: the result (unchanged or
 /// replaced) and `true` after a replacement. The candidates without stored residuals are evaluated
-/// in one counted batch. A denied batch keeps the design and reports `MaxEvaluations`.
-/// A replacement has status `BestFeasibleSelected`, `success == false`, the objective and residuals
-/// of its candidate, and no verdict yet: the caller qualifies it.
+/// in one counted batch. A replacement has status `BestFeasibleSelected`, `success == false`, the
+/// objective and residuals of its candidate, and no verdict yet: the caller qualifies it.
+///
+/// Errors: callback errors, and an `Evaluation` error with the denial message when the budget
+/// denies the batch. The denied rows run no callback. DesignOptPy raises
+/// `EvaluationBudgetExceededError` at this point, so the denial is not a budget-stop result.
 pub(super) fn select_best_feasible(
     problem: &mut PointProblem<'_, '_>,
     mut result: SolveResult,
@@ -189,14 +192,10 @@ pub(super) fn select_best_feasible(
             for (row, &index) in missing.iter().enumerate() {
                 points.row_mut(row).assign(&list[index].point);
             }
-            let Some(records) = counted_residuals(constraints, points.view(), ledger)? else {
-                result.status = OptimizationStatus::MaxEvaluations;
-                result.success = false;
-                result
-                    .message
-                    .push_str(" The evaluation budget denied the best-feasible constraint check.");
-                return Ok((result, false));
-            };
+            // A denied batch is an error, as DesignOptPy raises EvaluationBudgetExceededError
+            // here. Only the final qualification turns a denial into MaxEvaluations.
+            let mut reservation = ledger.reserve(0, points.nrows()).map_err(budget_error)?;
+            let records = constraints.evaluate_channel(points.view(), &mut reservation)?;
             for (&index, record) in missing.iter().zip(records) {
                 list[index].residuals = Some(record);
             }
