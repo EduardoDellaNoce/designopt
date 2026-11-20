@@ -1051,6 +1051,7 @@ Final measure and unavailable values:
   An unavailable boundary reconstruction can coexist with an available Monte Carlo measure estimate.
 - Neither a missing comparison nor a missing measure is replaced by numeric zero.
 - Undefined normalization is `NaN`. Consolidation growth is `None` in iteration records and `NaN` in numeric metric series.
+- A change ratio of the metrics divides an iteration by its predecessor. It is `NaN` where the predecessor is zero, `NaN`, or infinite, or where the quotient is not finite, so the first entry is always `NaN`. No change ratio is infinite.
 - A stage that an iteration did not run has the time `None` in `IterationTimings`, and `NaN` in its row of the `time_elapsed_*` metric series. A recorded `0.0` is a measured duration.
   For example, consolidation does not grow, a rolled-back batch does not trim or test convergence, and a batch that meets `consolidation_purity` does not trim. `IterationTimings` lists the rules.
   The iteration total is always measured. Both box and component metrics hold `time_elapsed_trimming_order` and `time_elapsed_leanness`.

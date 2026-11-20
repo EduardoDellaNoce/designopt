@@ -2233,8 +2233,9 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     The fractions differ because trimming ranks cuts, while the optimizer measures the
     useful part of the solution space.
 
-    Change ratios divide each iteration by its predecessor. The first iteration has a zero
-    predecessor, so the leading entry is ``inf`` (or ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. A ratio after a zero or nonfinite
+    predecessor, or with a nonfinite quotient, is NaN. The first iteration has a zero
+    predecessor, so the leading entry is NaN.
     """
 
     records = result.iterations

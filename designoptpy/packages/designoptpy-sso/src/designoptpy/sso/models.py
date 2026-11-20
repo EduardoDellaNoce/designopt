@@ -2860,8 +2860,9 @@ class BoxRunMetrics(ImmutableArrayRecord):
     function, normalized measures and change ratios are dimensionless, and all time series
     are in seconds. Per-design-variable series have shape ``(n_iterations, n_variables)``.
 
-    Change ratios divide each iteration by its predecessor. The first iteration has a zero
-    predecessor. The first entry is therefore ``inf`` (or ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. A ratio is NaN where the
+    predecessor is zero, NaN, or infinite, or where the quotient is not finite. The first
+    iteration has a zero predecessor, so the first entry is NaN.
 
     Attributes
     ----------

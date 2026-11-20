@@ -215,10 +215,10 @@ def test_total_measures_use_nonunit_domain_volume(component: bool) -> None:
     np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.25, 0.5, 1.0], atol=1e-12)
     np.testing.assert_allclose(metrics.normalized_measure, [1 / 12, 1 / 6, 1 / 3], atol=1e-12)
     np.testing.assert_allclose(
-        metrics.ratio_measure_change_before_trim, [np.inf, 2.0, 2.0], atol=1e-12
+        metrics.ratio_measure_change_before_trim, [np.nan, 2.0, 2.0], atol=1e-12
     )
     np.testing.assert_allclose(
-        metrics.ratio_measure_change_after_trim, [np.inf, 2.0, 2.0], atol=1e-12
+        metrics.ratio_measure_change_after_trim, [np.nan, 2.0, 2.0], atol=1e-12
     )
 
 
@@ -275,7 +275,7 @@ def test_box_interval_normalization_and_ratios() -> None:
     )
     np.testing.assert_allclose(
         metrics.ratio_interval_size_change_after_trim,
-        [[np.inf, np.inf], [2.0, 1.0], [1.0, 2.0]],
+        [[np.nan, np.nan], [2.0, 1.0], [1.0, 2.0]],
         atol=1e-12,
     )
 
@@ -309,7 +309,7 @@ def test_component_normalization_and_padding() -> None:
     )
     np.testing.assert_allclose(
         metrics.ratio_component_measure_change_after_trim,
-        [[np.inf, np.inf], [2.0, 1.0], [1.0, 2.0]],
+        [[np.nan, np.nan], [2.0, 1.0], [1.0, 2.0]],
         atol=1e-12,
     )
     np.testing.assert_array_equal(metrics.generated_padding, [3, 4, 0])
@@ -462,3 +462,68 @@ def test_non_finite_domain_measure_keeps_the_completed_run() -> None:
     assert metrics.normalized_measure is None
     assert metrics.normalized_measure_before_trim is None
     assert metrics.measure_after_trim.size == 1
+
+
+_RATIO_SERIES: tuple[tuple[list[float], list[float]], ...] = (
+    ([2.0, 4.0, 4.0], [np.nan, 2.0, 1.0]),
+    ([0.0, 3.0, 6.0], [np.nan, np.nan, 2.0]),
+    ([5.0, 0.0, 1.0], [np.nan, 0.0, np.nan]),
+    ([1.0, np.inf], [np.nan, np.nan]),
+    ([1.0, np.nan, 2.0], [np.nan, np.nan, np.nan]),
+)
+"""Measure series and their change ratios; NaN marks an undefined ratio."""
+
+
+@pytest.mark.parametrize(("series", "expected"), _RATIO_SERIES)
+def test_change_ratios_are_unavailable_after_a_zero_or_nonfinite_predecessor(
+    series: list[float], expected: list[float]
+) -> None:
+    """A change ratio is NaN after a zero or nonfinite predecessor or for a nonfinite quotient.
+
+    Parameters
+    ----------
+    series : list of float
+        Measures of consecutive iterations.
+    expected : list of float
+        Expected ratio of each iteration to its predecessor.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The first iteration has no predecessor, so its ratio is NaN. In ``[5, 0, 1]`` the second
+    ratio ``0 / 5 = 0`` is a measured value, and the third has the predecessor 0. ``inf / 1``
+    and ``nan / 1`` are not finite, and a NaN predecessor gives no reference. The same rule
+    applies to every column of the box interval sizes and of the component measures: the
+    matrix ``[[1, 0], [2, 0], [2, 1]]`` gives ``[[nan, nan], [2, nan], [1, nan]]``.
+
+    Regression: ``+inf`` reads as a measured hundredfold growth in ratio plots.
+    """
+    box_trace = _box_trace()
+    component_trace = _component_trace()
+    matrix = np.array([[1.0, 0.0], [2.0, 0.0], [2.0, 1.0]])
+    expected_matrix = [[np.nan, np.nan], [2.0, np.nan], [1.0, np.nan]]
+    box_records = tuple(
+        replace(record, measure_before_trim=value, interval_size_before_trim=row)
+        for record, value, row in zip(box_trace.iterations, series, matrix, strict=False)
+    )
+    component_records = tuple(
+        replace(record, measure_after_trim=value, component_measure_after_trim=row)
+        for record, value, row in zip(component_trace.iterations, series, matrix, strict=False)
+    )
+    box_metrics = postprocess_box(replace(box_trace, iterations=box_records))
+    component_metrics = postprocess_components(
+        replace(component_trace, iterations=component_records)
+    )
+    np.testing.assert_array_equal(box_metrics.ratio_measure_change_before_trim, expected)
+    np.testing.assert_array_equal(component_metrics.ratio_measure_change_after_trim, expected)
+    rows = len(series)
+    np.testing.assert_array_equal(
+        box_metrics.ratio_interval_size_change_before_trim, expected_matrix[:rows]
+    )
+    np.testing.assert_array_equal(
+        component_metrics.ratio_component_measure_change_after_trim, expected_matrix[:rows]
+    )

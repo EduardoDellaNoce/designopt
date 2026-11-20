@@ -465,6 +465,10 @@ The [README](README.md) states the method, the options, the result signals, and 
   Plots: the timing views (`TimeElapsed`, `CumulativeTimeElapsed`, `TotalTimeElapsed`) stack a NaN stage time as zero seconds
   and leave out a stage that ran in no iteration. Only a stage series that was not recorded (`None` or empty), or a missing or
   infinite time, gives the line fallback. Without this rule, every box run would have lost its stacked bars.
+- Result-signal change: a change ratio of `postprocess_box` and `postprocess_components` (measure, interval-size, and
+  component-measure ratios, before and after trimming) is NaN where the predecessor is zero, NaN, or infinite, or where the
+  quotient is not finite. The first entry is therefore always NaN. Before, a positive value after a zero predecessor gave
+  `+inf`, which read as a measured, unbounded growth in ratio plots.
 
 ### Evaluation records and names
 
