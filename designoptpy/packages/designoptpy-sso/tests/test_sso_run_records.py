@@ -1,0 +1,241 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Test the run-level records of box and component solution space optimization (SSO).
+
+A run record states what the run executed and what it observed as a whole: the requested and
+effective options, an optional evaluator snapshot, the operation summary, and the timings of
+the final processing. Small fixtures with fixed seeds give the expected values by hand.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
+    BoxSsoOptions,
+    ComponentLayout,
+    ComponentSsoOptions,
+    optimize_box,
+    optimize_components,
+)
+
+_DESIGN_SPACE = Box([-1.0, -1.0], [1.0, 1.0])
+_INITIAL_BOX = Box([-0.1, -0.1], [0.1, 0.1])
+_TWO_COMPONENTS = ComponentLayout((np.array([0]), np.array([1])), 2)
+
+
+def _disk(samples: FloatArray) -> DesignEvaluation:
+    """Evaluate the disk requirement ``x1**2 + x2**2 <= 0.5`` without physical requirements.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, 2)
+        Finite designs, one per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance deficit ``x1**2 + x2**2 - 0.5`` per row and an empty physical matrix.
+    """
+    return DesignEvaluation(
+        np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
+    )
+
+
+def test_effective_options_state_the_executed_settings() -> None:
+    """Effective options state the derived phase limits, schedules, and clipped rate.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A total of 7 iterations without phase limits gives exploration ``7 // 2 = 3`` and
+    consolidation ``7 - 3 = 4``. Without phase schedules, both phases use the default
+    ``number_samples`` of 100, which is one constant count. Adaptive growth clips the rate 0.5
+    to the default maximum 0.2. A component record with exploration 5 and a total of 3 gives
+    consolidation ``max(0, 3 - 5) = 0``, and the stated total becomes ``5 + 0``.
+
+    Regression: the run record cannot state what ran.
+    """
+    effective = BoxSsoOptions(maximum_iterations=7, growth_rate=0.5).effective_options()
+    assert isinstance(effective, BoxSsoOptions)
+    assert effective.maximum_exploration_iterations == 3
+    assert effective.maximum_consolidation_iterations == 4
+    assert effective.maximum_iterations == 7
+    assert effective.exploration_samples == effective.consolidation_samples == 100
+    assert effective.number_samples == 100
+    assert effective.growth_rate == 0.2
+    assert effective.effective_options() == effective
+    component = ComponentSsoOptions(
+        maximum_exploration_iterations=5, maximum_iterations=3
+    ).effective_options()
+    assert isinstance(component, ComponentSsoOptions)
+    assert component.maximum_exploration_iterations == 5
+    assert component.maximum_consolidation_iterations == 0
+    assert component.maximum_iterations == 5
+
+
+def test_run_records_keep_requested_and_effective_options() -> None:
+    """A run keeps the requested options object and their effective record.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The requested record is returned unchanged, so it can configure a new run. The effective
+    record equals the record that :meth:`CommonSsoOptions.effective_options` derives from it:
+    exploration 2, consolidation 2, schedules of 8, and the rate clipped to 0.2.
+
+    Regression: the run record drops the request or states settings that did not run.
+    """
+    options = BoxSsoOptions(maximum_iterations=4, number_samples=8, growth_rate=0.5)
+    result = optimize_box(_disk, _INITIAL_BOX, _DESIGN_SPACE, options=options, rng=0)
+    assert result.options is options
+    assert result.effective_options == options.effective_options()
+    assert result.effective_options is not None
+    assert result.effective_options.growth_rate == 0.2
+
+
+@pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
+def test_evaluator_snapshot_runs_once_before_the_first_batch(component: bool) -> None:
+    """The snapshot function runs once, before any evaluation, and its value is kept.
+
+    Parameters
+    ----------
+    component : bool
+        Whether the run is a component run instead of a box run.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The evaluator counts its calls, and the snapshot returns that count. A snapshot taken
+    before the first batch therefore records zero calls, although the run evaluates two
+    batches. Without the option, the record holds ``None``. An error of the snapshot function
+    propagates, because a run record without the requested snapshot would be incomplete.
+
+    Regression: no snapshot reaches the record, or it describes the evaluator after the run.
+    """
+    evaluator_calls = 0
+    snapshots: list[dict[str, int]] = []
+
+    def evaluator(samples: FloatArray) -> DesignEvaluation:
+        """Count one evaluator call and evaluate the disk requirement.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Designs of one batch, one per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            Disk deficits of the batch.
+        """
+        nonlocal evaluator_calls
+        evaluator_calls += 1
+        return _disk(samples)
+
+    def snapshot(_: object) -> dict[str, int]:
+        """Record and return the evaluator call count at the time of the call.
+
+        Parameters
+        ----------
+        _ : object
+            Evaluator of the run; not read.
+
+        Returns
+        -------
+        dict of str to int
+            New record ``{"calls": count}``.
+        """
+        snapshots.append({"calls": evaluator_calls})
+        return snapshots[-1]
+
+    def failing(_: object) -> object:
+        """Raise the error that the run must propagate.
+
+        Parameters
+        ----------
+        _ : object
+            Evaluator of the run; not read.
+
+        Returns
+        -------
+        object
+            Never returns.
+
+        Raises
+        ------
+        RuntimeError
+            Always.
+        """
+        raise RuntimeError("snapshot failed")
+
+    def run(snapshot_function: Callable[[object], object] | None) -> object:
+        """Run one small box or component search and return its evaluator snapshot.
+
+        Parameters
+        ----------
+        snapshot_function : callable or None
+            ``evaluator_snapshot`` option of the run.
+
+        Returns
+        -------
+        object
+            ``result.evaluator_snapshot`` of the run.
+        """
+        if component:
+            return optimize_components(
+                evaluator,
+                _INITIAL_BOX,
+                _DESIGN_SPACE,
+                _TWO_COMPONENTS,
+                options=ComponentSsoOptions(
+                    maximum_exploration_iterations=1,
+                    maximum_consolidation_iterations=1,
+                    number_samples=10,
+                    evaluator_snapshot=snapshot_function,
+                ),
+                rng=0,
+            ).evaluator_snapshot
+        return optimize_box(
+            evaluator,
+            _INITIAL_BOX,
+            _DESIGN_SPACE,
+            options=BoxSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=1,
+                number_samples=10,
+                evaluator_snapshot=snapshot_function,
+            ),
+            rng=0,
+        ).evaluator_snapshot
+
+    recorded = run(snapshot)
+    assert recorded is snapshots[0]
+    assert snapshots == [{"calls": 0}]
+    assert evaluator_calls == 2
+    assert run(None) is None
+    with pytest.raises(RuntimeError, match="snapshot failed"):
+        run(failing)

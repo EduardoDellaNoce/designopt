@@ -424,6 +424,18 @@ SSO searches for regions of acceptable designs instead of one optimum. Import it
 
 The [README](README.md) states the method, the options, the result signals, and the resource limits.
 
+### Run records, timings, and leanness diagnostics
+
+- Add `CommonSsoOptions.effective_options()` and the result fields `effective_options` and `evaluator_snapshot`.
+  `result.options` stays the request. `result.effective_options` states what ran: the phase iteration limits from
+  `phase_iterations()` and their sum as `maximum_iterations`, the phase sample schedules, `number_samples` as the common
+  count when both phase schedules hold one constant count, and, with adaptive growth, the clipped initial growth rate.
+  Every other field keeps its value, and resolving the record again gives an equal record. Before, a result held only the
+  request, so a reader had to repeat the allocation rules to know what ran. The new option `evaluator_snapshot`
+  (default `None`) is a function that the run calls once with the evaluator, before the first batch; the result keeps its
+  value without a copy. Limit: the effective record restates only a constant common count in `number_samples`; the phase
+  fields always state the executed schedules.
+
 ### Evaluation records and names
 
 - Remove the shared model-work ledger, its public policy/summary/error classes, and `model_work` options and result fields.

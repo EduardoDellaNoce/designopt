@@ -921,7 +921,8 @@ def optimize_components(
     -------
     ComponentOptimizationResult
         Final candidate-region tuple, component indices, initial random number generator (RNG)
-        state, effective options, and chronological iteration records.
+        state, requested and effective options, the optional evaluator snapshot, and
+        chronological iteration records.
 
     Raises
     ------
@@ -1031,6 +1032,12 @@ def optimize_components(
             "a numeric initial design with a zero-width interval needs a positive growth_rate; "
             "zero growth keeps the seed flat, so exploration cannot start"
         )
+    # The run record states the executed options next to the requested ones.
+    effective_options = config.effective_options()
+    # The snapshot records evaluator values before the first batch, also when no batch runs.
+    evaluator_snapshot = (
+        None if config.evaluator_snapshot is None else config.evaluator_snapshot(evaluator)
+    )
     previous_samples = np.empty((0, design_space.dimension), dtype=float)
     previous_labels: DesignLabels | None = None
     # Product of the accepted component measures: the previous size of the growth update.
@@ -1708,6 +1715,8 @@ def optimize_components(
         initial_design=initial,
         design_space=design_space,
         options=config,
+        effective_options=effective_options,
+        evaluator_snapshot=evaluator_snapshot,
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),

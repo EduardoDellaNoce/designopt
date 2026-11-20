@@ -1706,8 +1706,9 @@ def optimize_box(
     Returns
     -------
     BoxOptimizationResult
-        Final ``candidate_box`` together with the reproducibility state and an
-        ordered exploration/consolidation trace.
+        Final ``candidate_box`` together with the reproducibility state, the requested and
+        effective options, the optional evaluator snapshot, and an ordered
+        exploration/consolidation trace.
 
     Raises
     ------
@@ -1755,6 +1756,12 @@ def optimize_box(
     if np.any(initial.lower < design_space.lower) or np.any(initial.upper > design_space.upper):
         raise ValueError("initial_box must lie within design_space")
     initial_state = copy.deepcopy(generator.bit_generator.state)
+    # The run record states the executed options next to the requested ones.
+    effective_options = config.effective_options()
+    # The snapshot records evaluator values before the first batch, also when no batch runs.
+    evaluator_snapshot = (
+        None if config.evaluator_snapshot is None else config.evaluator_snapshot(evaluator)
+    )
     measure_fn = box_measure_volume if config.measure is None else config.measure
     sampler = sample_box if config.sampler is None else config.sampler
     orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
@@ -2072,6 +2079,8 @@ def optimize_box(
         initial_design=initial,
         design_space=design_space,
         options=config,
+        effective_options=effective_options,
+        evaluator_snapshot=evaluator_snapshot,
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),

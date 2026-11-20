@@ -23,14 +23,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designoptpy.core import (
+    DeficitScoringPolicy,
+    DesignEvaluation,
+    DesignEvaluator,
+    RequirementSpace,
+)
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
 
@@ -56,6 +61,7 @@ if TYPE_CHECKING:
     )
 
 type Schedule = int | tuple[int, ...]
+type EvaluatorSnapshot = Callable[[DesignEvaluator | Callable[[FloatArray], object]], object]
 _DEFAULT_TOTAL_ITERATIONS = 40
 
 
@@ -1361,7 +1367,17 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     design_space : Box
         Lower and upper bounds for each design coordinate.
     options : CommonSsoOptions
-        Validated or pending scoped workflow options.
+        Requested options: the validated options record of the call, unchanged. Edit it to
+        configure a new run.
+    effective_options : CommonSsoOptions or None, default=None
+        Options that the run executed, from :meth:`CommonSsoOptions.effective_options`: the
+        phase iteration limits and their total, the phase sample schedules, and the clipped
+        initial growth rate are stated explicitly. ``options`` is the request;
+        ``effective_options`` is what ran. The optimizers always fill it; ``None`` appears only
+        in a hand-built result.
+    evaluator_snapshot : object or None, default=None
+        Value that ``CommonSsoOptions.evaluator_snapshot`` returned before the first batch,
+        kept without a copy. ``None`` when the option is not set.
     initial_rng_state : Mapping[str, Any]
         ``bit_generator.state`` of the run's random number generator (RNG) before the first
         draw. A bit generator is the NumPy object that produces the raw random bits of a
@@ -1396,6 +1412,10 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SsoIterationRecord, ...]
     has_useful_retained_evidence: bool = field(default=False, kw_only=True)
+    effective_options: CommonSsoOptions | None = field(default=None, kw_only=True)
+    evaluator_snapshot: object | None = field(
+        default=None, kw_only=True, metadata={"immutable": "opaque"}
+    )
 
 
 class SsoTerminationReason(StrEnum):
@@ -1475,6 +1495,8 @@ class BoxOptimizationResult(SsoOptimizationResult):
     ----------
     candidate_box : Box
         Final candidate box, after the configured final leanness.
+    options, effective_options : BoxSsoOptions
+        Requested and executed box options (see :class:`SsoOptimizationResult`).
     iterations : tuple[BoxIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
@@ -1507,6 +1529,8 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     component_indices : tuple[IntArray, ...]
         Zero-based design-variable indices for each candidate region, in the
         same component order as ``candidate_regions``.
+    options, effective_options : ComponentSsoOptions
+        Requested and executed component options (see :class:`SsoOptimizationResult`).
     iterations : tuple[ComponentIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
@@ -1620,6 +1644,14 @@ class CommonSsoOptions:
         of ``trimming_orderer``. A custom trimming order therefore does not change leanness.
         The function receives ``mode=TrimmingOrderMode.SCORE_ASCENDING``. ``None`` selects
         :func:`~designoptpy.sso.trimming_order`, so the default leanness order is ascending.
+    evaluator_snapshot : callable or None, default=None
+        Function that records evaluator values in the run record. The run calls it once, as
+        ``evaluator_snapshot(evaluator)``, after input validation and before the first batch,
+        also when no batch runs. The result keeps the returned value unchanged, without a
+        copy, in ``evaluator_snapshot``. ``None`` records no value. An error of the function
+        propagates. The run copies no other evaluator state. A value that is neither callable
+        nor ``None`` raises ``TypeError``. Batch tables have no text form for it; pass the
+        function in the fixed options.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
         uses a total of 40. The total only allocates the phase limits that are not given:
@@ -1811,6 +1843,7 @@ class CommonSsoOptions:
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
     leanness_orderer: TrimmingOrderStrategy | None = None
+    evaluator_snapshot: EvaluatorSnapshot | None = None
     # Retention controls; each one retains one iteration-record field.
     save_evaluated_samples: bool = False
     save_evaluation_metadata: bool = False
@@ -1849,6 +1882,8 @@ class CommonSsoOptions:
         # be ignored without adaptive growth. Batch tables map the policy names to functions.
         if self.growth_adaptation is not None and not callable(self.growth_adaptation):
             raise TypeError("growth_adaptation must be callable or None")
+        if self.evaluator_snapshot is not None and not callable(self.evaluator_snapshot):
+            raise TypeError("evaluator_snapshot must be callable or None")
         object.__setattr__(
             self,
             "requirement_space",
@@ -2040,6 +2075,76 @@ class CommonSsoOptions:
             assert consolidation is not None
             return max(0, total - consolidation), consolidation
         return exploration, max(0, total - exploration)
+
+    def effective_options(self) -> Self:
+        """Return the options that a run executes, with every derived setting stated.
+
+        No call-time inputs.
+
+        A run derives some settings from others when it starts. This method applies the same
+        rules and returns a validated record of the same class:
+
+        1. The phase iteration limits are those of :meth:`phase_iterations`.
+        2. ``maximum_iterations`` is the sum of the two phase limits.
+        3. ``exploration_samples`` and ``consolidation_samples`` are the phase schedules: the
+           phase setting, or ``number_samples`` when the phase has none. A schedule keeps its
+           stored form, an integer or a tuple.
+        4. ``number_samples`` becomes ``c`` when both phase schedules state one constant count
+           ``c``, each as the integer ``c`` or the one-entry tuple ``(c,)``. Otherwise it keeps
+           its value.
+        5. With ``adaptive_growth=True``, ``growth_rate`` is clipped to
+           ``[minimum_growth_rate, maximum_growth_rate]``, as the run clips its first rate.
+
+        Every other field keeps its value, and a function keeps its identity.
+
+        Returns
+        -------
+        Self
+            New record of the same options class, validated by its ``__post_init__``. Resolving
+            the result again gives an equal record, so the rules are idempotent.
+
+        Notes
+        -----
+        The requested options (``result.options``) state what the caller asked for. The
+        effective options (``result.effective_options``) state what the run executed. The
+        effective record is a record, not a template for a new run: its explicit phase limits
+        and phase schedules take precedence over a later edit of ``maximum_iterations`` or
+        ``number_samples``. To configure a new run, edit the requested options.
+
+        Rule 4 restates only one constant count. A schedule with several entries has no single
+        count to restate, and the phase fields already state every executed schedule, so no
+        executed setting is lost. :class:`ComponentSsoOptions` needs no extra rule for its
+        shape types: a set ``shape_type`` already replaces both phase shape types when the
+        record is created.
+
+        Examples
+        --------
+        >>> effective = BoxSsoOptions(maximum_iterations=7, growth_rate=0.5).effective_options()
+        >>> effective.maximum_exploration_iterations, effective.maximum_consolidation_iterations
+        (3, 4)
+        >>> effective.number_samples, effective.exploration_samples, effective.growth_rate
+        (100, 100, 0.2)
+        """
+        exploration, consolidation = self.phase_iterations()
+        exploration_samples = self._phase_schedule(OptimizationPhase.EXPLORATION)
+        consolidation_samples = self._phase_schedule(OptimizationPhase.CONSOLIDATION)
+        counts = {_constant_count(exploration_samples), _constant_count(consolidation_samples)}
+        common = counts.pop() if len(counts) == 1 else None
+        growth_rate = (
+            float(np.clip(self.growth_rate, self.minimum_growth_rate, self.maximum_growth_rate))
+            if self.adaptive_growth
+            else self.growth_rate
+        )
+        return replace(
+            self,
+            maximum_exploration_iterations=exploration,
+            maximum_consolidation_iterations=consolidation,
+            maximum_iterations=exploration + consolidation,
+            exploration_samples=exploration_samples,
+            consolidation_samples=consolidation_samples,
+            number_samples=self.number_samples if common is None else common,
+            growth_rate=growth_rate,
+        )
 
     def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
         """Return the effective sample schedule for ``phase``.
@@ -2492,6 +2597,25 @@ def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False)
     ):
         qualifier = "positive" if positive else "nonnegative"
         raise ValueError(f"{name} must contain {qualifier} integers")
+
+
+def _constant_count(schedule: Schedule) -> int | None:
+    """Return the one count that a schedule states for every iteration, or None.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Validated integer schedule.
+
+    Returns
+    -------
+    int or None
+        ``c`` for the integer ``c`` or the one-entry tuple ``(c,)``. ``None`` for a tuple with
+        several entries, also when the entries are equal.
+    """
+    if isinstance(schedule, int):
+        return schedule
+    return schedule[0] if len(schedule) == 1 else None
 
 
 def _schedule_value(schedule: Schedule, iteration: int) -> int:

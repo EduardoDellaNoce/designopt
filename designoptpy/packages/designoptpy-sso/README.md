@@ -996,6 +996,15 @@ Records and exports:
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
 
+Run records:
+
+- `result.options` is the request: the validated options of the call, unchanged. `result.effective_options` is what ran.
+- `CommonSsoOptions.effective_options()` derives the effective record. It states the phase iteration limits and their total, the phase sample schedules, and, with adaptive growth, the clipped initial growth rate.
+  `number_samples` states the common count when both phase schedules hold one constant count. Every other field keeps its value.
+- The effective record is a record, not a template: its explicit phase settings take precedence over a later edit of `maximum_iterations` or `number_samples`. Edit the requested options to configure a new run.
+- The option `evaluator_snapshot` (default `None`) is called once as `evaluator_snapshot(evaluator)`, before the first batch and also when no batch runs.
+  `result.evaluator_snapshot` keeps its value without a copy, or `None` without the option. An error of the function propagates.
+
 Incomplete trimming and unavailable geometry:
 
 - `trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
