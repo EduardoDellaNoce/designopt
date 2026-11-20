@@ -75,7 +75,7 @@ from scipy.spatial import cKDTree
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
-from designoptpy.point._accounting import account_evaluations
+from designoptpy.point._accounting import _domain_excess, account_evaluations
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import (
     ConstraintValues,
@@ -664,6 +664,8 @@ def pareto_search(
     # unqualified: feasibility is unavailable, and solver_status keeps the loop status.
     loop_status = status
     qualification_available = True
+    # Largest raw excess over the returned archive rows; None for an empty or unchecked archive.
+    constraint_violation: float | None = None
     if archive_designs.shape[0]:
         try:
             archive_constraints = _constraint_values(problem, archive_designs)
@@ -675,10 +677,15 @@ def pareto_search(
             if problem.constraints is not None:
                 constraint_count += archive_designs.shape[0]
             qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
+            raw_excess = np.maximum(
+                archive_constraints.violation(0.0), _domain_excess(problem, archive_designs)
+            )
             if not np.all(qualified):
                 archive_designs = archive_designs[qualified]
                 archive_objectives = archive_objectives[qualified]
                 last_hypervolume = archive_hypervolume(archive_objectives)
+            if np.any(qualified):
+                constraint_violation = float(np.max(raw_excess[qualified]))
 
     # The archive stall and a hypervolume target that the checked archive still reaches are a
     # success. A budget or callback stop is never a success. A nonempty archive after such a stop
@@ -719,6 +726,7 @@ def pareto_search(
         qualification_available=qualification_available,
         initial_feasible_design=problem.initial_design.copy(),
         history=tuple(history),
+        constraint_violation=constraint_violation,
         initial_rng_state=initial_rng_state,
         final_hypervolume=final_hypervolume,
         hypervolume_reference_point=reference_point,

@@ -1602,6 +1602,13 @@ If selection then returns a feasible start, `status` is `BEST_FEASIBLE_SELECTED`
 
 `success` uses each method's documented criterion. `feasible` reports verified final bound and residual feasibility.
 `None` means that the route did not verify feasibility.
+
+`constraint_violation` is the largest raw excess (tolerance zero) at the returned design over every requirement that the final check reads:
+positive inequality and absolute equality residuals of the linear and nonlinear sources, the bound excess, and the distance of each integer coordinate to its nearest integer.
+It is `0.0` for a design that meets every requirement exactly and `None` when `feasible` is `None`, and it comes from the same evidence as the verdict.
+With one shared tolerance `t`, a feasible design has `constraint_violation <= t`. A design outside the bounds gets no nonlinear query, so its value is a positive lower bound.
+A Pareto result reports the largest value over its returned archive rows (`None` for an empty or unchecked archive); its `constraint_violation_feasible` is the different recovery objective at the recovered start.
+The coefficient-program and least-squares solvers do not pass the accounting boundary and keep `None`.
 A finite `point` alone does not certify convergence. A penalized `objective_value` is a merit value and can differ from the physical objective.
 A small objective change, collapsed population, or small polling mesh can satisfy a stopping rule without proving global optimality.
 Inspect the status, constraint residuals, and bounds before you use a design.

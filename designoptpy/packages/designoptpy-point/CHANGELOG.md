@@ -566,3 +566,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   confirms feasibility; a noisy constraint callback that fails the check gives `feasible` and `success` False and keeps the status.
   Before, these methods had no objective target, and `CONVERGED` was their only success. `+inf` accepts the first feasible best
   member, so a run without constraints stops after the initial population. The default keeps every run unchanged.
+- Result signal: new field; no existing value changes. `OptimizationResult.constraint_violation` and
+  `MultiobjectiveOptimizationResult.constraint_violation` (default None) report the largest raw excess, with tolerance zero, at the
+  returned design: positive inequality and absolute equality residuals of the linear and nonlinear sources, the bound excess, and the
+  integer distance. The accounting boundary sets it from the evidence of the feasibility verdict (selected row, witness, verified
+  observations, or the fresh query) and adds no callback row; it is None when `feasible` is None. A design outside the bounds gets
+  no nonlinear query, so its value is a lower bound. `pareto_search` reports the largest value over the returned archive rows.
+  Before, a caller had to evaluate the constraints again to measure how far the returned design lies from the boundary.
+  The coefficient-program and least-squares solvers keep None.

@@ -743,6 +743,20 @@ class OptimizationResult(ImmutableArrayRecord):
         callback-accounted route. None means the route did not certify it. One cause is that the
         evaluation budget denied the final constraint check. Another cause is that the budget
         denied the initial batch, so that no design was evaluated (NaN ``objective_value``).
+    constraint_violation : float | None
+        Largest raw excess (tolerance zero) at ``point`` over every requirement that the final
+        check reads: positive inequality and absolute equality residuals of the linear and
+        nonlinear constraint sources, the bound excess ``max(lower - x, x - upper, 0)``, and
+        ``|x - rint(x)|`` of each integer coordinate. It is in residual units, 0.0 for a design
+        that meets every requirement exactly, and None when ``feasible`` is None. It comes from
+        the same evidence as ``feasible`` (the selected row, the witness, the matching verified
+        observations, of which it takes the largest value, or the fresh query). A design is
+        feasible exactly when every bound and integer excess is zero and every residual excess
+        is within its tolerance, so with one shared tolerance ``t`` a feasible design has
+        ``constraint_violation <= t``. When the design lies outside the domain, the boundary
+        makes no nonlinear query, so the value is a positive lower bound of the full violation.
+        The accounting boundary of a point solver sets it; routes outside that boundary (the
+        coefficient-program and least-squares solvers) keep None.
     evaluation_options : EvaluationOptions | None
         Scalarization and constraint-merit policy of the method that produced ``point``.
         :meth:`merit_function` rebuilds the merit from this policy and ``problem``.
@@ -797,6 +811,7 @@ class OptimizationResult(ImmutableArrayRecord):
     feasibility_result: OptimizationResult | None = None
     feasibility_options: FeasibleStartOptions | None = None
     feasible: bool | None = None
+    constraint_violation: float | None = None
     evaluation_options: EvaluationOptions | None = None
     backend_result: OptimizeResult | None = field(default=None, metadata={"immutable": "opaque"})
     elapsed_seconds: float | None = None
@@ -1513,7 +1528,15 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     constraint_violation_feasible : float | None
         Recovery objective value at the recovered start: positive nonlinear inequality
         residuals plus ``FeasibleStartOptions.equality_residual_weight`` times the squared
-        nonlinear equality residuals. None when no recovery ran.
+        nonlinear equality residuals. None when no recovery ran. It describes the start, not
+        the archive; ``constraint_violation`` describes the returned archive.
+    constraint_violation : float | None
+        Largest raw excess (tolerance zero) over the returned archive rows: positive inequality
+        and absolute equality residuals of the final archive check, and the bound and integer
+        excess of each row. Every returned row passed that check, so with one shared tolerance
+        ``t`` the value is at most ``t``. None for an empty archive or when the evaluation budget
+        denied the final check. It differs from ``constraint_violation_feasible``, the recovery
+        objective at the recovered start.
     feasibility_result : OptimizationResult | None
         Optional auxiliary violation-minimization result with its termination evidence.
         Its problem uses violation as the objective; its feasible flag does not certify original
@@ -1560,6 +1583,7 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     objective_log: ObjectiveLog | None = None
     constraint_log: ConstraintLog | None = None
     constraint_violation_feasible: float | None = None
+    constraint_violation: float | None = None
     feasibility_result: OptimizationResult | None = None
     feasibility_options: FeasibleStartOptions | None = None
     elapsed_seconds: float | None = None
