@@ -1,0 +1,454 @@
+{
+  "description": "Returned evidence of the dense two-phase simplex for min linear @ x + constant subject to A x <= b, E x = e, lower <= x <= upper: status, caller-unit multipliers of the supplied rows (stationarity linear + A^T lambda + E^T nu - mu_lower + mu_upper = 0, lambda >= 0), dual lower bound and gap in caller units, the verified infeasibility certificate, the Phase I candidates in build order with their verdicts (contradiction unavailable means not verified), and the recession ray divided by its largest magnitude. Candidate separations are internal units and are not listed. Tolerances: multipliers rel 1e-9 (optimal) and 1e-8 (certificate); dual lower bound rel 1e-9; contradiction rel 1e-8; normalized ray abs 1e-12; verdict pattern exact.",
+  "source": "designoptpy.point.simplex",
+  "cases": [
+    {
+      "name": "optimal-two-rows",
+      "linear": [
+        -1.0,
+        -1.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          3.0,
+          1.0
+        ]
+      ],
+      "inequality_rhs": [
+        4.0,
+        6.0
+      ],
+      "equality_matrix": [],
+      "equality_rhs": [],
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "optimal",
+        "candidate_verdicts": [],
+        "candidates": [],
+        "point": [
+          1.6,
+          1.2
+        ],
+        "inequality_multipliers": [
+          0.4,
+          0.19999999999999998
+        ],
+        "equality_multipliers": [],
+        "dual_lower_bound": -2.8,
+        "duality_gap": 0.0,
+        "dual_certificate_certified": true,
+        "infeasibility_certificate": {
+          "state": "unavailable"
+        },
+        "normalized_unbounded_ray": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "infeasible-equality",
+      "linear": [
+        1.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [
+        [
+          -1.0
+        ]
+      ],
+      "equality_rhs": [
+        1.0
+      ],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "infeasible",
+        "candidate_verdicts": [
+          true
+        ],
+        "candidates": [
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              -1.0
+            ],
+            "contradiction": 1.0,
+            "stationarity_residual": 0.0
+          }
+        ],
+        "infeasibility_certificate": {
+          "inequality_multipliers": [],
+          "equality_multipliers": [
+            -1.0
+          ],
+          "contradiction": 1.0
+        },
+        "normalized_unbounded_ray": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "infeasible-real-rows",
+      "linear": [
+        0.0,
+        0.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [
+        [
+          0.1,
+          0.7
+        ],
+        [
+          0.3,
+          0.9
+        ],
+        [
+          0.4,
+          1.6
+        ]
+      ],
+      "equality_rhs": [
+        1.0,
+        2.0,
+        5.0
+      ],
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "infeasible",
+        "candidate_verdicts": [
+          false,
+          true
+        ],
+        "candidates": [
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              1.0,
+              1.0,
+              -1.0
+            ],
+            "contradiction": {
+              "state": "unavailable"
+            },
+            "stationarity_residual": 3.469446951953614e-17
+          },
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              0.6249999999977267,
+              0.6250000000022735,
+              -0.625
+            ],
+            "contradiction": 1.2499999999977263,
+            "stationarity_residual": 0.0
+          }
+        ],
+        "infeasibility_certificate": {
+          "inequality_multipliers": [],
+          "equality_multipliers": [
+            0.6249999999977267,
+            0.6250000000022735,
+            -0.625
+          ],
+          "contradiction": 1.2499999999977263
+        },
+        "normalized_unbounded_ray": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "rounding-noise-free-rows",
+      "linear": [
+        0.0,
+        0.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          2.0
+        ],
+        [
+          2.0,
+          3.0
+        ]
+      ],
+      "equality_rhs": [
+        2097152.0,
+        3145728.0,
+        5242880.0
+      ],
+      "lower": [
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "numerical_error",
+        "candidate_verdicts": [
+          false,
+          false
+        ],
+        "candidates": [
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              1.0,
+              1.0,
+              -1.0
+            ],
+            "contradiction": {
+              "state": "unavailable"
+            },
+            "stationarity_residual": 0.0
+          },
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              0.3333333333333333,
+              0.33333333333333337,
+              -0.3333333333333333
+            ],
+            "contradiction": {
+              "state": "unavailable"
+            },
+            "stationarity_residual": 5.551115123125783e-17
+          }
+        ],
+        "infeasibility_certificate": {
+          "state": "unavailable"
+        },
+        "normalized_unbounded_ray": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "proven-free-rows",
+      "linear": [
+        0.0,
+        0.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          2.0
+        ],
+        [
+          2.0,
+          3.0
+        ]
+      ],
+      "equality_rhs": [
+        2097152.0,
+        3145728.0,
+        5242881.0
+      ],
+      "lower": [
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "infeasible",
+        "candidate_verdicts": [
+          true
+        ],
+        "candidates": [
+          {
+            "inequality_multipliers": [],
+            "equality_multipliers": [
+              1.0,
+              1.0,
+              -1.0
+            ],
+            "contradiction": 1.0,
+            "stationarity_residual": 0.0
+          }
+        ],
+        "infeasibility_certificate": {
+          "inequality_multipliers": [],
+          "equality_multipliers": [
+            1.0,
+            1.0,
+            -1.0
+          ],
+          "contradiction": 1.0
+        },
+        "normalized_unbounded_ray": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "unbounded-half-line",
+      "linear": [
+        -1.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [],
+      "equality_rhs": [],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "unbounded",
+        "candidate_verdicts": [],
+        "candidates": [],
+        "infeasibility_certificate": {
+          "state": "unavailable"
+        },
+        "normalized_unbounded_ray": [
+          1.0
+        ]
+      }
+    },
+    {
+      "name": "unbounded-free-coordinate",
+      "linear": [
+        0.0,
+        -1.0
+      ],
+      "constant": 0.0,
+      "inequality_matrix": [],
+      "inequality_rhs": [],
+      "equality_matrix": [
+        [
+          3.0,
+          0.0
+        ]
+      ],
+      "equality_rhs": [
+        1.0
+      ],
+      "lower": [
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "expected": {
+        "status": "unbounded",
+        "candidate_verdicts": [],
+        "candidates": [],
+        "infeasibility_certificate": {
+          "state": "unavailable"
+        },
+        "normalized_unbounded_ray": [
+          0.0,
+          1.0
+        ]
+      }
+    }
+  ]
+}

@@ -294,6 +294,17 @@ subject to  c + J_c d - t <= 0
 ```
 
 This elastic LP remains feasible when no physical feasible step exists inside the move box.
+Each elastic variable of the linearized row `r(d)` has the upper bound `2 * (|r(0)| + sum_j |J_ij| * max(|move_lower_j|, |move_upper_j|))`.
+The sum bounds `|r(d)|` over the move box, and the factor two leaves room for its rounding.
+The elastic costs are positive, so every optimum sets `t = max(0, r(d))`, `u = max(0, r(d))`, and `v = max(0, -r(d))`, inside these bounds.
+The bounds therefore keep every optimum. They give each elastic column a finite movement limit, so the simplex weak-duality bound can charge a
+rounding-level negative reduced cost on such a column instead of rejecting the optimal tableau. Without the limit, an objective slope just above the
+penalty weight left no verified dual bound, and SLP stopped with `NumericalError`.
+A variable stays unbounded above when its bound, or its bound times its cost (the weight, or one for the violation-only LP), is not finite,
+because the simplex scales a bounded column by its bound and an overflowing scaled cost would stop the solve with an error.
+A supplied `linear_solver` receives this bounded program, as in DesignOptPy.
+Tradeoff: each finite bound adds up to one tableau row per elastic variable (the guarded tableau omits a bound row that a caller row implies),
+so the pivot path, and on an elastic LP with several optimal steps the returned step, can change.
 At an infeasible design, SLP also solves a violation-only LP.
 It raises the weight by ten, at most ten times, until restoration and merit decrease are sufficient.
 This feasibility steering permits progress through infeasible physical endpoints.

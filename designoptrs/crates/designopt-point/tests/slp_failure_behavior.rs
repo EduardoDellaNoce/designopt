@@ -141,3 +141,95 @@ fn failed_elastic_model_keeps_the_last_accepted_step_and_remaining_budget() -> R
     assert!(result.message.contains("iteration 2"));
     Ok(())
 }
+
+/// Default SLP converges when an elastic column keeps a rounding-level negative reduced cost.
+///
+/// The problem is `min x0 + x1` subject to `x0^2 + x1^2 <= 2` and `x0 = x1` on `[-3, 3]^2`, from `(0.5, 0.5)`,
+/// with the analytic Jacobian `[[2 x0, 2 x1]]`, `[[1, -1]]` and a numerical objective gradient. That gradient is
+/// slightly above the penalty weight one, so the basis dual of the first elastic LP leaves an equality elastic
+/// variable a rounding-level negative reduced cost. The finite elastic bounds let the simplex bound that gain, and
+/// the run converges to the minimizer `(-1, -1)` (absolute `1e-6`) without a failed subproblem.
+///
+/// Regression: SLP stops with `NumericalError` before its first iteration, because an elastic variable without an
+/// upper bound prevents a verified simplex dual bound.
+#[test]
+fn slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> Result<()> {
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] + x[1]);
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![x[0] * x[0] + x[1] * x[1] - 2.0], array![x[0] - x[1]])
+    };
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 1, 1e-6)?)?;
+    let mut jacobian = |x: ArrayView1<'_, f64>| {
+        Ok(ConstraintJacobians {
+            inequality: array![[2.0 * x[0], 2.0 * x[1]]],
+            equality: array![[1.0, -1.0]],
+        })
+    };
+    let result = sequential_linear_programming_with_callbacks(
+        &mut objective,
+        array![0.5, 0.5].view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        &mut ConstrainedCallbacks {
+            jacobian: Some(&mut jacobian),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(result.subproblem_failure.is_none(), "{result:#?}");
+    assert_eq!(result.status, OptimizationStatus::Converged, "{result:#?}");
+    assert!(
+        (result.point[0] + 1.0).abs() <= 1e-6 && (result.point[1] + 1.0).abs() <= 1e-6,
+        "{result:#?}"
+    );
+    Ok(())
+}
+
+/// Default SLP converges when an elastic bound times the penalty weight would overflow.
+///
+/// The problem is `min -x` subject to `1e300 x = 0` on `[-1, 1]` from `x = 0`, with the penalty weight `1e10` and
+/// analytic derivatives. The equality elastic variables would have the bound `2e300` in the move box, and the
+/// simplex scales a bounded column by its bound, so the scaled elastic cost `1e10 * 2e300` overflows. These variables
+/// stay unbounded above, and the run converges at the feasible design `x = 0` without a failed subproblem.
+///
+/// Regression: the bounded elastic column overflows the simplex objective scaling, and the solve returns `Err`.
+#[test]
+fn slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(-x[0]);
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![1e300 * x[0]]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(0, 1, 1e-6)?)?;
+    let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.0]);
+    let mut jacobian = |_: ArrayView1<'_, f64>| {
+        Ok(ConstraintJacobians {
+            inequality: ndarray::Array2::zeros((0, 1)),
+            equality: array![[1e300]],
+        })
+    };
+    let options = SequentialOptions {
+        initial_penalty_weight: 1e10,
+        ..Default::default()
+    };
+    let result = sequential_linear_programming_with_callbacks(
+        &mut objective,
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &options,
+        &mut ConstrainedCallbacks {
+            gradient: Some(&mut gradient),
+            jacobian: Some(&mut jacobian),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(result.subproblem_failure.is_none(), "{result:#?}");
+    assert_eq!(result.status, OptimizationStatus::Converged, "{result:#?}");
+    assert_eq!(result.point, array![0.0]);
+    Ok(())
+}

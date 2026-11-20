@@ -416,6 +416,11 @@ where
 }
 
 /// Replace a native linear subproblem solve while retaining independent endpoint checks.
+///
+/// SLP passes its elastic LP in the variables `[d, t, u, v]`: the move box bounds `d`, and each elastic variable has
+/// the finite upper bound `2 * (|r(0)| + sum_j |J_ij| * max(|lower_j|, |upper_j|))` of its linearized row over the
+/// move box, or no upper bound when that bound or its scaled cost is not finite. The bounds keep every optimum.
+/// The solver receives `SequentialOptions::simplex_options` unchanged.
 pub trait LinearSubproblemSolver {
     /// Solve the supplied finite coefficient model and return original-row physical multipliers.
     fn solve(&mut self, program: &LinearProgram, options: &SimplexOptions)
@@ -4965,6 +4970,27 @@ fn slp_move_bounds(
 }
 
 /// Solve an elastic LP in variables [d,t,u,v], returning the design step and complete result.
+///
+/// The program minimizes `g' d + w * (sum(t) + sum(u) + sum(v))` subject to `c + J_c d <= t`, `h + J_h d = u - v`,
+/// `t, u, v >= 0`, the elastic upper bounds below, and the move box `bounds` in step coordinates. With an infinite
+/// `weight` it minimizes the violation `sum(t) + sum(u) + sum(v)` alone. Inactive negative-infinite inequalities have
+/// no row. The elastic variables absorb any linearized violation, so the program is feasible, and the finite move box
+/// and the positive elastic costs give it a finite optimum.
+///
+/// Elastic bounds: the elastic variables of the linearized row `r(d) = A_i d - b_i` (`b = -c`, or `-h` for an
+/// equality) have the upper bound `2 * (|b_i| + sum_j |A_ij| * max(|lower_j|, |upper_j|))` over the move box. The sum
+/// in parentheses bounds `|r(d)|` for every `d` in the box, and the factor two leaves room for the rounding of that sum.
+/// The elastic costs are positive, so every optimum sets `t = max(0, r(d))`, `u = max(0, r(d))`, and `v = max(0, -r(d))`,
+/// which lie inside these bounds. The bounds therefore keep every optimum. A variable stays unbounded above when its
+/// bound, or its bound times its cost (`weight`, or one for an infinite `weight`), is not finite.
+///
+/// Theory: the bounds give each elastic column of the simplex a finite movement limit. The weak-duality bound of the
+/// simplex charges a negative residual cost times that limit. Without a limit, a rounding-level negative residual cost
+/// leaves no finite dual bound: an objective slope just above the penalty weight gives such a cost on an elastic column,
+/// and the simplex then reports `NumericalError` for an optimal tableau. The simplex also scales a bounded column by its
+/// bound width, so the scaled cost of an elastic column is its cost times its bound. An overflowing scaled cost would make
+/// `solve_linear_program` return an error, so such a variable keeps no bound and is solved as an unbounded column.
+/// A supplied `linear_solver` receives the bounded program, as in DesignOptPy.
 fn elastic_step(
     value: &ModelPoint,
     derivative: &ModelDerivatives,
@@ -4999,12 +5025,50 @@ fn elastic_step(
             .copied()
             .chain(std::iter::repeat_n(0.0, size - n)),
     );
+    // The largest residual magnitude of each linearized row in the move box bounds its elastic variables.
+    let reach = Array1::from_iter(
+        bounds
+            .lower
+            .iter()
+            .zip(&bounds.upper)
+            .map(|(lower, upper)| lower.abs().max(upper.abs())),
+    );
+    let row_reach = |matrix: &Array2<f64>, rhs: &Array1<f64>, row: usize| -> f64 {
+        let range: f64 = matrix
+            .row(row)
+            .iter()
+            .zip(&reach)
+            .map(|(a, r)| a.abs() * r)
+            .sum();
+        2.0 * (rhs[row].abs() + range)
+    };
+    let elastic_cost = if weight.is_infinite() { 1.0 } else { weight };
+    let elastic_bound = |bound: f64| -> f64 {
+        // The simplex scales a bounded column by its bound, so the scaled cost is cost * bound.
+        if bound.is_finite() && (elastic_cost * bound).is_finite() {
+            bound
+        } else {
+            f64::INFINITY
+        }
+    };
+    let inequality_bounds = (0..mi).map(|i| {
+        elastic_bound(row_reach(
+            &affine.inequality_matrix,
+            &affine.inequality_rhs,
+            i,
+        ))
+    });
+    let equality_bounds: Vec<f64> = (0..me)
+        .map(|i| elastic_bound(row_reach(&affine.equality_matrix, &affine.equality_rhs, i)))
+        .collect();
     let upper = Array1::from_iter(
         bounds
             .upper
             .iter()
             .copied()
-            .chain(std::iter::repeat_n(f64::INFINITY, size - n)),
+            .chain(inequality_bounds)
+            .chain(equality_bounds.iter().copied())
+            .chain(equality_bounds.iter().copied()),
     );
     let mut program = LinearProgram::new(linear, ProgramBounds::new(lower, upper)?)?;
     let mut inequality = Array2::zeros((mi, size));

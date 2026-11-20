@@ -9,6 +9,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G087-simplex-certificates.json: the status, the multipliers, the dual bound,
+  the infeasibility certificate, the Phase I candidates, and the recession ray
+  of the dense two-phase simplex. The tests in
+  simplex_infeasibility_candidates.rs read it.
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.

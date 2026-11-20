@@ -867,6 +867,8 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
             &required(dictionary, "infeasibility_certificate")?,
             infeasibility_certificate_from_python,
         )?,
+        // A host result carries no native Phase-I candidates.
+        infeasibility_candidates: Vec::new(),
         minimum_scaled_eigenvalue: super::scalars::checked_extract(&required(
             dictionary,
             "minimum_scaled_eigenvalue",

@@ -1742,3 +1742,53 @@ fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
         }
     }
 }
+
+/// A representable simplex multiplier stays finite at extreme scales, and an unrepresentable one never gives success.
+///
+/// First program: `min -1e308 x1 + 1e308 x2` with `1e308 x1 = 0`, `1e308 x1 + 1e308 x2 = 0` on `[0, 1]^2`. Its
+/// caller-unit equality multipliers are `[2, -1]` (relative `1e-12`), although the product of a tableau weight and the
+/// objective scale `1e308` overflows before the division by the row scale. Second program: `min -x` with
+/// `1e-310 x <= 1e-310` on `[0, 2]`. Its multiplier `1e310` lies beyond the floating-point range, so it stays an
+/// infinity and the result is not a success.
+///
+/// Regression: the conversion overflows for a representable multiplier, or an unrepresentable multiplier appears as a
+/// finite value or with success.
+#[test]
+fn simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() {
+    let mut program = LinearProgram::new(
+        array![-1e308, 1e308],
+        ProgramBounds::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        ndarray::Array2::zeros((0, 2)),
+        array![],
+        array![[1e308, 0.0], [1e308, 1e308]],
+        array![0.0, 0.0],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert_eq!(result.equality_multipliers.len(), 2, "{result:#?}");
+    for (actual, wanted) in result.equality_multipliers.iter().zip([2.0, -1.0]) {
+        assert!(
+            (actual - wanted).abs() <= 1e-12 * wanted.abs(),
+            "{actual} != {wanted}: {result:#?}"
+        );
+    }
+
+    let mut program = LinearProgram::new(
+        array![-1.0],
+        ProgramBounds::new(array![0.0], array![2.0]).unwrap(),
+    )
+    .unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1e-310]],
+        array![1e-310],
+        ndarray::Array2::zeros((0, 1)),
+        array![],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert!(!result.inequality_multipliers[0].is_finite(), "{result:#?}");
+    assert!(!result.success, "{result:#?}");
+}
