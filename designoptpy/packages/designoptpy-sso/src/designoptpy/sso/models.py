@@ -1687,8 +1687,10 @@ class SsoOperationSummary:
     trimming_search_incomplete : bool
         A trimming search of an iteration stopped at a work limit: the pass cap
         ``maximum_trimming_passes``, or, in a component search, a geometry work limit
-        (evidence with status ``work-limit``). A component search counts as stopped at the pass
-        cap when it is incomplete and completed ``maximum_trimming_passes`` passes. A search
+        (evidence with status ``work-limit``). The built-in component trimmer reports a pass
+        cap that refused a further requested pass (``ComponentTrimResult.stopped_at_pass_cap``).
+        A custom component trimmer that does not report it counts as stopped at the pass cap
+        when its search is incomplete and completed ``maximum_trimming_passes`` passes. A search
         that is incomplete only because of unavailable geometry does not set the flag;
         ``geometry-unavailable`` in ``termination_reasons`` records that fact. Final leanness
         is not an iteration search, so it does not set the flag.

@@ -11,9 +11,12 @@ the final processing. Small fixtures with fixed seeds give the expected values b
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Never
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluation
 from designoptpy.core.arrays import FloatArray
@@ -23,11 +26,14 @@ from designoptpy.sso import (
     ComponentLayout,
     ComponentSsoOptions,
     LeannessPolicy,
+    PlanarRegion,
     SsoOperationSummary,
     SsoTerminationReason,
+    TrimmingPasses,
     optimize_box,
     optimize_components,
 )
+from designoptpy.sso.regions import GeometryUnavailableError
 
 _DESIGN_SPACE = Box([-1.0, -1.0], [1.0, 1.0])
 _INITIAL_BOX = Box([-0.1, -0.1], [0.1, 0.1])
@@ -403,6 +409,173 @@ def test_component_operation_summary_reports_cap_refusal() -> None:
         rng=0,
     )
     assert result.operation_summary == _CAP_REFUSAL_SUMMARY
+
+
+@pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
+def test_operation_summary_keeps_the_convergence_of_both_phases(component: bool) -> None:
+    """A run that converges in exploration and then in consolidation reports both facts.
+
+    Parameters
+    ----------
+    component : bool
+        Whether the run is a component run with two one-variable components.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every row is good and the growth rate is zero, so no grown region changes and no row is
+    trimmed. Exploration converges at its first geometry comparison: after one batch for a box,
+    and after two for components, whose first accepted batch defines the regions to compare.
+    The first consolidation batch is pure, so the purity test stops consolidation. Leanness is
+    off, so no region shrinks.
+
+    Regression: the consolidation stop clears the exploration convergence fact.
+    """
+    result = (
+        optimize_components(
+            _all_good,
+            _CENTER_BOX,
+            _UNIT_SPACE,
+            _TWO_COMPONENTS,
+            options=ComponentSsoOptions(
+                number_samples=10,
+                maximum_exploration_iterations=3,
+                maximum_consolidation_iterations=3,
+                fixed_exploration_iterations=False,
+                fixed_consolidation_iterations=False,
+                growth_rate=0.0,
+                adaptive_growth=False,
+                apply_leanness=LeannessPolicy.NEVER,
+            ),
+            rng=0,
+        )
+        if component
+        else optimize_box(
+            _all_good,
+            _CENTER_BOX,
+            _UNIT_SPACE,
+            options=BoxSsoOptions(
+                number_samples=10,
+                maximum_exploration_iterations=3,
+                maximum_consolidation_iterations=3,
+                fixed_exploration_iterations=False,
+                fixed_consolidation_iterations=False,
+                growth_rate=0.0,
+                adaptive_growth=False,
+                apply_leanness=LeannessPolicy.NEVER,
+            ),
+            rng=0,
+        )
+    )
+    summary = result.operation_summary
+    assert summary is not None
+    assert summary.exploration_iterations == (2 if component else 1)
+    assert summary.consolidation_iterations == 1
+    assert summary.converged_exploration
+    assert summary.converged_consolidation
+    assert result.termination_reason is SsoTerminationReason.CONSOLIDATION_COMPLETE
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _UnavailableProposalRegion(PlanarRegion):
+    """Planar region whose every trimming proposal has unavailable arithmetic."""
+
+    def propose_trimming(self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike) -> Never:
+        """Raise the unavailable-geometry error of a failed proposal.
+
+        Parameters
+        ----------
+        samples : array-like
+            Local designs of the trimming input; not read.
+        remove_index : int
+            Zero-based row that the proposal would remove; not read.
+        is_keep : array-like
+            Boolean mask of the rows to keep; not read.
+
+        Returns
+        -------
+        Never
+            Never returns.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Always, with the status ``arithmetic-unavailable``.
+        """
+        del samples, remove_index, is_keep
+        raise GeometryUnavailableError("controlled proposal", status="arithmetic-unavailable")
+
+
+@pytest.mark.parametrize(("maximum_passes", "stopped_at_cap"), [(2, False), (1, True)])
+def test_operation_summary_separates_unavailable_geometry_from_the_pass_cap(
+    maximum_passes: int, stopped_at_cap: bool
+) -> None:
+    """Only a pass cap that refused a requested pass marks the trimming search incomplete.
+
+    Parameters
+    ----------
+    maximum_passes : int
+        ``maximum_trimming_passes`` of the run.
+    stopped_at_cap : bool
+        Whether the cap refuses a requested pass, and so the expected summary flag.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Rows with ``x1 > 0.55`` are bad, so the batch has rows to trim. Every proposal of both
+    components raises unavailable arithmetic, so every trimming search is incomplete and keeps
+    its regions. Single passes over the two default removal orders request two passes. A cap of
+    2 refuses no pass: the search is incomplete only because of unavailable geometry, although
+    it completed exactly ``maximum_trimming_passes`` passes. A cap of 1 refuses the second pass.
+
+    Regression: a search that used exactly the allowed passes is reported as stopped at the cap.
+    """
+
+    def evaluator(samples: FloatArray) -> DesignEvaluation:
+        """Return the performance deficit ``x1 - 0.55`` without physical deficits.
+
+        Parameters
+        ----------
+        samples : FloatArray, shape (n_samples, 2)
+            Finite designs, one per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance deficit per row and an empty physical matrix.
+        """
+        return DesignEvaluation(samples[:, :1] - 0.55, np.empty((len(samples), 0)))
+
+    result = optimize_components(
+        evaluator,
+        tuple(_UnavailableProposalRegion(Box([0.4], [0.6])) for _ in range(2)),
+        _UNIT_SPACE,
+        _TWO_COMPONENTS,
+        options=ComponentSsoOptions(
+            number_samples=10,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            trimming_passes=TrimmingPasses.SINGLE,
+            maximum_trimming_passes=maximum_passes,
+            apply_leanness=LeannessPolicy.NEVER,
+        ),
+        rng=0,
+    )
+    record = result.iterations[0]
+    assert record.trimming_search_complete is False
+    assert record.trimming_passes_completed == maximum_passes
+    assert {item.status for item in record.trimming_geometry_evidence} == {"arithmetic-unavailable"}
+    summary = result.operation_summary
+    assert summary is not None
+    assert summary.trimming_search_incomplete is stopped_at_cap
 
 
 @pytest.mark.parametrize("component", [False, True], ids=["box", "component"])

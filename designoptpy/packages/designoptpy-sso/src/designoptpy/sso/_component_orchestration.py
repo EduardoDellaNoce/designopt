@@ -232,7 +232,8 @@ def _unavailable_trim(
     Returns
     -------
     ComponentTrimResult
-        The unchanged regions with ``passes_completed=0`` and ``search_complete=False``.
+        The unchanged regions with ``passes_completed=0``, ``search_complete=False``, and
+        ``stopped_at_pass_cap=False``.
     """
     return ComponentTrimResult(
         tuple(regions),
@@ -241,6 +242,7 @@ def _unavailable_trim(
         passes_completed=0,
         search_complete=False,
         trimming_geometry_evidence=(GeometryEvidence(None, False, status),),
+        stopped_at_pass_cap=False,
     )
 
 
@@ -1652,16 +1654,21 @@ def optimize_components(
                     leanness_work=lean_work,
                 )
             )
-            # An incomplete search stopped at a work limit when the pass cap stopped it or a
-            # geometry budget ran out. Only unavailable geometry is not a work limit.
+            # An incomplete search stopped at a work limit when the pass cap refused a further
+            # requested pass or a geometry budget ran out. Only unavailable geometry is not a
+            # work limit. The built-in trimmer reports the cap refusal. A custom trimmer that
+            # does not report it counts as stopped at the cap when it used every allowed pass.
             record = records[-1]
+            stopped_at_pass_cap = trim is not None and (
+                trim.stopped_at_pass_cap
+                if trim.stopped_at_pass_cap is not None
+                else config.maximum_trimming_passes is not None
+                and trim.passes_completed is not None
+                and trim.passes_completed >= config.maximum_trimming_passes
+            )
             if record.trimming_search_complete is False and (
-                any(item.status == "work-limit" for item in record.trimming_geometry_evidence)
-                or (
-                    config.maximum_trimming_passes is not None
-                    and record.trimming_passes_completed is not None
-                    and record.trimming_passes_completed >= config.maximum_trimming_passes
-                )
+                stopped_at_pass_cap
+                or any(item.status == "work-limit" for item in record.trimming_geometry_evidence)
             ):
                 trimming_search_incomplete = True
             if config.allows_logging(logging.INFO):
@@ -1684,8 +1691,12 @@ def optimize_components(
                 invalid_sample_stopped_run = True
                 break
             if converged:
-                exploration_converged = phase is OptimizationPhase.EXPLORATION
-                consolidation_converged = phase is OptimizationPhase.CONSOLIDATION
+                # Each phase sets only its own fact, so a consolidation stop keeps the
+                # exploration convergence that came before it.
+                if phase is OptimizationPhase.EXPLORATION:
+                    exploration_converged = True
+                else:
+                    consolidation_converged = True
                 break
     # Final processing: final leanness, the final measures, the witness check, the stop
     # classification, and the final geometry evidence. FinalizationTimings keeps its seconds

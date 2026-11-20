@@ -2115,8 +2115,12 @@ def optimize_box(
             elif phase is OptimizationPhase.CONSOLIDATION:
                 invalid_consolidation_sample = True
             if converged:
-                exploration_converged = phase is OptimizationPhase.EXPLORATION
-                consolidation_converged = phase is OptimizationPhase.CONSOLIDATION
+                # Each phase sets only its own fact, so a consolidation stop keeps the
+                # exploration convergence that came before it.
+                if phase is OptimizationPhase.EXPLORATION:
+                    exploration_converged = True
+                else:
+                    consolidation_converged = True
                 break
             if trimming_result is not None and trimming_result.search_complete is False:
                 # A box search is incomplete only when the pass cap stopped it.

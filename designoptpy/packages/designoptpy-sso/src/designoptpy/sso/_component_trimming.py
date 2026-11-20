@@ -124,6 +124,13 @@ class ComponentTrimResult(ImmutableArrayRecord):
         as ``int64``. Its length equals ``residual_exclusions`` when both are available.
         ``None`` when the producer did not report the rows; component SSO fills them for a
         custom trimmer from the returned regions.
+    stopped_at_pass_cap : bool | None, default=None
+        True when ``controls.maximum_passes`` refused a further requested pass, so the search
+        ended at the pass cap. False when the cap refused no pass, also when the search used
+        exactly the allowed passes or stopped only because geometry was unavailable. ``None``
+        when the producer did not report the fact, for example a custom trimmer. Component SSO
+        reads it for ``SsoOperationSummary.trimming_search_incomplete``, because
+        ``search_complete=False`` alone does not tell a pass-cap stop from unavailable geometry.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -144,6 +151,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     shortcut_trials: int = 0
     rank_deficient_trials: int = 0
     residual_exclusion_indices: IntArray | None = None
+    stopped_at_pass_cap: bool | None = None
 
     @property
     def all_requested_exclusions_removed(self) -> bool | None:
@@ -2510,7 +2518,7 @@ def trim_components(
     controls : ComponentTrimmingControls, default=ComponentTrimmingControls()
         Pass cap and cut-history retention.
         A pass cap keeps the best candidate of a partial search and reports
-        ``search_complete=False``.
+        ``search_complete=False`` and ``stopped_at_pass_cap=True``.
 
     Returns
     -------
@@ -2637,6 +2645,7 @@ def trim_components(
             timings=work.timings(),
             # An empty order requests no exclusion, so none can remain.
             residual_exclusion_indices=np.empty(0, dtype=np.int64),
+            stopped_at_pass_cap=False,
         )
     initial_inside = np.all(initial_component_inside, axis=1)
     # One exclusion mask for the whole call: a row listed in any order is excluded. Every pass
@@ -2787,6 +2796,9 @@ def trim_components(
         work.shortcut_trials,
         work.rank_deficient_trials,
         residual_rows,
+        # Only the pass cap clears the local search_complete; unavailable geometry is kept apart
+        # in work.trimming_unavailable.
+        stopped_at_pass_cap=not search_complete,
     )
 
 

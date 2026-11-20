@@ -1006,6 +1006,7 @@ Records and exports:
 - A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
+  Its `stopped_at_pass_cap` is true when the pass cap refused a further requested pass. A pass-cap stop and unavailable geometry both give `search_complete=False`, so this field tells them apart.
 - `residual_exclusion_indices` on both trim results and on the iteration records lists the zero-based rows that `residual_exclusions` counts, ascending.
   The rows index the trimming input: the batch rows of a box run, and the trimming rows of a component run in the order that the trimmer received them.
   `all_requested_exclusions_removed` is `residual_exclusions == 0`, or `None` without a count. An empty removal order requests nothing, so it gives true.
@@ -1172,6 +1173,7 @@ Each strategy kind has one fixed call. The orchestrator passes its caps in a fro
 A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lambda`, and a custom strategy receive the same record.
 The built-ins accept these caps only through `controls`. A custom strategy must honor every field.
 With a pass cap, a trimmer must also report `passes_completed` and `search_complete`.
+A component trimmer can also report `stopped_at_pass_cap`. Without it, component SSO counts an incomplete search that completed every allowed pass as stopped at the cap.
 The orchestrator replaces a `controls` value bound with `functools.partial`, so set caps through the SSO options.
 Batch callback options, such as `candidate_sampler_options`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
 They raise `ValueError` that names the key and the SSO option or call argument to set.

@@ -440,7 +440,16 @@ The [README](README.md) states the method, the options, the result signals, and 
   limits (a zero limit counts), the consolidation purity of the last batch, the convergence of each phase, an invalid last
   batch, and a trimming search that stopped at a work limit. Before, a cap that refused a batch before it was reached showed
   only in `termination_reasons`, and only when its phase could name the status. Both optimizers fill it, also without
-  retained history.
+  retained history. Each phase sets only its own convergence flag, so a run that converges in both phases reports both.
+  The new field `ComponentTrimResult.stopped_at_pass_cap` (default `None`) states whether the pass cap refused a further
+  requested pass. The built-in component trimmer fills it, so a component search that is incomplete only because of
+  unavailable geometry does not set the trimming flag, also when it completed exactly `maximum_trimming_passes` passes.
+  A custom trimmer without the field counts as stopped at the cap when its incomplete search completed every allowed pass.
+- Result-signal change: the X-Ray archive keys `optimization_effective_options` (session record) and
+  `optimization_effective_options_json` hold the effective options of the box run (`result.effective_options`). Before,
+  they held the requested options (`result.options`), although the keys name the effective options. For example, a request
+  with `maximum_iterations=1` now archives the executed phase limits 0 and 1 instead of two unset phase limits. A stored-data
+  result keeps its `options`, which are already its effective options.
 - Add `FinalizationTimings` and the result fields `finalization_timings` and `elapsed_seconds`. `elapsed_seconds` is the
   wall-clock time of the run. `finalization_timings.total` times the work after the phase loops (final leanness, witness
   check, stop classification, final measures), and `finalization_timings.leanness` times the final leanness with its removal

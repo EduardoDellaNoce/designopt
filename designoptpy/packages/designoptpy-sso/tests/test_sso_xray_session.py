@@ -2699,9 +2699,12 @@ def test_archive_retains_effective_optimizer_inputs_completion_and_plans(tmp_pat
     Notes
     -----
     Configured defaults do not identify per-operation inputs, so both records must remain
-    distinct.
+    distinct. The request ``maximum_iterations=1`` leaves both phase limits unset; the run
+    executes 0 exploration and 1 consolidation iterations. Both effective-options keys hold
+    those executed limits.
 
-    Regression: Retain effective inputs, completion, plans, and initial generator states.
+    Regression: Retain effective inputs, completion, plans, and initial generator states. The
+    effective-options keys must not hold the requested options.
     """
     session = XRaySession(_constant_measure_domain())
     options = BoxSsoOptions(maximum_iterations=1, number_samples=3)
@@ -2714,6 +2717,9 @@ def test_archive_retains_effective_optimizer_inputs_completion_and_plans(tmp_pat
         plan = json.loads(str(archive["optimization_work_plan_json"]))
     assert record["optimization_options"]["state"] == "unavailable"
     assert native_options["number_samples"] == 3
+    for effective in (native_options, record["optimization_effective_options"]):
+        assert effective["maximum_exploration_iterations"] == 0
+        assert effective["maximum_consolidation_iterations"] == 1
     assert completion["termination_reason"] == str(result.termination_reason)
     assert session.optimization_result is not None
     assert plan["evaluation_count"] == session.optimization_result.work_plan.evaluation_count
