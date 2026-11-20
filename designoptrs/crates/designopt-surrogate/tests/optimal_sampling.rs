@@ -382,3 +382,139 @@ fn known_refinements_fall_back_to_novel_starts_and_explicit_nonconvergence_can_e
         Err(DesignOptError::Numerical(_))
     ));
 }
+
+/// One start replacement case of `tests/data/reference-vectors/G323-start-replacement.json`.
+/// Rows are designs. An empty `ledger` is a matrix with zero rows and `dimension` columns.
+#[derive(serde::Deserialize)]
+struct StartReplacementCase {
+    name: String,
+    starts: Vec<Vec<f64>>,
+    endpoints: Vec<Vec<f64>>,
+    ledger: Vec<Vec<f64>>,
+    allow_repeated_evaluations: bool,
+    expected: StartReplacementExpectation,
+}
+
+/// Expected start replacement mask (one entry per trial) and trial pool rows in trial order.
+#[derive(serde::Deserialize)]
+struct StartReplacementExpectation {
+    used_start_fallback: Vec<bool>,
+    pool: Vec<Vec<f64>>,
+}
+
+/// The reference-vector file: the shared design width and the cases. Serde ignores the description.
+#[derive(serde::Deserialize)]
+struct StartReplacementVector {
+    dimension: usize,
+    cases: Vec<StartReplacementCase>,
+}
+
+/// Build a matrix with `width` columns from JSON rows. Zero rows give a `0 x width` matrix.
+fn row_matrix(rows: &[Vec<f64>], width: usize) -> Array2<f64> {
+    let values: Vec<f64> = rows.iter().flatten().copied().collect();
+    Array2::from_shape_vec((rows.len(), width), values).unwrap()
+}
+
+/// Both optimal-acquisition samplers give the start replacement masks and trial pools of the DesignOptPy rule.
+///
+/// Each case supplies the trial starts through the sampler callback and the trial endpoints through a
+/// coordinate-only optimizer, in call order. The comparison is exact: the mask entries, every pool row
+/// in trial order, the novel-candidate count, and the retained endpoint of each trial. The vector comes
+/// from DesignOptPy `_optimized_trial_designs`.
+///
+/// Regression: DesignOptRs uses another start replacement rule than DesignOptPy, so `used_start_fallback`
+/// and the trial pool differ between the libraries for the same trials. The former ledger-only rule failed
+/// the cases `repeated-endpoint-empty-ledger`, `replacement-repeated-by-a-later-endpoint`,
+/// `start-equal-to-an-earlier-endpoint`, and `repeated-start-with-a-known-endpoint`.
+#[test]
+fn optimal_sampling_replaces_starts_with_the_reference_rule() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G323-start-replacement.json");
+    let vector: StartReplacementVector =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let width = vector.dimension;
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    for case in &vector.cases {
+        let starts = row_matrix(&case.starts, width);
+        let endpoints = row_matrix(&case.endpoints, width);
+        let ledger = row_matrix(&case.ledger, width);
+        let pool = row_matrix(&case.expected.pool, width);
+        for mode in [
+            RegionalSamplingMode::Limit,
+            RegionalSamplingMode::Exploration,
+        ] {
+            let label = format!("{} ({mode:?})", case.name);
+            let model = UncertainModel::new();
+            let request = CandidateRequest {
+                model: &model,
+                bounds: &bounds,
+                evaluation_ledger: ledger.view(),
+                allow_repeated_evaluations: case.allow_repeated_evaluations,
+                requested_count: 1,
+            };
+            let mut sampler = |_: &DesignBox, _: usize, _: &mut dyn RngCore| Ok(starts.clone());
+            let mut call = 0;
+            let mut optimizer = |problem: &mut SamplingAcquisitionProblem<'_>,
+                                 _: &mut dyn RngCore| {
+                let endpoint = endpoints.row(call).to_owned();
+                call += 1;
+                let gain = problem
+                    .acquisition
+                    .evaluate(endpoint.view().insert_axis(ndarray::Axis(0)))?[0];
+                Ok(SamplingOptimizationTrial::coordinates(endpoint, -gain))
+            };
+            let mut callbacks = OptimalSamplingCallbacks {
+                sampler: Some(&mut sampler),
+                acquisition: None,
+                optimizer: Some(&mut optimizer),
+            };
+            let options = OptimalSamplingOptions {
+                trial_count: starts.nrows(),
+                retain_candidates: true,
+                ..Default::default()
+            };
+            let mut rng = ChaCha8Rng::seed_from_u64(0);
+            let result = match mode {
+                RegionalSamplingMode::Limit => sample_limit_optimal_acquisition(
+                    &request,
+                    &SamplingTarget {
+                        output: 0,
+                        lower: None,
+                        upper: Some(0.5),
+                    },
+                    &options,
+                    Some(&mut callbacks),
+                    &mut rng,
+                ),
+                RegionalSamplingMode::Exploration => sample_exploration_optimal_acquisition(
+                    &request,
+                    &SamplingTarget {
+                        output: 0,
+                        lower: Some(0.2),
+                        upper: Some(0.4),
+                    },
+                    &options,
+                    Some(&mut callbacks),
+                    &mut rng,
+                ),
+            }
+            .unwrap();
+            let diagnostics = result.diagnostics;
+            assert_eq!(
+                diagnostics.used_start_fallback.to_vec(),
+                case.expected.used_start_fallback,
+                "{label}"
+            );
+            assert_eq!(diagnostics.candidates.as_ref(), Some(&pool), "{label}");
+            assert_eq!(diagnostics.novel_candidates, pool.nrows(), "{label}");
+            assert_eq!(
+                diagnostics.trial_results.len(),
+                endpoints.nrows(),
+                "{label}"
+            );
+            for (trial, endpoint) in diagnostics.trial_results.iter().zip(endpoints.rows()) {
+                assert_eq!(trial.design, endpoint, "{label}");
+            }
+        }
+    }
+}

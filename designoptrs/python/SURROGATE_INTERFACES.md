@@ -1938,7 +1938,7 @@ def sample_exploration_random(model: Surrogate | CallbackSurrogate, bounds: Desi
 The default runs every native trial start. Reducing `trial_count` reduces search coverage and can change solution quality.
 The native constrained coordinate pattern search differs from SciPy sequential least squares programming (SLSQP).
 Each result retains every trial report, even when novelty filtering rejects its coordinates.
-A refinement that duplicates a known design can fall back to its novel start. The native algorithm recomputes its gain.
+A refinement that repeats a known design or an earlier refinement of the same call falls back to its start when that start is neither known nor a repeat of an earlier start. The native algorithm recomputes its gain.
 `combined_converged=None` and missing reported counts remain unknown.
 `CandidateSelection.optimizer_result` remains None. The separate diagnostics preserve unknown custom optimizer evidence correctly.
 Optimization uses closed constraints. Final classification rechecks strict one-sided regional membership.

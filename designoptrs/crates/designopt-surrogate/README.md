@@ -325,7 +325,7 @@ Unknown convergence remains `None`. `SamplingNonconvergence::Error` rejects expl
 All callback and configuration errors propagate under either nonconvergence policy.
 Callbacks can capture typed settings without thread-safety bounds. Captured callback code and external state are not serialized or rolled back.
 
-A known refinement falls back to its novel original start, whose gain is then recomputed.
+A refinement that repeats a ledger design or an earlier refinement of the same call falls back to its start when that start is neither in the ledger nor a repeat of an earlier start. Its gain is then recomputed.
 Novelty filtering follows this recovery. Original optimizer trial reports remain unchanged in the diagnostics.
 Exploration ranks only feasible eligible results if any exist. Otherwise it selects the largest eligible gain and labels the fallback.
 Diagnostics count actual model calls and rows through gain, constraint, final regional classification, and recovered-start scoring.
