@@ -215,7 +215,7 @@ Its last column is the structural-rejection value `-inf` of an evaluated design.
 ## Response signals
 
 Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
-Every physical feasibility value is finite too, except the structural-rejection column.
+Every physical feasibility value is finite too, except the structural-rejection column and, with `nonfinite_material_policy="reject"`, the material scores (see below).
 An evaluated design holds the acceptance marker `-inf` in that column.
 A design that the model cannot evaluate has `+inf` in every performance column and in its structural-rejection column.
 This value is a model rejection signal. The other rows of the batch remain usable.
@@ -233,6 +233,12 @@ This value is a model rejection signal. The other rows of the batch remain usabl
   Fixed `density` and `yield_strength` of `evaluate_truss_bar_properties_fixed_material` are model parameters: a nonpositive value raises.
 - A positive material score does not skip the solve.
   The structure is still well defined, so the row keeps true structural predictions, and the material column reports the violation.
+- A material score that is not finite is an invalid estimator result by default (`nonfinite_material_policy="raise"`): it raises `ValueError`.
+  With `nonfinite_material_policy="reject"`, a NaN or `+inf` score becomes the deficit `+inf`: that material condition is violated, so the design is physically infeasible.
+  A `-inf` score stays a satisfied condition without margin.
+  The score still does not gate the solve, and the other rows continue.
+  Use `"reject"` when an estimator marks an undefined material with NaN or `+inf`, for example a lookup outside its table.
+  The default raises, because a NaN score usually means a broken estimator, and raising finds it.
 - A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
   In movable-node models, a collapsed node or a mechanism is such a failure.
 - Every rejected design has `+inf` in the structural-rejection column, the last physical feasibility column.

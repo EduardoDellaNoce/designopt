@@ -18,6 +18,8 @@ from designoptpy.truss.analysis import (
     truss_stress,
 )
 from designoptpy.truss.models import (
+    NONFINITE_MATERIAL_POLICIES,
+    NonfiniteMaterialPolicy,
     TrussApplicationDefinition,
     TubeSectionProperties,
     evaluate_movable_node_truss,
@@ -29,6 +31,8 @@ from designoptpy.truss.models import (
 )
 
 __all__: list[str] = [
+    "NONFINITE_MATERIAL_POLICIES",
+    "NonfiniteMaterialPolicy",
     "TrussApplicationDefinition",
     "TrussDesignRejectedError",
     "TrussGeometry",

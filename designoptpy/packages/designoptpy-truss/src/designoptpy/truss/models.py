@@ -25,6 +25,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -52,6 +53,19 @@ from designoptpy.truss.analysis import (
 )
 
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
+
+type NonfiniteMaterialPolicy = Literal["raise", "reject"]
+"""How the tube evaluators treat a nonfinite value from a material callback.
+
+``"raise"`` raises ValueError. ``"reject"`` reads NaN and ``+inf`` as a violated material
+condition: the score becomes the deficit ``+inf``, so the design is physically infeasible, and
+the other designs of the batch continue. ``-inf`` stays a satisfied condition without margin.
+The policy applies to the scores of a material-feasibility estimator. It never applies to
+design rows or to fixed material values; those still raise.
+"""
+
+NONFINITE_MATERIAL_POLICIES: tuple[NonfiniteMaterialPolicy, ...] = ("raise", "reject")
+"""Accepted values of the ``nonfinite_material_policy`` option, the default first."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -247,6 +261,7 @@ def evaluate_truss_bar_properties(
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
+    nonfinite_material_policy: NonfiniteMaterialPolicy = "raise",
     condition_method: ConditionMethod = "exact",
     stacked_solve: bool = False,
 ) -> MappingResult:
@@ -263,15 +278,26 @@ def evaluate_truss_bar_properties(
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     material_feasibility_estimator : callable, optional
-        Called as ``estimator(modulus, density)`` for each design and must return one finite
-        score per element. Nonpositive scores satisfy the material conditions. Only ``None``
-        omits this output group; a callable object whose Boolean value is false still counts.
+        Called as ``estimator(modulus, density)`` for each design and must return one real
+        score per element. Nonpositive scores satisfy the material conditions. A score must be
+        finite, unless ``nonfinite_material_policy="reject"`` (see there). Only ``None`` omits
+        this output group; a callable object whose Boolean value is false still counts.
     material_feasibility_estimator_batch : callable, optional
         Batch form of the material estimator: called once as ``estimator(modulus, density)``
-        with the ``(n_samples, n_elements)`` matrices of the batch, and must return finite
-        scores of the same shape. One call replaces ``n_samples`` calls of the per-design form.
-        Each row must get the score that it would get alone; an estimator that normalizes over
-        the batch would change the scores. Supply at most one of the two forms.
+        with the ``(n_samples, n_elements)`` matrices of the batch, and must return real
+        scores of the same shape, finite unless ``nonfinite_material_policy="reject"``. One
+        call replaces ``n_samples`` calls of the per-design form. Each row must get the score
+        that it would get alone; an estimator that normalizes over the batch would change the
+        scores. Supply at most one of the two forms.
+    nonfinite_material_policy : {"raise", "reject"}, default="raise"
+        Treatment of a nonfinite material score. ``"raise"`` raises ValueError. ``"reject"``
+        stores ``+inf`` for a NaN or ``+inf`` score, so that element's material condition is
+        violated and its design is physically infeasible; ``-inf`` stays a satisfied condition.
+        Nothing else changes: the score still does not gate the solve, so the design keeps its
+        structural responses, and the other designs continue. A wrongly shaped or complex
+        result still raises. The default raises because a NaN score usually means a broken
+        estimator; raising finds it. Use ``"reject"`` when the estimator marks an undefined
+        material with NaN or ``+inf``, for example a lookup outside its table.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         Condition-number method of every equilibrium solve, passed to
         :func:`~designoptpy.truss.analysis.analyze_truss`. The estimate saves solves on large
@@ -313,8 +339,9 @@ def evaluate_truss_bar_properties(
     ValueError
         If the design layout is invalid, a design value is NaN or infinite, both estimator
         forms are supplied, a material estimator returns an invalid result, or
-        ``condition_method`` is not a method name. Also if ``stacked_solve`` is true with a
-        condition method other than ``"exact"``.
+        ``condition_method`` or ``nonfinite_material_policy`` is not a valid name. With the
+        default policy, a nonfinite material score is an invalid result. Also if
+        ``stacked_solve`` is true with a condition method other than ``"exact"``.
         Also if the tube section area or second moment of area of an element with a valid
         section is not positive and finite. Also if the Euler load of an evaluated design is not
         positive and finite. Also if a performance value of an evaluated design is not finite.
@@ -387,6 +414,7 @@ def evaluate_truss_bar_properties(
     finite range, is solved alone. Its error or rejection is then that of the per-design solve.
     """
     _validate_condition_method(condition_method)
+    _validate_nonfinite_material_policy(nonfinite_material_policy)
     number_elements = _number_elements(definition)
     samples = _finite_design_blocks(designs, block_count=5 * number_elements)
     if samples.shape[1] != 5 * number_elements:
@@ -405,6 +433,7 @@ def evaluate_truss_bar_properties(
         material_feasibility_estimator_batch,
         condition_method,
         stacked_solve,
+        nonfinite_material_policy=nonfinite_material_policy,
     )
 
 
@@ -416,6 +445,7 @@ def evaluate_truss_bar_properties_fixed_material(
     yield_strength: ArrayLike,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
+    nonfinite_material_policy: NonfiniteMaterialPolicy = "raise",
     condition_method: ConditionMethod = "exact",
     stacked_solve: bool = False,
 ) -> MappingResult:
@@ -435,6 +465,9 @@ def evaluate_truss_bar_properties_fixed_material(
         validated even for an empty design batch.
     material_feasibility_estimator, material_feasibility_estimator_batch : callable, optional
         As in :func:`evaluate_truss_bar_properties`.
+    nonfinite_material_policy : {"raise", "reject"}, default="raise"
+        As in :func:`evaluate_truss_bar_properties`: ``"reject"`` stores ``+inf`` for a NaN or
+        ``+inf`` material score instead of raising.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
     stacked_solve : bool, default=False
@@ -450,7 +483,8 @@ def evaluate_truss_bar_properties_fixed_material(
     Raises
     ------
     ValueError
-        If designs, fixed properties, supplied scores, or ``condition_method`` are invalid.
+        If designs, fixed properties, supplied scores, ``condition_method``, or
+        ``nonfinite_material_policy`` are invalid.
         Also if ``stacked_solve`` is true with a condition method other than ``"exact"``.
         Also if a section
         quantity or Euler load of an evaluated design is not positive and finite. Also if a
@@ -466,6 +500,7 @@ def evaluate_truss_bar_properties_fixed_material(
     parameter therefore raises for the whole call instead of rejecting rows.
     """
     _validate_condition_method(condition_method)
+    _validate_nonfinite_material_policy(nonfinite_material_policy)
     number_elements = _number_elements(definition)
     radius, thickness, modulus = _tube_triplets(designs, number_elements)
     rows = len(radius)
@@ -480,6 +515,7 @@ def evaluate_truss_bar_properties_fixed_material(
         material_feasibility_estimator_batch,
         condition_method,
         stacked_solve,
+        nonfinite_material_policy=nonfinite_material_policy,
     )
 
 
@@ -713,6 +749,8 @@ def _evaluate_tubes(
     material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None,
     condition_method: ConditionMethod,
     stacked_solve: bool,
+    *,
+    nonfinite_material_policy: NonfiniteMaterialPolicy,
 ) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
 
@@ -724,17 +762,19 @@ def _evaluate_tubes(
         Validated finite tube and material properties, one row per design. Nonpositive
         values are allowed; they reject their row.
     material_feasibility_estimator : callable or None
-        Called as ``estimator(modulus_row, density_row)``; it must return one finite score per
+        Called as ``estimator(modulus_row, density_row)``; it must return one real score per
         element. ``None`` omits the material columns.
     material_feasibility_estimator_batch : callable or None
         Called once as ``estimator(modulus, density)`` with the sample-by-element matrices; it
-        must return finite scores of the same shape. At most one of the two forms is given.
+        must return real scores of the same shape. At most one of the two forms is given.
     condition_method : {"exact", "hager-higham-estimate"}
         Condition-number method of each equilibrium solve (see
         :func:`~designoptpy.truss.analysis.analyze_truss`).
     stacked_solve : bool
         Solve the kept designs as one stack of dense systems (see
         :func:`evaluate_truss_bar_properties`). Requires ``condition_method="exact"``.
+    nonfinite_material_policy : {"raise", "reject"}
+        Validated treatment of a nonfinite material score (see :func:`_material_scores`).
 
     Returns
     -------
@@ -782,7 +822,7 @@ def _evaluate_tubes(
        it emits the conditioning warning of the design, skips a rejected design, and solves a
        design alone when the stack could not decide it.
     5. It calls the material-feasibility estimator for every design, or the batch estimator
-       once for the batch, when one is supplied.
+       once for the batch, when one is supplied, and applies the nonfinite material policy.
        The estimator depends only on the materials, so it also scores designs with an
        invalid tube. Its scores never gate the solve of step 4.
     """
@@ -885,29 +925,116 @@ def _evaluate_tubes(
         )
         _require_finite_performance(performance[index], names)
     # Step 5: material scores, from one batch call or from one call per design.
+    scores = _material_scores(
+        modulus,
+        density,
+        material_feasibility_estimator,
+        material_feasibility_estimator_batch,
+        nonfinite_material_policy,
+    )
+    if scores is not None:
+        feasibility[:, number_elements:-1] = scores
+    return MappingResult(performance, feasibility, names)
+
+
+def _material_scores(
+    modulus: FloatArray,
+    density: FloatArray,
+    material_feasibility_estimator: MaterialFeasibilityEstimator | None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None,
+    nonfinite_material_policy: NonfiniteMaterialPolicy,
+) -> FloatArray | None:
+    """Call the supplied material-feasibility estimator and apply the nonfinite policy.
+
+    Parameters
+    ----------
+    modulus, density : ndarray of shape (n_samples, n_elements)
+        Young's modulus and density of every element in every design, passed to the estimator.
+    material_feasibility_estimator : callable or None
+        Called once per design as ``estimator(modulus_row, density_row)``; it returns one real
+        score per element.
+    material_feasibility_estimator_batch : callable or None
+        Called once as ``estimator(modulus, density)``; it returns a real
+        ``(n_samples, n_elements)`` score matrix. At most one of the two forms is given.
+    nonfinite_material_policy : {"raise", "reject"}
+        ``"raise"`` rejects a nonfinite score as an invalid result. ``"reject"`` maps NaN to
+        ``+inf`` and keeps ``+inf`` and ``-inf``.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_elements) or None
+        Material deficits; a value at or below zero satisfies the material condition. Under
+        ``"raise"`` every value is finite. Under ``"reject"`` a value can be ``+inf``
+        (violated) or ``-inf`` (satisfied without margin), never NaN. ``None`` when no
+        estimator is given.
+
+    Raises
+    ------
+    ValueError
+        If a result is complex or has the wrong size, or, under ``"raise"``, if a score is not
+        finite. The message names the estimator form.
+
+    Notes
+    -----
+    A deficit must not be NaN, because NaN compares false with every limit, so neither a
+    satisfied nor a violated condition can be read from it. Under ``"reject"``, NaN therefore
+    becomes ``+inf``: an undefined material condition counts as violated. The scores depend
+    only on the materials, so the caller never uses them to gate the equilibrium solve.
+    """
+    number_samples, number_elements = modulus.shape
+    requirement = "one finite score" if nonfinite_material_policy == "raise" else "one score"
     if material_feasibility_estimator_batch is not None:
         scores = as_float_array(
             material_feasibility_estimator_batch(modulus, density),
             name="material_feasibility_estimator_batch",
         )
-        if scores.shape != (number_samples, number_elements) or np.any(~np.isfinite(scores)):
+        if scores.shape != (number_samples, number_elements) or (
+            nonfinite_material_policy == "raise" and np.any(~np.isfinite(scores))
+        ):
             raise ValueError(
-                "material_feasibility_estimator_batch must return one finite score per sample "
+                f"material_feasibility_estimator_batch must return {requirement} per sample "
                 "and element"
             )
-        feasibility[:, number_elements:-1] = scores
     elif material_feasibility_estimator is not None:
+        scores = np.empty((number_samples, number_elements))
         for index in range(number_samples):
             score = as_float_array(
                 material_feasibility_estimator(modulus[index], density[index]),
                 name="material_feasibility_estimator",
             ).reshape(-1)
-            if score.size != number_elements or np.any(~np.isfinite(score)):
+            if score.size != number_elements or (
+                nonfinite_material_policy == "raise" and np.any(~np.isfinite(score))
+            ):
                 raise ValueError(
-                    "material_feasibility_estimator must return one finite score per element"
+                    f"material_feasibility_estimator must return {requirement} per element"
                 )
-            feasibility[index, number_elements:-1] = score
-    return MappingResult(performance, feasibility, names)
+            scores[index] = score
+    else:
+        return None
+    # Under "raise" every score is finite here, so this mapping changes nothing.
+    return np.where(np.isnan(scores), np.inf, scores)
+
+
+def _validate_nonfinite_material_policy(nonfinite_material_policy: str) -> None:
+    """Raise ValueError unless ``nonfinite_material_policy`` names a policy.
+
+    Parameters
+    ----------
+    nonfinite_material_policy : str
+        Requested policy; one of :data:`NONFINITE_MATERIAL_POLICIES`.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the value is not ``"raise"`` or ``"reject"``.
+    """
+    if nonfinite_material_policy not in NONFINITE_MATERIAL_POLICIES:
+        raise ValueError("nonfinite_material_policy must be 'raise' or 'reject'")
 
 
 def _model(

@@ -37,6 +37,13 @@ This distribution provides truss analysis, plotting, and parametric design model
   its positive deficit. Both cases have NaN (unavailable) properties. A valid section whose area or second moment of
   area leaves the positive finite range raises `ValueError`. The tube evaluators now call this function, and their
   results are bit-identical.
+- New option `nonfinite_material_policy` of `evaluate_truss_bar_properties` and
+  `evaluate_truss_bar_properties_fixed_material` (`NonfiniteMaterialPolicy`, `NONFINITE_MATERIAL_POLICIES`). The default
+  `"raise"` keeps the former behavior and messages: a nonfinite material-estimator score raises `ValueError`. `"reject"`
+  stores `+inf` for a NaN or `+inf` score and keeps `-inf`, so an undefined material condition marks only its design
+  physically infeasible. The score still does not gate the solve, and the batch continues. An unknown policy name raises
+  `ValueError` before any model work. Reason: an estimator can mark an undefined material, such as a lookup outside its
+  table, with NaN; the default stays strict because a NaN score more often means a broken estimator.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.
