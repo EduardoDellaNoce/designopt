@@ -1865,7 +1865,7 @@ Passing `sample_data=` replaces the sheet and ignores the sheet's physical-colum
 
 Quantity colors use this precedence:
 
-1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored.
+1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored. The text `none` raises `ValueError`, because it would draw nothing. DesignOptRs rejects it with the same message.
 2. A packed Excel color in the optional `Color of points where violated background` column.
 3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
 4. Red when no usable color is available.

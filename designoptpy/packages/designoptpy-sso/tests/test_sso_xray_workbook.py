@@ -1833,3 +1833,63 @@ def test_source_workbook_is_not_a_computation_input(tmp_path: Path) -> None:
     domain.configure(source_workbook=None)
     assert session.is_current("projection")
     assert session.session_record()["source_workbook"] == {"state": "unavailable"}
+
+
+def _set_violation_color(path: Path, text: str) -> None:
+    """Write one text into the first ``Color of points where violated`` cell of a workbook.
+
+    Parameters
+    ----------
+    path : Path
+        Workbook written by :func:`_write_xray_workbook`.
+    text : str
+        Cell text.
+
+    Returns
+    -------
+    None
+        No return value. The workbook file changes in place.
+    """
+    workbook = load_workbook(path)
+    try:
+        workbook["Quantities of Interest"]["H2"] = text
+        workbook.save(path)
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize("text", ["none", "None", " NONE "])
+def test_violation_color_none_is_rejected(tmp_path: Path, text: str) -> None:
+    """The violation color text ``none`` raises instead of drawing black markers.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+    text : str
+        A spelling of ``none``: lowercase, capitalized, or uppercase with surrounding spaces.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The reader removes the surrounding white space and compares the text without ASCII letter
+    case. Matplotlib converts ``none`` to black, so without the check the request for no color
+    would draw black markers. Another name in the same cell keeps its color: ``red`` is
+    ``(1, 0, 0)``.
+
+    Regression: the text ``none`` silently draws black violation markers.
+    """
+    rejected = tmp_path / "none.xlsx"
+    _write_xray_workbook(rejected)
+    _set_violation_color(rejected, text)
+    with pytest.raises(ValueError, match=r"the color 'none' draws nothing; choose a visible color"):
+        parse_xray_workbook(rejected)
+    accepted = tmp_path / "red.xlsx"
+    _write_xray_workbook(accepted)
+    _set_violation_color(accepted, "red")
+    domain, _ = parse_xray_workbook(accepted)
+    assert domain.quantities_of_interest[0].violation_color == (1.0, 0.0, 0.0)

@@ -342,9 +342,13 @@ def parse_xray_workbook(
         labels samples acceptable and useful during the box optimization, ``Omega0`` to
         ``Omega3``. The plots do not use it: their categories come from the performance and
         physical feasibility labels alone.
-        ``Color of points where violated background`` packed Excel color column.
-        Otherwise, it resolves the color cell's fill, including its theme and tint. The color
-        is red when none is available. RGB components must lie in [0, 1].
+
+        The violation color of a quantity comes from an explicit color name, hexadecimal
+        color, or three-entry matrix such as ``[1 0 0]`` in ``Color of points where
+        violated``, else from the optional ``Color of points where violated background``
+        packed Excel color column. Otherwise, it resolves the color cell's fill, including its
+        theme and tint. The color is red when none is available. RGB components must lie in
+        [0, 1]. The text ``none`` raises ``ValueError``, because it would draw nothing.
 
     Examples
     --------
@@ -1678,8 +1682,16 @@ def _workbook_color(
     -----
     Explicit text loses its surrounding white space first. It then uses bounded literal
     parsing for a three-entry matrix, such as ``[1 0 0]``, or named and hexadecimal color
-    conversion through Matplotlib. Fill conversion resolves indexed and theme colors when
-    possible.
+    conversion through Matplotlib. The text ``none`` in any ASCII letter case raises
+    ``ValueError``, because it would draw nothing: Matplotlib converts it to black, so a request
+    for no color would draw black markers. Fill conversion resolves indexed and theme colors
+    when possible.
+
+    Raises
+    ------
+    ValueError
+        If the explicit text is a malformed literal, ``none``, or no color that Matplotlib
+        accepts.
     """
     # The color helpers import Matplotlib, so the import waits until a workbook needs them.
     from designoptpy.core.plotting.colors import (
@@ -1695,6 +1707,9 @@ def _workbook_color(
 
             if isinstance(parsed, np.ndarray) and parsed.size == 3:
                 color = np.asarray(parsed, dtype=float).reshape(3)
+            elif text.lower() == "none":
+                # Matplotlib reads "none" as black; a violation color must draw something.
+                raise ValueError("the color 'none' draws nothing; choose a visible color")
             else:
                 color = convert_color_name_or_hexcode_to_rgb(text)[0]
         else:
