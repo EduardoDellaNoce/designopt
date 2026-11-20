@@ -1213,8 +1213,16 @@ def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailab
         rng=5,
     )
     assert sum(record.trimming_rank_deficient_trials for record in result.iterations) > 0
-    assert sum(record.leanness_rank_deficient_trials for record in result.iterations) > 0
+    # Final leanness reports its work in its own record.
+    final_rejected = (
+        0 if result.final_leanness is None else result.final_leanness.rank_deficient_trials
+    )
+    assert (
+        sum(record.leanness_rank_deficient_trials for record in result.iterations) + final_rejected
+        > 0
+    )
     assert all(record.trimming_search_complete for record in result.iterations)
+    assert result.final_leanness is None or result.final_leanness.search_complete
     assert all(record.trimming_geometry_evidence == () for record in result.iterations)
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
 
@@ -2790,7 +2798,9 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
     final-leanness stage. It then reports the incomplete trims instead of the iteration limit.
     In the final-leanness stage, both rows have good performance, so the consolidation batch is
     pure. The ``SsoTerminationReason`` priority names ``consolidation-complete`` first, then the
-    unavailable leanness, then the reached two-row evaluation cap.
+    unavailable leanness, then the reached two-row evaluation cap. The final leanness reports
+    its unavailable geometry in ``final_leanness``, not in the iteration record, and the run
+    evidence holds it.
 
     Regression: Unavailable trim geometry being called converged or losing distinct failure causes.
     """
@@ -3009,8 +3019,15 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
     assert result.termination_reasons == expected
     assert len(result.iterations) == (1 if stage == "final" else 5)
     assert sum(observed) == 2 * len(result.iterations)
-    assert all(record.trimming_search_complete is False for record in result.iterations)
-    assert all(record.trimming_geometry_evidence for record in result.iterations)
+    if stage == "final":
+        # The final leanness has its own record; the pure batch ran no search of its own.
+        assert result.final_leanness is not None
+        assert result.final_leanness.search_complete is False
+        assert result.final_leanness.trimming_geometry_evidence
+        assert all(not record.trimming_geometry_evidence for record in result.iterations)
+    else:
+        assert all(record.trimming_search_complete is False for record in result.iterations)
+        assert all(record.trimming_geometry_evidence for record in result.iterations)
     assert result.trimming_geometry_evidence
     assert all(
         not item.complete and item.change is None for item in result.trimming_geometry_evidence
@@ -3620,3 +3637,332 @@ def test_regions_without_estimates_report_no_measure_evidence() -> None:
     result = _ball_run(ComponentSsoOptions(candidate_factories=BoundingBoxRegion))
     assert result.final_measure_estimates == (None, None)
     assert result.final_component_measure is not None
+
+
+def _physical_disk(samples: FloatArray) -> DesignEvaluation:
+    """Evaluate the disk requirement and the physical feasibility requirement ``x2 <= 0.3``.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, 2)
+        Finite designs, one per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        Performance deficit ``x1**2 + x2**2 - 0.5`` and physical feasibility deficit
+        ``x2 - 0.3`` of each row.
+
+    Notes
+    -----
+    Under the default requirement space ``Omega2``, a row above ``x2 = 0.3`` is good but not
+    useful, so leanness has rows to remove once the regions grow past that line.
+    """
+    return DesignEvaluation(np.sum(samples**2, axis=1, keepdims=True) - 0.5, samples[:, 1:2] - 0.3)
+
+
+def _physical_disk_run(
+    options: ComponentSsoOptions,
+    *,
+    layout: ComponentLayout = _TWO_COMPONENTS,
+    rng: int = 0,
+) -> ComponentOptimizationResult:
+    """Run component SSO on the physical disk fixture.
+
+    Parameters
+    ----------
+    options : ComponentSsoOptions
+        Options of the run.
+    layout : ComponentLayout, default=two one-variable components
+        Component layout of the two design variables.
+    rng : int, default=0
+        Seed of the run.
+
+    Returns
+    -------
+    ComponentOptimizationResult
+        Result of a run on ``[-1, 1]**2`` from the box ``[-0.1, 0.1]**2``.
+    """
+    return optimize_components(
+        _physical_disk,
+        Box([-0.1, -0.1], [0.1, 0.1]),
+        Box([-1.0, -1.0], [1.0, 1.0]),
+        layout,
+        options=options,
+        rng=rng,
+    )
+
+
+def test_end_only_leanness_has_its_own_final_record() -> None:
+    """Final leanness reports its work in its own record, not in the last iteration record.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``end-only``, no iteration runs leanness, so every iteration record has no leanness
+    update counts. The final leanness runs once and reports its counts in ``final_leanness``,
+    and the run totals sum them. With ``never``, no leanness runs at all, so the final record
+    and the three totals are unavailable.
+
+    Regression: final leanness work hides in the last iteration record.
+    """
+    common = {
+        "maximum_exploration_iterations": 2,
+        "maximum_consolidation_iterations": 1,
+        "number_samples": 30,
+    }
+    end_only = _physical_disk_run(
+        ComponentSsoOptions(**common, apply_leanness=LeannessPolicy.END_ONLY)  # type: ignore[arg-type]
+    )
+    assert all(record.leanness_combined_updates is None for record in end_only.iterations)
+    assert all(record.leanness_per_removal_updates is None for record in end_only.iterations)
+    final = end_only.final_leanness
+    assert final is not None
+    for count in (
+        final.shortcut_trials,
+        final.rank_deficient_trials,
+        final.combined_updates,
+        final.per_removal_updates,
+        final.combined_update_fallbacks,
+        final.candidates_proposed,
+        final.candidates_completed,
+        final.diagnostics_generated,
+    ):
+        assert count >= 0
+    assert end_only.leanness_combined_updates == final.combined_updates
+    assert end_only.leanness_per_removal_updates == final.per_removal_updates
+    assert end_only.leanness_combined_update_fallbacks == final.combined_update_fallbacks
+    never = _physical_disk_run(
+        ComponentSsoOptions(**common, apply_leanness=LeannessPolicy.NEVER)  # type: ignore[arg-type]
+    )
+    assert never.final_leanness is None
+    assert never.leanness_combined_updates is None
+    assert never.leanness_per_removal_updates is None
+    assert never.leanness_combined_update_fallbacks is None
+
+
+def test_deferred_leanness_counts_combined_updates() -> None:
+    """The leanness update counts follow the update path that the option selects.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Planar regions have exact proposal masks. With ``defer_leanness_updates=True``, leanness
+    collects their cuts and applies them in one combined update per component after the last
+    exclusion, so a record that cut a component counts a combined update. A fallback happens at
+    most once per leanness call. With ``False``, leanness applies one update per exclusion and
+    component, so it counts per-removal updates and no combined update.
+
+    Regression: the update counts do not follow the update path.
+    """
+    common = {
+        "maximum_exploration_iterations": 3,
+        "maximum_consolidation_iterations": 1,
+        "number_samples": 30,
+        "apply_leanness": LeannessPolicy.ALWAYS,
+    }
+    deferred = _physical_disk_run(
+        ComponentSsoOptions(**common, defer_leanness_updates=True)  # type: ignore[arg-type]
+    )
+    lean_records = [
+        record for record in deferred.iterations if record.leanness_combined_updates is not None
+    ]
+    assert any(cast(int, record.leanness_combined_updates) >= 1 for record in lean_records)
+    assert all(record.leanness_combined_update_fallbacks in (0, 1) for record in lean_records)
+    per_removal = _physical_disk_run(
+        ComponentSsoOptions(**common, defer_leanness_updates=False)  # type: ignore[arg-type]
+    )
+    lean_records = [
+        record for record in per_removal.iterations if record.leanness_combined_updates is not None
+    ]
+    assert lean_records
+    assert all(record.leanness_combined_updates == 0 for record in lean_records)
+    assert any(cast(int, record.leanness_per_removal_updates) > 0 for record in lean_records)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _SingleCutPlanarRegion(PlanarRegion):
+    """Planar region whose update is unavailable for more than one new cut.
+
+    Leanness then cannot apply a combined update of several cuts, so the deferred path must
+    fall back to one update per exclusion, which applies the first safe cut alone.
+    """
+
+    def apply_trimming(
+        self,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
+    ) -> PlanarRegion:
+        """Apply at most one new cut, or report unavailable geometry.
+
+        Parameters
+        ----------
+        samples : array-like
+            Local rows of the update.
+        is_inside : array-like
+            Desired membership of each row.
+        information : sequence of object
+            New cuts of the update.
+        trial : bool, default=False
+            Whether the update is a trial copy.
+
+        Returns
+        -------
+        PlanarRegion
+            Updated region of the parent class rule.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Status ``arithmetic-unavailable`` for more than one new cut.
+        """
+        if len(information) > 1:
+            raise GeometryUnavailableError(
+                "the test region applies one cut at a time", status="arithmetic-unavailable"
+            )
+        return PlanarRegion.apply_trimming(self, samples, is_inside, information, trial=trial)
+
+
+def test_failed_combined_leanness_update_falls_back() -> None:
+    """A failed combined leanness update repeats the exclusions with per-removal updates.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every row is good, so the trimming search applies no cut, and only leanness removes the
+    rows above ``x2 = 0.3``. The region refuses an update of more than one new cut, so the
+    deferred combined update fails its check. The pass then repeats the exclusions with one
+    update per exclusion and component from the same starting regions. That is the path of
+    ``defer_leanness_updates=False``, so both runs keep the same rows and measures.
+
+    Regression: a failed combined update raises or keeps the component unchanged.
+    """
+
+    def good_below_line(samples: FloatArray) -> DesignEvaluation:
+        """Return a good performance deficit and the physical deficit ``x2 - 0.3``.
+
+        Parameters
+        ----------
+        samples : FloatArray, shape (n_samples, 2)
+            Finite designs, one per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance deficit ``-1`` and physical deficit ``x2 - 0.3`` of each row.
+        """
+        return DesignEvaluation(-np.ones((len(samples), 1)), samples[:, 1:2] - 0.3)
+
+    results = [
+        optimize_components(
+            good_below_line,
+            Box([-0.5, -0.5], [0.5, 0.5]),
+            Box([-1.0, -1.0], [1.0, 1.0]),
+            _TWO_COMPONENTS,
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                number_samples=30,
+                apply_leanness=LeannessPolicy.ALWAYS,
+                defer_leanness_updates=defer,
+                candidate_factories=_SingleCutPlanarRegion,
+                save_evaluated_samples=True,
+                save_candidate_regions_after_trim=True,
+            ),
+            # With seed 2, the deferred pass collects more than one cut in a component.
+            rng=2,
+        )
+        for defer in (True, False)
+    ]
+    deferred, per_removal = (result.iterations[0] for result in results)
+    assert deferred.leanness_combined_update_fallbacks == 1
+    assert per_removal.leanness_combined_update_fallbacks == 0
+    np.testing.assert_array_equal(
+        deferred.component_measure_after_trim, per_removal.component_measure_after_trim
+    )
+    assert deferred.evaluated_samples is not None
+    assert deferred.candidate_regions_after_trim is not None
+    assert per_removal.candidate_regions_after_trim is not None
+    for component, indices in enumerate(_TWO_COMPONENTS.indices):
+        local = deferred.evaluated_samples[:, indices]
+        np.testing.assert_array_equal(
+            cast(CandidateRegion, deferred.candidate_regions_after_trim[component])
+            .classify(local)
+            .is_inside,
+            cast(CandidateRegion, per_removal.candidate_regions_after_trim[component])
+            .classify(local)
+            .is_inside,
+        )
+
+
+def test_leanness_counts_hull_shortcut_trials() -> None:
+    """Leanness asks the opt-in hull shortcut and counts each trial that it decides.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``fast_trial_membership=True``, a hull region answers some trials of leanness from a
+    shortcut that skips the hull fits, and each such trial counts in
+    ``leanness_shortcut_trials``. Without the option, the region answers no shortcut, so
+    every count is zero and leanness builds the full update of every trial, as before.
+
+    Regressions: leanness ignores the opt-in shortcut, or it counts a shortcut that did not
+    answer.
+    """
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+
+    def shortcut_count(fast: bool) -> int:
+        """Run the hull fixture and return its total of leanness shortcut trials.
+
+        Parameters
+        ----------
+        fast : bool
+            ``fast_trial_membership`` of the hull factory.
+
+        Returns
+        -------
+        int
+            Sum over the iteration records and the final leanness record.
+        """
+        result = _physical_disk_run(
+            ComponentSsoOptions(
+                maximum_exploration_iterations=3,
+                maximum_consolidation_iterations=1,
+                number_samples=30,
+                apply_leanness=LeannessPolicy.ALWAYS,
+                candidate_factories=partial(ConvexHullRegion, fast_trial_membership=fast),
+            ),
+            layout=layout,
+        )
+        final = 0 if result.final_leanness is None else result.final_leanness.shortcut_trials
+        return sum(record.leanness_shortcut_trials for record in result.iterations) + final
+
+    assert shortcut_count(True) > 0
+    assert shortcut_count(False) == 0

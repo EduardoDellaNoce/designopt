@@ -672,15 +672,16 @@ Rank-deficient hull trials:
   The geometry is well defined, but a hull region cannot represent it, so the proposal can never be the best one.
 - Component trimming and leanness therefore reject such a trial. They skip the proposal, count it, and record no unavailable geometry.
   The search stays complete when every other trial is available.
-- Counts: `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, and `ComponentIterationRecord.leanness_rank_deficient_trials`.
-  The last record also counts the final leanness. A repeated trial counts again, as in `shortcut_trials`.
+- Counts: `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, `ComponentIterationRecord.leanness_rank_deficient_trials`, and `ComponentFinalLeanness.rank_deficient_trials`.
+  The final leanness counts in its own record, `ComponentOptimizationResult.final_leanness`. A repeated trial counts again, as in `shortcut_trials`.
 - The rejection applies only to the trials that rank or test one proposal.
   Evidence refresh, the update of a selected proposal, and direct `apply_trimming` calls keep the unavailable-geometry path.
 - A fit failure on rows that pass the rank test stays unavailable: a Qhull or `hull-consistency` failure, a facet coefficient outside the floating-point range, or an unavailable measure.
 
 Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`):
 
-- The option lets component trimming ask `shortcut_trial_membership` first. It tries two shortcuts, then the full trial.
+- The option lets component trimming and component leanness ask `shortcut_trial_membership` first. It tries two shortcuts, then the full trial.
+  Leanness asks only this method: a region without the option keeps its leanness trials and results.
 - The guarded shortcut fits the rows labeled inside once. It returns the labels when every other row lies beyond a support plane of that hull by more than a rounding band.
   It skips both trial fits. It applies in at most three coordinates, with an automatic or zero `classification_tolerance` and no variant score.
 - The single-fit shortcut applies when the supplied labels override every prior inside coordinate. It fits the final inside coordinates once and skips the restriction fit.
@@ -691,8 +692,9 @@ Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`)
   For a proposal that is not selected, a search can then report complete when the full trials would report it incomplete.
 - Neither shortcut decides a rank-deficient trial. The guard implies both rank tests of the full trial.
   The single-fit shortcut applies both tests to the same rows as the full trial, repeated rows included, so the full trial then rejects the trial.
-- Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trials that a shortcut decided. A complete search with a positive count relied on the shortcuts.
+- Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trimming trials that a shortcut decided, and `ComponentIterationRecord.leanness_shortcut_trials` and `ComponentFinalLeanness.shortcut_trials` count the leanness trials. A complete search with a positive count relied on the shortcuts.
 - A selected proposal still receives the full update. Its failure is recorded, and a membership that differs from the shortcut raises `ValueError`.
+- In leanness, a shortcut answer can make a proposal safe whose full update is unavailable. Leanness can then report complete where full trials would report it incomplete, and it can select other cuts, so later iterations can change.
 - Use the option for well-scaled hulls in few dimensions with many trimming passes. Keep it off when the complete-search signal must be exact.
 
 Cost of ranking:
@@ -732,6 +734,12 @@ Consolidation and leanness:
 - By default, leanness updates a region once per removed row. `defer_leanness_updates=True` (default `False`) updates a region with exact proposal masks once per pass with all its cuts.
   Every evaluated row keeps its membership, and leanness needs far fewer region updates.
   The redundancy proof then runs less often, so regions can keep more redundant cuts, and their measures and later iterations can differ.
+- Each combined update is checked: it must be available, and the starting members inside the updated region must be exactly the rows that the masks keep.
+  The first failed check makes the pass repeat its exclusions with one update per row from the same starting regions, which can fall back to the first safe cut of a row. The repeated pass gives the result.
+- Leanness counts its work. `leanness_combined_updates` counts the combined updates that ran, also one that failed its check. `leanness_per_removal_updates` counts the updates of the combined safe cuts of a row and component, whatever their outcome. `leanness_combined_update_fallbacks` is 1 after a fallback, else 0.
+  After a fallback, the update counts include the discarded pass, because its work ran. The regions and the trial counts come from the repeated pass.
+  The counts are `None` in a record whose iteration ran no leanness, and `ComponentOptimizationResult` holds their run totals (`None` when no leanness ran).
+- The final leanness reports its work and evidence in `ComponentOptimizationResult.final_leanness` (`ComponentFinalLeanness`), not in the last iteration record, so every record describes its own iteration. `final_leanness` is `None` when the final leanness did not run.
 - With `save_trimming_diagnostics=True`, leanness builds one region per retained cut to measure it. `fast_leanness_diagnostics=True` (default `False`) builds these regions of planar components as trial copies without the detailed redundancy proof.
   The search keeps the same regions, but a stored diagnostic measure can differ slightly.
   It builds the combined update, and the update of the first safe cut only when it falls back to that cut.

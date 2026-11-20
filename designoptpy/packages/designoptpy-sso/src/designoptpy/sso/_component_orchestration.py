@@ -63,6 +63,7 @@ from .box import (
 from .evaluation import evaluate, label_evaluation
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
 from .models import (
+    ComponentFinalLeanness,
     ComponentIterationRecord,
     ComponentOptimizationResult,
     ComponentRunMetrics,
@@ -453,7 +454,8 @@ def _component_iteration_record(
         Reduced rate after an adaptive rollback, or ``None``.
     leanness_work : _TrimWork | None, optional
         Work of the iteration leanness, or ``None`` when no leanness ran. Its
-        ``rank_deficient_trials`` gives ``leanness_rank_deficient_trials``. Its candidate counts
+        ``rank_deficient_trials`` gives ``leanness_rank_deficient_trials``, and its leanness
+        shortcut and update counts give the ``leanness_*`` counts. Its candidate counts
         and unavailable geometry are used only when ``trimming_result`` is ``None``, because a
         trim result already holds them. Unavailable leanness geometry then reports
         ``trimming_search_complete=False``.
@@ -535,6 +537,12 @@ def _component_iteration_record(
         ),
         leanness_rank_deficient_trials=(
             leanness_work.rank_deficient_trials if leanness_work else 0
+        ),
+        leanness_shortcut_trials=(leanness_work.leanness_shortcut_trials if leanness_work else 0),
+        leanness_combined_updates=(leanness_work.combined_updates if leanness_work else None),
+        leanness_per_removal_updates=(leanness_work.per_removal_updates if leanness_work else None),
+        leanness_combined_update_fallbacks=(
+            leanness_work.combined_update_fallbacks if leanness_work else None
         ),
         trimming_timings=trimming_result.timings if trimming_result else None,
         growth_rate_update=growth_rate_update,
@@ -1684,22 +1692,17 @@ def optimize_components(
     # apart from the iteration records.
     finalization_start = perf_counter()
     final_leanness_seconds: float | None = None
+    final_leanness: ComponentFinalLeanness | None = None
     # Final leanness follows the same rule as box SSO: it applies after every stop reason.
     # A stop never replaces the regions before it records them, so `regions` and
-    # `last_trimming_data` come from the same completed iteration.
+    # `last_trimming_data` come from the same completed iteration. Its work has its own
+    # record, so the iteration records describe iteration work only.
     if (
         config.apply_leanness in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
         and last_trimming_data is not None
     ):
         start = perf_counter()
-        last_record = records[-1]
-        final_lean_work = _TrimWork(
-            config.save_trimming_diagnostics,
-            proposed=last_record.trimming_candidates_proposed,
-            completed=last_record.trimming_candidates_completed,
-            diagnostics_generated=last_record.trimming_diagnostics_generated,
-            rank_deficient_trials=last_record.leanness_rank_deficient_trials,
-        )
+        final_lean_work = _TrimWork(config.save_trimming_diagnostics)
         regions, _, final_lean_diagnostics, _ = _apply_component_leanness(
             *last_trimming_data,
             regions,
@@ -1709,23 +1712,22 @@ def optimize_components(
             final_lean_work,
         )
         final_leanness_seconds = perf_counter() - start
-        records[-1] = replace(
-            last_record,
-            trimming_candidates_proposed=final_lean_work.proposed,
-            trimming_candidates_completed=final_lean_work.completed,
-            trimming_diagnostics_generated=final_lean_work.diagnostics_generated,
-            leanness_rank_deficient_trials=final_lean_work.rank_deficient_trials,
-            trimming_diagnostics=last_record.trimming_diagnostics + final_lean_diagnostics,
-            trimming_geometry_evidence=last_record.trimming_geometry_evidence
-            + tuple(final_lean_work.trimming_unavailable),
-            trimming_search_complete=(
-                False
-                if final_lean_work.trimming_unavailable
-                else last_record.trimming_search_complete
-            ),
+        final_leanness = ComponentFinalLeanness(
+            search_complete=not final_lean_work.trimming_unavailable,
+            shortcut_trials=final_lean_work.leanness_shortcut_trials,
+            rank_deficient_trials=final_lean_work.rank_deficient_trials,
+            combined_updates=final_lean_work.combined_updates,
+            per_removal_updates=final_lean_work.per_removal_updates,
+            combined_update_fallbacks=final_lean_work.combined_update_fallbacks,
+            candidates_proposed=final_lean_work.proposed,
+            candidates_completed=final_lean_work.completed,
+            diagnostics_generated=final_lean_work.diagnostics_generated,
+            trimming_diagnostics=final_lean_diagnostics,
+            trimming_geometry_evidence=tuple(final_lean_work.trimming_unavailable),
         )
         # An unavailable final leanness is a work or geometry fact of the run, unless a work
-        # limit or unavailable geometry already ended the run. The record keeps the evidence.
+        # limit or unavailable geometry already ended the run. The final leanness record keeps
+        # the evidence.
         if final_lean_work.trimming_unavailable and work_stop_reason is None:
             work_stop_reason = (
                 SsoTerminationReason.GEOMETRY_UNAVAILABLE
@@ -1836,10 +1838,44 @@ def optimize_components(
         final_geometry_evidence=final_geometry_evidence,
         trimming_geometry_evidence=tuple(
             evidence for record in records for evidence in record.trimming_geometry_evidence
-        ),
+        )
+        + (() if final_leanness is None else final_leanness.trimming_geometry_evidence),
         sampler_proposals=sampler_counts.proposals,
         sampler_batches=sampler_counts.batches,
+        final_leanness=final_leanness,
+        leanness_combined_updates=_leanness_total(
+            [record.leanness_combined_updates for record in records],
+            None if final_leanness is None else final_leanness.combined_updates,
+        ),
+        leanness_per_removal_updates=_leanness_total(
+            [record.leanness_per_removal_updates for record in records],
+            None if final_leanness is None else final_leanness.per_removal_updates,
+        ),
+        leanness_combined_update_fallbacks=_leanness_total(
+            [record.leanness_combined_update_fallbacks for record in records],
+            None if final_leanness is None else final_leanness.combined_update_fallbacks,
+        ),
     )
+
+
+def _leanness_total(iteration_counts: Sequence[int | None], final_count: int | None) -> int | None:
+    """Return the run total of one leanness count, or None when no leanness ran.
+
+    Parameters
+    ----------
+    iteration_counts : sequence of int or None
+        Count of each iteration record; ``None`` for an iteration without leanness.
+    final_count : int or None
+        Count of the final leanness, or ``None`` when it did not run.
+
+    Returns
+    -------
+    int or None
+        Sum of the available counts, or ``None`` when every count is unavailable. A recorded
+        zero is a count, so a run whose leanness did no such work gives 0.
+    """
+    available = [count for count in (*iteration_counts, final_count) if count is not None]
+    return sum(available) if available else None
 
 
 def _finite_product(values: FloatArray | None) -> float | None:

@@ -1382,8 +1382,25 @@ class ComponentIterationRecord(SsoIterationRecord):
         incomplete. Zero when the iteration did not trim.
     leanness_rank_deficient_trials : int
         Individual leanness proposals that leanness rejected for the same reason. The count
-        covers the iteration leanness. The last record also counts the final leanness, as its
-        candidate counts do. Zero when no leanness ran.
+        covers the iteration leanness only; the final leanness has its own record
+        (``ComponentOptimizationResult.final_leanness``). Zero when no leanness ran.
+    leanness_shortcut_trials : int
+        Leanness trials whose membership came from a region shortcut without the full trial
+        update, such as ``ConvexHullRegion(fast_trial_membership=True)``. A repeated trial that
+        reuses such a membership counts again. Zero when no leanness ran or no region enables
+        a shortcut. A complete leanness search with a positive count relied on the shortcuts.
+    leanness_combined_updates : int or None
+        Combined updates that the iteration leanness ran after its last exclusion: one per
+        component with exact proposal masks and collected cuts, in component order, including
+        an update whose check failed. Only ``defer_leanness_updates=True`` runs them. ``None``
+        when the iteration ran no leanness.
+    leanness_per_removal_updates : int or None
+        Updates of the combined safe proposals of one rejected row and component that the
+        iteration leanness ran, whatever their outcome, in a discarded deferred pass and in the
+        repeated pass. ``None`` when the iteration ran no leanness.
+    leanness_combined_update_fallbacks : int or None
+        1 when a combined update failed its check, so the leanness pass repeated its exclusions
+        with per-removal updates; else 0. ``None`` when the iteration ran no leanness.
     trimming_timings : TrimmingTimings | None
         Seconds of the propose, rank, and apply steps of the trimming search. ``None`` when
         the iteration did not trim or the trimming function does not report the steps, such
@@ -1428,6 +1445,55 @@ class ComponentIterationRecord(SsoIterationRecord):
     leanness_rank_deficient_trials: int = 0
     trimming_timings: TrimmingTimings | None = None
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    leanness_shortcut_trials: int = 0
+    leanness_combined_updates: int | None = None
+    leanness_per_removal_updates: int | None = None
+    leanness_combined_update_fallbacks: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ComponentFinalLeanness:
+    """Work and evidence of the final leanness pass of one component SSO run.
+
+    The final leanness runs once after the phase loops, under ``LeannessPolicy.ALWAYS`` or
+    ``END_ONLY``, on the latest accepted evidence. Its work is not part of any iteration record.
+    The sum of the iteration records and this record gives the leanness work of the run.
+
+    Attributes
+    ----------
+    search_complete : bool
+        False when a leanness proposal or update was unavailable, so the pass kept geometry
+        that a complete search could have removed.
+    shortcut_trials : int
+        Leanness trials whose membership came from a region shortcut.
+    rank_deficient_trials : int
+        Leanness proposals rejected because their inside evidence cannot span a
+        full-dimensional hull.
+    combined_updates, per_removal_updates, combined_update_fallbacks : int
+        Leanness update counts with the definitions of
+        :class:`ComponentIterationRecord`.
+    candidates_proposed, candidates_completed : int
+        Proposed leanness cut descriptions and considered candidate cuts.
+    diagnostics_generated : int
+        Applied-cut diagnostic count, also when the history is not retained.
+    trimming_diagnostics : tuple[CutDiagnostics, ...], default=()
+        One description per applied cut when ``save_trimming_diagnostics`` is True.
+    trimming_geometry_evidence : tuple[GeometryEvidence, ...], default=()
+        Reasons why the pass could not represent requested geometry. Nonempty evidence makes
+        ``search_complete`` false.
+    """
+
+    search_complete: bool
+    shortcut_trials: int
+    rank_deficient_trials: int
+    combined_updates: int
+    per_removal_updates: int
+    combined_update_fallbacks: int
+    candidates_proposed: int
+    candidates_completed: int
+    diagnostics_generated: int
+    trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
@@ -1727,9 +1793,17 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         separate from a repeatable Monte Carlo measure estimate. Incomplete
         boundary work preserves the region and its available measure estimate.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
-        Trimming and leanness failures retained across all executed iterations.
-        An unavailable proposal leaves its trim incomplete. The run keeps the safe regions
-        and continues.
+        Trimming and leanness failures retained across all executed iterations and the final
+        leanness. An unavailable proposal leaves its trim incomplete. The run keeps the safe
+        regions and continues.
+    final_leanness : ComponentFinalLeanness or None
+        Work and evidence of the final leanness pass, or ``None`` when it did not run (policy
+        ``never``, or no accepted evidence).
+    leanness_combined_updates, leanness_per_removal_updates : int or None
+        Run totals of the leanness update counts: the sums over the iteration records and
+        ``final_leanness``. ``None`` when no leanness ran.
+    leanness_combined_update_fallbacks : int or None
+        Run total of the leanness fallbacks, with the same rule.
     sampler_proposals, sampler_batches : int
         Sampler work of the whole run, summed in each sampler's declared units. A candidate
         sampler reports component-region membership tests; padding supplements report
@@ -1750,6 +1824,10 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     sampler_proposals: int = 0
     sampler_batches: int = 0
     final_measure_estimates: tuple[MeasureEstimate | None, ...] = ()
+    final_leanness: ComponentFinalLeanness | None = None
+    leanness_combined_updates: int | None = None
+    leanness_per_removal_updates: int | None = None
+    leanness_combined_update_fallbacks: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -2601,9 +2679,12 @@ class ComponentSsoOptions(CommonSsoOptions):
         rows are not useful. Tradeoff: the redundancy count advances once per pass, so the
         detailed redundancy proof runs less often and a region can keep redundant cuts longer.
         The stored cuts, the evidence rows, and the Monte Carlo sample count of the measure
-        can differ, so the measures and later iterations can differ. An unavailable update
-        keeps the component unchanged for the whole pass; it has no fallback to the first safe
-        cut. Other regions keep one update per row.
+        can differ, so the measures and later iterations can differ. Each combined update is
+        checked: it must be available, and the starting members inside the updated region must
+        be exactly the rows that the masks keep. The first failed check makes the pass repeat
+        its exclusions with one update per row and component from the same starting regions,
+        which can fall back to the first safe cut of a row; the records count the fallback in
+        ``leanness_combined_update_fallbacks``. Other regions keep one update per row.
     fast_leanness_diagnostics : bool, default=False
         With ``save_trimming_diagnostics``, leanness builds the region of each retained cut of
         a planar region as a trial copy without the detailed redundancy proof, as trimming

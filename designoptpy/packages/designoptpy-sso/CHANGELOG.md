@@ -493,6 +493,26 @@ The [README](README.md) states the method, the options, the result signals, and 
   two or more such components. A run with one component, or with components whose measures are exact, keeps its results. The
   `measure` property keeps the seed 0, so for a component after the first it can differ from the run measure within the
   sampling error.
+- Add the leanness work counts `ComponentIterationRecord.leanness_combined_updates`, `leanness_per_removal_updates`, and
+  `leanness_combined_update_fallbacks` (`None` when the iteration ran no leanness), `leanness_shortcut_trials`, their run
+  totals on `ComponentOptimizationResult`, and `ComponentOptimizationResult.final_leanness` (`ComponentFinalLeanness`, exported
+  from `designoptpy.sso`). A combined update counts when it runs, also when its check fails; a per-removal update counts
+  when it runs at an exclusion, whatever its outcome; after a fallback, the update counts include the discarded pass.
+- Result-signal change: the final leanness no longer updates the last iteration record. Its work and evidence are in
+  `final_leanness`, and `trimming_geometry_evidence` of the result adds its evidence. The last record's
+  `trimming_candidates_proposed`, `trimming_candidates_completed`, `trimming_diagnostics_generated`,
+  `leanness_rank_deficient_trials`, `trimming_diagnostics`, `trimming_geometry_evidence`, and `trimming_search_complete` now
+  describe that iteration only. Before, they also held the final leanness work. The termination reasons keep their rule.
+- Result-signal change: with `defer_leanness_updates=True`, a combined leanness update that is unavailable, or whose
+  starting members inside the updated region differ from the rows that the masks keep, makes the pass repeat its exclusions
+  with per-removal updates from the same starting regions and return that result. Before, a membership mismatch raised
+  `ValueError`, and an unavailable update kept the component unchanged for the whole pass. The repeated pass gives the
+  regions, the trial counts, and the unavailable-geometry evidence.
+- Result-signal change: with `ConvexHullRegion(fast_trial_membership=True)`, leanness asks `shortcut_trial_membership` for
+  each trial of a hull proposal, as trimming does, and counts each answer in `leanness_shortcut_trials`. A shortcut skips one
+  or both hull fits, so leanness is faster. Tradeoff: a shortcut does not run the full update, so leanness can report
+  complete where full trials would report incomplete, and it can select other cuts, so later iterations can change. A
+  region without that option keeps its results; leanness asks it no other membership method.
 
 ### Evaluation records and names
 
