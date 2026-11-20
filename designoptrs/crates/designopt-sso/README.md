@@ -79,6 +79,10 @@ Equal measures prefer fewer residual exclusions, then more viable rows, then the
 This rule remains useful when fixed coordinates make ambient-dimensional volume zero.
 Inclusive boundaries can retain a rejected row that coincides with protected evidence.
 `residual_exclusions` reports this fact. Search completeness does not imply zero residual exclusions.
+`trim_box`, its variants, and `make_box_lean` take an explicit start box. DesignOptPy starts without one from the sample
+bounding box. `trimming_bounding_box(samples)` returns that start for trimming: the strict box of all rows.
+`leanness_bounding_box(samples, keep)` returns it for leanness: the relaxed box of the kept rows, whose faces reach to
+the nearest rows that are not kept. It needs at least one kept row.
 
 Sampled purity is the acceptable fraction of evaluated rows.
 It does not prove that every unsampled design inside the returned box satisfies its requirements.

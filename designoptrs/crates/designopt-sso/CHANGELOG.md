@@ -23,6 +23,9 @@
   `measure` holds the consolidation pre-trim measure and the measures of trimmed and lean regions, which `leanness` no
   longer includes. Serialized component records carry the new timing keys at once. The hand-written box dictionary of the
   Python binding keeps its `adapt_growth` key until the binding package renames it.
+- Add `trimming_bounding_box(samples)` and `leanness_bounding_box(samples, keep)`. They return the start boxes that
+  DesignOptPy `trim_box` and `make_box_lean` use without `candidate_box`: the strict box of all rows, and the relaxed box
+  of the kept rows. Pass them as the `candidate` of the trimming functions. Every trimming signature is unchanged.
 
 ### Performance work from the audit of 2026-11-11
 
