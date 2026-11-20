@@ -36,6 +36,14 @@ Outside the domain, a local check raises ValueError that names the quantity:
   the call. That error names relative_points. A fixed coordinate fits no stencil, so no
   weights are checked for it.
 - A derivative that is not finite raises and names its sample, output, and dimensions.
+
+Three evaluation controls of :func:`gradient` and :func:`hessian` decide which rows reach the
+supplied function and in which calls. ``max_evaluations`` is a hard row budget, checked before
+the first call; an excess raises :class:`DerivativeBudgetExceededError`.
+``evaluation_batch_size`` caps the rows of one call. ``base_value`` is a known function value at
+the single design sample; it replaces the evaluation of the base row when the stencil uses it.
+Every result reports the rows that the call sent to the function (``evaluations``) and, with
+the retained trace, the metadata that each call returned (``batch_metadata``).
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -57,10 +65,105 @@ from designoptpy.core.arrays import (
     as_samples,
     as_vector,
     expand_row,
+    snapshot_value,
 )
+from designoptpy.core.validation import validate_integer
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FunctionEvaluation(ImmutableArrayRecord):
+    """Own the values of one callback call and retain evaluator-specific metadata.
+
+    A supplied function or evaluation adapter can return this record instead of bare arrays.
+    The finite-difference functions :func:`gradient` and :func:`hessian` and the coefficient
+    recovery of ``designoptpy.point`` accept it. They use ``values`` as the outputs of the call
+    and keep ``metadata`` as the evidence of that call. Tuple values preserve separate output
+    groups.
+
+    The numerical values use independent read-only copies. Metadata remains the supplied object,
+    so this record does not copy or freeze its application-specific contents. These numerical
+    values cannot be changed through array assignment; they are immutable snapshots. Metadata that
+    records input sources and probe settings supplies provenance, the record of how values were
+    produced.
+
+    Parameters
+    ----------
+    values : array_like or tuple of array_like
+        Numerical output arrays copied into read-only storage. Each array uses
+        one sample per row; a tuple retains separate output groups.
+    metadata : object | None
+        Application-specific evaluator evidence retained as the same object when supplied.
+    """
+
+    values: ArrayLike | tuple[ArrayLike, ...]
+    metadata: object | None = field(default=None, metadata={"immutable": "opaque"})
+
+    def __post_init__(self) -> None:
+        """Own numeric values while preserving tuple output-group semantics.
+
+        No explicit inputs. The initialized fields are documented on :class:`FunctionEvaluation`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this FunctionEvaluation instance in place. It
+            returns no value.
+        """
+        values = (
+            tuple(as_float_array(value, name="values") for value in self.values)
+            if isinstance(self.values, tuple)
+            else as_float_array(self.values, name="values")
+        )
+        object.__setattr__(self, "values", values)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+class DerivativeBudgetExceededError(ValueError):
+    """Report a stencil whose rows exceed ``max_evaluations``, raised before any callback call.
+
+    The caller can compute the rows of a stencil before any work starts, so an excess is an
+    input contract violation, a ``ValueError``. The function was not called.
+
+    Parameters
+    ----------
+    requested_rows : int
+        Rows that the derivative call would send to the function, a nonnegative integer. A
+        known base value that replaces the base row is not counted.
+    max_evaluations : int
+        The supplied row limit, a nonnegative integer smaller than ``requested_rows``.
+
+    Attributes
+    ----------
+    requested_rows : int
+        The stored ``requested_rows``.
+    max_evaluations : int
+        The stored ``max_evaluations``.
+    """
+
+    def __init__(self, requested_rows: int, max_evaluations: int) -> None:
+        """Store the planned rows and the limit, and build the error message.
+
+        Parameters
+        ----------
+        requested_rows : int
+            Rows that the derivative call would send to the function.
+        max_evaluations : int
+            The supplied row limit.
+
+        Returns
+        -------
+        None
+            The constructor initializes the exception in place.
+        """
+        super().__init__(
+            f"finite-difference stencil needs {requested_rows} evaluation rows, more than "
+            f"max_evaluations={max_evaluations}"
+        )
+        self.requested_rows = requested_rows
+        self.max_evaluations = max_evaluations
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -77,7 +180,8 @@ class DerivativeResult(ImmutableArrayRecord):
         Gradient values with shape ``(n_samples, n_outputs, n_dimensions)`` or Hessian
         values with two trailing dimension axes.
     evaluation_points : numpy.ndarray
-        Stencil evaluation points stored with one sample per row and passed to the function.
+        Stencil evaluation points stored with one sample per row and passed to the function,
+        in call order. A known base value that replaced the base row adds no row.
     function_values : numpy.ndarray
         Function values corresponding row-for-row to ``evaluation_points``.
     relative_points : numpy.ndarray
@@ -86,6 +190,16 @@ class DerivativeResult(ImmutableArrayRecord):
         Requested absolute perturbation sizes of shape ``(n_samples, n_dimensions)``.
     gradient_values : numpy.ndarray, optional
         Gradients computed alongside a Hessian, otherwise ``None``.
+    evaluations : int
+        Keyword-only and required. Number of rows sent to the function or adapter over all
+        calls of the derivative call, a nonnegative integer. It excludes a base row that a
+        known ``base_value`` replaced. It does not depend on the retained trace: with the trace,
+        ``evaluations == evaluation_points.shape[0]``; without it, the count is still exact.
+    batch_metadata : tuple of object, default=()
+        Keyword-only. One entry per callback call, in call order, including a call with zero
+        rows. Each entry is a read-only snapshot of the ``metadata`` of a returned
+        :class:`FunctionEvaluation`, taken right after its call, or None for a call without
+        metadata. It is ``()`` when the trace is not retained.
 
     Notes
     -----
@@ -101,6 +215,8 @@ class DerivativeResult(ImmutableArrayRecord):
     relative_points: FloatArray
     step_sizes: FloatArray
     gradient_values: FloatArray | None = None
+    evaluations: int = field(kw_only=True)
+    batch_metadata: tuple[object, ...] = field(default=(), kw_only=True)
 
 
 def finite_difference_coefficients(
@@ -337,6 +453,9 @@ def gradient(
     upper_bound: ArrayLike | None = None,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     retain_evaluation_trace: bool = True,
+    max_evaluations: int | None = None,
+    evaluation_batch_size: int | None = None,
+    base_value: ArrayLike | tuple[ArrayLike, ...] | None = None,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Calculate gradients for batched scalar or vector outputs, with the sample axis first.
 
@@ -353,9 +472,12 @@ def gradient(
     Parameters
     ----------
     function : callable
-        Function or callable object receiving all generated points in one call, with shape
-        ``(n_evaluations, n_dimensions)``. Each output must have one row per evaluation;
-        tuple outputs are differentiated independently.
+        Function or callable object that receives the generated points as rows, with shape
+        ``(n_rows, n_dimensions)``. It is called once per batch of at most
+        ``evaluation_batch_size`` rows, or once with all rows when ``evaluation_batch_size`` is
+        None. Each output must have one row per evaluation; tuple outputs are differentiated
+        independently. It can return a :class:`FunctionEvaluation`, whose ``values`` are the
+        outputs and whose ``metadata`` the result keeps in ``batch_metadata``.
     design_sample : array_like
         Base points with shape ``(n_samples, n_dimensions)``.
     step_size : array_like, optional
@@ -377,32 +499,64 @@ def gradient(
         a coordinate shifts to the open side and its step shrinks to fit. Equal bounds fix a
         coordinate.
     evaluation_adapter : callable, optional
-        Supplied wrapper function called as ``adapter(function, evaluation_points)`` instead
-        of invoking ``function`` directly.
+        Supplied wrapper function called as ``adapter(function, rows)`` for each batch of
+        rows instead of invoking ``function`` directly. It can return a
+        :class:`FunctionEvaluation` with call metadata.
     retain_evaluation_trace : bool, default=True
-        Retain the evaluation trace: stencil points and their function values. False keeps
-        derivative and step evidence but returns empty trace matrices with known column
-        counts.
+        Retain the evaluation trace: stencil points, their function values, and the metadata
+        of each call. False keeps derivative, step, and count evidence but returns empty trace
+        matrices with known column counts and an empty ``batch_metadata``.
+    max_evaluations : int, optional
+        Hard limit on the rows sent to the function by this call, a nonnegative integer. It
+        counts rows, not calls, and it excludes a base row that ``base_value`` replaces. The
+        check compares the planned rows of the whole call with the limit before the first
+        call. None (default) sets no limit.
+    evaluation_batch_size : int, optional
+        Largest number of rows in one call of the function, a positive integer. The planned
+        rows are cut in plan order into consecutive calls of at most this size, so rows of
+        different samples can share one call. None (default) sends all rows in one call.
+    base_value : array_like or tuple of array_like, optional
+        Known function value at the single design sample. It requires exactly one design
+        sample. For a function with one output it is one row: a real scalar (width one), a
+        one-dimensional array, or a ``(1, width)`` array. For a tuple-valued function it is a
+        tuple with one such row per output group; an empty one-dimensional array declares a
+        group of width zero. The value saves one row only for a stencil with a nonzero weight
+        at offset zero, for example ``relative_points=(0, 1)``. The default central stencil
+        ``(-1, 0, 1)`` has a zero first-derivative weight at offset zero, so it lists no base
+        row and the value is only checked. The value must come from the same function at the
+        same sample; the function cannot verify this. None (default) evaluates the base row
+        when the stencil uses it.
 
     Returns
     -------
     DerivativeResult or tuple of DerivativeResult
         Gradients with shape ``(n_samples, n_outputs, n_dimensions)`` and the flattened
         evaluation data. Tuple-valued functions produce one result per tuple element. A fixed
-        coordinate has zero derivatives.
+        coordinate has zero derivatives. All results of a tuple-valued function share the
+        same rows, so they report the same ``evaluations`` and ``batch_metadata``.
 
     Raises
     ------
     TypeError
-        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean.
+        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean, or if
+        ``max_evaluations`` or ``evaluation_batch_size`` is a Boolean, a float, or another
+        non-integer.
+    DerivativeBudgetExceededError
+        If the planned rows exceed ``max_evaluations``. It is raised before any call of the
+        function and is a ``ValueError``.
     ValueError
         If an input is invalid, for example ``typical_x``, the bounds, or a sample outside the
-        bounds. Also if the run leaves the supported numeric domain. This happens for stencil
-        nodes that are not finite and distinct or that round materially (the message names
-        ``step_size``). It also happens for the weights of a fitted stencil that miss their
-        moment equations (the message names ``relative_points``), and for a derivative that is
-        not finite. A fixed coordinate fits no stencil, so a call whose coordinates are all
-        fixed checks no weights. The module docstring states the domain.
+        bounds. Also if ``max_evaluations`` is negative, ``evaluation_batch_size`` is below one,
+        or ``base_value`` is malformed: more or fewer than one design sample, a nonfinite or
+        complex entry, a shape other than a row, a tuple whose length differs from the output
+        groups, or a width that differs from its output. Also if the output groups or their
+        widths change between batches. Also if the run leaves the supported numeric domain.
+        This happens for stencil nodes that are not finite and distinct or that round
+        materially (the message names ``step_size``). It also happens for the weights of a
+        fitted stencil that miss their moment equations (the message names
+        ``relative_points``), and for a derivative that is not finite. A fixed coordinate fits
+        no stencil, so a call whose coordinates are all fixed checks no weights. The module
+        docstring states the domain.
 
     Warns
     -----
@@ -460,8 +614,10 @@ def gradient(
        - A fixed coordinate applies no weights, so it needs no check. Its zero derivative is
          exact.
     3. The function evaluates every node with a nonzero weight, for all samples in one batched
-       call. Only exactly zero weights are skipped, because dropping a small weight at a far
-       offset breaks polynomial exactness.
+       call, or in calls of at most ``evaluation_batch_size`` rows. Only exactly zero weights
+       are skipped, because dropping a small weight at a far offset breaks polynomial
+       exactness. A known ``base_value`` replaces the base row, and ``max_evaluations`` is
+       checked against the remaining rows before the first call.
 
     The evaluation order is sample-first: an optional base point, then perturbations grouped by
     dimension. The base point is evaluated only when a stencil has a nonzero weight at offset
@@ -470,6 +626,16 @@ def gradient(
     of its stencil, the base response when the stencil uses offset zero, because the weights
     sum to zero. It then divides the weighted sum by ``h``. Finite callback values alone cannot
     guarantee a finite derivative. A derivative that is not finite raises ``ValueError``.
+
+    For example, the forward stencil ``(0, 1)`` of a function of three coordinates evaluates
+    four rows, the base row and one probe per coordinate. With ``base_value`` it evaluates three
+    rows and gives the same gradient.
+
+    Batches do not change the derivative for a function that treats its rows independently,
+    because the weights, rows, and sums stay the same. A function whose batch arithmetic differs
+    at rounding level gives other last bits. A plan without rows, for example when every
+    coordinate is fixed, still makes exactly one call with a ``(0, n_dimensions)`` matrix, so
+    the function declares its output widths. Such a call counts zero ``evaluations``.
 
     Often every coordinate keeps the requested stencil: no stencil crosses a bound and no
     coordinate is fixed, which always holds without bounds. All sample blocks then have one
@@ -480,6 +646,7 @@ def gradient(
 
     samples = as_samples(design_sample)
     _validate_controls(use_relative_step_size, retain_evaluation_trace)
+    known = _evaluation_controls(samples, max_evaluations, evaluation_batch_size, base_value)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
     steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
@@ -515,6 +682,7 @@ def gradient(
         block_sizes = [block.shape[0] for block in blocks]
         evaluation_points = np.vstack(blocks) if blocks else np.empty((0, n_dimension))
         blocks.clear()
+        lists_base = bool(fitted) and _uses_base(fitted[0])
     else:
         # Steps 1 and 2 passed for every coordinate with the requested stencil. Keep the nodes
         # with a nonzero weight, base first, as _fit_stencil does.
@@ -536,14 +704,18 @@ def gradient(
             start = int(has_base) + dimension * n_perturbed
             block[:, start : start + n_perturbed, dimension] = perturbed[:, dimension, :]
         evaluation_points = block.reshape(-1, n_dimension)
-    raw_outputs = (
-        function(evaluation_points)
-        if evaluation_adapter is None
-        else evaluation_adapter(function, evaluation_points)
+        lists_base = has_base
+    # A known base value replaces planned row 0, the base row of the single sample.
+    evaluated_points, groups = _evaluate_plan(
+        function,
+        evaluation_adapter,
+        evaluation_points,
+        known,
+        replace_base=lists_base,
+        retain_metadata=retain_evaluation_trace,
     )
-    outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
     results: list[DerivativeResult] = []
-    for function_values in outputs:
+    for function_values, evaluated_values in zip(groups.assembly, groups.evaluated, strict=True):
         values = np.zeros((n_sample, function_values.shape[1], n_dimension), dtype=np.float64)
         if shared is None:
             cursor = 0
@@ -576,12 +748,14 @@ def gradient(
         results.append(
             DerivativeResult(
                 values,
-                evaluation_points if retain_evaluation_trace else np.empty((0, samples.shape[1])),
-                function_values
+                evaluated_points if retain_evaluation_trace else np.empty((0, samples.shape[1])),
+                evaluated_values
                 if retain_evaluation_trace
-                else np.empty((0, function_values.shape[1])),
+                else np.empty((0, evaluated_values.shape[1])),
                 stencil,
                 steps,
+                evaluations=evaluated_points.shape[0],
+                batch_metadata=groups.metadata,
             )
         )
     return results[0] if len(results) == 1 else tuple(results)
@@ -599,6 +773,9 @@ def hessian(
     upper_bound: ArrayLike | None = None,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     retain_evaluation_trace: bool = True,
+    max_evaluations: int | None = None,
+    evaluation_batch_size: int | None = None,
+    base_value: ArrayLike | tuple[ArrayLike, ...] | None = None,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Calculate Hessians for batched outputs, with the sample axis first.
 
@@ -611,8 +788,11 @@ def hessian(
     Parameters
     ----------
     function : callable
-        Function or callable object called once with all generated points, one point per
-        row. Tuple outputs are differentiated independently.
+        Function or callable object that receives the generated points, one point per row. It
+        is called once per batch of at most ``evaluation_batch_size`` rows, or once with all
+        rows when ``evaluation_batch_size`` is None. Tuple outputs are differentiated
+        independently. It can return a :class:`FunctionEvaluation`, whose ``metadata`` the
+        result keeps in ``batch_metadata``.
     design_sample : array_like
         Base points with shape ``(n_samples, n_dimensions)``.
     step_size : array_like, default=1e-4
@@ -633,29 +813,48 @@ def hessian(
         a coordinate shifts to the open side and its step shrinks to fit. Equal bounds fix a
         coordinate.
     evaluation_adapter : callable, optional
-        Supplied wrapper function called as ``adapter(function, evaluation_points)`` instead
-        of invoking ``function`` directly.
+        Supplied wrapper function called as ``adapter(function, rows)`` for each batch of
+        rows instead of invoking ``function`` directly. It can return a
+        :class:`FunctionEvaluation` with call metadata.
     retain_evaluation_trace : bool, default=True
-        Retain the evaluation trace: stencil points and their function values. False returns
-        empty trace matrices while retaining derivatives, steps, and stencil metadata.
+        Retain the evaluation trace: stencil points, their function values, and the metadata
+        of each call. False returns empty trace matrices and an empty ``batch_metadata`` while
+        retaining derivatives, steps, stencil metadata, and ``evaluations``.
+    max_evaluations : int, optional
+        Hard limit on the rows sent to the function, a nonnegative integer, checked before the
+        first call; see :func:`gradient`. None (default) sets no limit.
+    evaluation_batch_size : int, optional
+        Largest number of rows in one call, a positive integer; see :func:`gradient`. None
+        (default) sends all rows in one call.
+    base_value : array_like or tuple of array_like, optional
+        Known function value at the single design sample, one row per output group, as in
+        :func:`gradient`. The default stencil ``(-1, 0, 1)`` has the second-derivative weight
+        ``-2`` at offset zero, so it lists the base row and the value saves one row. None
+        (default) evaluates the base row.
 
     Returns
     -------
     DerivativeResult or tuple of DerivativeResult
         Symmetric Hessians with shape ``(n_samples, n_outputs, n_dimensions,
         n_dimensions)``. ``gradient_values`` contains first derivatives from the same axial
-        stencil.
+        stencil. All results of a tuple-valued function report the same ``evaluations`` and
+        ``batch_metadata``.
 
     Raises
     ------
     TypeError
-        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean.
+        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean, or if
+        ``max_evaluations`` or ``evaluation_batch_size`` is not an integer.
+    DerivativeBudgetExceededError
+        If the planned rows exceed ``max_evaluations``, before any call of the function.
     ValueError
         If an input is invalid, for example ``typical_x``, the bounds, or a sample outside the
-        bounds. Also if the run leaves the supported numeric domain. This happens for stencil
-        nodes that are not finite and distinct or that round materially (the message names
-        ``step_size``). It also happens for the weights of a fitted stencil that miss their
-        moment equations, and for a fitted stencil too short for a second derivative (the
+        bounds. Also for an invalid ``max_evaluations``, ``evaluation_batch_size``, or
+        ``base_value`` (see :func:`gradient`), and when the output groups or their widths change
+        between batches. Also if the run leaves the supported numeric domain. This happens for
+        stencil nodes that are not finite and distinct or that round materially (the message
+        names ``step_size``). It also happens for the weights of a fitted stencil that miss
+        their moment equations, and for a fitted stencil too short for a second derivative (the
         messages name ``relative_points`` and ``derivative_order``). A derivative that is not
         finite raises as well. A fixed coordinate fits no stencil, so a call whose coordinates
         are all fixed checks no weights. The module docstring states the domain.
@@ -695,10 +894,16 @@ def hessian(
     one block layout for all samples. Each diagonal, gradient, and mixed entry is then
     computed for all samples with one array statement per coordinate or coordinate pair, with
     the same nodes, rows, weighted sums, and division order.
+
+    The evaluation controls work as in :func:`gradient`. For example, the default Hessian of a
+    function of three coordinates evaluates nineteen rows: the base row, six axial rows, and
+    four corner rows for each of the three coordinate pairs. With ``base_value`` it evaluates
+    eighteen rows and gives the same Hessian and gradient.
     """
 
     samples = as_samples(design_sample)
     _validate_controls(use_relative_step_size, retain_evaluation_trace)
+    known = _evaluation_controls(samples, max_evaluations, evaluation_batch_size, base_value)
     stencil = as_vector(relative_points, name="relative_points")
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
     steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
@@ -734,6 +939,7 @@ def hessian(
         block_sizes = [block.shape[0] for block in blocks]
         evaluation_points = np.vstack(blocks) if blocks else np.empty((0, dimension))
         blocks.clear()
+        lists_base = bool(fitted) and _uses_base(fitted[0])
     else:
         # Steps 1 and 2 passed for every coordinate with the requested stencil. Keep the nodes
         # with a nonzero first- or second-derivative weight, base first, as _fit_stencil does.
@@ -775,14 +981,18 @@ def hessian(
                 block[:, rows, second_index] = np.tile(mixed_nodes[:, second_index], (1, n_mixed))
                 start += n_mixed * n_mixed
         evaluation_points = block.reshape(-1, dimension)
-    raw_outputs = (
-        function(evaluation_points)
-        if evaluation_adapter is None
-        else evaluation_adapter(function, evaluation_points)
+        lists_base = has_base
+    # A known base value replaces planned row 0, the base row of the single sample.
+    evaluated_points, groups = _evaluate_plan(
+        function,
+        evaluation_adapter,
+        evaluation_points,
+        known,
+        replace_base=lists_base,
+        retain_metadata=retain_evaluation_trace,
     )
-    outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
     results: list[DerivativeResult] = []
-    for function_values in outputs:
+    for function_values, evaluated_values in zip(groups.assembly, groups.evaluated, strict=True):
         n_output = function_values.shape[1]
         values = np.zeros((n_sample, n_output, dimension, dimension), dtype=np.float64)
         gradient_values = np.zeros((n_sample, n_output, dimension), dtype=np.float64)
@@ -867,11 +1077,13 @@ def hessian(
         results.append(
             DerivativeResult(
                 values,
-                evaluation_points if retain_evaluation_trace else np.empty((0, dimension)),
-                function_values if retain_evaluation_trace else np.empty((0, n_output)),
+                evaluated_points if retain_evaluation_trace else np.empty((0, dimension)),
+                evaluated_values if retain_evaluation_trace else np.empty((0, n_output)),
                 stencil,
                 steps,
                 gradient_values,
+                evaluations=evaluated_points.shape[0],
+                batch_metadata=groups.metadata,
             )
         )
     return results[0] if len(results) == 1 else tuple(results)
@@ -1853,6 +2065,227 @@ def _step_sizes(
             raise ValueError("step_size produces nonfinite relative perturbations")
         return steps
     return np.repeat(base[None, :], samples.shape[0], axis=0)
+
+
+@dataclass(frozen=True, slots=True)
+class _EvaluationControls:
+    """Hold the validated evaluation controls of one derivative call.
+
+    Parameters
+    ----------
+    max_evaluations : int or None
+        Nonnegative row limit, or None for no limit.
+    batch_size : int or None
+        Positive row cap per call, or None for one call with all rows.
+    base_rows : tuple of numpy.ndarray or None
+        Known finite base rows, one one-dimensional array per output group, or None.
+    """
+
+    max_evaluations: int | None
+    batch_size: int | None
+    base_rows: tuple[FloatArray, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanOutputs:
+    """Hold the outputs and call metadata of the evaluated rows of one derivative plan.
+
+    Parameters
+    ----------
+    evaluated : tuple of numpy.ndarray
+        One matrix per output group, row for row with the evaluated points, in call order.
+    assembly : tuple of numpy.ndarray
+        One matrix per output group, row for row with the planned points: ``evaluated`` with
+        the known base row inserted as row 0 when it replaced that row, else ``evaluated``.
+    metadata : tuple of object
+        One snapshot of the metadata of each call, None for a call without metadata, or
+        ``()`` when the trace is not retained.
+    """
+
+    evaluated: tuple[FloatArray, ...]
+    assembly: tuple[FloatArray, ...]
+    metadata: tuple[object, ...]
+
+
+def _evaluation_controls(
+    samples: FloatArray,
+    max_evaluations: int | None,
+    evaluation_batch_size: int | None,
+    base_value: ArrayLike | tuple[ArrayLike, ...] | None,
+) -> _EvaluationControls:
+    """Validate the row budget, the row cap per call, and the known base value before planning.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Design samples with shape ``(n_samples, n_dimensions)``.
+    max_evaluations : int or None
+        Candidate row limit; None for no limit.
+    evaluation_batch_size : int or None
+        Candidate row cap per call; None for one call.
+    base_value : array_like, tuple of array_like, or None
+        Candidate known base value: one row, or a tuple with one row per output group.
+
+    Returns
+    -------
+    _EvaluationControls
+        Validated controls. A base row becomes a finite float64 vector.
+
+    Raises
+    ------
+    TypeError
+        If a count is a Boolean, a float, or another non-integer.
+    ValueError
+        If ``max_evaluations`` is negative, ``evaluation_batch_size`` is below one, or
+        ``base_value`` is given with other than one sample, is an empty tuple, or holds a row
+        that is not a scalar, a vector, or a ``(1, width)`` matrix of finite real values.
+    """
+    if max_evaluations is not None:
+        max_evaluations = validate_integer(max_evaluations, "max_evaluations", minimum=0)
+    if evaluation_batch_size is not None:
+        evaluation_batch_size = validate_integer(
+            evaluation_batch_size, "evaluation_batch_size", minimum=1
+        )
+    if base_value is None:
+        return _EvaluationControls(max_evaluations, evaluation_batch_size, None)
+    if samples.shape[0] != 1:
+        raise ValueError("base_value requires exactly one design sample")
+    items = base_value if isinstance(base_value, tuple) else (base_value,)
+    if not items:
+        raise ValueError("base_value tuple must hold one row per output group")
+    return _EvaluationControls(
+        max_evaluations, evaluation_batch_size, tuple(_base_row(item) for item in items)
+    )
+
+
+def _base_row(value: ArrayLike) -> FloatArray:
+    """Convert one known base row to a finite float64 vector.
+
+    Parameters
+    ----------
+    value : array_like
+        A real scalar, a one-dimensional array, or a ``(1, width)`` array. An empty
+        one-dimensional array declares a group of width zero.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite float64 vector with one value per output column.
+
+    Raises
+    ------
+    ValueError
+        If the value is not real and finite, or has another shape.
+    """
+    raw = np.asarray(value)
+    if raw.dtype.kind not in "iuf":
+        raise ValueError("base_value must be finite and real")
+    row = np.array(raw, dtype=np.float64)
+    if row.ndim == 0 or (row.ndim == 2 and row.shape[0] == 1):
+        row = row.reshape(-1)
+    if row.ndim != 1:
+        raise ValueError(
+            "base_value must hold one row per output group: a scalar, a vector, or a "
+            "(1, width) matrix"
+        )
+    if not np.all(np.isfinite(row)):
+        raise ValueError("base_value must be finite and real")
+    return row
+
+
+def _evaluate_plan(
+    function: BatchedFunction,
+    adapter: FunctionEvaluationAdapter | None,
+    planned_points: FloatArray,
+    controls: _EvaluationControls,
+    *,
+    replace_base: bool,
+    retain_metadata: bool,
+) -> tuple[FloatArray, _PlanOutputs]:
+    """Evaluate the planned rows in batches, with a known base row and a row budget.
+
+    The function removes planned row 0 when a known base value is given and the plan lists the
+    base row there. It then compares the remaining rows with ``max_evaluations``, before any
+    call. It cuts the rows in plan order into consecutive calls of at most ``batch_size`` rows.
+    A plan without rows makes one call with zero rows, so the function declares its output
+    widths. Each call returns arrays, a tuple of arrays, or a :class:`FunctionEvaluation`.
+
+    Parameters
+    ----------
+    function : callable
+        Supplied batched function.
+    adapter : callable or None
+        Supplied evaluation adapter, called as ``adapter(function, rows)``, or None.
+    planned_points : numpy.ndarray
+        Planned rows with shape ``(n_planned, n_dimensions)``, in plan order.
+    controls : _EvaluationControls
+        Validated row budget, row cap, and known base rows.
+    replace_base : bool
+        True when planned row 0 is the base row of the single design sample.
+    retain_metadata : bool
+        True keeps one metadata snapshot per call.
+
+    Returns
+    -------
+    evaluated_points : numpy.ndarray
+        The rows sent to the function, in call order.
+    outputs : _PlanOutputs
+        The evaluated outputs, the outputs aligned with the planned rows, and the call
+        metadata.
+
+    Raises
+    ------
+    DerivativeBudgetExceededError
+        If the rows to evaluate exceed ``max_evaluations``. No call is made.
+    ValueError
+        If an output is invalid, if the output groups or widths change between calls, or if a
+        known base row does not match the output groups and widths.
+    """
+    replace = controls.base_rows is not None and replace_base
+    points = planned_points[1:] if replace else planned_points
+    n_rows = points.shape[0]
+    if controls.max_evaluations is not None and n_rows > controls.max_evaluations:
+        raise DerivativeBudgetExceededError(n_rows, controls.max_evaluations)
+    size = max(1, n_rows if controls.batch_size is None else controls.batch_size)
+    parts: list[tuple[FloatArray, ...]] = []
+    metadata: list[object] = []
+    tuple_form = False
+    for start in range(0, max(n_rows, 1), size):
+        chunk = points[start : start + size]
+        raw = function(chunk) if adapter is None else adapter(function, chunk)
+        call_metadata: object | None = None
+        if isinstance(raw, FunctionEvaluation):
+            call_metadata = raw.metadata
+            raw = raw.values
+        if retain_metadata:
+            # Snapshot now: an adapter can reuse and change one metadata object.
+            metadata.append(snapshot_value(call_metadata))
+        outputs = _function_outputs(raw, chunk.shape[0])
+        if parts and (
+            isinstance(raw, tuple) is not tuple_form
+            or [group.shape[1] for group in outputs] != [group.shape[1] for group in parts[0]]
+        ):
+            raise ValueError("function output groups must remain stable between evaluation batches")
+        tuple_form = isinstance(raw, tuple)
+        parts.append(outputs)
+    evaluated = (
+        parts[0]
+        if len(parts) == 1
+        else tuple(np.vstack(groups) for groups in zip(*parts, strict=True))
+    )
+    assembly = evaluated
+    if controls.base_rows is not None:
+        if len(controls.base_rows) != len(evaluated) or any(
+            row.size != group.shape[1]
+            for row, group in zip(controls.base_rows, evaluated, strict=False)
+        ):
+            raise ValueError("base_value must have one value per column of each function output")
+        if replace:
+            assembly = tuple(
+                np.vstack((row[None, :], group))
+                for row, group in zip(controls.base_rows, evaluated, strict=True)
+            )
+    return points, _PlanOutputs(evaluated, assembly, tuple(metadata))
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:

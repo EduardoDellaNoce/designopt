@@ -21,10 +21,10 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.numdiff import FunctionEvaluation
 from designoptpy.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
-    FunctionEvaluation,
     QuadraticCoefficients,
     extract_affine_coefficients,
     extract_program_coefficients,

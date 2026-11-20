@@ -451,6 +451,31 @@ The derivative, step, and stencil evidence stays available.
 Empty batches with a known output width keep these axes.
 A design with no free dimensions has an empty derivative tensor with the required shape.
 Declare an empty output width with an `(0, n_outputs)` matrix and the dimensions with an `(0, n_dimensions)` step matrix.
+Every result reports `evaluations`, the number of rows sent to the function, also when the trace is not retained.
+
+Three keyword controls decide which rows reach the function and in which calls.
+Their defaults keep one call with every row and no limit.
+
+- `max_evaluations` is a hard limit on the rows of the call, a nonnegative integer.
+  The function compares the planned rows of the whole call with the limit before the first call.
+  An excess raises `DerivativeBudgetExceededError`, a `ValueError` with `requested_rows` and `max_evaluations`, and no row is evaluated.
+- `evaluation_batch_size` caps the rows of one call, a positive integer.
+  The rows are cut in plan order into consecutive calls, so rows of different samples can share one call.
+  The derivative does not change for a function that treats its rows independently.
+  A function whose batch arithmetic differs at rounding level gives other last bits.
+  The output groups and their widths must stay the same in every call.
+- `base_value` is the known function value at the single design sample: one row, or a tuple with one row per output group.
+  When the stencil has a nonzero weight at offset zero, the known value replaces the evaluation of the base row.
+  For `f(x) = x0**2 + x1**2 + x2**2 + x0*x1` at `(1, 2, 3)`, the forward gradient stencil `(0, 1)` evaluates four rows without it and three with it,
+  and the default Hessian evaluates nineteen rows without it and eighteen with it, with the same derivatives.
+  The central gradient stencil `(-1, 0, 1)` has a zero weight at offset zero, so it lists no base row; the value is then only checked.
+  The value must come from the same function at the same sample, which the function cannot verify.
+  A replaced base row does not count in `max_evaluations` or `evaluations` and is not part of the trace.
+
+A plan without rows, for example a sample whose coordinates are all fixed, still makes one call with zero rows, so the function declares its output widths.
+The function or the `evaluation_adapter` can return a `FunctionEvaluation(values, metadata)`.
+With the trace retained, `batch_metadata` keeps one read-only snapshot of the metadata of each call, in call order, and None for a call without metadata.
+Coefficient recovery in `designoptpy.point` accepts the same record.
 
 Both functions use relative steps by default (`use_relative_step_size=True`).
 The physical step at a coordinate `x` is `h * max(abs(x), typical_x)`, the relative-step rule of Dennis and Schnabel, with `typical_x=1.0` by default.
@@ -513,7 +538,8 @@ Alternatively, differentiate a function of a dimensionless coordinate and conver
 - Equal bounds fix a coordinate. It gets no probes, a zero gradient entry, and a zero Hessian row and column.
 - `relative_points` and `step_sizes` of the result describe the requested stencil. `evaluation_points` records the fitted nodes.
 - `gradient_from_function_values` reuses unbounded results, whose sample blocks share one stencil layout.
-The bounded point algorithms use their own relative-step stencils; see the
+The bounded point algorithms use their own nominal stencils by default.
+Their `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points` options select these general stencils instead; see the
 [point README](../designoptpy-point/README.md#finite-difference-derivatives).
 
 `signal_derivative` differentiates a uniformly sampled signal with a centered stencil, shifted near either end.

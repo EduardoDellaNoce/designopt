@@ -82,6 +82,19 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   dimensions. It bounds the rounding error `gamma_(d+1)` of the facet projection, so a query exactly on a facet plane stays inside
   in every dimension. Labels with `d <= 8` do not change; for `d >= 9`, a query within the wider tolerance of a facet is now inside.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
+- `numdiff.gradient` and `numdiff.hessian` gain three keyword controls: `max_evaluations` (default None), a hard row limit
+  checked before the first call, which raises the new `DerivativeBudgetExceededError` (a `ValueError` with `requested_rows`
+  and `max_evaluations`); `evaluation_batch_size` (default None), the largest number of rows in one call; and `base_value`
+  (default None), a known function value at a single design sample, one row per output group. Before, each call sent all rows
+  in one call without a limit and always evaluated the base row. A known base value replaces the base row only when the stencil
+  lists it: the forward gradient `(0, 1)` of a three-coordinate function then evaluates three rows instead of four, and the
+  default Hessian eighteen instead of nineteen, with the same derivatives. The defaults keep the current rows and calls.
+  Limit: the function cannot verify that a known value belongs to the same function and sample.
+- `DerivativeResult` gains `evaluations`, the rows sent to the function, and `batch_metadata`, one metadata snapshot per call when
+  the trace is retained. Before, the count was lost with `retain_evaluation_trace=False`, and callback metadata had no channel.
+  A function or adapter can now return `FunctionEvaluation(values, metadata)`. `FunctionEvaluation` moved to
+  `designoptpy.core.numdiff` from `designoptpy.point.coefficients`, because core cannot import point; coefficient recovery
+  accepts the same record.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.

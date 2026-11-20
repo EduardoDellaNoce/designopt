@@ -7,6 +7,9 @@ This distribution provides point optimization: the search for one best design. I
 
 - **Breaking:** the distribution is `designoptpy-point` and the import namespace is `designoptpy.point`. Before, they were
   `designopt-point` and `designopt.point`. No alias keeps the old names.
+- **Breaking:** `FunctionEvaluation` now lives in `designoptpy.core.numdiff`. Before, it was `designoptpy.point.coefficients.FunctionEvaluation`.
+  No alias keeps the old location. Import it from the core module; coefficient recovery accepts it unchanged, and the core
+  finite-difference functions now accept it too and keep its metadata per call.
 - Plots: every point plot that creates its own figure uses the shared DesignOptPy figure style (Computer Modern, Paul Tol colors, constrained layout).
   Caller axes keep the caller's style. Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, each with a second cue.
   Legends sit above the panels. Default variable names are math text (`$x_{1}$`).
