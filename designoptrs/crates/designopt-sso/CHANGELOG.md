@@ -79,6 +79,22 @@
   the value of the new `DesignEvaluator::snapshot` of `designopt-core`, called once before the first batch, also when
   no batch runs; closures give `None`, and the value is not serialized. This corrects the README, which said that the
   result recorded the effective options while it held only the requested ones. No run behavior changes.
+- Add `SsoOperationSummary` and the field `operation_summary` of `BoxOptimizationResult` and
+  `ComponentOptimizationResult`, filled also without history, with the DesignOptPy field names: evaluated rows and
+  batches of the run and of each phase, `total_budget_exhausted`, `exploration_budget_exhausted`,
+  `consolidation_budget_exhausted` (a cap reached or refusing a batch), `exploration_iterations_exhausted` and
+  `consolidation_iterations_exhausted` (a zero limit counts), `purity_satisfied`, `converged_exploration`,
+  `converged_consolidation`, `last_batch_invalid`, and `trimming_search_incomplete`. A batch counts when it reaches the
+  evaluator, also when a later work limit stops its iteration. A component search counts as incomplete at a work limit
+  only for a pass-cap stop or a geometry work limit, not for unavailable geometry alone. A component batch that both a
+  phase cap and the total cap refuse marks `total_budget_exhausted`, while `termination_reasons` keep naming only the
+  phase cap, as before. No status or termination reason changes.
+- Add `ComponentTrimResult::stopped_at_pass_cap` (`Option<bool>`): `Some(true)` when the pass cap refused a further
+  requested pass of the built-in search, `Some(false)` otherwise, and `None` for a whole trimmer. It has the meaning of
+  the DesignOptPy field of the same name. A struct literal of `ComponentTrimResult` needs the new field.
+- The box workflow records exploration convergence and consolidation convergence as two facts, so a consolidation stop
+  keeps the exploration fact. Before, it cleared it. `termination_reasons` do not change, because the classification
+  reads exploration convergence only without a consolidation phase.
 
 ### Progress records
 

@@ -358,6 +358,14 @@ pub struct ComponentTrimResult {
     /// A pass cap, a geometry work limit, or a dropped proposal makes it false. A false value blocks convergence.
     /// A rejected rank-deficient trial is not a dropped proposal, so it keeps this value true.
     pub search_complete: bool,
+    /// Whether `maximum_passes` refused a further requested pass, so the search ended at the pass cap.
+    ///
+    /// The built-in search gives `Some(true)` only then, and `Some(false)` otherwise: also when the search used exactly
+    /// the allowed passes, or stopped only because geometry was unavailable. A whole trimmer gives `None`, because the
+    /// run cannot observe its passes. `search_complete = false` alone does not tell a pass-cap stop from unavailable
+    /// geometry, so component SSO reads this field for `SsoOperationSummary::trimming_search_incomplete`.
+    /// DesignOptPy `ComponentTrimResult.stopped_at_pass_cap` has the same meaning.
+    pub stopped_at_pass_cap: Option<bool>,
     /// Machine-readable search outcome.
     pub status: ComponentTrimStatus,
     /// First unavailable geometry status, if any. This is a record: the selected regions stay in use.
@@ -858,6 +866,11 @@ pub struct ComponentLeannessResult {
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
     /// Complete leanness duration in seconds.
     pub elapsed_seconds: f64,
+    /// A geometry work limit (status `WorkLimit`) made this leanness incomplete. `status` and `geometry_status` keep
+    /// only the priority and the first status, so unavailable geometry can hide the work limit there. The component
+    /// run reads this fact for `SsoOperationSummary::trimming_search_incomplete`. It is crate state, not serialized.
+    #[serde(skip)]
+    pub(crate) work_limit_reached: bool,
 }
 
 /// Remove non-useful evaluated rows while every protected row stays inside every component.
@@ -1011,6 +1024,7 @@ pub fn make_components_lean_with_ordering(
         measure: None,
         diagnostics: options.retain_diagnostics.then(Vec::new),
         elapsed_seconds: 0.0,
+        work_limit_reached: false,
     };
     let local_points: Vec<Array2<f64>> = layout
         .indices
@@ -2269,6 +2283,9 @@ pub struct ComponentOptimizationResult {
     pub termination_reason: ComponentTerminationReason,
     /// All applicable stopping facts in priority order.
     pub termination_reasons: Vec<ComponentTerminationReason>,
+    /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
+    /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without retained iterations.
+    pub operation_summary: crate::models::SsoOperationSummary,
     /// A useful accepted evaluated row remains inside every returned region.
     pub has_useful_retained_evidence: bool,
     /// Retained unavailable geometry status, including incomplete searches that allowed later iterations.
@@ -2724,6 +2741,19 @@ fn run_components(
     let effective_options = options.effective_options()?;
     // The snapshot records evaluator values before the first batch, also when no batch runs.
     let evaluator_snapshot = evaluator.snapshot()?;
+    // Iteration limits come only from the iteration options; evaluation caps only cap.
+    let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
+    // The operation summary compares the run facts with the caps and the effective phase limits.
+    let summarize = |facts: &TerminationFacts| {
+        facts.summary(
+            options.maximum_function_evaluations,
+            [
+                options.maximum_exploration_evaluations,
+                options.maximum_consolidation_evaluations,
+            ],
+            (exploration_iterations, consolidation_iterations),
+        )
+    };
     let mut regions = initial_regions.to_vec();
     let mut iterations = Vec::new();
     let initial_measurement = measure_checked(
@@ -2764,6 +2794,8 @@ fn run_components(
                     ComponentTerminationReason::NotRun,
                     geometry_termination(status),
                 ],
+                // No batch ran, so every count is zero and only a zero limit or a zero cap is exhausted.
+                operation_summary: summarize(&TerminationFacts::default()),
                 has_useful_retained_evidence: false,
                 geometry_status: Some(status),
                 final_measure: None,
@@ -2804,7 +2836,6 @@ fn run_components(
     let mut leanness_updates = LeannessUpdateTotals::default();
     // Whether any completed iteration had an acceptable row. It decides the final warning, also without history.
     let mut any_acceptable = false;
-    let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
     facts.has_consolidation = consolidation_iterations > 0;
     'phases: for (phase, maximum) in [
         (OptimizationPhase::Exploration, exploration_iterations),
@@ -2829,14 +2860,19 @@ fn run_components(
             let executed_rate = rate;
             let requested = options.sample_count(phase, iteration)?;
             let (minimum_padding, maximum_padding) = options.padding_limits(iteration)?;
-            if phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations)) {
+            let phase_refused =
+                phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations));
+            let total_refused = options
+                .maximum_function_evaluations
+                .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows));
+            if phase_refused {
                 facts.phase_refused[phase_index] = true;
+                // The classification names only the phase cap here. The summary also keeps a total-cap refusal
+                // of the same batch.
+                facts.total_refused_after_phase |= total_refused;
                 break;
             }
-            if options
-                .maximum_function_evaluations
-                .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows))
-            {
+            if total_refused {
                 facts.total_refused = true;
                 break;
             }
@@ -2965,6 +3001,9 @@ fn run_components(
             evaluated_rows += sampled.samples.nrows();
             phase_evaluations += sampled.samples.nrows();
             facts.phase_rows[phase_index] = phase_evaluations;
+            // The batch reached the evaluator, so it is an evaluated batch of its phase, also when a later
+            // sampling or trimming limit stops the iteration before its record.
+            facts.phase_iterations[phase_index] += 1;
             calls += 1;
             if evaluation.n_samples() != sampled.samples.nrows() {
                 return Err(DesignOptError::Evaluation(
@@ -3006,6 +3045,7 @@ fn run_components(
                 .count();
             let purity = acceptable as f64 / sampled.samples.nrows() as f64;
             timings.count = stage.elapsed().as_secs_f64();
+            facts.last_batch_invalid = jointly == 0;
             log::debug!(
                 "component SSO {} iteration {} counts: samples={} padding={} good={good} physically_feasible={physically_feasible} acceptable={acceptable} useful={useful} joint={jointly}",
                 phase.as_str(),
@@ -3023,6 +3063,10 @@ fn run_components(
             let mut preparation: Option<PreparedComponentEvidence> = None;
             let mut stop_after = false;
             let mut phase_converged = false;
+            // Facts of `SsoOperationSummary::trimming_search_incomplete`: the trim stopped at the pass cap, or a
+            // geometry work limit occurred in the trim.
+            let mut trim_pass_cap = false;
+            let mut trim_work_limit = false;
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && !rollback
                 && purity >= options.consolidation_purity;
@@ -3177,12 +3221,25 @@ fn run_components(
                     trimming_strategy_work.push(outcome.work.clone());
                 }
                 let strategy_component_measures = outcome.component_measures;
+                // A whole trimmer reports no stop at the pass cap. Its incomplete search counts as stopped there
+                // when it reports at least the allowed passes.
+                let external_at_cap = outcome.work.external.as_ref().is_some_and(|work| {
+                    work.search_complete == Some(false)
+                        && options.trimming.maximum_passes.is_some_and(|cap| {
+                            work.passes_completed.is_some_and(|passes| passes >= cap)
+                        })
+                });
+                trim_work_limit = outcome
+                    .work
+                    .unavailable
+                    .contains(&GeometryStatus::WorkLimit);
                 let Some(mut selected) = outcome.trimming else {
                     geometry_status = outcome.work.unavailable.first().copied();
                     termination =
                         geometry_termination(geometry_status.unwrap_or(GeometryStatus::WorkLimit));
                     break 'phases;
                 };
+                trim_pass_cap = selected.stopped_at_pass_cap.unwrap_or(external_at_cap);
                 timings.trimming_order = order_seconds;
                 timings.trim = (stage.elapsed().as_secs_f64() - order_seconds).max(0.0);
                 // Shape and padding rows exist only during this trim. Leanness and later iterations use evaluated rows.
@@ -3279,6 +3336,7 @@ fn run_components(
                 // A trimmed region without an available measure keeps the last accepted regions, and the run continues.
                 // Without deferral, leanness has no new regions to work on and does not run.
                 if let Some(status) = trim_unavailable {
+                    trim_work_limit |= status == GeometryStatus::WorkLimit;
                     mark_trim_incomplete(&mut selected, trim_status(status));
                     selected.geometry_status = selected.geometry_status.or(Some(status));
                     geometry_status = geometry_status.or(Some(status));
@@ -3375,9 +3433,16 @@ fn run_components(
             timings.convergence = stage.elapsed().as_secs_f64();
             regions_defined |= !rollback;
             rate = next_rate;
-            if phase_converged && phase == OptimizationPhase::Exploration {
-                facts.exploration_converged = true;
+            // Each phase sets only its own fact, before the progress callback can stop the run.
+            if phase_converged {
+                match phase {
+                    OptimizationPhase::Exploration => facts.exploration_converged = true,
+                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
+                }
             }
+            let lean_work_limit = lean_result
+                .as_ref()
+                .is_some_and(|lean| lean.work_limit_reached);
             n_iterations += 1;
             if !stop_after && !phase_converged {
                 termination = ComponentTerminationReason::IterationLimit;
@@ -3476,6 +3541,15 @@ fn run_components(
                 sampler_proposals: iteration_proposals,
                 timings,
             };
+            // An incomplete search stopped at a work limit when the pass cap refused a further requested pass, or
+            // when a geometry work limit occurred in the trim or in the iteration leanness. Unavailable geometry
+            // alone is not a work limit. A pure consolidation batch has no trim, so its leanness decides.
+            let search_incomplete = record.trimming_search_complete == Some(false)
+                || (record.trimming_status.is_none()
+                    && record.leanness_search_complete == Some(false));
+            if search_incomplete && (trim_pass_cap || trim_work_limit || lean_work_limit) {
+                facts.trimming_search_incomplete = true;
+            }
             any_acceptable |= acceptable > 0;
             log::info!(
                 "component SSO {} iteration {}: purity={} measure={}",
@@ -3561,6 +3635,7 @@ fn run_components(
         .map(component_stop_reason)
         .collect();
     let termination_reason = component_stop_reason(TerminationFacts::primary(&status_reasons));
+    let operation_summary = summarize(&facts);
     if termination_reason == ComponentTerminationReason::NoValidSample && !any_acceptable {
         log::warn!(
             "component SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
@@ -3603,6 +3678,7 @@ fn run_components(
         sampler_proposals,
         termination_reason,
         termination_reasons,
+        operation_summary,
         has_useful_retained_evidence: facts.useful_witness,
         geometry_status,
         final_measure,
@@ -3987,10 +4063,12 @@ fn note_leanness_unavailable(result: &mut ComponentLeannessResult, status: Geome
     mark_leanness_incomplete(result, status);
 }
 
-/// Make a leanness result incomplete. Unavailable geometry has priority over a work limit.
+/// Make a leanness result incomplete. Unavailable geometry has priority over a work limit in `status`, and
+/// `work_limit_reached` keeps a work limit also behind that priority.
 fn mark_leanness_incomplete(result: &mut ComponentLeannessResult, status: GeometryStatus) {
     result.geometry_status.get_or_insert(status);
     result.search_complete = false;
+    result.work_limit_reached |= status == GeometryStatus::WorkLimit;
     if status != GeometryStatus::WorkLimit {
         result.status = ComponentTrimStatus::GeometryUnavailable;
     } else if result.status != ComponentTrimStatus::GeometryUnavailable {

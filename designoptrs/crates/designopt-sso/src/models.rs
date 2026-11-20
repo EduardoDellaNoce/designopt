@@ -266,24 +266,141 @@ pub enum GrowthRateUpdate {
     SkippedNoMeasuredIncrease,
 }
 
+/// Work counts and independent run facts of one solution space optimization (SSO) run.
+///
+/// An evaluated batch is a batch whose rows reached the evaluator. A batch that an evaluation cap or a work limit
+/// stopped before evaluation is not an evaluated batch. A cap that is `None` is never exhausted. Box and component
+/// results fill it, also when history retention is off. DesignOptPy `SsoOperationSummary` has the same fields.
+///
+/// The flags are independent facts. For example, a run with fixed consolidation iterations can meet the
+/// consolidation purity in its last batch and exhaust its consolidation iterations at the same time. A run status
+/// names one fact in a priority order, so `termination_reasons` can omit a fact that this record keeps: the
+/// exploration cap names the run only without a consolidation phase, but `exploration_budget_exhausted` is set
+/// whenever that cap was reached or refused a batch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SsoOperationSummary {
+    /// Evaluated design rows of the run.
+    pub total_evaluations: usize,
+    /// Evaluated design rows of exploration.
+    pub exploration_evaluations: usize,
+    /// Evaluated design rows of consolidation.
+    pub consolidation_evaluations: usize,
+    /// Evaluated batches of exploration.
+    pub exploration_iterations: usize,
+    /// Evaluated batches of consolidation.
+    pub consolidation_iterations: usize,
+    /// `total_evaluations` reached `maximum_function_evaluations`, or that cap refused a scheduled batch in either phase.
+    pub total_budget_exhausted: bool,
+    /// `exploration_evaluations` reached `maximum_exploration_evaluations`, or that cap refused an exploration batch.
+    pub exploration_budget_exhausted: bool,
+    /// `consolidation_evaluations` reached `maximum_consolidation_evaluations`, or that cap refused a consolidation batch.
+    pub consolidation_budget_exhausted: bool,
+    /// The evaluated exploration batches reached the effective exploration limit. A zero limit counts as exhausted.
+    pub exploration_iterations_exhausted: bool,
+    /// The evaluated consolidation batches reached the effective consolidation limit. A zero limit counts as exhausted.
+    pub consolidation_iterations_exhausted: bool,
+    /// The last evaluated consolidation batch met `consolidation_purity`. False for an invalid batch and for a run
+    /// without an evaluated consolidation batch.
+    pub purity_satisfied: bool,
+    /// Exploration stopped at its convergence criterion.
+    ///
+    /// A progress-callback stop in the box iteration that met the criterion leaves it false, because the box run
+    /// stops before it records convergence. A component run records convergence before its progress callback.
+    pub converged_exploration: bool,
+    /// The purity test stopped consolidation early, which needs `fixed_consolidation_iterations = false`.
+    /// A progress-callback stop follows the rule of `converged_exploration`.
+    pub converged_consolidation: bool,
+    /// The latest evaluated batch of either phase had no row that is both acceptable and useful. False for a run
+    /// without an evaluated batch.
+    pub last_batch_invalid: bool,
+    /// A trimming search of an iteration stopped at a work limit: the pass cap `maximum_passes`, or, in a component
+    /// search, a geometry work limit (status `WorkLimit`) of the trim or of the iteration leanness.
+    ///
+    /// A box search is incomplete only at the pass cap. The built-in component trimmer reports a pass cap that refused
+    /// a further requested pass in `ComponentTrimResult::stopped_at_pass_cap`. A whole trimmer does not report it, so
+    /// its incomplete search counts as stopped at the pass cap when it reports at least `maximum_passes` passes. A
+    /// search that is incomplete only because of unavailable geometry does not set the flag; `GeometryUnavailable` in
+    /// `termination_reasons` records that fact. Final leanness is not an iteration search, so it does not set the flag.
+    pub trimming_search_incomplete: bool,
+}
+
 /// Accumulate stopping facts independently of optional history retention.
 #[derive(Default)]
 pub(crate) struct TerminationFacts {
     pub phase_rows: [usize; 2],
+    /// Evaluated batches of each phase, counted right after the evaluator call.
+    pub phase_iterations: [usize; 2],
     pub has_consolidation: bool,
     pub invalid_sample: bool,
     pub useful_witness: bool,
     pub consolidation_pure: bool,
     pub exploration_converged: bool,
+    /// The purity test stopped consolidation early.
+    pub consolidation_converged: bool,
+    /// The latest evaluated batch had no acceptable and useful row, from the joint count of its count stage.
+    pub last_batch_invalid: bool,
+    /// A trimming search of an iteration stopped at a work limit (see `SsoOperationSummary`).
+    pub trimming_search_incomplete: bool,
     pub geometry_incomplete: bool,
     pub work_stop: Option<SsoTerminationReason>,
     pub incomplete_trim: Option<SsoTerminationReason>,
     pub total_refused: bool,
+    /// The total cap also refused a batch that a phase cap refused first. The component loop stops at the phase
+    /// cap and records only that cap for the classification, so only the summary reads this fact.
+    pub total_refused_after_phase: bool,
     pub phase_refused: [bool; 2],
     pub stopped: bool,
 }
 
 impl TerminationFacts {
+    /// Build the operation summary of the run from the accumulated facts.
+    ///
+    /// Inputs: the optional total and phase row caps of the run options, and the effective phase iteration limits
+    /// (`phase_iterations`). Output: the counts and flags of `SsoOperationSummary`. A cap is exhausted when its rows
+    /// reach it or when it refused a scheduled batch. Whole-batch admission can leave up to one batch minus one row
+    /// of a cap unused, so the row count alone does not show the stop. A cap of `None` is never exhausted. A phase
+    /// limit is exhausted when the evaluated batches of the phase reach it, so a zero limit is always exhausted.
+    pub fn summary(
+        &self,
+        total_cap: Option<usize>,
+        phase_caps: [Option<usize>; 2],
+        phase_limits: (usize, usize),
+    ) -> SsoOperationSummary {
+        let total = self.phase_rows[0].saturating_add(self.phase_rows[1]);
+        let exhausted = |cap: Option<usize>, rows: usize, refused: bool| {
+            cap.is_some_and(|cap| refused || rows >= cap)
+        };
+        SsoOperationSummary {
+            total_evaluations: total,
+            exploration_evaluations: self.phase_rows[0],
+            consolidation_evaluations: self.phase_rows[1],
+            exploration_iterations: self.phase_iterations[0],
+            consolidation_iterations: self.phase_iterations[1],
+            total_budget_exhausted: exhausted(
+                total_cap,
+                total,
+                self.total_refused || self.total_refused_after_phase,
+            ),
+            exploration_budget_exhausted: exhausted(
+                phase_caps[0],
+                self.phase_rows[0],
+                self.phase_refused[0],
+            ),
+            consolidation_budget_exhausted: exhausted(
+                phase_caps[1],
+                self.phase_rows[1],
+                self.phase_refused[1],
+            ),
+            exploration_iterations_exhausted: self.phase_iterations[0] >= phase_limits.0,
+            consolidation_iterations_exhausted: self.phase_iterations[1] >= phase_limits.1,
+            purity_satisfied: self.consolidation_pure,
+            converged_exploration: self.exploration_converged,
+            converged_consolidation: self.consolidation_converged,
+            last_batch_invalid: self.last_batch_invalid,
+            trimming_search_incomplete: self.trimming_search_incomplete,
+        }
+    }
+
     /// Return all applicable reasons in target priority using optional total and phase row caps.
     /// Counts include completed evaluator rows; refused batches contribute no evaluator rows.
     pub fn classify(
@@ -932,6 +1049,9 @@ pub struct BoxOptimizationResult {
     pub termination_reason: SsoTerminationReason,
     /// Every applicable stopping fact, in priority order.
     pub termination_reasons: Vec<SsoTerminationReason>,
+    /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
+    /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without history.
+    pub operation_summary: SsoOperationSummary,
     /// At least one accepted useful evaluated row remains inside final geometry.
     pub has_useful_retained_evidence: bool,
     /// Final geometric measure with useful fraction one.

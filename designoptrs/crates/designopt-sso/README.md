@@ -192,6 +192,14 @@ the allocated phase limits and their sum, the executed phase sample schedules, a
 The effective options are a record, not a template: their explicit phase limits ignore a later edit of
 `maximum_iterations`. `evaluator_snapshot` holds the value of `DesignEvaluator::snapshot`, which the run calls once before
 the first batch; the default and every closure give `None`.
+`operation_summary` (`SsoOperationSummary`, also without history) holds the evaluated rows and batches of the run and of
+each phase, and independent facts: each row cap reached or refusing a batch, each effective phase limit reached (a zero
+limit counts), the consolidation purity of the last consolidation batch, convergence of each phase, a last batch without
+an acceptable and useful row, and a trimming search that stopped at a work limit. A component search counts when the
+pass cap refused a further requested pass (`ComponentTrimResult::stopped_at_pass_cap`) or a geometry work limit occurred;
+unavailable geometry alone does not count. The flags do not depend on the status priority, so `termination_reasons`
+can omit a fact that the summary keeps. A progress-callback stop in the box iteration that met a convergence criterion
+leaves that convergence flag false; a component run records convergence before its progress callback.
 
 ### Exact trimming reuse and internal timing
 

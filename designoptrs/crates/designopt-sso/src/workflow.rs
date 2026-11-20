@@ -351,6 +351,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let start_iteration = Instant::now();
             let mut timings = IterationTimings::default();
             let requested = options.sample_count(phase, iteration);
+            // Whole-batch admission: the batch runs only when it fits every remaining cap. Both caps are tested,
+            // so the classification and the summary know each cap that refused it.
             let phase_refused =
                 phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_rows));
             let total_refused = options
@@ -405,6 +407,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 .checked_add(requested)
                 .ok_or_else(|| DesignOptError::Numerical("phase row count overflow".into()))?;
             facts.phase_rows[phase_index] = phase_rows;
+            // The batch reached the evaluator, so it is an evaluated batch of its phase.
+            facts.phase_iterations[phase_index] += 1;
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -442,6 +446,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
             timings.count = stage.elapsed().as_secs_f64();
+            facts.last_batch_invalid = joint_count == 0;
             log::debug!(
                 "box SSO {} iteration {} counts: samples={} good={} physically_feasible={} acceptable={} useful={} joint={}",
                 phase.as_str(),
@@ -765,12 +770,18 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 current = after;
                 current_measure = measure_after;
             }
+            // A requested stop ends the run before the convergence fact of this iteration is recorded.
             if requested_stop {
                 facts.stopped = true;
                 break 'phases;
             }
             if converged {
-                facts.exploration_converged = phase == OptimizationPhase::Exploration;
+                // Each phase sets only its own fact, so a consolidation stop keeps the exploration convergence
+                // that came before it.
+                match phase {
+                    OptimizationPhase::Exploration => facts.exploration_converged = true,
+                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
+                }
                 break;
             }
             if rollback && phase == OptimizationPhase::Consolidation {
@@ -779,8 +790,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             }
         }
     }
+    // A box search is incomplete only when the pass cap stopped it, so an incomplete box trim is a work limit.
     if incomplete_trim {
         facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
+        facts.trimming_search_incomplete = true;
     }
     if options.apply_leanness != LeannessPolicy::Never
         && let Some((samples, labels)) = &last_valid
@@ -823,6 +836,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         ],
     );
     let termination_reason = TerminationFacts::primary(&termination_reasons);
+    let operation_summary = facts.summary(
+        options.maximum_function_evaluations,
+        [
+            options.maximum_exploration_evaluations,
+            options.maximum_consolidation_evaluations,
+        ],
+        (exploration, consolidation),
+    );
     if termination_reason == SsoTerminationReason::NoValidSample && !any_acceptable {
         log::warn!(
             "box SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
@@ -854,6 +875,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         evaluation_batches,
         termination_reason,
         termination_reasons,
+        operation_summary,
         has_useful_retained_evidence: facts.useful_witness,
         final_measure,
         domain_measure,

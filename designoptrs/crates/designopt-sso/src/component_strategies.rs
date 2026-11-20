@@ -650,6 +650,8 @@ pub(crate) fn trim_components_measured(
         passes_completed: tracker.work.passes_completed,
         candidates_evaluated: tracker.work.trial_regions + tracker.work.final_regions,
         search_complete: status == ComponentTrimStatus::Complete,
+        // Only the built-in search observes its passes. A whole trimmer reports them in its external work.
+        stopped_at_pass_cap: native_timings_available.then_some(tracker.stopped_at_pass_cap),
         status,
         geometry_status: tracker.work.unavailable.first().copied(),
         unavailable_trials: tracker.unavailable_trials,
@@ -718,6 +720,8 @@ pub(crate) struct Tracker {
     rank_deficient_trials: usize,
     /// A pass cap, a geometry work limit, or a dropped proposal stopped part of the configured search.
     search_incomplete: bool,
+    /// The pass cap refused a further requested pass. Unlike `search_incomplete`, no other cause sets it.
+    stopped_at_pass_cap: bool,
     /// A proposal was dropped for a reason other than a work limit.
     proposal_unavailable: bool,
     /// Whole-trimmer output could not be validated, so the input regions remain.
@@ -735,6 +739,7 @@ impl Tracker {
             shortcut_trials: 0,
             rank_deficient_trials: 0,
             search_incomplete: false,
+            stopped_at_pass_cap: false,
             proposal_unavailable: false,
             validation_unavailable: false,
         }
@@ -1404,7 +1409,9 @@ fn native_trim_with_initial(
                 .maximum_passes
                 .is_some_and(|cap| tracker.work.passes_completed >= cap)
             {
+                // The cap refuses this requested pass, so the search ends at the pass cap.
                 tracker.search_incomplete = true;
+                tracker.stopped_at_pass_cap = true;
                 break 'passes;
             }
             let replay = anchor.filter(|_| replay_enabled).map(|anchor| {
