@@ -543,9 +543,11 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Design box ``[lower; upper]`` of shape ``(2, n_variables)`` where the performance
         model applies. Infinite bounds are allowed; NaN is not. A lower bound above its upper
         bound, such as ``[inf; -inf]``, gives a box that rejects every design. ``None``
-        predicts every design. The range applies only when ``performance_model`` is given.
+        predicts every design. The range requires ``performance_model``: a default deficit has
+        no prediction to restrict, so a range without the model raises ``ValueError``.
     physical_trusted_range : FloatArray | None, default=None
-        Independent design box for the physical feasibility model, with the same rules.
+        Independent design box for the physical feasibility model, with the same rules. It
+        requires ``physical_model``.
     """
 
     performance_model: Predictor | Callable[[FloatArray], object] | None = field(
@@ -575,10 +577,11 @@ class FastForwardEvaluator(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        The method checks the trusted ranges, then builds the base :class:`MappingEvaluator`
-        of the surrogate mapping once. Its construction checks the limits and deficit options
-        of both response groups, so an invalid setting fails here, before any prediction. The
-        record is frozen, so every evaluation uses the same base evaluator.
+        The method checks the trusted ranges, then requires the model of each supplied range,
+        then builds the base :class:`MappingEvaluator` of the surrogate mapping once. Its
+        construction checks the limits and deficit options of both response groups, so an
+        invalid setting fails here, before any prediction. The record is frozen, so every
+        evaluation uses the same base evaluator.
 
         Returns
         -------
@@ -588,7 +591,9 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            A trusted range is not a ``(2, n_variables)`` box without NaN, or a limit,
+            A trusted range is not a ``(2, n_variables)`` box without NaN, a trusted range has
+            no model of its group (``"performance_trusted_range requires a performance model"``
+            or ``"physical_trusted_range requires a physical model"``), or a limit,
             normalization factor, or weight of a response group is invalid.
         """
         for name in ("performance_trusted_range", "physical_trusted_range"):
@@ -600,6 +605,12 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                         f"{name} must be a (2, n_variables) [lower; upper] box without NaN"
                     )
                 object.__setattr__(self, name, box)
+        # A range restricts the predictions of its model; a default deficit has none, so a
+        # range without the model would be an unused input. The evaluator names its own fields.
+        if self.performance_trusted_range is not None and self.performance_model is None:
+            raise ValueError("performance_trusted_range requires a performance model")
+        if self.physical_trusted_range is not None and self.physical_model is None:
+            raise ValueError("physical_trusted_range requires a physical model")
         for name in (
             "performance_lower",
             "performance_upper",

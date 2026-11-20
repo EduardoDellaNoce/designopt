@@ -997,6 +997,162 @@ def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf()
         )
 
 
+def _three_measure_model(rows: FloatArray) -> FloatArray:
+    """Return the measures ``[x0, 2 * x0, 3 * x0 + x1]`` of each design row.
+
+    Parameters
+    ----------
+    rows : FloatArray
+        Design rows with two coordinates; a zero-row query is allowed.
+
+    Returns
+    -------
+    FloatArray
+        Three measure columns per row.
+    """
+    return np.column_stack((rows[:, 0], 2.0 * rows[:, 0], 3.0 * rows[:, 0] + rows[:, 1]))
+
+
+def test_surrogate_mapping_selects_prediction_columns() -> None:
+    """A measure index keeps the prediction columns that it names, in its order.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The model gives ``[1, 2, 3]`` for the design ``[1, 0]`` and ``[2, 4, 7]`` for ``[2, 1]``. The
+    index ``[2, 0, 0]`` gives ``[3, 1, 1]`` and ``[7, 2, 2]``: the last column first, then the first
+    column twice. With the trusted range ``x0 <= 1.5``, the second design is skipped, so every
+    selected column holds ``+inf``. The feasibility index ``[1]`` keeps the second column only.
+
+    Regression: The index is ignored, or the selected columns leave the index order.
+    """
+    designs = np.array([[1.0, 0.0], [2.0, 1.0]])
+    selected = SurrogateMapping(
+        performance_model=_three_measure_model,
+        performance_measure_index=np.array([2, 0, 0]),
+        feasibility_model=_three_measure_model,
+        feasibility_measure_index=[1],
+    ).response(designs)
+    assert_array_equal(selected.performance, [[3.0, 1.0, 1.0], [7.0, 2.0, 2.0]])
+    assert_array_equal(selected.physical_feasibility, [[2.0], [4.0]])
+    ranged = SurrogateMapping(
+        performance_model=_three_measure_model,
+        performance_measure_index=[2, 0, 0],
+        performance_trusted_range=np.array([[0.0, -np.inf], [1.5, np.inf]]),
+    ).response(designs)
+    assert_array_equal(ranged.performance, [[3.0, 1.0, 1.0], [np.inf, np.inf, np.inf]])
+
+
+def test_measure_index_outside_the_prediction_width_raises() -> None:
+    """An index at or above the prediction width raises after the prediction is validated.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The prediction has three columns, so index 3 names no column. The width is known only when
+    the model answers, so the response raises, also for a zero-row query of an empty range.
+
+    Regression: An index outside the prediction wraps around or is silently dropped.
+    """
+    for trusted_range in (None, np.array([[np.inf, np.inf], [-np.inf, -np.inf]])):
+        mapping = SurrogateMapping(
+            performance_model=_three_measure_model,
+            performance_measure_index=[3],
+            performance_trusted_range=trusted_range,
+        )
+        with pytest.raises(ValueError, match="selects a column outside the prediction width"):
+            mapping.response(np.array([[1.0, 0.0]]))
+
+
+@pytest.mark.parametrize("index", [[], [-1], [1.0], [True], [[0]]])
+def test_measure_index_must_be_a_nonempty_vector_of_nonnegative_integers(
+    index: list[object],
+) -> None:
+    """Construction rejects an index that is not a nonempty vector of nonnegative integers.
+
+    Parameters
+    ----------
+    index : list[object]
+        Invalid measure index: empty, negative, real, Boolean, or two-dimensional.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``None`` already keeps every column, so an empty index has no second meaning. A real value
+    or a Boolean is not a column number.
+
+    Regression: An invalid index is accepted and selects the wrong columns.
+    """
+    with pytest.raises(ValueError, match="nonempty vector of nonnegative integers"):
+        SurrogateMapping(performance_model=_three_measure_model, performance_measure_index=index)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        (
+            {"performance_trusted_range": [[0.0], [1.0]], "default_performance": [1.0]},
+            "performance_trusted_range requires a performance model",
+        ),
+        (
+            {"feasibility_trusted_range": [[0.0], [1.0]], "default_feasibility": [5.0, 6.0]},
+            "feasibility_trusted_range requires a feasibility model",
+        ),
+        (
+            {"performance_measure_index": [0], "default_performance": [1.0]},
+            "performance_measure_index requires a performance model",
+        ),
+        (
+            {"feasibility_measure_index": [1], "default_feasibility": [5.0, 6.0]},
+            "feasibility_measure_index requires a feasibility model",
+        ),
+    ],
+)
+def test_trusted_range_or_measure_index_without_its_model_raises(
+    settings: dict[str, list[float] | list[list[float]] | list[int]], message: str
+) -> None:
+    """A trusted range or a measure index without the model of its group is an input error.
+
+    Parameters
+    ----------
+    settings : dict
+        One range or index and the default row of the same group, without its model.
+    message : str
+        Expected error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A range restricts which designs reach a model, and an index selects prediction columns. A
+    default row describes the selected response already and has no prediction, so either input
+    would change nothing.
+
+    Regression: A range or an index without its model is silently accepted.
+    """
+    with pytest.raises(ValueError, match=message):
+        SurrogateMapping(**settings)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("n_sample", [0, 1, 3])
 def test_empty_mapping_group_has_no_columns(n_sample: int) -> None:
     """Check empty mapping group has no columns.

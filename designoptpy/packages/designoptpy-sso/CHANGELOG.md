@@ -444,6 +444,9 @@
   `regions=[]`. They check every input that needs no region and return the empty assignment without a design, zero counters, and
   `final_status="empty-family"`, without any model callback; the runs function returns one such result per generator. Before, they
   raised `ValueError("at least one component candidate region is required")`. The exhaustive optimizers keep that error.
+- **Breaking:** `FastForwardEvaluator` raises `ValueError("performance_trusted_range requires a performance model")` or
+  `ValueError("physical_trusted_range requires a physical model")` for a trusted range without the model of its group. Before,
+  such a range was accepted and had no effect on the default deficit. Reason: an unused input is a defect.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.

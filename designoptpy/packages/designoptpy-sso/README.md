@@ -157,6 +157,8 @@ These adapters implement the protocol:
   Such a row gets `+inf` in every deficit column of its group, and `*_prediction_range_valid` in the metadata marks the in-range rows.
   The `SurrogateMapping` documentation gives the recipe for the box of the training designs that satisfy the limits.
   The box screens prediction range; it does not certify accuracy.
+  A range needs the model of its group, because a default deficit has no prediction to restrict:
+  a range without its model raises `ValueError("performance_trusted_range requires a performance model")` or `ValueError("physical_trusted_range requires a physical model")` at construction.
 - `MultiFidelityEvaluator` evaluates a fast model and sends selected rows to an expensive model.
 - `CompensationEvaluator` optimizes compensating variables for each fixed design.
 

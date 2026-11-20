@@ -218,6 +218,18 @@ Each function has its own parameter payload, and metadata from both calls is ret
 - The class documentation gives the recipe for the box of the training rows that meet every requirement.
 - The box screens the prediction range. It does not certify accuracy.
 
+`performance_measure_index` and `feasibility_measure_index` keep selected prediction columns, zero-based and in the given order; a repeated index repeats its column.
+
+- The mapping validates the whole prediction first, then selects. An index at or above the prediction width raises `ValueError` at the response.
+  A design outside the trusted range gets `+inf` in every selected column.
+- `None` (default) keeps every column. An index must be a nonempty vector of nonnegative integers; an empty, real, Boolean, or negative index raises `ValueError`.
+- For the model `[x0, 2 * x0, 3 * x0 + x1]`, the index `[2, 0, 0]` maps the design `[1, 0]` to `[3, 1, 1]`.
+
+A trusted range or a measure index needs the model of its group. A default row has no prediction to restrict, and it already describes the selected response.
+So a range or an index without its model is an input error, raised at construction after the format checks, in this order:
+`"performance_trusted_range requires a performance model"`, `"feasibility_trusted_range requires a feasibility model"`,
+`"performance_measure_index requires a performance model"`, and `"feasibility_measure_index requires a feasibility model"`.
+
 `CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.
 `FixedVariableMapping` stores read-only copies of its index and value vectors and computes its free indices once.
