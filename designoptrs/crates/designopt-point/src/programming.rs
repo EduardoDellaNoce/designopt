@@ -302,7 +302,22 @@ pub struct ActiveSetOptions {
     /// Positive relative tolerance for original-coordinate constraints.
     pub feasibility_tolerance: f64,
     /// Positive relative tolerance for Karush-Kuhn-Tucker (KKT) residuals and the gap.
+    /// It does not decide working-set releases; [`ActiveSetOptions::lagrange_tolerance`] does.
     pub optimality_tolerance: f64,
+    /// Positive finite multiplier-sign tolerance, default `1e-10`.
+    ///
+    /// At a stationary working-set point, an active inequality is released when its negative multiplier
+    /// contribution exceeds this value times the gradient-balance terms of a coordinate.
+    /// For active row `k` and coordinate `j`, the contribution is `max(0, -lambda_k) |W_kj|`, and the
+    /// gradient-balance terms are `s_j = (|H| |x|)_j + |c_j| + (|Wᵀ| |lambda|)_j`. Here `H` is the Hessian,
+    /// `c` the linear coefficients, and `W` the working rows after the solver's row normalization.
+    /// The solver releases the row with the largest severity `max_j contribution_kj / s_j` above this
+    /// tolerance, and keeps every row when no severity exceeds it.
+    /// The test compares contributions, not raw multipliers, so it keeps its meaning when the objective
+    /// or a row is rescaled. It is independent of `optimality_tolerance`, which sets the KKT residual and
+    /// gap checks. A kept row whose negative multiplier fails those checks makes the final certificate fail,
+    /// so a larger value can turn an `Optimal` result into `NumericalError` or `NoRepresentableProgress`.
+    pub lagrange_tolerance: f64,
     /// Positive relative rank threshold for working-set row independence.
     /// Both tangent bases keep the Gram-Schmidt independence test of working rows.
     pub rank_tolerance: f64,
@@ -313,8 +328,8 @@ pub struct ActiveSetOptions {
 }
 
 impl Default for ActiveSetOptions {
-    /// Return 100 active-set attempts, 100 repair pivots, 1e-10 tolerances, the Gram-Schmidt tangent basis,
-    /// and retained history.
+    /// Return 100 active-set attempts, 100 repair pivots, 1e-10 feasibility, optimality, and multiplier-sign
+    /// tolerances, a 1e-12 rank tolerance, the Gram-Schmidt tangent basis, and retained history.
     ///
     /// The DesignOptPy active-set solver uses the same limits and tolerances.
     fn default() -> Self {
@@ -323,6 +338,7 @@ impl Default for ActiveSetOptions {
             feasibility_max_iterations: 100,
             feasibility_tolerance: 1e-10,
             optimality_tolerance: 1e-10,
+            lagrange_tolerance: 1e-10,
             rank_tolerance: 1e-12,
             tangent_basis: TangentBasis::GramSchmidt,
             retain_history: true,
@@ -331,11 +347,16 @@ impl Default for ActiveSetOptions {
 }
 
 impl ActiveSetOptions {
-    /// Reject nonpositive or nonfinite feasibility, optimality, and rank tolerances.
+    /// Reject nonpositive or nonfinite feasibility, optimality, multiplier-sign, and rank tolerances,
+    /// and a rank tolerance of one or more.
+    ///
+    /// Errors: `DesignOptError::InvalidInput` names the first invalid field, for example
+    /// `lagrange_tolerance must be finite and positive`.
     pub fn validate(&self) -> Result<()> {
         positive_controls(&[
             ("feasibility_tolerance", self.feasibility_tolerance),
             ("optimality_tolerance", self.optimality_tolerance),
+            ("lagrange_tolerance", self.lagrange_tolerance),
             ("rank_tolerance", self.rank_tolerance),
         ])?;
         if self.rank_tolerance >= 1.0 {
@@ -901,6 +922,7 @@ fn simplex_run(
 /// A trial that cannot change the represented point receives the same complete KKT qualification before a no-progress stop.
 /// A proposed recession ray cannot use this fallback to claim optimality.
 /// The full tangent step must also leave the point unchanged, and no material multiplier may require release.
+/// [`ActiveSetOptions::lagrange_tolerance`] decides when a negative multiplier is material for a release, on both paths.
 /// Numerical convexity and residual checks depend on scaling and the supplied tolerances.
 pub fn solve_quadratic_program(
     program: &QuadraticProgram,
@@ -1104,7 +1126,7 @@ pub fn solve_quadratic_program(
                 &w,
                 multipliers,
                 equality_rows.len(),
-                options.optimality_tolerance,
+                options.lagrange_tolerance,
             );
             if let Some(k) = release {
                 active.remove(k);
@@ -1258,7 +1280,7 @@ pub fn solve_quadratic_program(
                             &w,
                             values,
                             equality_rows.len(),
-                            options.optimality_tolerance,
+                            options.lagrange_tolerance,
                         )
                         .is_none()
                         && qualified_optimum(&result, options.optimality_tolerance)

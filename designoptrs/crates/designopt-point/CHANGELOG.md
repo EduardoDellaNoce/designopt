@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Constrained solver evidence and retention (breaking)
+
+- Add `ActiveSetOptions::lagrange_tolerance` (default `1e-10`, no change with the default tolerances). It is the multiplier-sign tolerance of the active-set QP: at a stationary working-set point, an active inequality is released when its negative multiplier contribution exceeds this value times the gradient-balance terms of a coordinate. Both release tests use it, the small-step test and the test of a represented endpoint after a shortened blocking step. `optimality_tolerance` keeps the KKT residual and gap checks of the final certificate. Before, the multiplier-sign test used `optimality_tolerance`. `validate` rejects a zero, negative, or nonfinite value with `lagrange_tolerance must be finite and positive`. DesignOptPy has the same option. Result signal: for callers that set a non-default `optimality_tolerance`, the multiplier-sign test now uses `lagrange_tolerance`; set it to the old `optimality_tolerance` value to keep the previous release decisions. A changed release decision can change the working set, the iteration count, the point, and the status.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification commands of `population.md` add `%USERPROFILE%\.cargo\bin`, where the rustup installer puts

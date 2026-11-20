@@ -1,0 +1,45 @@
+{
+  "description": "Release decision of the active-set QP multiplier-sign tolerance. Program: minimize x^T Q x + linear^T x + constant on [lower, upper] from initial_point, with no affine rows. At x = 0 the lower-bound row has the scaled negative-multiplier severity 0.5. A tolerance below 0.5 releases the bound and reaches x = 1; a tolerance of 1 keeps it, and the final optimality certificate of x = 0 then fails.",
+  "program": {
+    "quadratic": [
+      [
+        1.0
+      ]
+    ],
+    "linear": [
+      -2.0
+    ],
+    "constant": 0.0,
+    "lower": [
+      0.0
+    ],
+    "upper": [
+      4.0
+    ],
+    "initial_point": [
+      0.0
+    ]
+  },
+  "cases": [
+    {
+      "name": "release-at-default-tolerance",
+      "lagrange_tolerance": 1e-10,
+      "expected": {
+        "status": "optimal",
+        "point": [
+          1.0
+        ]
+      }
+    },
+    {
+      "name": "keep-at-unit-tolerance",
+      "lagrange_tolerance": 1.0,
+      "expected": {
+        "status": "numerical_error",
+        "point": [
+          0.0
+        ]
+      }
+    }
+  ]
+}
