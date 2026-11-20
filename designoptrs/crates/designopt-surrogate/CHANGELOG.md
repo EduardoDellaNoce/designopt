@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Active learning and hyperparameter search (P14)
+
+- Add the top-down model-type presets `TopDownModelType` (`Gaussian`, the default, and `PointPrediction`), with the exact names `"gaussian"` and `"point-prediction"` in `as_str` and `from_name`, the DesignOptPy `train_top_down_mapping(model_type=...)` values. `default_model` returns a `TopDownModel`: `GaussianProcessSurrogate::default()` or `NeuralNetworkSurrogate::cascade_forward(None)`. `default_selector` returns a `TopDownSelector`: `Optimal` runs `sample_limit_optimal_acquisition` and `sample_exploration_optimal_acquisition` (10 starts), and `RegionalPool` runs `sample_limit_random` and `sample_exploration_random` (dimension-rule pool unless set). The caller installs the selectors in `ScheduledTopDownStrategy` and returns the model from the workflow factory. `TopDownModel` forwards every model method to its variant and is `Clone`. `TopDownSelector` implements `ScheduledRegionalSelector` and records the complete sampler diagnostics as `LearningSamplingEvidence`. Existing defaults do not change.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification section of the README no longer refers to a shared build directory, because `PORTING.md`
