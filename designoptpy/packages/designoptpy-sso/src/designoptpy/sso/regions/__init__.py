@@ -52,6 +52,7 @@ from .planar import (
     PlanarHullEvidence,
     PlanarRegion,
     prune_planar_cuts,
+    prune_planar_cuts_by_witness,
 )
 from .sampling import (
     SamplingControls,
@@ -96,6 +97,7 @@ __all__ = [
     "geometry_is_subset",
     "prune_corner_cuts",
     "prune_planar_cuts",
+    "prune_planar_cuts_by_witness",
     "sample_all_feasible",
     "sample_individual_feasible",
     "sample_set_hit_and_run",

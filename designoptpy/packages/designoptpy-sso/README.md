@@ -467,10 +467,27 @@ Planar pruning:
 - Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal, in its own input position.
   It does not group nearly parallel cuts, because a narrow strip between them can be necessary.
   This is the only cheap rule: a cut that retains or excludes the whole domain stays until the detailed check or growth removes it. Such a cut does not change membership.
-- Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
+- Detailed pruning under the default `redundancy_rule="exact"` then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
   A non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
-- Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
-- A bounded linear program finds such a witness or shows that none exists.
+- Keeping a cut is always safe, so every tolerance lies on the keep side and exact pruning never changes the represented set.
+- Under the exact rule, a bounded linear program finds such a witness or shows that none exists.
+- `redundancy_rule="witness"` (opt-in, not exact) solves no linear program in the detailed check.
+  It tests the cuts one at a time, in cut order, against the cuts that are still kept.
+  A cut keeps a stored witness that still holds. Otherwise the check projects the witness rows orthogonally onto the plane of the cut, in unit-domain coordinates, and clips them to the domain.
+  The first projected row that holds is the witness. An older cut without a witness is removed without proof; the cuts of the current update always stay.
+  `prune_planar_cuts_by_witness(cuts, bounds, evidence, is_new, redundancy_margin=..., witnesses=...)` applies the rule to explicit rows.
+  Tradeoff: a failed witness search does not prove redundancy. The rows can miss a face that a cut bounds, so the rule can remove a cut that still bounds the region.
+  The region then grows beyond its former cuts and accepts designs that the cut excluded, and these designs can be bad.
+  Membership, measure, later trimming, and run statuses can then change. A witness-rule removal also discards the stored coordinate-bound optima of `sampling_box`.
+  Proposal masks stay exact for the current members, because a current member satisfies every older cut.
+  The effect on run time and region quality was not measured in this package.
+  Measured in an earlier implementation of a similar rule: a five-product family study took 0.92 to 0.94 times the time of the exact rule with 0.56 to 0.64 times the planes,
+  its fraction of good designs fell by 0.12 percentage points on average and by up to 0.43 points for one product, and two searches stopped at the iteration limit; a truss study took 1.00 to 1.05 times the time.
+- `witness_source` selects the witness rows and has an effect only with `redundancy_rule="witness"`.
+  `"evidence"` (default) uses every stored definition row before the update, then the update rows, then the anchors of the cuts that remain after the equal-normal rule.
+  `"anchors"` uses only those anchors, the new ones included. Each anchor lies on its own plane.
+  The anchors cost less work, but for a cut tested against the same other cuts they find no witness that the full rows miss, so they usually remove more cuts without proof and give a larger region.
+  This is a tendency, not a guarantee for each cut, because a removal makes the tests of later cuts easier.
 - `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness no longer holds.
 - Growth moves each witness with the anchor of its cut (`move_witnesses_on_growth=True`, the default).
   Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others,
@@ -498,7 +515,8 @@ Redundancy-check schedule:
 - An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the cheap rule.
   The cheap rule is equal normals for planar cuts and anchor dominance for corner cuts.
 - Each update that adds cuts to a region with at least two cuts counts toward `check_redundancy_cadence` (default 5 for planar and 10 for corner regions).
-- Pruning never changes membership at that moment.
+- Under the default exact planar rule and for corner cuts, pruning never changes membership at that moment.
+  The opt-in planar `redundancy_rule="witness"` can remove cuts that still bound the region (see "Planar pruning").
   A covered cut that stays until the next proof still moves at later growth and still adds its anchor to the evidence, so the cadence can change later iterations.
 - Finite evidence alone cannot certify either kind of geometric redundancy.
 - Corner `detach_tolerance` is a separate optional anchor-alignment operation.

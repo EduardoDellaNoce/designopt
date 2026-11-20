@@ -349,6 +349,16 @@
 - `trimming_order` accepts a score of negative infinity. NaN stays an error.
 - `make_box_lean` returns early when every inside row is kept.
 - Remove `maximum_candidates` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and the proposal functions. The `convex_hull` combination cap stays.
+- New `PlanarRegion(redundancy_rule="exact")` option and `prune_planar_cuts_by_witness` function, with the DesignOptRs name and
+  rule. The default `"exact"` keeps every result. The opt-in `"witness"` rule solves no linear program in the detailed check: it
+  tests the cuts one at a time against the cuts that are still kept, projects witness rows onto each plane, and removes without
+  proof every older cut without a witness; the cuts of the current update stay. A removal also discards the stored coordinate-bound
+  optima of `sampling_box`. Tradeoff: a failed witness search proves nothing, so the rule can remove a cut that still bounds the
+  region. The region then grows, can accept bad designs, and seeded runs, measures, and statuses can change. Its effect on run
+  time was not measured in this package.
+- New `PlanarRegion(witness_source="evidence")` option, used only with `redundancy_rule="witness"`. `"evidence"` projects the stored
+  definition rows before the update, the update rows, and the current anchors; `"anchors"` projects only the current anchors.
+  Tradeoff: the anchors cost less work but usually remove more cuts without proof, so the region grows more.
 - `LeannessPolicy.END_ONLY` has the value `end-only`.
 - `geometry-incomplete` is appended to `termination_reasons`, and it replaces only a lone `iteration-limit` as `termination_reason`.
 - Compensation metadata reports `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` per row.
