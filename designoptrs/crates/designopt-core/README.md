@@ -232,7 +232,10 @@ Cubic extrapolation can create extrema outside the support interval.
 `ContinuousVariableMapping::from_design_spaces` builds node grids and expands value bounds, initial designs, and component indices.
 One node uses the location midpoint. Larger grids include both location bounds with equal unit-coordinate spacing.
 Equal location endpoints permit exactly one requested node.
+`ContinuousMappingOptions::free_interpolation_nodes` replaces the grid with explicit coordinates: one strictly increasing finite vector per functional variable, inside its location bounds.
+A node count other than one cannot be combined with explicit nodes; one is the default count and passes.
 Fixed supports replace coincident free nodes before expansion. NaN location markers omit absent fixed points.
+For example, nodes `([0, 0.25, 1], [15])` with a fixed point at 0.25 for the first variable leave the free nodes `([0, 1], [15])`.
 The setup accepts ordered infinite value bounds and finite initial values inside those bounds.
 All-fixed variables contribute no independent values. Their prescribed supports remain available to the functional model.
 `with_interpolator_factory` selects a caller-owned mutable interpolation factory without changing native curve defaults.
@@ -268,6 +271,13 @@ Optional `with_performance_trusted_range` and `with_feasibility_trusted_range` b
 Each range has two rows: lower and upper coordinate limits. NaN is invalid; infinities and reversed intervals are valid.
 Predictors receive only admitted designs. Skipped predictions become positive infinity, which preserves model rejection.
 When every row is skipped, one zero-row call declares the output width. Its model output remains unavailable.
+Optional `with_performance_measure_index` and `with_feasibility_measure_index` builders select zero-based prediction columns in the given order.
+A repeated index repeats its column, and `None` keeps every column; an empty vector is an input error.
+The response validates the whole prediction first and then selects; a skipped design gets positive infinity in every selected column.
+An index at or above the prediction width is an input error, also when the zero-row prediction of an all-skipped group declares the width.
+A trusted range or a measure index applies to model predictions only, so it needs the model of its group.
+`SurrogateMapping::validate`, which `response` calls first, rejects a range or an index without its model, because it would change nothing.
+The model can be attached before or after the range or the index.
 Used defaults and admitted prediction means must be finite.
 `SurrogateMappingMetadata` retains each available model output and its optional prediction-skipped mask.
 A missing predictor has no mask. A configured unrestricted predictor has an all-false mask.

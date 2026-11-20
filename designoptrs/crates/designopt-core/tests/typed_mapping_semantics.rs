@@ -199,6 +199,7 @@ fn predictive_domain_and_callback_failures_never_select_silent_defaults() {
 }
 
 /// Trusted ranges screen before prediction, keep inclusive endpoints, and use an empty query to learn all-skipped output width.
+/// A range without the model of its group is an input error, because a default row has no prediction to restrict.
 #[test]
 fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks() {
     let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -266,19 +267,15 @@ fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks()
             .with_performance_trusted_range(Some(array![[f64::NAN], [1.0]]))
             .is_err()
     );
+    // A range without its model would change nothing, so the response rejects it before any work.
     let mut defaults = SurrogateMapping::new()
         .with_default_performance(Some(array![4.0]))
         .with_performance_trusted_range(Some(array![[f64::INFINITY], [f64::NEG_INFINITY]]))
         .unwrap();
-    let result = defaults.response(array![[0.5]].view()).unwrap();
-    assert_eq!(result.performance().unwrap(), &array![[4.0]]);
-    assert!(
-        result
-            .metadata()
-            .unwrap()
-            .performance_prediction_skipped
-            .is_none()
-    );
+    assert!(matches!(
+        defaults.response(array![[0.5]].view()),
+        Err(DesignOptError::InvalidInput(_))
+    ));
 }
 
 /// Independent ranges keep each model's rows separate and propagate an admitted predictor's failure.
@@ -329,4 +326,156 @@ fn trusted_model_groups_keep_independent_ranges_and_admitted_errors() {
     assert!(
         matches!(failure.response(array![[0.5]].view()), Err(DesignOptError::Evaluation(message)) if message == "admitted prediction failed")
     );
+}
+
+/// Read one reference vector file of this crate's test data.
+fn reference_vectors(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    let text = std::fs::read_to_string(&path).expect("reference vector file exists");
+    serde_json::from_str(&text).expect("reference vector file is JSON")
+}
+
+/// Decode a number, or the tag `{state: nonfinite, value: NAME}`, as in `general_number_format.rs`.
+fn number(value: &serde_json::Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unknown value tag {value}");
+    match value["value"].as_str() {
+        Some("nan") => f64::NAN,
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        other => panic!("unknown nonfinite value {other:?}"),
+    }
+}
+
+/// Decode a matrix stored as `{shape: [rows, columns], data: row-major values}`.
+fn matrix(value: &serde_json::Value) -> Array2<f64> {
+    let shape: Vec<usize> = serde_json::from_value(value["shape"].clone()).unwrap();
+    let data = value["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(number)
+        .collect();
+    Array2::from_shape_vec((shape[0], shape[1]), data).unwrap()
+}
+
+/// Decode an optional option field: a matrix, or `None` when the field is absent.
+fn optional_matrix(options: &serde_json::Value, name: &str) -> Option<Array2<f64>> {
+    options.get(name).map(matrix)
+}
+
+/// Decode an optional index or row option field, or `None` when the field is absent.
+fn optional_list<T: serde::de::DeserializeOwned>(
+    options: &serde_json::Value,
+    name: &str,
+) -> Option<T> {
+    options
+        .get(name)
+        .map(|value| serde_json::from_value(value.clone()).unwrap())
+}
+
+/// Assert an input error with the exact message of the reference case.
+fn assert_input_error<T>(result: designopt_core::Result<T>, expected: &serde_json::Value) {
+    assert_eq!(expected["error_class"], "input");
+    let message = expected["message"].as_str().unwrap();
+    match result {
+        Err(DesignOptError::InvalidInput(actual)) => assert_eq!(actual, message),
+        Err(other) => panic!("expected the input error {message:?}, got {other:?}"),
+        Ok(_) => panic!("expected the input error {message:?}"),
+    }
+}
+
+/// The measure index keeps the DesignOptPy prediction columns, also with a trusted range.
+///
+/// Each case of `G064-measure-index.json` predicts `designs @ W.T` with the model of the named group
+/// and selects its index: `[2, 0, 0]` gives `[[3, 1, 1], [7, 2, 2]]`, the range `x0 <= 1.5` gives `+inf` in
+/// every selected column of the second design, and the index `[3]` of a width-3 prediction is an input
+/// error at the response. Compare exactly (error cases: the message).
+/// Regression: the index is ignored, the columns leave their order, or an index outside the width passes.
+#[test]
+fn measure_index_matches_reference_vectors() {
+    let file = reference_vectors("G064-measure-index.json");
+    for case in file["cases"].as_array().unwrap() {
+        let label = case["name"].as_str().unwrap();
+        let weights = matrix(&case["W"]);
+        let designs = matrix(&case["designs"]);
+        let options = &case["options"];
+        let linear = move |rows: ArrayView2<'_, f64>| {
+            Ok(MappingPrediction::from_values(rows.dot(&weights.t())))
+        };
+        let measures = if case["model_group"] == "performance" {
+            let mut mapping = SurrogateMapping::new()
+                .with_performance_model(linear)
+                .with_performance_trusted_range(optional_matrix(
+                    options,
+                    "performance_trusted_range",
+                ))
+                .unwrap()
+                .with_performance_measure_index(optional_list(options, "performance_measure_index"))
+                .unwrap();
+            mapping
+                .response(designs.view())
+                .map(|result| result.performance().unwrap().clone())
+        } else {
+            let mut mapping = SurrogateMapping::new()
+                .with_feasibility_model(linear)
+                .with_feasibility_trusted_range(optional_matrix(
+                    options,
+                    "feasibility_trusted_range",
+                ))
+                .unwrap()
+                .with_feasibility_measure_index(optional_list(options, "feasibility_measure_index"))
+                .unwrap();
+            mapping
+                .response(designs.view())
+                .map(|result| result.physical_feasibility().unwrap().clone())
+        };
+        let expected = &case["expected"];
+        if expected.get("error_class").is_some() {
+            assert_input_error(measures, expected);
+            continue;
+        }
+        let measures = measures.unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_eq!(measures, matrix(&expected["measures"]), "{label}");
+    }
+}
+
+/// A trusted range or a measure index without the model of its group is an input error at the response.
+///
+/// Each case of `G327-range-or-index-without-model.json` sets one option and the default row of its group,
+/// without any model, and expects the DesignOptPy input error and message (exact). The model is not called,
+/// because there is none, and the samples are not read.
+/// Regression: a range or an index without its model is accepted and silently changes nothing.
+#[test]
+fn model_requirements_match_reference_vectors() {
+    let file = reference_vectors("G327-range-or-index-without-model.json");
+    for case in file["cases"].as_array().unwrap() {
+        let options = &case["options"];
+        let mut mapping = SurrogateMapping::new()
+            .with_default_performance(
+                optional_list::<Vec<f64>>(options, "default_performance").map(Array1::from_vec),
+            )
+            .with_default_feasibility(
+                optional_list::<Vec<f64>>(options, "default_feasibility").map(Array1::from_vec),
+            )
+            .with_performance_trusted_range(optional_matrix(options, "performance_trusted_range"))
+            .unwrap()
+            .with_feasibility_trusted_range(optional_matrix(options, "feasibility_trusted_range"))
+            .unwrap()
+            .with_performance_measure_index(optional_list(options, "performance_measure_index"))
+            .unwrap()
+            .with_feasibility_measure_index(optional_list(options, "feasibility_measure_index"))
+            .unwrap();
+        assert_input_error(mapping.validate(), &case["expected"]);
+        assert_input_error(mapping.response(array![[0.5]].view()), &case["expected"]);
+    }
+    assert!(matches!(
+        SurrogateMapping::new().with_performance_measure_index(Some(Vec::new())),
+        Err(DesignOptError::InvalidInput(message))
+            if message == "performance_measure_index must be None or a nonempty index vector"
+    ));
 }

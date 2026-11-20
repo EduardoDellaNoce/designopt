@@ -1,0 +1,16 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G064-measure-index.json: SurrogateMapping of designoptpy.core with
+  performance_measure_index and feasibility_measure_index.
+- G065-explicit-free-nodes.json: ContinuousVariableMapping.from_design_spaces of
+  designoptpy.core with free_interpolation_nodes.
+- G327-range-or-index-without-model.json: the model requirements of the trusted
+  ranges and measure indices of SurrogateMapping of designoptpy.core.
+
+Each file states its tolerance in its description field or in the test that
+reads it. The native tests read these files, so DesignOptRs keeps the
+DesignOptPy behavior without a Python runtime.
+
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

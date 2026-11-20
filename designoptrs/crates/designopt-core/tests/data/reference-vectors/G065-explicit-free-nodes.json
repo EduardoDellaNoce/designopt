@@ -1,0 +1,593 @@
+{
+  "description": "ContinuousVariableMapping.from_design_spaces with explicit free_interpolation_nodes: one strictly increasing finite vector per functional variable inside its base bounds. Fixed points replace coincident free nodes; then bounds, initial values, and component indices expand over the remaining free nodes. Base and functional bounds are [lower; upper] rows; fixed points use NaN locations for absent entries. Compare exactly (error cases: class and message).",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "explicit nodes with a fixed point at 0.25",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          0.0,
+          0.25,
+          1.0
+        ],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "parameter_points": [
+          [
+            0.0,
+            1.0
+          ],
+          [
+            15.0
+          ]
+        ],
+        "functional_bounds": {
+          "shape": [
+            2,
+            3
+          ],
+          "data": [
+            -1.0,
+            -1.0,
+            0.0,
+            1.0,
+            1.0,
+            5.0
+          ]
+        },
+        "initial_design": [
+          0.0,
+          0.0,
+          2.0
+        ],
+        "component_indices": [
+          [
+            0,
+            1,
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "name": "explicit nodes without fixed points",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          0.0,
+          0.25,
+          1.0
+        ],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "state": "unavailable"
+      },
+      "fixed_point_values": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "parameter_points": [
+          [
+            0.0,
+            0.25,
+            1.0
+          ],
+          [
+            15.0
+          ]
+        ],
+        "functional_bounds": {
+          "shape": [
+            2,
+            4
+          ],
+          "data": [
+            -1.0,
+            -1.0,
+            -1.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            5.0
+          ]
+        },
+        "initial_design": [
+          0.0,
+          0.0,
+          0.0,
+          2.0
+        ],
+        "component_indices": [
+          [
+            0,
+            1,
+            2,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "one vector for two variables",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "free_interpolation_nodes must contain one node vector per functional variable"
+      }
+    },
+    {
+      "name": "decreasing nodes",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable bounds"
+      }
+    },
+    {
+      "name": "node outside the bounds",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          0.0,
+          2.0
+        ],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable bounds"
+      }
+    },
+    {
+      "name": "empty node vector",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 1,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable bounds"
+      }
+    },
+    {
+      "name": "node count 2 with explicit nodes",
+      "base_variable_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          0.0,
+          10.0,
+          1.0,
+          20.0
+        ]
+      },
+      "functional_bounds": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          -1.0,
+          0.0,
+          1.0,
+          5.0
+        ]
+      },
+      "initial_design": [
+        0.0,
+        2.0
+      ],
+      "component_indices": [
+        [
+          0,
+          1
+        ]
+      ],
+      "free_interpolation_nodes": [
+        [
+          0.0,
+          0.25,
+          1.0
+        ],
+        [
+          15.0
+        ]
+      ],
+      "number_of_free_interpolation_nodes": 2,
+      "fixed_point_locations": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.25,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "fixed_point_values": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          0.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "free_interpolation_nodes and number_of_free_interpolation_nodes cannot be combined"
+      }
+    }
+  ]
+}
