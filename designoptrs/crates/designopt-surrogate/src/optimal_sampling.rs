@@ -99,6 +99,17 @@ pub struct OptimalSamplingDiagnostics {
     pub combined_converged: Option<bool>,
     pub reported_optimizer_rows: Option<usize>,
     pub reported_optimizer_iterations: Option<usize>,
+    /// One entry per trial, in trial order. True means that the trial design is the start, not the endpoint.
+    ///
+    /// The rule decides every entry from the original rows, before any replacement. Trial `i` is replaced when
+    /// its endpoint is in the evaluation ledger or equals an earlier endpoint of this call, and its start is
+    /// neither in the ledger nor equal to an earlier start. Equality is exact per coordinate, and `0.0` equals
+    /// `-0.0`. Every entry is false when repeated evaluations are allowed. `trial_results` keeps the endpoints.
+    ///
+    /// A start is not compared with the endpoints of other trials. A replaced start that equals a kept earlier
+    /// endpoint therefore stays marked, and the novelty filter removes it, so the pool can hold fewer rows than
+    /// trials. A start that repeats an earlier start is never a replacement, also when the earlier trial kept
+    /// its endpoint. DesignOptPy reports the same rule in `CandidateSelection.used_start_fallback`.
     pub used_start_fallback: Array1<bool>,
     pub novel_candidates: usize,
     pub regional_candidates: usize,
@@ -172,7 +183,11 @@ impl CandidateStrategy for OptimalRegionalStrategy<'_> {
 }
 
 /// Optimize selected-output limit acquisition independently from every sampled start and return the largest eligible gain.
-/// A known refinement falls back to its novel start before final novelty filtering. Trial evidence retains the original optimizer output.
+/// When repeated evaluations are disabled, a refinement that repeats a ledger design or an earlier refinement of the
+/// same call falls back to its start when that start is neither in the ledger nor a repeat of an earlier start.
+/// Its gain is then recomputed. The final novelty filter keeps the first occurrence of each trial design that is not
+/// in the ledger. `OptimalSamplingDiagnostics::used_start_fallback` states the rule and marks the replaced trials.
+/// Trial evidence retains the original optimizer output.
 pub fn sample_limit_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -192,6 +207,11 @@ pub fn sample_limit_optimal_acquisition(
 
 /// Optimize pure latent uncertainty with a closed constraint, then apply the requested region membership rule.
 /// Intervals include boundaries. One-sided exteriors exclude their boundary. Missing regions fail before work.
+/// Before the membership rule, and when repeated evaluations are disabled, a refinement that repeats a ledger design
+/// or an earlier refinement of the same call falls back to its start when that start is neither in the ledger nor a
+/// repeat of an earlier start, with a recomputed gain. The novelty filter then keeps the first occurrence of each
+/// trial design that is not in the ledger (see `OptimalSamplingDiagnostics::used_start_fallback`).
+/// Trial evidence retains the original optimizer output.
 /// If no eligible result belongs, keep the largest gain and explicitly report regional fallback.
 /// The constraint reads the predicted target mean. When the model declares equal latent and ordinary means
 /// (`PredictionModel::latent_mean_equals_mean`), the constraint on the batch that the acquisition has just
@@ -445,21 +465,19 @@ fn sample_optimal(
         .try_fold(0usize, |sum, report| sum.checked_add(report.iterations?));
     let mut used_start = Array1::from_elem(starts.nrows(), false);
     if !request.allow_repeated_evaluations {
-        // Check each refinement against the ledger independently, before deduplicating the resulting trial pool.
+        // Start replacement. Both novelty masks come from the original rows, before any row changes.
+        // A row is novel when it is not in the ledger and repeats no earlier row of its own matrix.
+        // Replace a trial whose endpoint is not novel by its start when that start is novel.
+        let endpoint_novel = row_mask(
+            &novel_rows(optimized.view(), request.evaluation_ledger, false)?,
+            starts.nrows(),
+        );
+        let start_novel = row_mask(
+            &novel_rows(starts.view(), request.evaluation_ledger, false)?,
+            starts.nrows(),
+        );
         for i in 0..starts.nrows() {
-            if novel_rows(
-                optimized.row(i).insert_axis(Axis(0)),
-                request.evaluation_ledger,
-                false,
-            )?
-            .is_empty()
-                && !novel_rows(
-                    starts.row(i).insert_axis(Axis(0)),
-                    request.evaluation_ledger,
-                    false,
-                )?
-                .is_empty()
-            {
+            if !endpoint_novel[i] && start_novel[i] {
                 optimized.row_mut(i).assign(&starts.row(i));
                 used_start[i] = true;
             }
@@ -545,6 +563,16 @@ fn sample_optimal(
         is_in_requested_region: selected_membership,
         diagnostics,
     })
+}
+
+/// Return one flag per row: true at each index of `selected`, false elsewhere.
+/// Input `selected` holds row indices below `rows`, such as the output of `novel_rows` for a matrix of `rows` rows.
+fn row_mask(selected: &[usize], rows: usize) -> Vec<bool> {
+    let mut mask = vec![false; rows];
+    for &row in selected {
+        mask[row] = true;
+    }
+    mask
 }
 
 /// Error text for a selected-output prediction with the wrong shape.
