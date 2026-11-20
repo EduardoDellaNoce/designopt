@@ -667,7 +667,8 @@ def _first_projected_witness(
         )
         found = np.flatnonzero(holds)
         if found.size:
-            return projected[found[0]]
+            witness: FloatArray = projected[found[0]]
+            return witness
     return None
 
 

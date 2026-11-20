@@ -163,12 +163,12 @@ class GeometryWorkPolicy:
         digits = self.precision_digits
         if isinstance(digits, bool) or not isinstance(digits, int) or not 0 <= digits <= 15:
             raise ValueError("precision_digits must be an integer from 0 to 15")
-        tolerance = self.linear_program_tolerance
-        if (
-            isinstance(tolerance, bool)
-            or not isinstance(tolerance, Real)
-            or not math.isfinite(tolerance)
-            or not 1e-10 <= tolerance <= 1e-3
-        ):
-            raise ValueError("linear_program_tolerance must lie in [1e-10, 1e-3]")
-        object.__setattr__(self, "linear_program_tolerance", float(tolerance))
+        # The annotation admits any value, because a caller can pass a value of another type.
+        tolerance: object = self.linear_program_tolerance
+        message = "linear_program_tolerance must lie in [1e-10, 1e-3]"
+        if isinstance(tolerance, bool) or not isinstance(tolerance, Real):
+            raise ValueError(message)
+        tolerance = float(tolerance)
+        if not math.isfinite(tolerance) or not 1e-10 <= tolerance <= 1e-3:
+            raise ValueError(message)
+        object.__setattr__(self, "linear_program_tolerance", tolerance)

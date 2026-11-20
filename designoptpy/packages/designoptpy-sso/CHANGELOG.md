@@ -366,6 +366,9 @@
   optima of `sampling_box`. Tradeoff: a failed witness search proves nothing, so the rule can remove a cut that still bounds the
   region. The region then grows, can accept bad designs, and seeded runs, measures, and statuses can change. Its effect on run
   time was not measured in this package.
+- New `PlanarRegion(witness_source="evidence")` option, used only with `redundancy_rule="witness"`. `"evidence"` projects the stored
+  definition rows before the update, the update rows, and the current anchors; `"anchors"` projects only the current anchors.
+  Tradeoff: the anchors cost less work but usually remove more cuts without proof, so the region grows more.
 - New `estimate_measure(evaluation_batch_size=None)` keyword of `PlanarRegion` and `CornerRemovalRegion`, and the last field
   `MeasureEstimate.evaluation_batch_size`. A positive batch size draws and classifies the Monte Carlo rows in batches of at most
   that many rows, which bounds temporary memory. The batches continue one row-major stream, so the estimate, its counts, and its
@@ -379,9 +382,6 @@
   normalized description that `geometry_change` and `geometry_is_subset` compare (kind `"box"`, `"convex"`, or `"corner"`, with
   `bounds`, `boundary`, `complete`, and `status`), built with the same steps. An unavailable-geometry error gives an incomplete
   record with its status instead of an exception. Comparisons do not change.
-- New `PlanarRegion(witness_source="evidence")` option, used only with `redundancy_rule="witness"`. `"evidence"` projects the stored
-  definition rows before the update, the update rows, and the current anchors; `"anchors"` projects only the current anchors.
-  Tradeoff: the anchors cost less work but usually remove more cuts without proof, so the region grows more.
 - `LeannessPolicy.END_ONLY` has the value `end-only`.
 - `geometry-incomplete` is appended to `termination_reasons`, and it replaces only a lone `iteration-limit` as `termination_reason`.
 - Compensation metadata reports `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` per row.
