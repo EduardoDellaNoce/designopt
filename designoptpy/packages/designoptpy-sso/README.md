@@ -888,6 +888,17 @@ Rounding and boxes:
 - A box compared with other convex geometry enters as its `2**k` distinct corners, for `k` positive-width coordinates, within `maximum_cells`.
 - Unsupported analytical or custom comparisons raise an error.
 
+Geometry descriptions:
+
+- `describe_geometry(region, *, policy)` in `designoptpy.sso.regions` returns the normalized description that the comparisons use, as a read-only `GeometryDescription` with the fields `kind`, `bounds`, `boundary`, `complete`, and `status`.
+  It uses the same steps as `geometry_change` and `geometry_is_subset`, so a caller can inspect and keep exactly what they compare.
+- `kind="box"`: `boundary` is the `2 x d` matrix of the rounded normalized lower and upper endpoints, and `bounds` equals it.
+  `kind="convex"`: `boundary` holds the sorted unique rounded vertices, and `bounds` their columnwise minimum and maximum.
+  `kind="corner"`: `boundary` holds the merged exposed-face rows (zero-based face axis, plane coordinate, then the lower and the upper limits of the other coordinates), and `bounds` the limits of these faces.
+- An empty convex or corner set has a `boundary` without rows and `bounds=None`.
+- Every unavailable-geometry error of the description path (`work-limit`, `arithmetic-unavailable`, `membership-tolerance`, or `hull-consistency`) gives `complete=False`, `bounds=None`, `boundary=None`, the attempted `kind`, and that `status`.
+  Invalid inputs and analytical or custom regions still raise.
+
 Work limits and unavailable comparisons:
 
 - `GeometryWorkPolicy` limits this work. Pass the policy as `ComponentSsoOptions.geometry_work`.

@@ -366,6 +366,10 @@
   optima of `sampling_box`. Tradeoff: a failed witness search proves nothing, so the rule can remove a cut that still bounds the
   region. The region then grows, can accept bad designs, and seeded runs, measures, and statuses can change. Its effect on run
   time was not measured in this package.
+- New `describe_geometry(region, *, policy)` and `GeometryDescription` in `designoptpy.sso.regions`. The function returns the
+  normalized description that `geometry_change` and `geometry_is_subset` compare (kind `"box"`, `"convex"`, or `"corner"`, with
+  `bounds`, `boundary`, `complete`, and `status`), built with the same steps. An unavailable-geometry error gives an incomplete
+  record with its status instead of an exception. Comparisons do not change.
 - New `PlanarRegion(witness_source="evidence")` option, used only with `redundancy_rule="witness"`. `"evidence"` projects the stored
   definition rows before the update, the update rows, and the current anchors; `"anchors"` projects only the current anchors.
   Tradeoff: the anchors cost less work but usually remove more cuts without proof, so the region grows more.

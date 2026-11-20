@@ -28,6 +28,7 @@ from designoptpy.sso import (
 from designoptpy.sso.regions import (
     AnalyticalRegion,
     GeometryWorkPolicy,
+    describe_geometry,
     geometry_change,
     geometry_is_subset,
 )
@@ -851,3 +852,148 @@ def test_custom_geometry_capability_receives_the_effective_override() -> None:
     assert geometry_is_subset(region, other, maximum_cells=3)
     with pytest.raises(TypeError, match="GeometryComparable"):
         validate_geometry_comparable(AnalyticalRegion(Box([0], [1])))
+
+
+_UNIT_SQUARE = Box([0.0, 0.0], [1.0, 1.0])
+_TRIANGLE = PlanarRegion(
+    _UNIT_SQUARE,
+    cuts=(PlanarCut([0.5, 0.5], [-1.0, -1.0], [1.0, 1.0]),),
+    sampling_bounds=_UNIT_SQUARE,
+)
+_CENTER_BOX = PlanarRegion(_UNIT_SQUARE, sampling_bounds=Box([0.25, 0.25], [0.75, 0.75]))
+
+
+@pytest.mark.parametrize(
+    ("region", "policy", "kind", "status", "boundary", "bounds"),
+    [
+        (
+            BoundingBoxRegion(Box([0.0, 0.0], [10.0, 10.0]), Box([2.0, 1.0], [6.0, 5.0])),
+            GeometryWorkPolicy(),
+            "box",
+            "complete",
+            [[0.2, 0.1], [0.6, 0.5]],
+            [[0.2, 0.1], [0.6, 0.5]],
+        ),
+        (
+            _CENTER_BOX,
+            GeometryWorkPolicy(),
+            "box",
+            "complete",
+            [[0.25, 0.25], [0.75, 0.75]],
+            [[0.25, 0.25], [0.75, 0.75]],
+        ),
+        (
+            _TRIANGLE,
+            GeometryWorkPolicy(),
+            "convex",
+            "complete",
+            [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]],
+            [[0.0, 0.0], [1.0, 1.0]],
+        ),
+        (
+            CornerRemovalRegion(
+                Box([0.0, 0.0], [2.0, 2.0]),
+                cuts=(CornerCut([1.0, 1.0], [True, True]),),
+                sampling_bounds=Box([0.0, 0.0], [2.0, 2.0]),
+            ),
+            GeometryWorkPolicy(),
+            "corner",
+            "complete",
+            [
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.5, 0.5, 1.0],
+                [0.0, 1.0, 0.0, 0.5],
+                [1.0, 0.0, 0.0, 1.0],
+                [1.0, 0.5, 0.5, 1.0],
+                [1.0, 1.0, 0.0, 0.5],
+            ],
+            [[0.0, 0.0], [1.0, 1.0]],
+        ),
+        (
+            ConvexHullRegion.fit(
+                _UNIT_SQUARE,
+                [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]],
+                [True, True, True],
+                classification_tolerance=1e-3,
+            ),
+            GeometryWorkPolicy(),
+            "convex",
+            "membership-tolerance",
+            None,
+            None,
+        ),
+        (_TRIANGLE, GeometryWorkPolicy(maximum_combinations=1), "convex", "work-limit", None, None),
+        (
+            PlanarRegion(
+                _UNIT_SQUARE,
+                cuts=(PlanarCut([1.5, 1.5], [1.0, 1.0], [1.0, 1.0]),),
+                sampling_bounds=_UNIT_SQUARE,
+            ),
+            GeometryWorkPolicy(),
+            "convex",
+            "complete",
+            np.empty((0, 2)),
+            None,
+        ),
+    ],
+    ids=["box", "uncut-planar", "planar", "corner", "hull-tolerance", "work-limit", "empty"],
+)
+def test_describe_geometry_returns_the_normalized_comparison_description(
+    region: BoundingBoxRegion | PlanarRegion | CornerRemovalRegion | ConvexHullRegion,
+    policy: GeometryWorkPolicy,
+    kind: str,
+    status: str,
+    boundary: list[list[float]] | FloatArray | None,
+    bounds: list[list[float]] | None,
+) -> None:
+    """Return the description that the comparisons use, or an incomplete record with a status.
+
+    Parameters
+    ----------
+    region : BoundingBoxRegion, PlanarRegion, CornerRemovalRegion, or ConvexHullRegion
+        Region selected by pytest.
+    policy : GeometryWorkPolicy
+        Work limits and rounding of the description.
+    kind : str
+        Expected description kind.
+    status : str
+        Expected status; ``"complete"`` marks a complete record.
+    boundary : array_like or None
+        Expected normalized boundary rows, or ``None`` for an incomplete record.
+    bounds : array_like or None
+        Expected normalized limits, or ``None``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The fitted box ``[2, 6] x [1, 5]`` in ``[0, 10]^2`` and the uncut envelope
+    ``[0.25, 0.75]^2`` are boxes. The cut ``x + y <= 1`` of the unit square leaves the triangle
+    with the vertices ``(0, 0)``, ``(0, 1)``, and ``(1, 0)``; its ``5 choose 2 = 10`` plane
+    choices exceed a cap of one. The corner cut removes ``x > 1, y > 1`` from ``[0, 2]^2``, so
+    the L shape has six exposed faces. A hull with a positive classification tolerance has no
+    nominal description, and the cut ``x + y >= 3`` excludes the whole envelope, so its convex
+    description has no vertex and no bounds. The box enters the comparison with the triangle
+    as its four corners: the corner ``(0.75, 0.75)`` lies at infinity-norm distance 0.25 from
+    the triangle, and each triangle vertex lies at distance 0.25 from the box, so the change is
+    0.25. An analytical region has no description.
+
+    Regression: Prevents a public description that differs from the comparison description.
+    """
+    description = describe_geometry(region, policy=policy)
+    assert description.kind == kind
+    assert description.status == status
+    assert description.complete == (status == "complete")
+    for actual, expected in ((description.boundary, boundary), (description.bounds, bounds)):
+        if expected is None:
+            assert actual is None
+        else:
+            assert actual is not None
+            assert not actual.flags.writeable
+            np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-12)
+    assert geometry_change(_CENTER_BOX, _TRIANGLE) == pytest.approx(0.25, abs=1e-9)
+    with pytest.raises(ValueError, match="unsupported candidate geometry description"):
+        describe_geometry(AnalyticalRegion(Box([0.0], [1.0])))

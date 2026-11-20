@@ -7,16 +7,17 @@ Coordinates are normalized to their declared design domains. Convex comparisons 
 vertices and bounded optimization.
 Corner comparisons use exposed rectangular faces or partition cells.
 Work limits prevent unbounded geometry enumeration. Unsupported comparisons raise an error instead
-of certifying a result.
+of certifying a result. :func:`describe_geometry` returns the normalized description that the
+comparisons use, so a caller can inspect and keep it.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
 from designoptpy.core.validation import validate_integer
 
@@ -467,6 +468,170 @@ def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> Flo
                     ) from error
                 normalized = normalized[hull.vertices]
     return _sorted_rows(normalized, policy.precision_digits)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class GeometryDescription(ImmutableArrayRecord):
+    """Store the normalized description of one region that the geometry comparisons use.
+
+    Coordinates are normalized to the declared domain, ``(x - lower) / width``, and rounded to
+    ``GeometryWorkPolicy.precision_digits`` decimal places. Row sets are unique and sorted in
+    increasing lexicographic order. Arrays are read-only.
+
+    Attributes
+    ----------
+    kind : str
+        ``"box"``, ``"convex"``, or ``"corner"``: the description that the region enters the
+        comparisons with, also when the description is incomplete.
+    bounds : FloatArray | None
+        Shape ``(2, d)``: the lower and upper limits of the description in normalized
+        coordinates. ``"box"``: equal to ``boundary``. ``"convex"``: the columnwise minimum
+        and maximum of the vertex rows. ``"corner"``: the plane coordinate of each face row
+        updates the column of its face axis, and its other-axis limits update the other
+        columns. ``None`` when incomplete, or when ``boundary`` has no row (empty geometry).
+    boundary : FloatArray | None
+        ``"box"``: the ``(2, d)`` matrix of the rounded lower and upper endpoints.
+        ``"convex"``: the ``(n, d)`` sorted unique rounded vertices. ``"corner"``: the
+        ``(n, 2 d)`` merged exposed-face rows: the zero-based face axis, the plane coordinate,
+        then the lower limits and the upper limits of the other coordinates in increasing
+        coordinate order. Zero rows describe completed empty geometry. ``None`` when
+        incomplete.
+    complete : bool
+        Whether the description was built within the work and arithmetic limits.
+    status : str
+        ``"complete"``, or the status of the unavailable-geometry error that stopped the
+        description: ``"work-limit"``, ``"arithmetic-unavailable"``,
+        ``"membership-tolerance"``, or ``"hull-consistency"``.
+    """
+
+    kind: str
+    bounds: FloatArray | None
+    boundary: FloatArray | None
+    complete: bool
+    status: str
+
+
+def describe_geometry(
+    region: CandidateRegion, *, policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK
+) -> GeometryDescription:
+    """Return the canonical normalized description that the geometry comparisons use.
+
+    The function builds the description of :func:`geometry_change` and
+    :func:`geometry_is_subset` with the same private steps, so the record is exactly what the
+    comparisons compare:
+
+    - a bounding-box region, an unfitted hull, and a planar region without cuts are boxes
+      (kind ``"box"``): the fitted box, the pending box, or the envelope, or the domain when
+      the region is uninitialized;
+    - a fitted hull and a planar region with cuts are convex sets (kind ``"convex"``),
+      described by their vertices; a positive configured membership tolerance gives an
+      incomplete record with status ``"membership-tolerance"``, the planar reconstruction is
+      limited by ``maximum_combinations`` (``"work-limit"``) and by its arithmetic
+      (``"arithmetic-unavailable"``);
+    - a corner-removal region is described by its merged exposed faces (kind ``"corner"``),
+      limited by ``maximum_cells`` (``"work-limit"``).
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Bounding-box, convex-hull, planar, or corner-removal region.
+    policy : GeometryWorkPolicy, default=GeometryWorkPolicy()
+        Work limits and ``precision_digits``, the rounding of the description.
+
+    Returns
+    -------
+    GeometryDescription
+        Kind, bounds, boundary, completion flag, and status. Every unavailable-geometry error
+        of the description path gives an incomplete record: ``complete=False``,
+        ``bounds=None``, ``boundary=None``, the kind of the attempted description, and the
+        status of the error.
+
+    Raises
+    ------
+    TypeError
+        ``policy`` is not a ``GeometryWorkPolicy``.
+    ValueError
+        The region is analytical or custom (``"unsupported candidate geometry
+        description"``), or the region itself is invalid, for example a planar region with
+        evidence but without an envelope.
+
+    Notes
+    -----
+    One normalized format lets one metric compare different representations: a box enters a
+    comparison with convex geometry as its corners, and a convex set is the convex hull of its
+    vertices, so redundant points can be dropped without changing the set. Rounding gives
+    every path one resolution, so rows that differ only by floating-point error become one row
+    and equal sets compare as zero. The supported numeric domain is finite normalized
+    coordinates; a description whose normalized coordinates are not finite is incomplete with
+    status ``"arithmetic-unavailable"``.
+    """
+    policy = _work_policy(policy, None)
+    box = _box_description(region)
+    if box is not None:
+        endpoints = np.round(
+            region.bounds.unit_coordinates(box.as_array()), policy.precision_digits
+        )
+        return GeometryDescription(
+            kind="box", bounds=endpoints, boundary=endpoints, complete=True, status="complete"
+        )
+    if isinstance(region, CornerRemovalRegion):
+        kind = "corner"
+    elif isinstance(region, (ConvexHullRegion, PlanarRegion)):
+        kind = "convex"
+    else:
+        raise ValueError("unsupported candidate geometry description")
+    try:
+        boundary = (
+            _corner_faces(region, policy) if kind == "corner" else _convex_vertices(region, policy)
+        )
+    except GeometryUnavailableError as error:
+        return GeometryDescription(
+            kind=kind, bounds=None, boundary=None, complete=False, status=error.status
+        )
+    return GeometryDescription(
+        kind=kind,
+        bounds=_description_bounds(boundary, corner=kind == "corner"),
+        boundary=boundary,
+        complete=True,
+        status="complete",
+    )
+
+
+def _description_bounds(boundary: FloatArray, *, corner: bool) -> FloatArray | None:
+    """Return the normalized lower and upper limits of a vertex or face description.
+
+    Parameters
+    ----------
+    boundary : FloatArray
+        Rounded vertex rows ``(n, d)``, or corner face rows ``(n, 2 d)`` as
+        :func:`_corner_faces` returns them.
+    corner : bool
+        True for face rows.
+
+    Returns
+    -------
+    FloatArray | None
+        Shape ``(2, d)``: the columnwise limits. For face rows, the plane coordinate of each
+        row updates the column of its face axis, and its other-axis lower and upper limits
+        update the other columns. ``None`` for a description without rows.
+    """
+    if not boundary.shape[0]:
+        return None
+    if not corner:
+        return np.vstack((np.min(boundary, axis=0), np.max(boundary, axis=0)))
+    dimension = boundary.shape[1] // 2
+    lower = np.full(dimension, np.inf)
+    upper = np.full(dimension, -np.inf)
+    for axis in range(dimension):
+        faces = boundary[boundary[:, 0] == axis]
+        if not faces.shape[0]:
+            continue
+        other = [column for column in range(dimension) if column != axis]
+        lower[axis] = min(lower[axis], float(np.min(faces[:, 1])))
+        upper[axis] = max(upper[axis], float(np.max(faces[:, 1])))
+        lower[other] = np.minimum(lower[other], np.min(faces[:, 2 : 1 + dimension], axis=0))
+        upper[other] = np.maximum(upper[other], np.max(faces[:, 1 + dimension :], axis=0))
+    return np.vstack((lower, upper))
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:

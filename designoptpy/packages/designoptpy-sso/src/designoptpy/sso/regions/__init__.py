@@ -38,9 +38,11 @@ from .corner import (
     prune_corner_cuts,
 )
 from .geometry import (
+    GeometryDescription,
     GeometryEvidence,
     GeometryUnavailableError,
     GeometryWorkPolicy,
+    describe_geometry,
     geometry_change,
     geometry_change_evidence,
     geometry_is_subset,
@@ -75,6 +77,7 @@ __all__ = [
     "CornerRemovalRegion",
     "CornerTrimmingOptions",
     "GeometryComparable",
+    "GeometryDescription",
     "GeometryEvidence",
     "GeometryUnavailableError",
     "GeometryWorkPolicy",
@@ -92,6 +95,7 @@ __all__ = [
     "SamplingResult",
     "TrimmableCandidateRegion",
     "all_corner_directions",
+    "describe_geometry",
     "geometry_change",
     "geometry_change_evidence",
     "geometry_is_subset",
