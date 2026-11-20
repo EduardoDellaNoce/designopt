@@ -1948,6 +1948,16 @@ An export never replaces an existing file: an existing destination raises `FileE
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.
 
+`export_results_workbook` writes the same rows as an Excel workbook (`.xlsx`) and needs the `io` extra.
+Its sheet `Results` adds three leading columns: `projection` (the zero-based panel index), `x_variable`, and `y_variable` (the names of the panel axes).
+The other columns are those of the CSV table, and the uniqueness suffix of repeated headings covers the three leading columns too.
+After 1,048,575 data rows, the rows continue on `Results 2`, `Results 3`, and so on, each with the header row; no row limit rejects the export.
+The last sheet `Columns` describes every `Results` column: `column` (the written heading), `kind` (`projection`, `axis`, `design`, `measure`, `deficit`, or `label`), `source` (the name before the suffix), `index` (the zero-based variable or quantity index), and `unit`.
+A finite number is a numeric cell. An infinity or NaN is the text `inf`, `-inf`, or `nan`, because an XLSX numeric cell cannot hold it; an unavailable value is a blank cell.
+Names and units get the apostrophe rule of the CSV table, which OpenPyXL also needs: it would write a text that starts with `=` as a formula.
+A name or unit with a control character other than tab, line feed, or carriage return fails before anything is written, and so does a table wider than 16,384 columns.
+Writing takes about 0.2 ms per row with OpenPyXL, about 20 times the CSV table. The X-Ray window keeps writing `results.csv`.
+
 ### Resource limits and trust
 
 Model projection work admits at most 2,000,000 samples per request, the pairs times the samples per pair.

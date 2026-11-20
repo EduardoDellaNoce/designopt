@@ -2125,7 +2125,8 @@ class XRayController:
         export resolution defaults to 300 dots per inch. It also writes a comma-separated
         values (CSV) table to ``results.csv`` and a compressed NumPy archive to ``data.npz``.
 
-        The application has no workbook writer, so its table uses CSV.
+        The application writes the table as CSV. ``XRaySession.export_results_workbook``
+        writes the same rows as an Excel workbook.
 
         Parameters
         ----------

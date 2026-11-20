@@ -4,9 +4,11 @@
 """Write Box X-Ray session results to files and to a portable session record.
 
 The ``XRaySession`` export methods call these functions. A projection table is a
-comma-separated values (CSV) file with one row per sample. An archive is a compressed NumPy
-(NPZ) file with the bounds, the projection arrays, the optimization diagnostics, and the
-session record. Converting values to such a file representation is serialization.
+comma-separated values (CSV) file with one row per sample. A results workbook is an Excel
+workbook (XLSX) with the same rows and a sheet that describes each column. An archive is a
+compressed NumPy (NPZ) file with the bounds, the projection arrays, the optimization
+diagnostics, and the session record. Converting values to such a file representation is
+serialization.
 
 Notes
 -----
@@ -24,9 +26,11 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+import re
 import uuid
-from collections.abc import Iterator, Mapping
-from dataclasses import asdict, fields, is_dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -48,6 +52,14 @@ if TYPE_CHECKING:
     from ._xray_runtime import XRaySession
 
 _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+# Data rows of one results sheet. The Excel grid holds 1,048,576 rows, and the first row of
+# every results sheet repeats the header.
+_WORKSHEET_DATA_ROWS = 1_048_575
+# Columns of the Excel grid.
+_WORKSHEET_COLUMNS = 16_384
+# Control characters that an XLSX text cell cannot store: C0 controls except tab, line feed,
+# and carriage return.
+_XLSX_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 # Archive member order of the evaluator metadata arrays.
 _ARCHIVED_ARRAYS = (
@@ -700,12 +712,149 @@ def _export_results_table(
         with staged.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow(header)
-            for block in _iter_csv_blocks(session):
+            for _, block in _iter_csv_blocks(session):
                 writer.writerows(block)
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
     return path
+
+
+def _export_results_workbook(
+    session: XRaySession, filename: str | Path, *, current: ConfigurationCapture | None = None
+) -> Path:
+    """Write the current projections as an Excel results workbook (XLSX).
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session whose current projections the workbook stores.
+    filename : str | Path
+        Destination of the new workbook. It must not exist.
+    current : ConfigurationCapture or None, default=None
+        Capture of ``session.domain`` for the freshness check; see
+        :meth:`XRaySession.export_results_workbook`. None captures the inputs now.
+
+    Returns
+    -------
+    Path
+        Path of the written workbook.
+
+    Raises
+    ------
+    ImportError
+        If OpenPyXL is not installed.
+    RuntimeError
+        If no projections were evaluated.
+    FileExistsError
+        If the destination exists.
+    ValueError
+        If the projections are stale, the table is wider than 16,384 columns, or a name or
+        unit holds a control character.
+
+    Notes
+    -----
+    The checks run before anything is written. The rows stream from the retained arrays
+    into a write-only OpenPyXL workbook, which is saved to a temporary sibling file and then
+    renamed to the destination, so a failure publishes no partial workbook.
+    """
+    try:
+        from openpyxl import Workbook
+    except ImportError as error:
+        raise ImportError(
+            "Excel results workbooks require the optional dependency: "
+            "pip install 'designoptpy-core[io]'"
+        ) from error
+    if not session.projections:
+        raise RuntimeError(
+            "export_results_workbook requires evaluated projections; "
+            "call evaluate_projections first"
+        )
+    _validate_export_freshness(session, include_optimization=False, current=current)
+    columns = [
+        _TableColumn("projection", "projection", "projection"),
+        _TableColumn("x_variable", "axis", "x_variable"),
+        _TableColumn("y_variable", "axis", "y_variable"),
+        *_table_columns(session),
+    ]
+    if len(columns) > _WORKSHEET_COLUMNS:
+        raise ValueError(
+            f"the results workbook holds at most 16,384 columns; this table has {len(columns):,}"
+        )
+    headers = _unique_headers([column.name for column in columns])
+    variable_names = [item.name for item in session.domain.variables]
+    for text in (
+        *headers,
+        *(column.source for column in columns),
+        *(column.unit or "" for column in columns),
+        *variable_names,
+    ):
+        if _XLSX_CONTROL_CHARACTERS.search(text):
+            raise ValueError(f"the results workbook cannot store control characters; rename {text}")
+    header_row = [_spreadsheet_safe_text(item) for item in headers]
+    axis_names = [_spreadsheet_safe_text(name) for name in variable_names]
+    path = Path(filename)
+    _require_new_destination(path)
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.xlsx")
+    workbook = Workbook(write_only=True)
+    try:
+        sheets = 1
+        sheet = workbook.create_sheet("Results")
+        sheet.append(header_row)
+        written = 0
+        for panel_index, block in _iter_csv_blocks(session):
+            first, second = session.projections[panel_index].dimensions
+            prefix: list[object] = [panel_index, axis_names[first], axis_names[second]]
+            for row in block:
+                if written == _WORKSHEET_DATA_ROWS:
+                    sheets += 1
+                    sheet = workbook.create_sheet(f"Results {sheets}")
+                    sheet.append(header_row)
+                    written = 0
+                sheet.append([*prefix, *(_workbook_cell(value) for value in row)])
+                written += 1
+        description = workbook.create_sheet("Columns")
+        description.append(["column", "kind", "source", "index", "unit"])
+        for header, column in zip(header_row, columns, strict=True):
+            description.append(
+                [
+                    header,
+                    column.kind,
+                    _spreadsheet_safe_text(column.source),
+                    column.index,
+                    None if not column.unit else _spreadsheet_safe_text(column.unit),
+                ]
+            )
+        workbook.save(staged)
+        staged.replace(path)
+    finally:
+        workbook.close()
+        staged.unlink(missing_ok=True)
+    return path
+
+
+def _workbook_cell(value: object) -> object:
+    """Return one table value in its results-workbook cell form.
+
+    Parameters
+    ----------
+    value : object
+        A value of :func:`_iter_csv_blocks`: a float, a Boolean, a fixed text, or ``None``.
+
+    Returns
+    -------
+    object
+        A finite float unchanged, a nonfinite float as the text ``inf``, ``-inf``, or
+        ``nan``, and every other value unchanged; ``None`` is a blank cell.
+
+    Notes
+    -----
+    An XLSX numeric cell cannot hold infinity or NaN, so these values become fixed texts that
+    a reader can tell apart from a blank cell.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")
+    return value
 
 
 def _require_new_destination(path: Path) -> None:
@@ -798,6 +947,32 @@ def _validate_export_freshness(
         raise ValueError("stale optimization results: optimize again before export")
 
 
+@dataclass(frozen=True, slots=True)
+class _TableColumn:
+    """Describe one column of a results table before the uniqueness suffix.
+
+    Attributes
+    ----------
+    name : str
+        Heading before the uniqueness suffix, such as ``deficit_q``.
+    kind : str
+        ``projection``, ``axis``, ``design``, ``measure``, ``deficit``, or ``label``.
+    source : str
+        The variable name, the quantity name or ``performance_<index>``, or the reserved
+        heading of a projection, axis, or label column.
+    index : int | None, default=None
+        Zero-based variable or quantity index of a design, measure, or deficit column.
+    unit : str | None, default=None
+        Variable unit of a design column, or quantity unit of a measure column.
+    """
+
+    name: str
+    kind: str
+    source: str
+    index: int | None = None
+    unit: str | None = None
+
+
 def _csv_header(session: XRaySession) -> list[str]:
     """Return unique table headings aligned with the retained array widths.
 
@@ -809,7 +984,56 @@ def _csv_header(session: XRaySession) -> list[str]:
     Returns
     -------
     list[str]
-        Variable, measure, deficit, and label headings in column order.
+        Variable, measure, deficit, and label headings in column order, after the suffix
+        rule of :func:`_unique_headers`.
+
+    Raises
+    ------
+    ValueError
+        As :func:`_table_columns`.
+    """
+    return _unique_headers([column.name for column in _table_columns(session)])
+
+
+def _unique_headers(names: Sequence[str]) -> list[str]:
+    """Return the headings with a numeric suffix on every repeat.
+
+    Parameters
+    ----------
+    names : Sequence[str]
+        Headings in column order.
+
+    Returns
+    -------
+    list[str]
+        The headings in order. A heading equal to an earlier output heading after Unicode
+        case folding gets the first free suffix ``_1``, ``_2``, and so on.
+    """
+    used: set[str] = set()
+    output: list[str] = []
+    for name in names:
+        candidate = name
+        counter = 1
+        while candidate.casefold() in used:
+            candidate = f"{name}_{counter}"
+            counter += 1
+        used.add(candidate.casefold())
+        output.append(candidate)
+    return output
+
+
+def _table_columns(session: XRaySession) -> list[_TableColumn]:
+    """Return the variable, measure, deficit, and label columns of the results table.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session with the retained projections.
+
+    Returns
+    -------
+    list[_TableColumn]
+        Columns in table order, aligned with the retained array widths.
 
     Raises
     ------
@@ -820,11 +1044,13 @@ def _csv_header(session: XRaySession) -> list[str]:
     Notes
     -----
     Deficit columns use the quantity names. Without quantity names, and for deficit columns
-    beyond the named quantities, the columns are ``performance_<index>``. A heading that
-    repeats another, compared without letter case, gets a numeric suffix.
+    beyond the named quantities, the columns are ``performance_<index>``. Measure columns
+    exist only when the projections retain raw performance measures.
     """
-    variable_names = tuple(item.name for item in session.domain.variables)
-    quantity_names = tuple(item.name for item in session.domain.quantities_of_interest)
+    variables = session.domain.variables
+    quantities = session.domain.quantities_of_interest
+    variable_names = tuple(item.name for item in variables)
+    quantity_names = tuple(item.name for item in quantities)
     widths = {np.asarray(item.performance_deficit).shape[1] for item in session.projections}
     if len(widths) > 1:
         raise ValueError("retained evaluator schema must remain consistent across projections")
@@ -848,30 +1074,41 @@ def _csv_header(session: XRaySession) -> list[str]:
         quantity_names[index] if index < len(quantity_names) else f"performance_{index}"
         for index in range(raw_width)
     ]
-    names = [
-        *variable_names,
-        *(f"measure_{name}" for name in raw_names),
-        *(f"deficit_{name}" for name in quantity_names),
-        "classification",
-        "is_good_performance",
-        "is_physically_feasible",
-        "is_valid",
-        "model_rejected",
+    return [
+        *(
+            _TableColumn(name, "design", name, index, variables[index].unit)
+            for index, name in enumerate(variable_names)
+        ),
+        *(
+            _TableColumn(
+                f"measure_{name}",
+                "measure",
+                name,
+                index,
+                quantities[index].unit if index < len(quantities) else None,
+            )
+            for index, name in enumerate(raw_names)
+        ),
+        *(
+            _TableColumn(f"deficit_{name}", "deficit", name, index)
+            for index, name in enumerate(quantity_names)
+        ),
+        *(
+            _TableColumn(name, "label", name)
+            for name in (
+                "classification",
+                "is_good_performance",
+                "is_physically_feasible",
+                "is_valid",
+                "model_rejected",
+            )
+        ),
     ]
-    used: set[str] = set()
-    output: list[str] = []
-    for name in names:
-        candidate = name
-        counter = 1
-        while candidate.casefold() in used:
-            candidate = f"{name}_{counter}"
-            counter += 1
-        used.add(candidate.casefold())
-        output.append(candidate)
-    return output
 
 
-def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[list[list[object]]]:
+def _iter_csv_blocks(
+    session: XRaySession, block_rows: int = 8192
+) -> Iterator[tuple[int, list[list[object]]]]:
     """Yield the table rows of the retained samples in blocks: design, measures, deficits, labels.
 
     Parameters
@@ -883,10 +1120,10 @@ def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[l
 
     Yields
     ------
-    list[list[object]]
-        Rows of one block, each aligned with :func:`_csv_header`. Values are Python floats,
-        Booleans, and texts. ``model_rejected`` is ``None`` when the projection has no
-        rejection mask.
+    tuple[int, list[list[object]]]
+        The zero-based index of the retained projection and the rows of one block, each
+        aligned with :func:`_csv_header`. Values are Python floats, Booleans, and texts.
+        ``model_rejected`` is ``None`` when the projection has no rejection mask.
 
     Raises
     ------
@@ -902,7 +1139,7 @@ def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[l
     :meth:`StoredProjectionEvaluation.as_projection_evaluation`, because each of its
     properties selects a new copy of its rows.
     """
-    for panel in session.projections:
+    for panel_index, panel in enumerate(session.projections):
         projection = (
             panel.as_projection_evaluation()
             if isinstance(panel, StoredProjectionEvaluation)
@@ -938,16 +1175,19 @@ def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[l
             labels = zip(
                 classification, good.tolist(), feasible.tolist(), valid, rejected, strict=True
             )
-            yield [
-                [*design, *measures, *deficits, *label]
-                for design, measures, deficits, label in zip(
-                    projection.samples[block].tolist(),
-                    raw_measures[block].tolist(),
-                    deficit[block].tolist(),
-                    labels,
-                    strict=True,
-                )
-            ]
+            yield (
+                panel_index,
+                [
+                    [*design, *measures, *deficits, *label]
+                    for design, measures, deficits, label in zip(
+                        projection.samples[block].tolist(),
+                        raw_measures[block].tolist(),
+                        deficit[block].tolist(),
+                        labels,
+                        strict=True,
+                    )
+                ],
+            )
 
 
 def _metadata_value(projection: ProjectionPanel, name: str) -> object | None:

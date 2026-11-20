@@ -53,6 +53,7 @@ from ._xray_domain import (
 from ._xray_export import (
     _export_npz,
     _export_results_table,
+    _export_results_workbook,
     _metadata_value,
     _session_record,
     _validate_export_freshness,
@@ -2169,6 +2170,69 @@ class XRaySession:
             If the projections are stale.
         """
         return _export_results_table(self, filename, current=current)
+
+    def export_results_workbook(
+        self, filename: str | Path, *, current: ConfigurationCapture | None = None
+    ) -> Path:
+        """Write the rows of the current projections as an Excel results workbook (XLSX).
+
+        The sheet ``Results`` holds a header row and one row per projection sample, panel by
+        panel in the order of the retained projections. Its columns are ``projection`` (the
+        zero-based panel index), ``x_variable`` and ``y_variable`` (the names of the panel
+        axes), and then the columns of :meth:`export_results_table`: one per design variable,
+        ``measure_<q>`` per quantity when raw measures are retained, ``deficit_<q>`` per
+        quantity (the raw normalized deficit, before activation), ``classification``
+        (``Rejected``, else ``PhysicallyInfeasible``, else ``Valid`` for a good row, else
+        ``Bad``), ``is_good_performance``, ``is_physically_feasible``, ``is_valid``, and
+        ``model_rejected`` (blank without a rejection mask). A heading equal to an earlier one
+        after case folding gets the suffix ``_1``, ``_2``, and so on, the three leading columns
+        included. After 1,048,575 data rows, the rows continue on ``Results 2``,
+        ``Results 3``, and so on, each with the header row. The last sheet ``Columns`` holds
+        ``column``, ``kind`` (``projection``, ``axis``, ``design``, ``measure``, ``deficit``,
+        or ``label``), ``source`` (the name before the suffix), ``index`` (the zero-based
+        variable or quantity index), and ``unit`` of every ``Results`` column.
+
+        A finite number is a numeric cell, a nonfinite number the text ``inf``, ``-inf``, or
+        ``nan``, and an unavailable value a blank cell. A name or unit that starts with a
+        spreadsheet formula character, after leading spaces, gets an apostrophe, as in the
+        CSV table. The workbook is written to a temporary file and then renamed, so a failure
+        leaves no partial workbook. No row or byte limit rejects the export.
+
+        Parameters
+        ----------
+        filename : str | Path
+            Destination of the new workbook. It must not exist.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` for the freshness check, as in
+            :meth:`export_results_table`. None captures the inputs now.
+
+        Returns
+        -------
+        Path
+            Path of the written workbook.
+
+        Raises
+        ------
+        ImportError
+            If OpenPyXL is not installed: ``pip install 'designoptpy-core[io]'``.
+        RuntimeError
+            If no projections were evaluated.
+        FileExistsError
+            If the destination exists. An export never replaces earlier evidence.
+        ValueError
+            If the projections are stale, the table is wider than 16,384 columns (the Excel
+            grid), or a name or unit holds a control character other than tab, line feed, or
+            carriage return, which an XLSX text cell cannot store.
+
+        Notes
+        -----
+        Theory: an XLSX numeric cell cannot hold infinity or NaN, so these values are texts
+        that a reader can tell from a blank cell. OpenPyXL writes a text that starts with
+        ``=`` as a formula, so the apostrophe rule is also needed for the workbook to keep a
+        name as text. Cost: writing takes about 0.2 ms per row with OpenPyXL, about 20 times
+        the CSV table, so prefer :meth:`export_results_table` for very large projections.
+        """
+        return _export_results_workbook(self, filename, current=current)
 
     def session_record(self, *, current: ConfigurationCapture | None = None) -> dict[str, object]:
         """Return a portable record of the inputs, results, and their freshness.
