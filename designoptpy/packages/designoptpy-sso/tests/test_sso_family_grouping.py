@@ -3816,7 +3816,9 @@ def test_only_disjoint_regions_are_certified_infeasible() -> None:
     also with the default numerical search on. Caller rows ``x <= -0.5`` of the physical
     constraint exclude the whole square, so they prove emptiness of overlapping regions too.
     ``x + y <= 0.5`` and ``x + y >= 0.5`` share the line ``x + y = 0.5``, which has no volume:
-    the program cannot decide it, and the result must not be a certified emptiness.
+    the program cannot decide it (``s = 0``), and the result must not be a certified emptiness.
+    Its minimax point lies on that line, and both regions accept the points of the line, so the
+    check of the undecided point makes it the witness.
 
     Regression: Prevent a missing proof for separated regions and a false proof for touching
     regions.
@@ -3840,9 +3842,78 @@ def test_only_disjoint_regions_are_certified_infeasible() -> None:
     assert excluded.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
     touching = (_half_plane([0.5, 0.0], [-1.0, -1.0]), _half_plane([0.5, 0.0], [1.0, 1.0]))
     undecided = find_common_design(touching, _NO_NUMERICAL_SEARCH)
-    assert undecided.outcome is SearchOutcome.SEARCH_MISS
+    assert undecided.outcome is SearchOutcome.FEASIBLE
+    assert undecided.reason == "linear-program"
     assert undecided.linear_program is not None
     assert undecided.linear_program.decision == "undecided"
+    assert undecided.design is not None
+    np.testing.assert_allclose(np.sum(undecided.design), 0.5, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("constraint", "outcome", "reason"),
+    [
+        (
+            lambda x: np.array([x[0] - 0.4, 0.4 + 5e-7 - x[0]]),
+            SearchOutcome.FEASIBLE,
+            "linear-program",
+        ),
+        (lambda x: np.array([1.0]), SearchOutcome.SEARCH_MISS, "score-search-disabled"),
+    ],
+)
+def test_common_design_checks_the_point_of_an_undecided_linear_program(
+    constraint: Callable[[FloatArray], FloatArray],
+    outcome: SearchOutcome,
+    reason: str,
+) -> None:
+    """The minimax point of an undecided test becomes the witness only when it passes the check.
+
+    Parameters
+    ----------
+    constraint : Callable[[FloatArray], FloatArray]
+        Physical inequality residuals of one design.
+    outcome : SearchOutcome
+        Expected outcome of the search.
+    reason : str
+        Expected reason of the result.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The caller rows ``x0 <= 0.4`` and ``x0 >= 0.4 + 5e-7`` exclude each other by ``5e-7``,
+    below the allowance ``feasibility_tolerance = 1e-6``, so the test is undecided. Its minimax
+    point is ``0.4 + 2.5e-7``. (a) The physical constraint is the pair of rows itself: both
+    residuals are ``2.5e-7 <= 1e-6`` at that point, so it is a physically feasible witness.
+    (b) The physical constraint rejects every design, so the point fails the check, and the
+    search miss stands with the test evidence.
+
+    Regression: The point of an undecided test is ignored, or a point that fails the check
+    becomes a witness.
+    """
+    box = Box([0.0], [1.0])
+    result = find_common_design(
+        [BoundingBoxRegion(box, box)],
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            constraint_function=constraint,
+            feasibility_tolerance=1e-6,
+            physical_linear_inequalities=(
+                np.array([[1.0], [-1.0]]),
+                np.array([0.4, -(0.4 + 5e-7)]),
+            ),
+        ),
+    )
+    assert result.outcome is outcome and result.reason == reason
+    assert result.linear_program is not None
+    assert result.linear_program.decision == "undecided"
+    if outcome is SearchOutcome.FEASIBLE:
+        assert result.design is not None
+        np.testing.assert_allclose(result.design, [0.4 + 2.5e-7], rtol=0.0, atol=1e-9)
 
 
 def test_extreme_row_coefficients_give_no_false_decision() -> None:

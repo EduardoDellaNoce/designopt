@@ -414,6 +414,13 @@
 - `PolyhedralIntersection.minimax_point` keeps the LP point of every optimum, for every decision: the design of smallest largest
   normalized residual, clipped to the common bounds. It equals `point` for an interior decision and is `None` without an LP optimum.
   Before, an empty or undecided test kept no point.
+- Result-signal change: `find_common_design` also checks the minimax point of an undecided linear-program test as a witness
+  candidate, with the check of every other candidate (membership-signed score at most zero, exact common bounds, and physical
+  residuals at most `feasibility_tolerance`). A subset whose test is undecided and whose point passes becomes feasible (reason
+  `"linear-program"`, `linear_program.decision == "undecided"`) instead of a search miss, for example two planar regions that touch
+  along a plane, or a system that is empty only by a margin below the caller-row allowance. `accept_linear_program_witness` takes the
+  same candidate in the early test. Grouping, commonality, and family results can change. The check costs at most one scored row
+  and one physical call per undecided test, and it trusts no LP output, so a verified witness cannot be false.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.

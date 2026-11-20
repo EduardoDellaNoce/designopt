@@ -17,8 +17,9 @@ every variant's region. Such a design is a witness of the shared feasibility.
    then verifies the start and the proposal independently.
 4. It keeps the retained witness unless the verified refinement has a strictly lower score.
 5. Without a witness, when every region is a planar or a bounding-box region, one linear
-   program decides the polyhedral intersection (:mod:`.polyhedral`): its Chebyshev center is
-   verified like any witness, and a checked Farkas certificate proves emptiness.
+   program decides the polyhedral intersection (:mod:`.polyhedral`): its point (the Chebyshev
+   center of an interior test or the minimax point of an undecided test) is verified like any
+   witness, and a checked Farkas certificate proves emptiness.
 
 A product's solution space lies inside its declared design space, so a shared design must lie in
 every member's declared ``bounds``. A membership box is a box outside which a region's
@@ -672,10 +673,12 @@ class CommonDesignOptions(ImmutableArrayRecord):
         early certificate wins where the score search could find a witness. A subset that
         the score search decides pays one linear program more.
     accept_linear_program_witness : bool, default=False
-        Whether the early test also returns its verified Chebyshev center, with reason
-        ``"linear-program"``, instead of running the score search. It requires
-        ``linear_program_before_score_search``. This reduces search thoroughness: the
-        returned design is the center of the largest inscribed ball, not the design with the
+        Whether the early test also returns its verified point, with reason
+        ``"linear-program"``, instead of running the score search: the Chebyshev center of an
+        interior test or the minimax point of an undecided test. A point that fails the check
+        continues with the score search. It requires ``linear_program_before_score_search``.
+        This reduces search thoroughness: the returned design is the center of the largest
+        inscribed ball (or the point of smallest largest residual), not the design with the
         best score, so witness designs, scores, and the starts of later cost solves change.
     store_certificate_core : bool, default=False
         Whether a family subset search also proves the infeasible core of a linear-program
@@ -824,10 +827,13 @@ def find_common_design(
     5. Without a witness, and with ``check_with_linear_program``, it runs the linear-program
        intersection test when every region is a planar or a bounding-box region (see
        :func:`~designoptpy.sso.family.polyhedral.polyhedral_intersection`). It verifies the
-       Chebyshev center like any other witness (reason ``"linear-program"``). A checked Farkas
-       certificate returns ``CERTIFIED_INFEASIBLE`` with reason
-       ``"linear-program-certificate"``. Otherwise the search miss stands. The test also runs
-       after a disabled score search. ``linear_program`` of the result keeps the evidence.
+       point of the test like any other witness (reason ``"linear-program"``): the Chebyshev
+       center of an interior test or the minimax point of an undecided test. The check is the
+       one of step 2: a membership-signed score at most zero, the exact common bounds, and the
+       physical residuals at most ``feasibility_tolerance``. A checked Farkas certificate
+       returns ``CERTIFIED_INFEASIBLE`` with reason ``"linear-program-certificate"``. Otherwise
+       the search miss stands. The test also runs after a disabled score search.
+       ``linear_program`` of the result keeps the evidence.
        With ``linear_program_before_score_search``, the test runs before step 3 instead when
        step 2 retains no witness; see :class:`CommonDesignOptions`.
 
@@ -847,7 +853,9 @@ def find_common_design(
         Reasons: ``"no-regions"``, ``"disjoint-bounds"``, ``"existing-design"`` (a known
         design or retained sample), ``"score-search-disabled"``, ``"score-search-proposal"``
         (the verified solver proposal), ``"score-search-start"`` (the verified start),
-        ``"score-search-miss"``, ``"linear-program"`` (the verified Chebyshev center),
+        ``"score-search-miss"``, ``"linear-program"`` (the verified point of the
+        linear-program test: the Chebyshev center of an interior test or the minimax point of
+        an undecided test; ``linear_program.decision`` tells which),
         ``"linear-program-certificate"`` (certified emptiness), and ``"cancelled"``.
 
     Raises
@@ -883,6 +891,9 @@ def find_common_design(
     Thin overlaps hold no retained sample, and the score search, which is nonsmooth at region
     boundaries, can stall on them. Disjoint regions with overlapping boxes are not proved
     empty by the bounds. The linear-program step decides both cases for planar and box regions.
+    An intersection of zero volume, such as two regions that touch along a plane, is undecided;
+    its minimax point lies on the shared plane, so the check makes it the witness when every
+    region accepts it. The check trusts no LP output, so a verified point cannot be false.
     """
     return _find_common_design(regions, options)
 
@@ -907,9 +918,9 @@ def _find_common_design(
         Test of step 5 that an earlier search of the same regions returned in this call, or
         ``None``. The test depends only on the regions, their common bounds,
         ``physical_linear_inequalities``, and ``feasibility_tolerance``, so step 5 uses it
-        instead of a new linear program. Step 5
-        still checks an interior center again, because ``score_function`` and
-        ``constraint_function`` can keep state.
+        instead of a new linear program. Step 5 still checks the point of the stored test
+        again, the center of an interior test and the minimax point of an undecided test,
+        because ``score_function`` and ``constraint_function`` can keep state.
 
     Returns
     -------
@@ -1130,9 +1141,11 @@ def _find_common_design(
         Returns
         -------
         CommonDesignResult
-            A verified Chebyshev-center witness, a certified-infeasible result, or the miss
-            with the test evidence in ``linear_program``. A cancellation during the
-            verification returns the cancelled miss.
+            A verified witness of the test (the Chebyshev center of an interior test or the
+            minimax point of an undecided test, see :func:`_linear_program_candidate`), a
+            certified-infeasible result, or the miss with the test evidence in
+            ``linear_program``. A cancellation during the verification returns the cancelled
+            miss.
         """
         if not settings.check_with_linear_program:
             return miss
@@ -1147,8 +1160,10 @@ def _find_common_design(
             if linear_program is None
             else linear_program
         )
-        if test.decision == "interior" and test.point is not None:
-            design = test.point
+        # The check trusts no LP output: the score, the exact bounds, and the physical
+        # residuals decide, as for every other witness candidate.
+        design = _linear_program_candidate(test)
+        if design is not None:
             try:
                 signed = float(scored_rows(design[None, :])[0][0])
             except _CommonDesignStopError as stop:
@@ -1297,7 +1312,9 @@ def _find_common_design(
         )
 
     # Optional early step 5: a certificate makes the score search unnecessary, because no row
-    # can pass the witness check in an empty intersection. Step 5 below reuses the test.
+    # can pass the witness check in an empty intersection. With accept_linear_program_witness,
+    # a verified LP point (of an interior or an undecided test) ends the search too. Other
+    # outcomes continue with the score search, and step 5 below reuses the test.
     if (
         settings.linear_program_before_score_search
         and retained is None
@@ -1314,7 +1331,8 @@ def _find_common_design(
                 feasibility_tolerance=tolerance,
             )
         if linear_program.decision == "empty" or (
-            settings.accept_linear_program_witness and linear_program.decision == "interior"
+            settings.accept_linear_program_witness
+            and _linear_program_candidate(linear_program) is not None
         ):
             early = linear_program_step(
                 CommonDesignResult(
@@ -1403,6 +1421,33 @@ def _find_common_design(
             evidence=evidence,
         )
     )
+
+
+def _linear_program_candidate(test: PolyhedralIntersection) -> FloatArray | None:
+    """Return the witness candidate of a linear-program test, or ``None``.
+
+    An ``"interior"`` test gives its Chebyshev center. An ``"undecided"`` test gives its
+    minimax-residual point, the design whose largest normalized residual ``s >= 0`` is
+    smallest. That point can still lie in every region: regions that touch along a plane accept
+    the points of that plane (``s = 0``), and a design can violate a caller row by up to
+    ``feasibility_tolerance``. An ``"empty"`` test proves that no candidate passes, and a
+    ``"not-applicable"`` test has no point.
+
+    Parameters
+    ----------
+    test : PolyhedralIntersection
+        Decision and evidence of the test.
+
+    Returns
+    -------
+    FloatArray | None
+        The point that the common-design search checks like any witness, or ``None``.
+    """
+    if test.decision == "interior":
+        return test.point
+    if test.decision == "undecided":
+        return test.minimax_point
+    return None
 
 
 def _finite_score(score: float) -> float:

@@ -1319,7 +1319,11 @@ Certificates of `find_common_design`:
   and each caller row by `feasibility_tolerance` plus the rounding allowance `K * eps * (|A_row| @ reach + |b|)`, with `K = max(10, d + 2)` and `reach = max(|lower|, |upper|)`.
   The check adds a rounding allowance of `(n_rows + n_equalities + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
   The LP point of every optimum is kept as `minimax_point`: the design whose largest normalized residual `s` is smallest. It equals the center for an interior decision.
-- An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
+- An intersection of zero volume, such as two regions that touch along one plane, is undecided (`s = 0`).
+  The minimax point of an undecided test is checked like any witness: a membership-signed score at most zero, the exact common bounds, and physical residuals at most `feasibility_tolerance`.
+  So a point on a shared plane that every region accepts becomes the witness (reason `linear-program`, `linear_program.decision == "undecided"`); otherwise the search miss stands.
+  The same holds for a system that is empty only by a margin below the allowance of its caller rows: its point can be a physically feasible design.
+  The check trusts no LP output, so a verified point cannot be false. It costs at most one scored row and one physical call per undecided test.
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
   `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies within `feasibility_tolerance` (`A @ x - b <= feasibility_tolerance`),
   for example component hull facets, whose physical residual is the facet residual.
@@ -1338,8 +1342,9 @@ Certificates of `find_common_design`:
   A certificate then ends the search without the score solve; other decisions continue as before, and step 5 reuses the test.
   It needs the default `score_optimizer` and no `cancellation`. Certified outcomes stay the same, but `evaluations` fall and `evidence` is `None`.
   Caller rows that wrongly exclude a physically feasible design make the early certificate win where the score search could find a witness.
-- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified Chebyshev center instead of running the score search.
-  This reduces search thoroughness: the center is not the design with the best score, so witnesses and the starts of later cost solves change.
+- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified point of the test instead of running the score search:
+  the Chebyshev center of an interior test or the minimax point of an undecided test. A point that fails the check continues with the score search.
+  This reduces search thoroughness: the point is not the design with the best score, so witnesses and the starts of later cost solves change.
 
 The score search of `find_common_design` runs one local solve.
 
