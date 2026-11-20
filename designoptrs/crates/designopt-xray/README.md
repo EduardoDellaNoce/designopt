@@ -62,6 +62,21 @@ The result does not certify any unobserved design. It changes no live domain bou
 The caller can install `candidate_box` separately with `set_solution_box`.
 Model `compute_optimization` rejects stored mode and names this distinct operation.
 
+`trim_stored_box_with` and `compute_stored_trim_with` take `StoredTrimCallbacks`: a custom box `measure`, a custom
+exclusion `ordering`, and a custom `trimmer`, the strategies that DesignOptPy holds in `BoxSsoOptions.measure`,
+`.trimming_orderer`, and `.trimmer`. A missing callback selects the built-in strategy, so `trim_stored_box` and
+`compute_stored_trim` are these functions with empty callbacks. The ordering receives the scores of the invalid trim
+rows and returns complete local permutations of them (the `BoxOrdering` contract). The trimmer receives the trim
+rows, their valid flags, the orders, the initial box, the trim options, and the measure, custom or built-in. Without
+an invalid trim row, a custom strategy does not run, and the selected measure is `measure(initial_box, 1)`.
+After a custom trimmer, the result is checked in the order of DesignOptPy: the pass count within the pass cap
+(`capped trimmer must report passes_completed within the pass cap`), then containment in the initial box
+(`stored trimmer candidate must be contained within the valid-row extent`), then a finite nonnegative measure
+(`stored trimmer measure must be finite and nonnegative`). A custom measure runs on the calling thread, so a custom
+measure with the built-in trimmer and more than one trimming worker fails before any trim work. With a custom measure
+or trimmer, `compute_stored_trim_with` checks the job clock only between the stages, not at each trimming pass.
+No model or sampler runs.
+
 Portable sessions use schema version 5. They write the observations once, in the session configuration, the
 shared deficits and labels once, and the source indices of each panel.
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.

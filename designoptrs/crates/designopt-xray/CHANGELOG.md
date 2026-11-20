@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Custom strategies for the trim of stored observations
+
+- Add `StoredTrimCallbacks` (`measure`, `ordering`, `trimmer`), `trim_stored_box_with`, and `compute_stored_trim_with`.
+  A custom box measure, exclusion order, or trimmer replaces the built-in strategy of the stored trim, as
+  `BoxSsoOptions.measure`, `.trimming_orderer`, and `.trimmer` do in DesignOptPy. Custom trimmer results are checked
+  for the pass cap, containment in the valid-row extent, and a finite nonnegative measure, in the order of
+  DesignOptPy. A custom measure with the built-in trimmer and more than one trimming worker is an input error before
+  any trim work. With a custom measure or trimmer, the job clock is checked between the stages only.
+  `trim_stored_box` and `compute_stored_trim` delegate with empty callbacks. Result signal: none.
+
 ### Raw-measure conversion options and a common bad-design class (breaking)
 
 - Add `MeasureDeficitOptions` (`normalization_factor`, `weight`, `weight_lower_limit`, `weight_upper_limit`; default
