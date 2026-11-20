@@ -538,6 +538,11 @@ Constraint selection:
 - A problem without constraints gives the same run in both modes. This includes the subproblems of `penalty_barrier`.
 - Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
 - Each iteration record keeps the excess that selection used in `population_constraint_excess`.
+- `retain_evaluations` (default False) keeps the objective decomposition (`ObjectiveEvaluation`: design, raw objective columns, scalarized objective, constraint values, penalty and barrier sums) of every evaluated row.
+  It fills `population_evaluations` and `evaluation` (the incumbent) of each iteration record, `trial_evaluations` of differential evolution, and `initial_population_evaluations` and `final_evaluation` of the result.
+  Each entry is the record of the observation behind the value at the same index, so `population_evaluations[i].objective == population_objectives[i]`; a kept member, a trial equal to its target, and a reused design keep the record of their original observation.
+  A `None` entry marks an objective that `skip_infeasible_objectives` skipped. The records come from the same callback batches and change no count, draw, design, or status.
+  Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row.
 - A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
 - `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
   Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
@@ -553,6 +558,8 @@ Differential evolution:
 - Each target row gets a donor from three other distinct rows: `x_r1 + F * (x_r2 - x_r3)` with `0 < F <= 2` (`mutation_factor`, default 0.8).
 - Binomial crossover takes each trial coordinate from the donor when a draw in `[0, 1)` is below `CR` (`crossover_probability`, default 0.5), plus one forced coordinate per row.
 - `DifferentialEvolutionIteration.recombination_mask` is the coordinate mask, and `forced_coordinates` holds each forced coordinate.
+  `recombination_factors` keeps the uniform draws that crossover compared with `CR`, so `recombination_mask == (recombination_factors < CR)` except at the forced coordinate.
+  The properties `base_vectors` (`x_r1`) and `difference_vectors` (`x_r2 - x_r3`, unscaled and unclipped) give `donor_vectors == problem.project(base_vectors + F * difference_vectors)` exactly.
 - The population needs at least four rows. A trial equal to its target reuses the known value and costs no callback row.
 
 Particle swarm:
@@ -621,9 +628,19 @@ Batches and budgets:
 
 - `batch_size` defaults to `ceil(sqrt(n))` rows for `n` planned rows, independent of the objective threshold.
 - Any `objective_threshold` above negative infinity is active. Positive infinity accepts the first batch with a feasible design.
-- `SamplingResult.selected_observation_index` identifies the evaluated row of the returned design. Final qualification reads that row, so it spends no extra constraint row.
+- `lazy_sampling` (default False) generates the rows of each batch just before the batch is evaluated, instead of all generated rows before the loop.
+  Each batch takes the remaining initial designs first and asks the sampler only for its missing rows; a batch that the initial designs fill makes no sampler call.
+  The default uniform sampler then gives exactly the eager rows. A custom or stratified sampler (for example a Latin hypercube) builds one design per call, so it can give another row set.
+  A threshold or callback stop leaves the later batches ungenerated, so the sampler does no work for them. Explicit `points` with `lazy_sampling=True` raise `ValueError`.
+- `SamplingResult.selected_observation_index` identifies the processing position of the returned design, and `selected_constraints` holds its constraint row.
+  Final qualification reads that row, so it spends no extra constraint row.
+- `max_evaluations=0` evaluates nothing: no model and no sampler runs. The result reports `MAX_EVALUATIONS`, `n_iterations=0`, a NaN objective, no observation, and `feasible=None`.
+  Its design is a placeholder: the first supplied point, or the projected bound midpoint `project(0.5 * lower + 0.5 * upper)` for generated rows.
+  A problem with initial designs and a zero budget still raises `ValueError` ("initial designs cannot exceed max_evaluations.").
 - A problem `evaluation_budget` smaller than the planned rows stops the sweep with `MAX_EVALUATIONS` and the incumbent of the completed batches.
 - A denied first batch returns the first planned row with a NaN objective and no observation.
+- `retain_populations=False` (default True) drops `evaluated_points`, `evaluated_objectives`, and `evaluated_constraints` (they become None).
+  The result keeps the selected observation, the first observation, the counts, the status, and the batch-incumbent history, so its memory does not grow with the row count. Decisions and counts do not change.
 
 ### Bayesian optimization
 
@@ -853,6 +870,8 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives with `tolerance` (`1e-6`) and `relative_tolerance` (`0`) |
+| Direct sampling | `sampling_optimization(problem, options=SamplingOptions(...))`; `max_evaluations` (`1000`; `0` evaluates nothing), `batch_size` (`None`: `ceil(sqrt(n))`), `lazy_sampling` (`False`), `retain_populations` (`True`) |
+| Population methods (DE, PSO, GA) | `PopulationOptions(...)`; `constraint_selection` (`"feasible-first"`), `retain_evaluations` (`False`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=..., retain_history=True)`, `BacktrackingOptions(initial_step=1.0, retain_history=True)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -866,8 +885,8 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
-| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table) |
-| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level) |
+| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table), `retain_evaluations` (`False`; `True` keeps the trial and initial-simplex records) |
+| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level), `retain_evaluations` (`False`) |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
@@ -1567,6 +1586,14 @@ The test checks only that random variation found no material archive change. It 
 With a target, a stall before the target also reports `CONVERGED`. A caller that requires the target reads `OBJECTIVE_THRESHOLD`.
 `final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
 
+Each `ParetoIteration` also keeps the evidence of its generation:
+
+- `offspring` and `offspring_objectives`: the children evaluated in this generation, in generation order, and their raw objective rows. Under `skip_infeasible_objectives` a skipped row is `NaN`.
+- `front_change`: the archive change of the generation, the Hausdorff distance between the archive objective rows before and after it (the larger of the two largest nearest-neighbor Euclidean distances, in raw objective units).
+  It is `0.0` for an unchanged archive and `inf` after a size change or an empty previous archive.
+- `stall_iterations`: the successive generations up to this one with `front_change <= front_tolerance`. The stall test reads exactly this count, so a `stop_callback` sees the evidence of the next stall decision.
+- Each retained record holds its offspring arrays; `history_stride` and `history_limit` thin them.
+
 `ParetoSearchOptions(skip_infeasible_objectives=True)` evaluates the constraints first and the objective only at feasible designs (default `False`).
 Ranking, selection, and the archive read only the violation of an infeasible design, so a seeded run with a row-independent objective keeps its designs, survivors, and archive.
 The objective rows of infeasible designs are then `NaN` in the population records, and `counts.objective` counts only the evaluated rows.
@@ -1588,6 +1615,21 @@ Each gradient method describes bound projection separately because projection an
 Population records combine the generation operators with the population after selection or movement.
 Read the owning module to identify the timing of each field.
 Genetic fitness belongs to the parent population; the stored population follows survivor selection.
+The random decision draws are part of the records: `DifferentialEvolutionIteration.recombination_factors` (one draw per coordinate, compared with `CR`),
+and `GeneticIteration.crossover_factors` (one per couple) and `mutation_factors` (one per member).
+`DifferentialEvolutionIteration.base_vectors` and `difference_vectors` give the mutation vectors before scaling and projection, computed from `starting_population` and `donor_indices`.
+With `retain_evaluations=True`, population records also explain their values: `population_evaluations` holds one `ObjectiveEvaluation` per population row,
+`evaluation` holds the record of `point`, and differential evolution adds `trial_evaluations`, one per trial. By default these fields are None.
+
+`nelder_mead` returns a `NelderMeadResult`, a `ConstrainedOptimizationResult` with three more fields.
+With `NelderMeadOptions(retain_evaluations=True)`, each `NelderMeadIteration` keeps `trial_evaluations` (one record per row of `trial_points`) and `evaluation` (the best vertex),
+and the result keeps the initial simplex before the first update sorts it:
+
+- `initial_simplex`: the evaluated initial vertices in construction order, shape `(n_vertices, n_variables)`. Row 0 is the start, and row `k + 1` steps the k-th free coordinate toward its farther face.
+  Only complete observations appear, so a row cap can truncate it; zero rows mean that no vertex was evaluated, and None means not retained.
+- `initial_simplex_objectives`: the merit of each vertex, the values that the simplex compares. Entry 0 equals `initial_objective_value`.
+- `initial_simplex_evaluations`: one `ObjectiveEvaluation` per vertex from the same callback batch. With `defer_constraint_witness=True` the records hold `constraints=None` and zero penalty sums, because no constraint callback runs at the vertices.
+- The best initial vertex is `initial_simplex[np.argmin(initial_simplex_objectives)]`, the first minimum.
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
@@ -1680,7 +1722,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | --- | --- |
 | `CONVERGED`, `OPTIMAL` | The method's convergence criterion or optimality certificate holds; `converged` is `True`. |
 | `OBJECTIVE_THRESHOLD` | A feasible objective reached the requested threshold. |
-| `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. |
+| `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. `sampling_optimization` with `max_evaluations=0` also reports `MAX_EVALUATIONS`: it evaluates nothing and returns a placeholder design with a NaN objective and `feasible=None`. |
 | `EVALUATIONS_COMPLETED` | `sampling_optimization` evaluated every supplied point, fewer than `max_evaluations`, without reaching its threshold. It is not a budget stop. |
 | `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. |
 | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | A fresh final observation is feasible but above the threshold that the run reached: in `bayesian_optimization` (`reevaluate_final_candidate=True`) or in a noisy mapped workflow. |
@@ -1934,6 +1976,8 @@ pattern, sampling, and Pareto methods. Most solver options take `None` or a posi
 `BayesianOptions` and the constrained methods (`SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, `PenaltyOptions`) also accept `0`, which keeps no record.
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
+`PopulationOptions`, `CovarianceMatrixAdaptationOptions`, and `NelderMeadOptions` have `retain_evaluations` too, default False: it keeps one decomposition record per evaluated row (and, for Nelder-Mead, the initial simplex), so its memory grows with the evaluated rows.
+`history_stride` and `history_limit` thin the iteration records but not the initial-simplex fields of `NelderMeadResult`.
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
 `LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `retain_derivative_records` (default False) adds the finite-difference records of each iteration; see [Finite-difference records](#finite-difference-records).
@@ -1951,7 +1995,8 @@ A record with `retain_derivatives=True` keeps about `n + n * (m + p)` more numbe
 No switch changes the points, the counts, the statuses, or a stop decision, and the stop callback sees every completed record, also with `history_limit=0`.
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
-Full retention is the default. Reduce budgets or use batch callbacks when full evaluated arrays would exceed available memory.
+Full retention is the default. `SamplingOptions(retain_populations=False)` drops the evaluated arrays (they become None) and keeps the selected observation (`selected_observation_index`, `selected_constraints`), so the result memory does not grow with the row count.
+`lazy_sampling=True` also keeps the generated rows of later batches out of memory until their batch runs.
 
 Population methods preserve supplied initial designs, including with a supplied sampler or zero generations.
 Refinement phases and log copies retain linear and integer metadata.

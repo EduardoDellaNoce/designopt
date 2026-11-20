@@ -50,8 +50,11 @@ of each row nonincreasing, and among feasible rows its objective nonincreasing. 
 differences do not prove a global minimum.
 
 Each retained DifferentialEvolutionIteration stores the source population, donor indices and
-vectors, the coordinate recombination mask with its forced coordinates, trial vectors, and the
-selection mask. Its population contains the designs after accepted replacements.
+vectors, the uniform recombination draws, the coordinate recombination mask with its forced
+coordinates, trial vectors, and the selection mask. Its properties ``base_vectors`` and
+``difference_vectors`` give the base vectors x_r1 and the unclipped differences x_r2 - x_r3, so
+the record explains every mutation and recombination decision. Its population contains the
+designs after accepted replacements.
 
 Reference: R. Storn and K. Price, Differential evolution - a simple and efficient heuristic for
 global optimization over continuous spaces, Journal of Global Optimization 11 (1997) 341-359.
@@ -106,6 +109,7 @@ from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
+    ObjectiveEvaluation,
     OptimizationStatus,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -178,8 +182,22 @@ class DifferentialEvolutionIteration(PopulationIteration):
     """Differential-evolution mutation, recombination, and selection trace.
 
     The record describes one generation before and after selection. Source indices refer to
-    starting_population. The recombination mask records random per-coordinate decisions that
-    cannot be inferred from equal donor and target coordinates.
+    starting_population. The recombination draws and mask record random per-coordinate
+    decisions that cannot be inferred from equal donor and target coordinates.
+
+    The record explains every decision of the generation with these identities:
+
+    - ``base_vectors == starting_population[donor_indices[:, 0]]`` (the base vectors x_r1);
+    - ``difference_vectors == starting_population[donor_indices[:, 1]] -
+      starting_population[donor_indices[:, 2]]`` (the differences x_r2 - x_r3, before scaling
+      and clipping);
+    - ``donor_vectors == problem.project(base_vectors + F * difference_vectors)``;
+    - ``recombination_mask == (recombination_factors < CR)``, except at the forced coordinate
+      ``forced_coordinates[i]`` of each row i, where the mask is True whatever the draw.
+
+    The two vector properties compute the arrays from ``starting_population`` and
+    ``donor_indices`` with the same float operations as the generation, so they cost no memory
+    and agree with the generation bit for bit.
 
     Attributes
     ----------
@@ -191,6 +209,10 @@ class DifferentialEvolutionIteration(PopulationIteration):
         (n_population, n_variables).
     trial_vectors : FloatArray
         Binomial-crossover trials before selection, shape (n_population, n_variables).
+    recombination_factors : FloatArray
+        Uniform draws in [0, 1) that binomial crossover compared with the crossover constant
+        CR, shape (n_population, n_variables). The forced coordinate also has a draw, but its
+        mask entry is True regardless.
     recombination_mask : BoolArray
         Coordinate mask, shape (n_population, n_variables): ``True`` where the trial coordinate
         comes from the donor and ``False`` where it keeps the target coordinate. Equal donor and
@@ -210,16 +232,70 @@ class DifferentialEvolutionIteration(PopulationIteration):
         generation the row indexes ``trial_vectors``. A trial evaluated in this generation names
         this generation and its own row. A trial equal to its target requests no observation and
         holds (-1, -1). None when the run kept no store.
+    trial_evaluations : tuple[ObjectiveEvaluation | None, ...] | None
+        With ``retain_evaluations=True``: one decomposition record per row of ``trial_vectors``,
+        the record of the observation behind the trial value. A trial equal to its target takes
+        its target's record, and a trial served by the exact-design store takes the stored
+        record. A ``None`` entry marks an objective that ``skip_infeasible_objectives`` skipped.
+        None when not retained (the default).
     """
 
     donor_indices: IntArray
     donor_vectors: FloatArray
     trial_vectors: FloatArray
+    recombination_factors: FloatArray
     recombination_mask: BoolArray
     forced_coordinates: IntArray
     accepted: BoolArray
     evaluation_is_reused: BoolArray | None = None
     evaluation_origin: IntArray | None = None
+    trial_evaluations: tuple[ObjectiveEvaluation | None, ...] | None = None
+
+    @property
+    def base_vectors(self) -> FloatArray:
+        """Base vectors x_r1 of the donors of this generation.
+
+        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
+
+        Returns
+        -------
+        FloatArray
+            ``starting_population[donor_indices[:, 0]]``, shape (n_population, n_variables).
+
+        Raises
+        ------
+        ValueError
+            The record has no ``starting_population``. Differential evolution always sets it.
+        """
+        if self.starting_population is None:
+            raise ValueError("this record has no starting_population.")
+        return self.starting_population[self.donor_indices[:, 0]]
+
+    @property
+    def difference_vectors(self) -> FloatArray:
+        """Unclipped, unscaled difference vectors x_r2 - x_r3 of the donors of this generation.
+
+        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
+
+        Returns
+        -------
+        FloatArray
+            ``starting_population[donor_indices[:, 1]] - starting_population[donor_indices[:,
+            2]]``, shape (n_population, n_variables). The values are bit-identical to the
+            differences of the generation, which used the same subtraction before the scaling
+            by the mutation factor and before the projection.
+
+        Raises
+        ------
+        ValueError
+            The record has no ``starting_population``. Differential evolution always sets it.
+        """
+        if self.starting_population is None:
+            raise ValueError("this record has no starting_population.")
+        return (
+            self.starting_population[self.donor_indices[:, 1]]
+            - self.starting_population[self.donor_indices[:, 2]]
+        )
 
 
 @account_evaluations
@@ -318,14 +394,16 @@ def differential_evolution(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, records = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, _, _, records = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
     initial_values = values.copy()
+    # With retain_evaluations, each target carries the record of the observation of its value.
+    initial_records = None if records is None else list(records)
     best_index = _best_index(values, excess)
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
@@ -362,7 +440,8 @@ def differential_evolution(
 
         # Step 2: Binomial recombination. Coordinate j comes from the donor when its draw is
         # below CR or when j is the forced coordinate j_rand of the row.
-        use_donor = generator.random((size, dimension)) < options.crossover_probability
+        recombination_factors = generator.random((size, dimension))
+        use_donor = recombination_factors < options.crossover_probability
         forced_coordinates = generator.integers(dimension, size=size)
         use_donor[rows, forced_coordinates] = True
         trials = np.where(use_donor, donors, population)
@@ -372,13 +451,15 @@ def differential_evolution(
         is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
         trial_excess = excess.copy()
+        # A trial equal to its target also keeps its target's record.
+        trial_records = None if records is None else list(records)
         # Store diagnostics: a trial equal to its target requests no observation.
         reused = np.zeros(size, dtype=bool)
         origins = np.full((size, 2), -1, dtype=np.int64)
         if np.any(is_new):
             try:
                 if store is None:
-                    trial_values[is_new], trial_excess[is_new] = _values_and_excess(
+                    trial_values[is_new], trial_excess[is_new], new_records = _values_and_excess(
                         evaluator, trials[is_new], options
                     )
                 else:
@@ -387,17 +468,24 @@ def differential_evolution(
                         trial_excess[is_new],
                         reused[is_new],
                         origins[is_new],
+                        new_records,
                     ) = store.evaluate(evaluator, trials[is_new], iteration, rows[is_new])
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
                 break
+            if trial_records is not None and new_records is not None:
+                for trial_row, record in zip(np.flatnonzero(is_new), new_records, strict=True):
+                    trial_records[trial_row] = record
 
         # Step 4: Selection. Replace a target only when its trial ranks strictly before it.
         accepted = _ranks_before(trial_values, trial_excess, values, excess)
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]
         excess[accepted] = trial_excess[accepted]
+        if records is not None and trial_records is not None:
+            for target in np.flatnonzero(accepted):
+                records[target] = trial_records[target]
         best_index = _best_index(values, excess)
         best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
         history.append(
@@ -412,11 +500,15 @@ def differential_evolution(
                 donor_indices=donor_indices,
                 donor_vectors=donors,
                 trial_vectors=trials,
+                recombination_factors=recombination_factors,
                 recombination_mask=use_donor,
                 forced_coordinates=forced_coordinates,
                 accepted=accepted,
                 evaluation_is_reused=None if store is None else reused,
                 evaluation_origin=None if store is None else origins,
+                evaluation=None if records is None else records[best_index],
+                population_evaluations=None if records is None else tuple(records),
+                trial_evaluations=None if trial_records is None else tuple(trial_records),
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -456,6 +548,8 @@ def differential_evolution(
         values,
         initial_rng_state,
         None if store is None else store.reused_rows,
+        initial_population_evaluations=initial_records,
+        final_evaluation=None if records is None else records[best_index],
     )
 
 

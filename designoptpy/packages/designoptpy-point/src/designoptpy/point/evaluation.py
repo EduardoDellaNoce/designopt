@@ -128,10 +128,12 @@ class ScalarizationOptions(ImmutableArrayRecord):
     Notes
     -----
     The evaluator selects one term per objective column before linear, quadratic, or worst-case
-    aggregation. If either limit is non-NaN, it selects its weighted violation, and it adds both
-    violations when both limits exist. Otherwise, it selects weighted absolute nominal deviation
-    when the nominal value is non-NaN. If no target term exists, it selects the weighted raw
-    objective. This selection does not add all four term families.
+    aggregation. The selection reads the term-definition masks of :class:`ObjectiveBaseTerms`:
+    a target is defined when it is not NaN. If either limit is defined, it selects its weighted
+    violation, and it adds both violations when both limits exist. Otherwise, it selects
+    weighted absolute nominal deviation when the nominal value is defined. If no target term
+    exists, it selects the weighted raw objective. This selection does not add all four term
+    families. A zero weight gives the exact term 0.0 in a defined family.
 
     For an omitted divisor, the evaluator tries upper minus lower, absolute upper, absolute
     lower, then absolute nominal. It uses the first positive finite value in that order. If none
@@ -427,31 +429,94 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
     return result
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ObjectiveBaseTerms(ImmutableArrayRecord):
+    """Four weighted objective term families and the masks of the declared targets.
+
+    :func:`objective_base_terms` returns this record. The four matrices hold, for each design
+    row and objective column, the weighted raw value, the weighted nominal deviation, and the
+    weighted lower and upper target violations. The three masks mark, per objective column,
+    whether a nominal target, a lower limit, or an upper limit is defined. Scalarization reads
+    the masks to select one term per column (see :class:`ScalarizationOptions`).
+
+    A NaN target means "no target declared", not "unobserved value". A mask is therefore
+    ``~isnan(target)`` of the expanded target, a property of the options only. An undefined
+    target gives NaN entries in its term matrix. A defined target gives no NaN entry: a
+    zero-weight column holds exactly ``0.0``, also where the unweighted term overflows. Such a
+    mask is called a term-definition mask.
+
+    Limit: a mask marks a declared target. It does not certify that the term is finite. A
+    nonzero weight times an overflowing deviation is positive or negative infinity.
+
+    Attributes
+    ----------
+    raw : FloatArray
+        Weight times the objective value, shape (n_samples, n_objectives).
+    nominal : FloatArray
+        Weight times ``abs(value - nominal)``, shape (n_samples, n_objectives). NaN in a
+        column without a nominal target.
+    lower : FloatArray
+        Weight times ``max(lower - value, 0) / normalization``, shape (n_samples,
+        n_objectives). NaN in a column without a lower limit. A lower limit of negative
+        infinity gives a zero violation.
+    upper : FloatArray
+        Weight times ``max(value - upper, 0) / normalization``, shape (n_samples,
+        n_objectives). NaN in a column without an upper limit. An upper limit of positive
+        infinity gives a zero violation.
+    has_nominal : BoolArray
+        True where the column has a nominal target, shape (n_objectives,).
+    has_lower : BoolArray
+        True where the column has a lower limit (also negative infinity), shape (n_objectives,).
+    has_upper : BoolArray
+        True where the column has an upper limit (also positive infinity), shape (n_objectives,).
+    """
+
+    raw: FloatArray
+    nominal: FloatArray
+    lower: FloatArray
+    upper: FloatArray
+    has_nominal: BoolArray
+    has_lower: BoolArray
+    has_upper: BoolArray
+
+
 def objective_base_terms(
     values: FloatArray, options: ScalarizationOptions | None = None
-) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return weighted raw, nominal, lower, and upper objective terms.
+) -> ObjectiveBaseTerms:
+    """Return the weighted raw, nominal, lower, and upper objective terms with target masks.
 
     The function returns four weighted matrices for raw values, nominal deviations, and lower
     and upper target violations. Target violations use positive parts divided by positive
-    normalization factors.
+    normalization factors. The three masks of the result mark the defined (not NaN) nominal,
+    lower, and upper targets of each objective column.
+
+    A zero-weight column has the term ``0.0`` in every defined family. The function sets these
+    entries directly and does not compute ``0 * deviation``, so an overflowing deviation such as
+    ``1e308 - (-1e308)`` gives no NaN and no NumPy warning. All other entries are the products
+    of the weight and the unweighted term.
 
     Parameters
     ----------
     values : FloatArray
-        Objective values with samples in rows and objectives in columns. A
-        one-dimensional input is treated as one objective.
+        Finite objective values with samples in rows and objectives in columns. A
+        one-dimensional input is treated as one objective. Zero rows are allowed.
     options : ScalarizationOptions | None
         Per-output weights, normalization divisors, nominal values, and lower/upper targets.
         :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns
     -------
-    tuple[FloatArray, FloatArray, FloatArray, FloatArray]
-        Weighted raw, nominal-deviation, lower-violation, and upper-violation
-        matrices, in that order. Each has shape ``(n_samples, n_objectives)``;
-        omitted or NaN targets produce NaN entries in the corresponding term.
-        Outward infinite limits produce zero violations, rather than omitted terms.
+    ObjectiveBaseTerms
+        The four term matrices, each of shape ``(n_samples, n_objectives)``, and the three
+        masks of shape ``(n_objectives,)``. Omitted or NaN targets produce NaN entries in the
+        corresponding term. Outward infinite limits produce zero violations, rather than
+        omitted terms, and their masks are True.
+
+    Raises
+    ------
+    ValueError
+        The values are not a finite sample-major matrix, a row has no column, a normalization
+        divisor is not positive and finite, or a finite lower target exceeds its upper target.
     """
 
     options = _DEFAULT_SCALARIZATION if options is None else options
@@ -478,13 +543,39 @@ def objective_base_terms(
     paired = np.isfinite(lower) & np.isfinite(upper)
     if np.any(lower[paired] > upper[paired]):
         raise ValueError("lower targets must not exceed upper targets.")
+    has_nominal = ~np.isnan(nominal)
+    has_lower = ~np.isnan(lower)
+    has_upper = ~np.isnan(upper)
     raw = weights * base
-    nominal_term = weights * np.abs(base - nominal)
-    lower_term = weights * np.maximum(lower - base, 0.0) / normalization
-    upper_term = weights * np.maximum(base - upper, 0.0) / normalization
-    lower_term[:, np.isnan(lower)] = np.nan
-    upper_term[:, np.isnan(upper)] = np.nan
-    return raw, nominal_term, lower_term, upper_term
+    # A zero weight gives the exact term 0.0. Compute the products only in weighted columns, so an
+    # overflowing deviation of a zero-weight column cannot give 0 * inf = NaN.
+    weighted = weights != 0.0
+    nominal_term = np.zeros_like(base)
+    lower_term = np.zeros_like(base)
+    upper_term = np.zeros_like(base)
+    nominal_term[:, weighted] = weights[weighted] * np.abs(base[:, weighted] - nominal[weighted])
+    lower_term[:, weighted] = (
+        weights[weighted]
+        * np.maximum(lower[weighted] - base[:, weighted], 0.0)
+        / normalization[weighted]
+    )
+    upper_term[:, weighted] = (
+        weights[weighted]
+        * np.maximum(base[:, weighted] - upper[weighted], 0.0)
+        / normalization[weighted]
+    )
+    nominal_term[:, ~has_nominal] = np.nan
+    lower_term[:, ~has_lower] = np.nan
+    upper_term[:, ~has_upper] = np.nan
+    return ObjectiveBaseTerms(
+        raw=raw,
+        nominal=nominal_term,
+        lower=lower_term,
+        upper=upper_term,
+        has_nominal=has_nominal,
+        has_lower=has_lower,
+        has_upper=has_upper,
+    )
 
 
 def _normalization_factors(nominal: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
@@ -629,7 +720,8 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
 
     The function prefers target violation terms when target limits exist, then nominal
     deviations, then raw objectives. This priority supplies one applicable term per objective
-    column.
+    column. The term-definition masks of :class:`ObjectiveBaseTerms` decide the selection, so a
+    declared target selects its term also when that term is not finite.
 
     With both limits, the term is the sum of the lower and upper violations. With one limit, it
     is that violation. A limit term replaces the raw value, so a column with limits measures
@@ -650,17 +742,18 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
         nonnegative, so these terms take the sign of the weight. A raw term is the weight times
         the objective value. Weights are finite but may be negative.
     """
-    raw, nominal, lower, upper = objective_base_terms(values, options)
-    both = lower + upper
-    terms = raw.copy()
-    has_nominal = ~np.isnan(nominal)
-    terms[has_nominal] = nominal[has_nominal]
-    has_both = ~np.isnan(both)
-    terms[has_both] = both[has_both]
-    only_lower = np.isnan(upper) & ~np.isnan(lower)
-    only_upper = np.isnan(lower) & ~np.isnan(upper)
-    terms[only_lower] = lower[only_lower]
-    terms[only_upper] = upper[only_upper]
+    base_terms = objective_base_terms(values, options)
+    # Select per column from the lowest to the highest priority with the masks.
+    terms = base_terms.raw.copy()
+    has_lower, has_upper = base_terms.has_lower, base_terms.has_upper
+    nominal_only = base_terms.has_nominal & ~has_lower & ~has_upper
+    terms[:, nominal_only] = base_terms.nominal[:, nominal_only]
+    only_lower = has_lower & ~has_upper
+    terms[:, only_lower] = base_terms.lower[:, only_lower]
+    only_upper = has_upper & ~has_lower
+    terms[:, only_upper] = base_terms.upper[:, only_upper]
+    both = has_lower & has_upper
+    terms[:, both] = base_terms.lower[:, both] + base_terms.upper[:, both]
     return terms
 
 
@@ -866,6 +959,44 @@ class ObjectiveEvaluator:
             constraints = ConstraintValues.empty(values.shape[0])
         return values, constraints
 
+    def values_constraints_and_records(
+        self, points: object
+    ) -> tuple[FloatArray, ConstraintValues, Callable[[int], ObjectiveEvaluation]]:
+        """Evaluate designs like :meth:`values_and_constraints` and also return a record builder.
+
+        The method makes the same callback calls and returns the same merits and constraint
+        values as :meth:`values_and_constraints`. It also runs the penalty and barrier policies
+        of the decomposition, also with ``penalty_constant=0``, so their errors surface here.
+        The record builder is the one of :meth:`evaluate_deferred`: ``record(i)`` returns the
+        :class:`ObjectiveEvaluation` of row i, equal to the record of :meth:`evaluate`. A
+        population method uses this method when it retains one record per evaluated row.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Scalar merits with shape (n_samples,), the values of :meth:`values_and_constraints`.
+        constraints : ConstraintValues
+            Constraint values with one row per design, in the supplied row order, with the
+            tolerance of each constraint source; zero-column groups without constraints.
+        record : Callable[[int], ObjectiveEvaluation]
+            Record builder. ``record(i)`` takes a row index ``0 <= i < n_samples``.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, policy outputs, or raw numerical values are
+            invalid.
+        """
+        values, constraints, record = self._evaluate(points, include_records=True)
+        # A record always computes the constraint values, also the zero-column ones.
+        assert constraints is not None and record is not None
+        return values, constraints, record
+
     def constraints_then_feasible_values(
         self, points: object
     ) -> tuple[FloatArray, ConstraintValues, BoolArray]:
@@ -908,6 +1039,84 @@ class ObjectiveEvaluator:
             The evaluation policy has a constraint term, or the callbacks, the scalarizer, or the
             raw values are invalid.
         """
+        values, constraints, evaluated, _ = self._constraints_then_feasible(
+            points, include_records=False
+        )
+        return values, constraints, evaluated
+
+    def constraints_then_feasible_records(
+        self, points: object
+    ) -> tuple[FloatArray, ConstraintValues, BoolArray, Callable[[int], ObjectiveEvaluation]]:
+        """Evaluate like :meth:`constraints_then_feasible_values` and build feasible-row records.
+
+        The method makes the same callback calls as :meth:`constraints_then_feasible_values`:
+        the constraints of every row, then the objective of the feasible rows only. It also
+        computes the decomposition of each evaluated row from the constraint values that this
+        call already observed, so no callback runs twice. It runs the penalty and barrier
+        policies of these rows, also with ``penalty_constant=0``. A skipped row has no
+        objective, so it has no record.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Merit per row, shape (n_samples,): the merit at a feasible row, and positive infinity
+            (unavailable) at an infeasible row. ``record(i).objective`` equals ``values[i]``.
+        constraints : ConstraintValues
+            Constraint values of every row, in the supplied row order, with source tolerances.
+        evaluated : BoolArray
+            True for a row whose objective was evaluated, shape (n_samples,).
+        record : Callable[[int], ObjectiveEvaluation]
+            Record builder. ``record(i)`` takes the batch index of an evaluated row and returns
+            its :class:`ObjectiveEvaluation`, whose ``constraints`` is the row of
+            ``constraints``.
+
+        Raises
+        ------
+        ValueError
+            The evaluation policy has a constraint term, the callbacks, the scalarizer, the
+            policies, or the raw values are invalid, or ``record`` receives a skipped row.
+        """
+        values, constraints, evaluated, record = self._constraints_then_feasible(
+            points, include_records=True
+        )
+        assert record is not None  # include_records=True always gives a record builder.
+        return values, constraints, evaluated, record
+
+    def _constraints_then_feasible(
+        self, points: object, *, include_records: bool
+    ) -> tuple[
+        FloatArray, ConstraintValues, BoolArray, Callable[[int], ObjectiveEvaluation] | None
+    ]:
+        """Share the constraints-first evaluation with and without decomposition records.
+
+        :meth:`constraints_then_feasible_values` documents the behavior and
+        :meth:`constraints_then_feasible_records` the records.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+        include_records : bool
+            True runs the decomposition of the evaluated rows and returns a record builder.
+
+        Returns
+        -------
+        values, constraints, evaluated
+            As :meth:`constraints_then_feasible_values` returns them.
+        record : Callable[[int], ObjectiveEvaluation] | None
+            Builder that takes a batch index of an evaluated row, or None without records.
+
+        Raises
+        ------
+        ValueError
+            The evaluation policy has a constraint term, or a callback, the scalarizer, a policy,
+            or a raw value is invalid.
+        """
         constraint_terms = self.options.penalty_constant > 0.0 or any(
             np.any(np.asarray(getattr(self.options, name)) != 0.0)
             for name in (
@@ -930,9 +1139,49 @@ class ObjectiveEvaluator:
             )
         evaluated = constraints.violation(None) == 0.0
         values = np.full(samples.shape[0], np.inf)
-        if np.any(evaluated):
-            _, values[evaluated] = self._scalarized_objective(samples[evaluated])
-        return values, constraints, evaluated
+        if not include_records:
+            if np.any(evaluated):
+                _, values[evaluated] = self._scalarized_objective(samples[evaluated])
+            return values, constraints, evaluated, None
+        rows = np.flatnonzero(evaluated)
+        subset_record: Callable[[int], ObjectiveEvaluation] | None = None
+        if rows.size:
+            base, unconstrained = self._scalarized_objective(samples[rows])
+            # The decomposition of the evaluated rows reads the constraint rows of this call.
+            subset = ConstraintValues(
+                constraints.inequality[rows],
+                constraints.equality[rows],
+                inequality_tolerance=constraints.inequality_tolerance,
+                equality_tolerance=constraints.equality_tolerance,
+            )
+            values[rows], subset_record = self._merit(
+                samples[rows], base, unconstrained, subset, include_records=True
+            )
+        position = {int(row): index for index, row in enumerate(rows)}
+
+        def record(index: int) -> ObjectiveEvaluation:
+            """Build the decomposition record of one evaluated row of the batch.
+
+            Parameters
+            ----------
+            index : int
+                Batch index of an evaluated (feasible) row.
+
+            Returns
+            -------
+            ObjectiveEvaluation
+                New read-only record of the row.
+
+            Raises
+            ------
+            ValueError
+                The row was skipped, so it has no objective and no record.
+            """
+            if subset_record is None or index not in position:
+                raise ValueError("a skipped row has no objective and no evaluation record.")
+            return subset_record(position[index])
+
+        return values, constraints, evaluated, record
 
     def _scalarized_objective(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
         """Evaluate the objective callback once and scalarize its columns.
@@ -1077,7 +1326,53 @@ class ObjectiveEvaluator:
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
+        objective, record = self._merit(
+            samples, base, unconstrained, constraints, include_records=include_records
+        )
+        return objective, constraints, record
 
+    def _merit(
+        self,
+        samples: FloatArray,
+        base: FloatArray,
+        unconstrained: FloatArray,
+        constraints: ConstraintValues,
+        *,
+        include_records: bool,
+    ) -> tuple[FloatArray, Callable[[int], ObjectiveEvaluation] | None]:
+        """Add the configured constraint terms to scalarized objectives and build the records.
+
+        :meth:`_evaluate` documents the merit formula. This method holds its constraint-term
+        part, so the evaluation of all rows and the constraints-first evaluation of the
+        feasible rows (:meth:`constraints_then_feasible_records`) share one formula.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Validated design rows, shape (n_samples, n_variables).
+        base : FloatArray
+            Raw objective matrix of these rows, shape (n_samples, n_objectives).
+        unconstrained : FloatArray
+            Scalarized objective of these rows, shape (n_samples,).
+        constraints : ConstraintValues
+            Constraint values of these rows, one row per sample.
+        include_records : bool
+            True runs the penalty and barrier policies also with ``penalty_constant=0`` and
+            returns a record builder.
+
+        Returns
+        -------
+        objective : FloatArray
+            Merit per row, shape (n_samples,): finite or positive infinity.
+        record : Callable[[int], ObjectiveEvaluation] | None
+            Record builder of these rows, or None when ``include_records`` is False.
+
+        Raises
+        ------
+        ValueError
+            A policy returns invalid values, or the merit contains NaN or negative infinity.
+        """
+        penalty_terms = self.options.penalty_constant > 0.0 or include_records
         # The row sums of the penalty and barrier terms stay zero unless this branch computes them.
         inequality_penalty = equality_penalty = barrier = np.zeros(samples.shape[0])
         if penalty_terms:
@@ -1139,7 +1434,7 @@ class ObjectiveEvaluator:
             raise ValueError("merit must contain finite values or positive infinity.")
 
         if not include_records:
-            return objective, constraints, None
+            return objective, None
 
         # The builder can run after later callback calls, so it keeps its own copies of the
         # design rows and of the raw objectives, which can alias a reused callback buffer. The
@@ -1172,7 +1467,7 @@ class ObjectiveEvaluator:
                 barrier=float(barrier[index]),
             )
 
-        return objective, constraints, record
+        return objective, record
 
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.

@@ -95,6 +95,7 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
                 ),
                 donor_vectors=previous * 0.75,
                 trial_vectors=population,
+                recombination_factors=np.where(coordinate_mask, 0.25, 0.75),
                 recombination_mask=coordinate_mask,
                 forced_coordinates=np.zeros(6, dtype=np.int64),
                 accepted=mask,

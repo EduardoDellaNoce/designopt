@@ -655,6 +655,18 @@ class PopulationOptions(ImmutableArrayRecord):
         ``feasible=None``. Contract: a row-independent objective callback. In the mapped
         workflows the objective and the constraints share one cached model response, so the
         option adds model rows there; keep it off. The random stream does not change.
+    retain_evaluations : bool
+        Whether the records keep the objective decomposition (``ObjectiveEvaluation``) of the
+        evaluated designs; default False. True runs the penalty and barrier policies of
+        ``evaluation`` for every evaluated row, also with ``penalty_constant=0``, and keeps one
+        record per row: ``population_evaluations`` and ``evaluation`` of each iteration record,
+        ``trial_evaluations`` of differential evolution, and ``initial_population_evaluations``
+        and ``final_evaluation`` of the result. Each entry is the record of the observation
+        behind the aligned value; a ``None`` entry marks an objective that
+        ``skip_infeasible_objectives`` skipped. It changes no callback row count, no random
+        draw, no design, and no status. Tradeoff: policy work and memory grow with the
+        evaluated rows, and a policy error (for example a penalty that returns NaN) now stops
+        the run also with ``penalty_constant=0``.
     """
 
     history_limit: int | None = None
@@ -668,6 +680,7 @@ class PopulationOptions(ImmutableArrayRecord):
     constraint_selection: ConstraintSelection = "feasible-first"
     reuse_evaluated_designs: bool = False
     skip_infeasible_objectives: bool = False
+    retain_evaluations: bool = False
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -704,4 +717,6 @@ class PopulationOptions(ImmutableArrayRecord):
         _validate_skip_infeasible_objectives(
             self.skip_infeasible_objectives, self.constraint_selection
         )
+        if not isinstance(self.retain_evaluations, bool):
+            raise TypeError("retain_evaluations must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)

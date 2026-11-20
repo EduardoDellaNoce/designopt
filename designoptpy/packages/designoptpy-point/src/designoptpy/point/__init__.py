@@ -29,6 +29,7 @@ from designoptpy.point.differentiation import (
 )
 from designoptpy.point.evaluation import (
     EvaluationOptions,
+    ObjectiveBaseTerms,
     ObjectiveEvaluator,
     ScalarizationOptions,
     evaluate_optimization_constraint,
@@ -134,6 +135,7 @@ from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.nelder_mead import (
     NelderMeadIteration,
     NelderMeadOptions,
+    NelderMeadResult,
     nelder_mead,
 )
 from designoptpy.point.methods.pareto_search import (
@@ -300,7 +302,9 @@ __all__ = [
     "MultiobjectiveOptimizationResult",
     "NelderMeadIteration",
     "NelderMeadOptions",
+    "NelderMeadResult",
     "NonlinearConstraints",
+    "ObjectiveBaseTerms",
     "ObjectiveEvaluation",
     "ObjectiveEvaluator",
     "ObjectiveLogger",

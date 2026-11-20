@@ -378,14 +378,18 @@ def particle_swarm(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, records = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, _, _, records = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
     initial_values = values.copy()
+    # With retain_evaluations, the current positions and the personal bests carry the records of
+    # the observations of their values.
+    initial_records = None if records is None else list(records)
+    personal_records = None if records is None else list(records)
     personal_best = population.copy()
     personal_values = values.copy()
     personal_excess = excess.copy()
@@ -467,9 +471,11 @@ def particle_swarm(
         origins: IntArray | None = None
         try:
             if store is None:
-                values, excess = _values_and_excess(evaluator, moved, options)
+                values, excess, records = _values_and_excess(evaluator, moved, options)
             else:
-                values, excess, is_reused, origins = store.evaluate(evaluator, moved, iteration)
+                values, excess, is_reused, origins, records = store.evaluate(
+                    evaluator, moved, iteration
+                )
         except EvaluationBudgetExceededError:
             status = OptimizationStatus.MAX_EVALUATIONS
             break
@@ -478,6 +484,9 @@ def particle_swarm(
         personal_best[improved] = population[improved]
         personal_values[improved] = values[improved]
         personal_excess[improved] = excess[improved]
+        if personal_records is not None and records is not None:
+            for row in np.flatnonzero(improved):
+                personal_records[row] = records[row]
         best_index = _best_index(personal_values, personal_excess)
         best_point, best_objective_value = (
             personal_best[best_index].copy(),
@@ -500,6 +509,8 @@ def particle_swarm(
                 improved=improved,
                 evaluation_is_reused=is_reused,
                 evaluation_origin=origins,
+                evaluation=None if personal_records is None else personal_records[best_index],
+                population_evaluations=None if records is None else tuple(records),
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -539,6 +550,8 @@ def particle_swarm(
         values,
         initial_rng_state,
         None if store is None else store.reused_rows,
+        initial_population_evaluations=initial_records,
+        final_evaluation=None if personal_records is None else personal_records[best_index],
     )
 
 

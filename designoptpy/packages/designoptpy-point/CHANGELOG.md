@@ -111,6 +111,38 @@ This distribution provides point optimization: the search for one best design. I
   `constraint_selection="scalar-merit"` keeps the scalar comparison. A merit term in `EvaluationOptions` has an effect only there, and setting one with `"feasible-first"` raises `ValueError`.
   Tradeoff: directly constrained population results move, and a run can use more evaluations. Problems without constraints do not change.
 - Population iteration records keep `population_constraint_excess`, the excess that selection used.
+- **Breaking:** `objective_base_terms` returns an `ObjectiveBaseTerms` record instead of a tuple of four matrices.
+  The record keeps `raw`, `nominal`, `lower`, and `upper` and adds the term-definition masks `has_nominal`, `has_lower`, and `has_upper`: True per objective column where the target is defined (not NaN).
+  Scalarization selects the term of each column with these masks. A defined term of a zero-weight column is the exact `0.0`.
+  Before, an overflowing deviation of a zero-weight column gave NaN and two NumPy warnings; every result that was finite before is unchanged.
+  Limit: a mask marks a declared target; it does not certify a finite term.
+- `SamplingOptions.lazy_sampling` (default False) generates the rows of each batch of `sampling_optimization` just before the batch is evaluated.
+  Each batch takes the remaining initial designs first and asks the sampler only for its missing rows. Explicit `points` with `lazy_sampling=True` raise `ValueError`.
+  The default uniform sampler gives exactly the eager rows. Tradeoff: a threshold or callback stop leaves the later rows ungenerated (less memory and no sampler work), but a custom or stratified sampler called once per batch can return another row set.
+- `SamplingOptions.max_evaluations` accepts zero. Before, zero raised `ValueError`.
+  A zero budget calls no model and no sampler and reports `MAX_EVALUATIONS` with `n_iterations=0`, a NaN objective, `selected_observation_index=None`, and `feasible=None`.
+  The design is a placeholder: the first supplied point, or the projected bound midpoint for generated rows. Initial designs with a zero budget still raise `ValueError`.
+- **Breaking:** `SamplingOptions.retain_populations` (default True) keeps or drops the evaluated arrays of `sampling_optimization`.
+  `SamplingResult.evaluated_points`, `evaluated_objectives`, and `evaluated_constraints` are now `| None`: None when `retain_populations=False`, zero rows when nothing was evaluated.
+  `SamplingResult.selected_constraints` is a stored field instead of a property (attribute access is unchanged), so final qualification works without the arrays.
+  Counts, decisions, and status do not depend on the switch.
+- `ParetoIteration` has four new required fields: `offspring` and `offspring_objectives` (the children evaluated in the generation and their raw objective rows),
+  `front_change` (the Hausdorff archive change that the stall test reads; `inf` after a size change or an empty previous archive), and `stall_iterations`.
+  Before, these values existed only inside `pareto_search`. Search results do not change. Memory: each retained record also holds its offspring arrays.
+  Code that builds a `ParetoIteration` directly must pass the four fields.
+- `DifferentialEvolutionIteration` has the new required field `recombination_factors`, the uniform draws that binomial crossover compared with `CR`,
+  and the properties `base_vectors` (`x_r1`) and `difference_vectors` (`x_r2 - x_r3`, unscaled and unclipped).
+  Before, the record kept only the mask, so the draw behind a decision was lost. The random stream and seeded results do not change.
+  Code that builds a `DifferentialEvolutionIteration` directly must pass `recombination_factors`.
+- `PopulationOptions.retain_evaluations` and `CovarianceMatrixAdaptationOptions.retain_evaluations` (default False) keep the objective decomposition (`ObjectiveEvaluation`) of every evaluated row.
+  The records fill `PopulationIteration.population_evaluations` and `evaluation` (the incumbent; it was always None before), `DifferentialEvolutionIteration.trial_evaluations`,
+  and `PopulationOptimizationResult.initial_population_evaluations` and `final_evaluation`. Each entry explains the value at the same index; `None` marks a skipped objective.
+  `ObjectiveEvaluator.values_constraints_and_records` and `constraints_then_feasible_records` are the record paths of `values_and_constraints` and `constraints_then_feasible_values`; they make the same callback calls.
+  Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row. Counts, draws, designs, and statuses do not change.
+- `NelderMeadOptions.retain_evaluations` (default False) keeps `NelderMeadIteration.trial_evaluations` (one record per trial) and fills `evaluation` with the record of the best vertex.
+  `nelder_mead` returns the new `NelderMeadResult`, a subclass of `ConstrainedOptimizationResult`, so existing readers keep working.
+  With the option, the result also keeps `initial_simplex` (the evaluated initial vertices in construction order, before the first update sorts them), `initial_simplex_objectives`, and `initial_simplex_evaluations`.
+  Zero rows mean that no vertex was evaluated; None means not retained. Under `defer_constraint_witness=True` the records hold `constraints=None` and zero penalty sums. Counts, designs, and statuses do not change.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

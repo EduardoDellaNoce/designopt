@@ -103,11 +103,11 @@ def test_objective_meta_terms_derive_limit_normalization() -> None:
         lower=np.array([1.0, 0.0]),
         upper=np.array([5.0, 4.0]),
     )
-    raw, nominal, lower, upper = objective_base_terms(values, options)
-    assert_allclose(raw, [[4.0, 5.0], [8.0, 1.0]])
-    assert_allclose(nominal, [[2.0, 3.0], [2.0, 1.0]])
-    assert_allclose(lower, np.zeros((2, 2)))
-    assert_allclose(upper, [[0.0, 0.25], [0.0, 0.0]])
+    terms = objective_base_terms(values, options)
+    assert_allclose(terms.raw, [[4.0, 5.0], [8.0, 1.0]])
+    assert_allclose(terms.nominal, [[2.0, 3.0], [2.0, 1.0]])
+    assert_allclose(terms.lower, np.zeros((2, 2)))
+    assert_allclose(terms.upper, [[0.0, 0.25], [0.0, 0.0]])
     assert_allclose(
         scalarize_linear(
             values,
@@ -115,6 +115,66 @@ def test_objective_meta_terms_derive_limit_normalization() -> None:
         ),
         [0.25, 0.0],
     )
+
+
+def test_objective_base_terms_mark_the_defined_targets() -> None:
+    """The base-term masks mark declared targets, and a zero weight gives an exact zero term.
+
+    No explicit inputs. The two cases are also the cases of the cross-implementation reference
+    vector ``G109-objective-base-terms.json``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Case 1 has three columns. Column 0 has every target, so its divisor is the width
+    ``5 - 1 = 4`` and its lower violation at 0.5 is ``0.5 / 4``. Column 1 has only the upper
+    limit 1, so its divisor is ``abs(1)`` and its upper violation at 2 is ``2 * 1 / 1``. Column 2
+    has only the lower limit negative infinity: the violation is zero, but the limit is declared,
+    so its mask is True. The linear scalars add the selected terms per row: ``[0, 2.125]``.
+    Case 2 has weight zero and the nominal deviation ``1e308 - (-1e308)``, which overflows. The
+    defined term is the exact zero, with no NumPy overflow or invalid-value warning.
+
+    Regression: the masks follow NaN term values instead of the declared targets, the selection
+    changes, or a zero-weight overflow gives NaN.
+    """
+    options = ScalarizationOptions(
+        weights=np.array([1.0, 2.0, 0.5]),
+        nominal=np.array([2.0, np.nan, np.nan]),
+        lower=np.array([1.0, np.nan, -np.inf]),
+        upper=np.array([5.0, 1.0, np.nan]),
+    )
+    values = np.array([[3.0, -1.0, 10.0], [0.5, 2.0, 4.0]])
+    terms = objective_base_terms(values, options)
+    nan = np.nan
+    assert_allclose(terms.raw, [[3.0, -2.0, 5.0], [0.5, 4.0, 2.0]], rtol=1e-15)
+    assert_allclose(terms.nominal, [[1.0, nan, nan], [1.5, nan, nan]], rtol=1e-15)
+    assert_allclose(terms.lower, [[0.0, nan, 0.0], [0.125, nan, 0.0]], rtol=1e-15)
+    assert_allclose(terms.upper, [[0.0, 0.0, nan], [0.0, 2.0, nan]], rtol=1e-15)
+    np.testing.assert_array_equal(terms.has_nominal, [True, False, False])
+    np.testing.assert_array_equal(terms.has_lower, [True, False, True])
+    np.testing.assert_array_equal(terms.has_upper, [True, True, False])
+    assert_allclose(scalarize_linear(values, options), [0.0, 2.125], rtol=1e-15)
+
+    with np.errstate(over="raise", invalid="raise"):
+        overflow = objective_base_terms(
+            np.array([[1e308]]),
+            ScalarizationOptions(weights=np.array([0.0]), nominal=np.array([-1e308])),
+        )
+        selected = scalarize_linear(
+            np.array([[1e308]]),
+            ScalarizationOptions(weights=np.array([0.0]), nominal=np.array([-1e308])),
+        )
+    assert overflow.nominal[0, 0] == 0.0
+    assert overflow.raw[0, 0] == 0.0
+    assert np.isnan(overflow.lower[0, 0]) and np.isnan(overflow.upper[0, 0])
+    np.testing.assert_array_equal(overflow.has_nominal, [True])
+    np.testing.assert_array_equal(overflow.has_lower, [False])
+    np.testing.assert_array_equal(overflow.has_upper, [False])
+    assert selected[0] == 0.0
 
 
 def test_log_barrier_marks_boundary_and_infeasible_values() -> None:

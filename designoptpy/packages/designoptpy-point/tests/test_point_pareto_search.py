@@ -1011,6 +1011,88 @@ def test_unchanged_archive_converges_after_the_stall_count() -> None:
     assert result.final_hypervolume is None and result.objective_threshold is None
 
 
+def test_pareto_records_keep_offspring_archive_change_and_stall_count() -> None:
+    """Each generation record keeps its offspring, the archive change, and the stall count.
+
+    No explicit inputs. The test returns None after one seeded run.
+
+    Notes
+    -----
+    The two objectives ``x0`` and ``(1 + x1) * (1 - sqrt(x0 / (1 + x1)))`` on ``[0, 1]^2`` form
+    a two-variable front of the ZDT1 type. Each generation evaluates ``offspring_size=6``
+    children, so every record holds six offspring rows inside the bounds, and their objective
+    rows equal the objective at these rows. The archive change of a record is the Hausdorff
+    distance between the archive objective rows of the previous and of this record: the larger
+    of the two largest nearest-neighbor distances, or infinity when the row counts differ or
+    the previous archive is empty. The test computes it with NumPy from the records. The stall
+    count grows by one for a change of at most ``front_tolerance`` and is zero otherwise.
+
+    Regression: the record loses the offspring or reports another archive change than the stall
+    test used.
+    """
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return the two ZDT1-type objectives of each row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows in ``[0, 1]^2``, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Objective rows ``(x0, (1 + x1) * (1 - sqrt(x0 / (1 + x1))))``, shape (n_rows, 2).
+        """
+        scale = 1.0 + points[:, 1]
+        return np.column_stack((points[:, 0], scale * (1.0 - np.sqrt(points[:, 0] / scale))))
+
+    def hausdorff(previous: FloatArray, current: FloatArray) -> float:
+        """Return the symmetric nearest-neighbor distance between two objective sets.
+
+        Parameters
+        ----------
+        previous, current : FloatArray
+            Archive objective rows, shapes (n_previous, 2) and (n_current, 2).
+
+        Returns
+        -------
+        float
+            Positive infinity for different row counts or an empty previous set; otherwise the
+            Hausdorff distance in objective units.
+        """
+        if previous.shape != current.shape or previous.shape[0] == 0:
+            return float("inf")
+        distances = np.linalg.norm(previous[:, None, :] - current[None, :, :], axis=2)
+        return float(max(np.max(np.min(distances, axis=1)), np.max(np.min(distances, axis=0))))
+
+    problem = OptimizationProblem.from_bounds(objective, np.empty((0, 2)), [0.0, 0.0], [1.0, 1.0])
+    options = ParetoSearchOptions(
+        population_size=12, offspring_size=6, max_iterations=8, rng=5, history_stride=1
+    )
+    result = pareto_search(problem, options=options)
+    assert len(result.history) == result.n_iterations >= 2
+    previous_stall: int | None = None
+    for index, record in enumerate(result.history):
+        assert record.offspring.shape == (6, 2)
+        assert np.all(problem.bounds.contains(record.offspring))
+        assert_allclose(record.offspring_objectives, objective(record.offspring), rtol=1e-15)
+        if index:
+            expected = hausdorff(
+                result.history[index - 1].pareto_objectives, record.pareto_objectives
+            )
+            if np.isinf(expected):
+                assert np.isposinf(record.front_change)
+            else:
+                assert_allclose(record.front_change, expected, rtol=1e-12, atol=0.0)
+        stalled = record.front_change <= options.front_tolerance
+        if previous_stall is not None:
+            assert record.stall_iterations == (previous_stall + 1 if stalled else 0)
+        else:
+            assert record.stall_iterations == (1 if stalled else 0)
+        previous_stall = record.stall_iterations
+
+
 def test_hypervolume_target_stops_with_a_checked_success() -> None:
     """A reached hypervolume target stops the run with a checked success.
 

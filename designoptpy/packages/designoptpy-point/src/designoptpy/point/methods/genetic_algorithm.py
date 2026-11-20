@@ -660,19 +660,22 @@ def genetic_algorithm(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, records = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, _, _, records = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
     initial_values = values.copy()
+    # With retain_evaluations, each member carries the record of the observation of its value.
+    initial_records = None if records is None else list(records)
     ages = np.ones(options.population_size, dtype=np.int64)
     best_index = _best_index(values, excess)
     best_point = population[best_index].copy()
     best_objective_value = float(values[best_index])
     best_excess = float(excess[best_index])
+    best_record = None if records is None else records[best_index]
     initial_point = best_point.copy()
     initial_objective_value = best_objective_value
     history: list[GeneticIteration] = []
@@ -783,6 +786,9 @@ def genetic_algorithm(
         # Evaluate only new crossover or mutation rows (deterministic-objective assumption).
         candidate_values = values.copy()
         candidate_excess = excess.copy()
+        # An unchanged row keeps the record of its member, and a reused row takes the record of
+        # the known row.
+        candidate_records = None if records is None else list(records)
         # Store diagnostics: an unchanged row requests no observation.
         is_reused = np.zeros(options.population_size, dtype=bool)
         origins = np.full((options.population_size, 2), -1, dtype=np.int64)
@@ -799,21 +805,27 @@ def genetic_algorithm(
             is_evaluated = changed & ~is_known
             candidate_values[is_reused] = values[known_row[is_reused]]
             candidate_excess[is_reused] = excess[known_row[is_reused]]
+            if records is not None and candidate_records is not None:
+                for row in np.flatnonzero(is_reused):
+                    candidate_records[row] = records[known_row[row]]
         else:
             # Wider rule: the store serves every new row that repeats a design of the run.
             is_evaluated = changed
         if np.any(is_evaluated):
             try:
                 if store is None:
-                    candidate_values[is_evaluated], candidate_excess[is_evaluated] = (
-                        _values_and_excess(evaluator, mutated[is_evaluated], options)
-                    )
+                    (
+                        candidate_values[is_evaluated],
+                        candidate_excess[is_evaluated],
+                        new_records,
+                    ) = _values_and_excess(evaluator, mutated[is_evaluated], options)
                 else:
                     (
                         candidate_values[is_evaluated],
                         candidate_excess[is_evaluated],
                         is_reused[is_evaluated],
                         origins[is_evaluated],
+                        new_records,
                     ) = store.evaluate(
                         evaluator, mutated[is_evaluated], iteration, np.flatnonzero(is_evaluated)
                     )
@@ -821,6 +833,9 @@ def genetic_algorithm(
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
                 break
+            if candidate_records is not None and new_records is not None:
+                for row, record in zip(np.flatnonzero(is_evaluated), new_records, strict=True):
+                    candidate_records[row] = record
 
         # Age rule: every age grows by one. A new row would start at age one; an unchanged row
         # keeps its grown age. Replace a member when its proposal ranks before it or its age
@@ -838,6 +853,9 @@ def genetic_algorithm(
         values[use_new] = candidate_values[use_new]
         excess[use_new] = candidate_excess[use_new]
         ages[use_new] = proposed_ages[use_new]
+        if records is not None and candidate_records is not None:
+            for row in np.flatnonzero(use_new):
+                records[row] = candidate_records[row]
         generation_best = _best_index(values, excess)
         if _ranks_before(
             values[generation_best], excess[generation_best], best_objective_value, best_excess
@@ -845,6 +863,7 @@ def genetic_algorithm(
             best_objective_value = float(values[generation_best])
             best_excess = float(excess[generation_best])
             best_point = population[generation_best].copy()
+            best_record = None if records is None else records[generation_best]
         history.append(
             GeneticIteration(
                 starting_population=previous_population,
@@ -866,6 +885,8 @@ def genetic_algorithm(
                 population=population,
                 population_objectives=values,
                 population_constraint_excess=excess,
+                evaluation=best_record,
+                population_evaluations=None if records is None else tuple(records),
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -910,6 +931,8 @@ def genetic_algorithm(
         values,
         initial_rng_state,
         None if store is None else store.reused_rows,
+        initial_population_evaluations=initial_records,
+        final_evaluation=best_record,
     )
 
 
