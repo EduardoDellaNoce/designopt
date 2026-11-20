@@ -259,7 +259,8 @@ def _check_candidate_count(count: int, maximum_candidates: int | None, work: str
         Validated nonnegative cap, or ``None`` for no cap.
     work : str
         Start of the error message that names the count, such as
-        ``"planar trimming needs 4 candidates"``.
+        ``"planar trimming needs 4 candidates"``. The message ends with the cap, such as
+        ``", above maximum_candidates=3"``.
 
     Returns
     -------
@@ -273,7 +274,9 @@ def _check_candidate_count(count: int, maximum_candidates: int | None, work: str
         not a :class:`~designoptpy.sso.regions.base.TrimmingGeometryUnavailableError`.
     """
     if maximum_candidates is not None and count > maximum_candidates:
-        raise GeometryUnavailableError(f"{work}, above maximum_candidates", status="work-limit")
+        raise GeometryUnavailableError(
+            f"{work}, above maximum_candidates={maximum_candidates}", status="work-limit"
+        )
 
 
 def _validate_slack(value: float) -> None:
