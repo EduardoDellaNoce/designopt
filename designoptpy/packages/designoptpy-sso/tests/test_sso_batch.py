@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -1208,6 +1209,248 @@ def test_csv_and_workbook_share_header_inclusive_caps(
         token = "row" if rows + 1 > maximum_rows else "maximum_cells"
         with pytest.raises(ValueError, match=token):
             read_batch_cases(path, limits=limits)
+
+
+@dataclass(frozen=True)
+class _DelimitedCase:
+    """One delimited-text batch table and its expected cases.
+
+    Attributes
+    ----------
+    name : str
+        Case name of the reference vector.
+    suffix : str
+        File suffix.
+    delimiter : str | None
+        Explicit delimiter, or ``None`` for the suffix rule.
+    text : str
+        Exact file text, written as UTF-8 without newline translation.
+    expected : tuple[tuple[str, str, dict[str, object]], ...] | None
+        Id, reference id, and options of each case, or ``None`` when the read raises
+        ``ValueError``.
+    """
+
+    name: str
+    suffix: str
+    delimiter: str | None
+    text: str
+    expected: tuple[tuple[str, str, dict[str, object]], ...] | None
+
+
+# The cases of G044-delimited-batch-tables.json; the reference vector is written from them.
+_DELIMITED_CASES = (
+    _DelimitedCase(
+        "csv-comma",
+        ".csv",
+        None,
+        "id,reference_id,number_samples\nA,,100\nB,A,200\n",
+        (("A", "", {"number_samples": 100.0}), ("B", "A", {"number_samples": 200.0})),
+    ),
+    _DelimitedCase(
+        "tsv-tab",
+        ".tsv",
+        None,
+        "id\treference_id\tnumber_samples\nA\t\t100\nB\tA\t200\n",
+        (("A", "", {"number_samples": 100.0}), ("B", "A", {"number_samples": 200.0})),
+    ),
+    _DelimitedCase(
+        "txt-semicolon",
+        ".txt",
+        None,
+        "id;reference_id;trimming_slack\nA;;0.25\n",
+        (("A", "", {"trimming_slack": 0.25}),),
+    ),
+    _DelimitedCase(
+        "dat-tab",
+        ".dat",
+        None,
+        "id\treference_id\tgrowth_rate\r\nA\t\t0.1\r\n",
+        (("A", "", {"growth_rate": 0.1}),),
+    ),
+    _DelimitedCase(
+        "txt-bar",
+        ".txt",
+        None,
+        "id|reference_id|mode\nA||alpha\nB|A|true\n",
+        (("A", "", {"mode": "alpha"}), ("B", "A", {"mode": True})),
+    ),
+    _DelimitedCase("txt-tie-tab-before-comma", ".txt", None, "id\treference_id,x\nA\tB,1\n", None),
+    _DelimitedCase(
+        "txt-quoted-comma",
+        ".txt",
+        None,
+        '"a,b";id;reference_id\n1;A;\n',
+        (("A", "", {"a,b": 1.0}),),
+    ),
+    _DelimitedCase(
+        "txt-blank-option",
+        ".txt",
+        None,
+        "id;reference_id;number_samples;trimming_slack\nA;;;0.5\n",
+        (("A", "", {"number_samples": None, "trimming_slack": 0.5}),),
+    ),
+    _DelimitedCase("txt-no-delimiter", ".txt", None, "id reference_id\nA \n", None),
+    _DelimitedCase(
+        "csv-explicit-semicolon",
+        ".csv",
+        ";",
+        "id;reference_id;number_samples\nA;;100\n",
+        (("A", "", {"number_samples": 100.0}),),
+    ),
+    _DelimitedCase(
+        "dat-bom",
+        ".dat",
+        None,
+        "﻿id;reference_id;number_samples\nA;;7\n",
+        (("A", "", {"number_samples": 7.0}),),
+    ),
+)
+
+
+@pytest.mark.parametrize("case", _DELIMITED_CASES, ids=lambda case: case.name)
+def test_text_batch_tables_select_their_delimiter_by_suffix_and_header(
+    tmp_path: Path, case: _DelimitedCase
+) -> None:
+    """A delimited table reads with the delimiter of its suffix, its header, or the keyword.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the table.
+    case : _DelimitedCase
+        One case of ``G044-delimited-batch-tables.json``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    ``.csv`` uses a comma and ``.tsv`` a tab. ``.txt`` and ``.dat`` count tab, semicolon,
+    comma, and vertical bar in the header outside double quotes: the semicolon wins over the
+    quoted comma of ``"a,b"``, and the tie of one tab and one comma selects the tab, which
+    leaves the header ``reference_id,x`` and so fails the exact-header check. A header with
+    only spaces has no delimiter. A byte order mark and Windows line ends are removed. A blank
+    cell gives ``None``, and numbers read as floats.
+
+    Regression: a ``.tsv``, ``.txt``, or ``.dat`` batch table is rejected, or a semicolon
+    table is split at commas.
+    """
+    path = tmp_path / ("table" + case.suffix)
+    path.write_text(case.text, encoding="utf-8", newline="")
+    if case.expected is None:
+        with pytest.raises(ValueError):
+            read_batch_cases(path, delimiter=case.delimiter)
+        return
+    cases = read_batch_cases(path, delimiter=case.delimiter)
+    assert cases == tuple(
+        BatchCase(identifier, reference, options, from_table=True)
+        for identifier, reference, options in case.expected
+    )
+
+
+def test_explicit_delimiter_reads_a_semicolon_csv_and_is_rejected_for_workbooks(
+    tmp_path: Path,
+) -> None:
+    """An explicit delimiter replaces the comma of ``.csv`` and fails for a workbook.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the tables.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Without the keyword, the semicolon table is one column per row, so the exact ``id`` and
+    ``reference_id`` headers are missing. A workbook has no delimiter, so the keyword fails
+    there. The delimiter is one character, and a number is not a delimiter.
+
+    Regression: an explicit delimiter is ignored, or applied to a workbook.
+    """
+    path = tmp_path / "cases.csv"
+    path.write_text("id;reference_id;seed\nA;;3\n", encoding="utf-8")
+    assert read_batch_cases(path, delimiter=";") == (
+        BatchCase("A", "", {"seed": 3.0}, from_table=True),
+    )
+    with pytest.raises(ValueError, match="exact id and reference_id"):
+        read_batch_cases(path)
+    workbook = _table(tmp_path, ".xlsx", [["id", "reference_id"], ["A", None]])
+    with pytest.raises(
+        ValueError,
+        match=r"^delimiter applies only to delimited text tables \(\.csv, \.tsv, \.txt, \.dat\)$",
+    ):
+        read_batch_cases(workbook, delimiter=";")
+    with pytest.raises(ValueError, match="one ASCII character"):
+        read_batch_cases(path, delimiter="ab")
+    with pytest.raises(TypeError, match="one-character string or None"):
+        read_batch_cases(path, delimiter=1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("suffix", [".xls", ".xlsb"])
+def test_unsupported_batch_formats_name_the_conversion(tmp_path: Path, suffix: str) -> None:
+    """A legacy or binary Excel workbook fails with the message that names the conversion.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory.
+    suffix : str
+        Legacy ``.xls`` or binary ``.xlsb`` suffix.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The suffix decides before any file access, so the file does not need to exist.
+
+    Regression: a legacy workbook fails with an unclear message.
+    """
+    with pytest.raises(ValueError) as raised:
+        read_batch_cases(tmp_path / ("cases" + suffix))
+    assert str(raised.value) == (
+        "batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks "
+        "(.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx"
+    )
+
+
+def test_excel_template_suffixes_read_as_workbooks(tmp_path: Path) -> None:
+    """An Excel template (``.xltx``) batch table reads as a workbook.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the template.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A template uses the archive format of ``.xlsx``; OpenPyXL saves it with ``template=True``.
+
+    Regression: a template workbook is rejected.
+    """
+    path = tmp_path / "cases.xltx"
+    workbook = openpyxl.Workbook()
+    try:
+        workbook.active.append(["id", "reference_id", "seed"])
+        workbook.active.append(["A", None, 3])
+        workbook.template = True
+        workbook.save(path)
+    finally:
+        workbook.close()
+    assert read_batch_cases(path) == (BatchCase("A", "", {"seed": 3.0}, from_table=True),)
 
 
 def _ods_text(text: str) -> str:

@@ -1247,8 +1247,25 @@ Two warnings report the effect of the limits. Both are `CaseLimitsWarning`, a `U
 
 A reduced study is cheaper and can give lower-quality regions than the declared settings.
 
-`read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
+`read_batch_cases(path, limits=..., delimiter=None)` reads cases from a delimited-text table or a workbook. The file suffix, compared without letter case, selects the reader:
+
+| Suffix | Reader | Delimiter when `delimiter` is `None` |
+| --- | --- | --- |
+| `.csv` | delimited text | comma |
+| `.tsv` | delimited text | tab |
+| `.txt`, `.dat` | delimited text | detected from the header line |
+| `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Office Open XML workbook, first worksheet | not applicable |
+| `.ods` | OpenDocument spreadsheet, first sheet in document order | not applicable |
+
+Any other suffix fails with a message that names the conversion of a `.xls` or `.xlsb` workbook to `.xlsx`.
+`.xltx` and `.xltm` are Excel templates in the archive format of `.xlsx` and `.xlsm`. Reading `.xlsm` and `.xltm` runs no macros.
 Workbook formats require the `io` extra.
+An explicit `delimiter`, one ASCII character other than a double quote, a line break, or NUL, replaces the suffix rule for every delimited-text suffix; with a workbook suffix it fails.
+Detection reads the header line, the text before the first line break, after a UTF-8 byte order mark. It counts tab, semicolon, comma, and vertical bar outside double-quoted text and takes the most frequent one; a tie selects the earlier one in that order.
+A header without any of them fails. A space is never a delimiter, because a matrix literal such as `[1 2]` holds spaces; use a tab instead.
+The header holds names only, so a comma inside a matrix literal of a data row cannot change the choice. DesignOptRs applies the same rule.
+Delimited text then follows the CSV rules: a double quote quotes a field, a doubled quote is one quote, and rows are rectangular.
+`batch_sso_stochastic_analysis` and `iter_batch_sso_stochastic_analysis` read a table path with the suffix rule. Call `read_batch_cases` first to pass an explicit `delimiter`.
 The table needs the exact headers `id` and `reference_id`; other columns name options.
 Headers must be unique and nonblank, and a workbook header must be a text cell. The `id` and `reference_id` cells are trimmed.
 A numeric identifier cell of a workbook gives the shortest decimal text that reads back to the same number, without an exponent: 12 gives `12` and 1e-7 gives `0.0000001`.
