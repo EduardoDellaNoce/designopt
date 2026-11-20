@@ -153,6 +153,14 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   The score is an uncertainty bonus minus the distance to a response limit, rather than a probability.
 - Learning records name mapping diagnostics `response_metadata`; the top-down result uses `initial_response_metadata`.
   `ModelSelectionPolicy` names custom scorer keyword options `score_options` instead of `scoring_options`.
+- `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `CascadeForwardSurrogate`, `GaussianProcessSurrogate`, and
+  `SklearnRegressorSurrogate` have the attributes `accepted_rows` (ascending zero-based `int64` indices of the input rows that the
+  last fit or update kept) and `discarded_rows` (the count of dropped rows with a NaN or infinite value). After `update` of a fitted
+  model, the indices refer to `[previous design_samples; new rows as passed]`. Both are `None` before the first fit. Before, the
+  models kept only the filtered matrices, so a caller could not tell which of its rows a fit dropped. Every update now passes the
+  new rows unfiltered to its fit, which removes the same rows in the same order, so fitted values do not change.
+  `GaussianProcessSurrogate.update` with a wrong design or measure width now raises "new data dimensions must match the fitted
+  data", as the other models do, instead of the NumPy concatenation error. Both are `ValueError`.
 
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
   `PolynomialSurrogate.fit` and `update` accept `sample_weight` (weighted least squares with rows scaled by `sqrt(w) / max(sqrt(w))`),

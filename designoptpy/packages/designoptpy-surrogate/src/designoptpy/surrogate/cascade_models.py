@@ -22,16 +22,17 @@ from typing import Any, Literal, Self
 import numpy as np
 from scipy.optimize import minimize
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
     _appended_training_matrices,
     _column_mean_scale,
+    _finite_training_rows,
     _matrix,
     _OptimizerConvergenceError,
     _real_numeric_array,
-    _training_matrices,
+    _training_row_record,
 )
 
 
@@ -96,6 +97,18 @@ class CascadeForwardSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     hidden_weights, hidden_biases : tuple of ndarray
         Weights of shape ``(n_dimensions + n_preceding_units, layer_size)`` and biases
         of shape ``(layer_size,)`` for each hidden layer. They act on the training
@@ -175,6 +188,8 @@ class CascadeForwardSurrogate:
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     hidden_weights: tuple[FloatArray, ...] = field(default=(), init=False)
     hidden_biases: tuple[FloatArray, ...] = field(default=(), init=False)
     output_weights: FloatArray | None = field(default=None, init=False)
@@ -584,7 +599,7 @@ class CascadeForwardSurrogate:
             As described in :meth:`fit`.
         """
         self.__post_init__()
-        x, y = _training_matrices(design_samples, measures)
+        x, y, valid = _finite_training_rows(design_samples, measures)
         x_mean, x_scale = (
             _column_mean_scale(x)
             if self.standardize_inputs
@@ -744,6 +759,7 @@ class CascadeForwardSurrogate:
         self._y_scale = y_scale
         self.design_samples = x.copy()
         self.measures = y.copy()
+        self.accepted_rows, self.discarded_rows = _training_row_record(valid)
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
@@ -776,6 +792,10 @@ class CascadeForwardSurrogate:
         the refit starts from the fitted weights when their shapes match the topology of
         the combined data; see the class Notes. That warm-started refit does not call
         :meth:`fit`. Without compatible fitted weights, the refit calls :meth:`fit`.
+
+        The combined data keep the new rows as passed, and the fit removes rows with NaN or
+        infinite values. ``accepted_rows`` and ``discarded_rows`` therefore use the
+        coordinates ``[previous design_samples; new rows as passed]``.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures

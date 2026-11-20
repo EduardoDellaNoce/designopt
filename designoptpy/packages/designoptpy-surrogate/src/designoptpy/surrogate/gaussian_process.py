@@ -43,17 +43,19 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.spatial.distance import cdist
 
-from designoptpy.core.arrays import FloatArray, read_only_array
+from designoptpy.core.arrays import FloatArray, IntArray, read_only_array
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     MeasureSelection,
     Prediction,
+    _appended_training_matrices,
+    _finite_training_rows,
     _matrix,
     _measure_selection_indices,
     _OptimizerConvergenceError,
     _real_numeric_array,
-    _training_matrices,
+    _training_row_record,
 )
 from designoptpy.surrogate.model_selection import ModelSelectionPolicy
 
@@ -1297,6 +1299,18 @@ class GaussianProcessSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value. The array is read-only.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     fitted_length_scale : ndarray of shape (n_measures, n_dimensions) or None
         Fitted length scales of each output in the fitting coordinates.
     fitted_signal_standard_deviation : tuple of float or None, or None
@@ -1459,6 +1473,8 @@ class GaussianProcessSurrogate:
     model_selection_rows: int = field(default=0, init=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
     fit_failures: tuple[str | None, ...] = field(default=(), init=False)
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
@@ -1669,8 +1685,9 @@ class GaussianProcessSurrogate:
 
         No call-time inputs.
 
-        The method reads the optional training designs, measures, standardization arrays,
-        and per-output fits. It replaces present arrays and fitted factors by independent
+        The method reads the optional training designs, measures, accepted row indices,
+        standardization arrays, and per-output fits. It replaces present arrays and fitted
+        factors by independent
         read-only snapshots. None remains unavailable. This protects a fitted or restored
         model from alias mutation without fitting it or changing its covariance parameters.
 
@@ -1684,6 +1701,10 @@ class GaussianProcessSurrogate:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, read_only_array(value, dtype=np.float64))
+        if self.accepted_rows is not None:
+            object.__setattr__(
+                self, "accepted_rows", read_only_array(self.accepted_rows, dtype=np.int64)
+            )
         object.__setattr__(self, "_output_fits", tuple(fit.frozen() for fit in self._output_fits))
 
     def _select_output_family(
@@ -2773,8 +2794,10 @@ class GaussianProcessSurrogate:
         """
         candidate = copy(self)
         candidate.__post_init__()
-        x, y = _training_matrices(design_samples, measures)
+        x, y, valid = _finite_training_rows(design_samples, measures)
         candidate._fit_validated(x, y, keep_families=keep_families, warm_start=warm_start)
+        accepted_rows, candidate.discarded_rows = _training_row_record(valid)
+        candidate.accepted_rows = read_only_array(accepted_rows, dtype=np.int64)
         candidate._updates_since_selection = updates
         for model_field in fields(self):
             setattr(self, model_field.name, getattr(candidate, model_field.name))
@@ -2984,8 +3007,14 @@ class GaussianProcessSurrogate:
 
         ``update_warm_start=True`` starts each output whose kernel and basis do not change
         from its previous fitted settings. The update of an unfitted model is a fit.
+
+        The combined rows keep the new rows as passed, and the fit removes rows with NaN or
+        infinite values. ``accepted_rows`` and ``discarded_rows`` therefore use the
+        coordinates ``[previous design_samples; new rows as passed]``.
         """
-        x, y = _training_matrices(design_samples, measures)
+        x, y = _appended_training_matrices(
+            design_samples, measures, self.design_samples, self.measures
+        )
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y)
         # Step 1 of the fit runs at every family_selection_interval-th update.
@@ -2993,8 +3022,8 @@ class GaussianProcessSurrogate:
         interval = self.family_selection_interval
         keep_families = interval is None or updates < interval
         return self._refit(
-            np.vstack((self.design_samples, x)),
-            np.vstack((self.measures, y)),
+            x,
+            y,
             keep_families=keep_families,
             warm_start=self.update_warm_start,
             updates=updates if keep_families else 0,

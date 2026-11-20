@@ -64,6 +64,23 @@ These capability interfaces are protocols: a class satisfies one by providing it
 
 ## Prediction and training
 
+### Accepted training rows
+
+Each built-in model (`LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `CascadeForwardSurrogate`, `GaussianProcessSurrogate`, and `SklearnRegressorSurrogate`) records which input rows its last fit or update used.
+A fit keeps a row only when every design value and every measure value of the row is finite.
+This rule is complete-case filtering. One mask applies to every output, so all outputs share one set of training rows.
+
+- `accepted_rows` holds the ascending zero-based indices of the kept rows (`int64`). `discarded_rows` counts the dropped rows.
+  The dropped indices are the complement of `accepted_rows` in `range(accepted_rows.size + discarded_rows)`.
+- After `fit`, the indices refer to the rows passed to `fit`.
+- After `update` of a fitted model, they refer to the combined matrix `[previous design_samples; new rows as passed]`.
+  The previous rows are finite, so they are always rows `0` to `n_previous - 1`. The dropped rows are the nonfinite new rows.
+  For example, a model fitted on 3 kept rows and updated with `x = [[NaN], [2], [3]]`, `y = [8, 5, inf]` reports `accepted_rows = [0, 1, 2, 4]` and `discarded_rows = 2`.
+- After `update` of an unfitted model, they refer to the rows passed to `update`.
+- Both are `None` before the first successful fit. They change only together with `design_samples` and `measures`, so a failed fit keeps the previous record.
+
+The record tells which observations of a caller's table entered the model, for example to report the rows of a workbook that a fit dropped.
+
 ### Selecting outputs
 
 `predict_measures` and `select_prediction` accept zero-based numeric output indices or a Boolean vector.
