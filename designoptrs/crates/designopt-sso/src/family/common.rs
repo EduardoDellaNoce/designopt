@@ -1165,6 +1165,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                 }
                 None => calls.borrow_mut().scored_rows(matrix.view())?,
             };
+            add_count(&mut calls.borrow_mut().diagnostics.pooled_rows, pool.len())?;
             // Rank every row inside the bounds with a nonpositive score. Then test the physical
             // constraint in ascending (rank, row) order and keep the first row that passes. This is
             // the passing row of lowest rank, the earliest one on a tie, so a callback runs only
@@ -1199,6 +1200,11 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then(first.1.cmp(&second.1))
             });
+            // The ranked rows are the candidates of the physical check.
+            add_count(
+                &mut calls.borrow_mut().diagnostics.pooled_member_rows,
+                ranked.len(),
+            )?;
             for (_, row) in ranked {
                 if calls
                     .borrow_mut()

@@ -750,6 +750,17 @@ pub struct FamilyDiagnostics {
     pub classification_cells: usize,
     /// Candidate rows scored during common-design search.
     pub scored_rows: usize,
+    /// Rows that the retained-sample step of the common-design search scores: the known designs plus the
+    /// retained inside samples. Only that step counts here; `scored_rows` also counts every scored solver
+    /// point. Zero when the step scores nothing: no regions, disjoint bounds, an empty pool, or cancellation.
+    #[serde(default)]
+    pub pooled_rows: usize,
+    /// Pooled rows inside the exact common bounds whose membership-signed score is at most zero, counted
+    /// before the physical check. They are the candidates of that check, and without a physical constraint
+    /// each of them is a verified witness. With the default score this means that every region accepts the
+    /// row; a custom score must also be at most zero. At most `pooled_rows`.
+    #[serde(default)]
+    pub pooled_member_rows: usize,
     /// Family objective callback calls.
     pub objective_evaluations: usize,
     /// User constraint callback calls.
@@ -1876,6 +1887,8 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
         current.classification_cells,
     )?;
     add_count(&mut total.scored_rows, current.scored_rows)?;
+    add_count(&mut total.pooled_rows, current.pooled_rows)?;
+    add_count(&mut total.pooled_member_rows, current.pooled_member_rows)?;
     add_count(
         &mut total.objective_evaluations,
         current.objective_evaluations,

@@ -141,6 +141,10 @@ It checks exact bounds and signed scores, and ranks the qualifying rows.
 The physical inequalities are then tested in ascending rank order, and the first passing row is kept.
 This is the passing row of lowest rank; the first row wins an exact ranking tie.
 The physical callback therefore runs only until the first pass, not once for every qualifying row.
+`FamilyDiagnostics::pooled_rows` counts the rows that this step scores, and `pooled_member_rows` the
+qualifying rows (inside the exact bounds with a score at most zero), counted before the physical check.
+Without a physical constraint, each qualifying row is a verified witness. Both are zero when the step scores
+nothing. Unlike `scored_rows`, they count no solver point. Family totals add the counts of each new search.
 
 Each solver point is classified once. The solver asks for the objective, the residuals, and the
 membership at the same point, and its derivative sweeps visit the same probes twice. A point with

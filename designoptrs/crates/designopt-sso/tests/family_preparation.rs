@@ -474,3 +474,123 @@ fn exhaustive_cost_preparation_continues_after_misses_and_prunes_certified_super
     assert_eq!(result.diagnostics.failed_superset_prunes, 1);
     Ok(())
 }
+
+/// Read one reference vector file of this crate's test data.
+fn reference_vectors(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    let text = std::fs::read_to_string(&path).expect("reference vector file exists");
+    serde_json::from_str(&text).expect("reference vector file is JSON")
+}
+
+/// Decode a finite vector of numbers.
+fn finite_vector(value: &serde_json::Value) -> Array1<f64> {
+    value
+        .as_array()
+        .expect("number array")
+        .iter()
+        .map(|entry| entry.as_f64().expect("finite number"))
+        .collect()
+}
+
+/// Decode `{shape: [rows, columns], data: row-major values}` into its rows.
+fn matrix_rows(value: &serde_json::Value) -> Vec<Array1<f64>> {
+    let columns = value["shape"][1].as_u64().unwrap() as usize;
+    let data = finite_vector(&value["data"]);
+    data.as_slice()
+        .unwrap()
+        .chunks(columns.max(1))
+        .take(value["shape"][0].as_u64().unwrap() as usize)
+        .map(|row| Array1::from_vec(row.to_vec()))
+        .collect()
+}
+
+/// The retained-sample step reports its pooled rows and the rows inside every region, as DesignOptPy does.
+///
+/// Every case of `G061-pooled-row-counts.json` has two bounding-box regions on the domain `[0, 4]` with
+/// the boxes `[0, 2]` and `[1, 3]`, the known designs of the case, and optional physical residuals
+/// `C x - c`. The five known designs give 5 pooled rows, and 2 of them (1.5 and 1.2) lie in both boxes,
+/// also with the physical residual `1.4 - x`, because the count precedes the physical check. No known
+/// design gives zero counts. Compare exactly.
+/// Regression: counts missing, rows outside a region counted, or the count taken after the physical check.
+#[test]
+fn pooled_row_counts_match_reference_vectors() -> Result<()> {
+    let file = reference_vectors("G061-pooled-row-counts.json");
+    for case in file["cases"].as_array().unwrap() {
+        let label = case["name"].as_str().unwrap();
+        let domain = DesignBox::new(
+            finite_vector(&case["domain"]["lower"]),
+            finite_vector(&case["domain"]["upper"]),
+        )?;
+        let regions: Vec<BoundingBoxRegion> = case["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bounds| {
+                BoundingBoxRegion::from_box(
+                    domain.clone(),
+                    DesignBox::new(
+                        finite_vector(&bounds["lower"]),
+                        finite_vector(&bounds["upper"]),
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let views: Vec<&dyn CandidateRegion> = regions
+            .iter()
+            .map(|region| region as &dyn CandidateRegion)
+            .collect();
+        let flags = &case["options"];
+        let options = CommonDesignOptions {
+            known_designs: matrix_rows(&case["known_designs"]),
+            check_existing_samples: flags["check_existing_samples"].as_bool().unwrap(),
+            check_score_optimization: flags["check_score_optimization"].as_bool().unwrap(),
+            check_with_linear_program: flags["check_with_linear_program"].as_bool().unwrap(),
+            ..Default::default()
+        };
+        let rows = &case["physical_residual_rows"];
+        let residual_rows = rows.get("matrix").map(|matrix| {
+            (
+                matrix_rows(matrix),
+                finite_vector(&rows["rhs"]),
+            )
+        });
+        let mut physical = |point: ArrayView1<'_, f64>| -> Result<Vec<f64>> {
+            let (coefficients, offsets) = residual_rows.as_ref().expect("residual rows exist");
+            Ok(coefficients
+                .iter()
+                .zip(offsets)
+                .map(|(row, offset)| row.dot(&point) - offset)
+                .collect())
+        };
+        let result = find_common_design(
+            &views,
+            &options,
+            &mut ChaCha8Rng::seed_from_u64(11),
+            residual_rows
+                .is_some()
+                .then_some(&mut physical as &mut VariantConstraint<'_>),
+            None,
+        )?;
+        let expected = &case["expected"];
+        assert_eq!(
+            result.outcome == SearchOutcome::Feasible,
+            expected["feasible"].as_bool().unwrap(),
+            "{label}"
+        );
+        assert_eq!(
+            result.diagnostics.pooled_rows as u64,
+            expected["pooled_rows"].as_u64().unwrap(),
+            "{label}"
+        );
+        assert_eq!(
+            result.diagnostics.pooled_member_rows as u64,
+            expected["pooled_member_rows"].as_u64().unwrap(),
+            "{label}"
+        );
+    }
+    Ok(())
+}
