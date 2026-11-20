@@ -92,6 +92,13 @@ Changing public options affects the next fit. It does not change an existing fit
   `NeuralNetworkOptions::cascade_forward` keeps its own limit of 500 iterations.
   Feed-forward and cascade-forward connections remain distinct choices.
   `cascade_forward` defaults omitted L2 regularization to zero. Explicit values remain authoritative.
+  By default every accepted row trains the network. A positive `validation_fraction` (in `[0, 1)`, default 0) holds out
+  `max(1, floor(f n + 0.5))` of the `n` accepted rows, drawn from the seeded generator before the start. Training then
+  records the validation loss of the start and of each accepted step, stops after `validation_patience` (default 6)
+  iterates in a row without a new lowest validation loss, and returns the parameters of the lowest validation loss.
+  `NeuralFitDiagnostics` reports `validation_rows`, `validation_losses`, `best_validation_iteration`,
+  `best_validation_loss`, and `validation_stopped`, and a patience stop has the termination `ValidationPatience`.
+  This is validation early stopping: the held-out rows do not train the weights, and the result depends on the division.
 
 ### Gaussian-process models
 

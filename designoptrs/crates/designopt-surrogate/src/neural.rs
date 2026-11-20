@@ -3,6 +3,16 @@
 //! Cascade layers receive original inputs and every preceding hidden activation.
 //! The analytic gradient follows these same connections in reverse using the chain rule.
 //! A limited-memory quasi-Newton search minimizes weighted squared error plus squared-weight regularization.
+//!
+//! Behavior: by default every accepted row trains the network. A positive `validation_fraction` holds out a sorted
+//! random subset of the accepted rows. The search then records the validation loss of the start and of each
+//! accepted step, stops after `validation_patience` recorded iterates without a new lowest validation loss, and
+//! returns the parameters of the lowest validation loss. The fit reports the division and the losses in
+//! `NeuralFitDiagnostics`.
+//!
+//! Theory: the training loss keeps decreasing while the network starts to fit noise, but the loss on held-out rows
+//! then rises. Stopping at the lowest held-out loss is validation early stopping, a form of regularization. It costs
+//! the held-out rows, which do not train the weights, and the result depends on the random division.
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{dense, least_squares};
@@ -10,7 +20,7 @@ use crate::protocol::{appended_raw_rows, unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::borrow::Cow;
@@ -74,6 +84,30 @@ pub struct NeuralNetworkOptions {
     /// depends on its update history, not only on its data and seed. Seeded parameters, `iterations`, and
     /// `objective_evaluations` differ from a cold start. [`NeuralNetworkSurrogate::warm_started`] reports the start.
     pub warm_start_updates: bool,
+    /// Share of the accepted rows held out for validation early stopping, finite in `[0, 1)`. Default 0: every
+    /// accepted row trains, nothing is drawn, and seeded results do not change.
+    ///
+    /// With `n` accepted rows and a positive fraction `f`, each fit and each update hold out
+    /// `n_validation = max(1, floor(f n + 0.5))` rows, drawn uniformly without replacement from the generator of
+    /// `seed` before the Glorot start. `n_validation >= n` is an input error. The other rows train the network;
+    /// standardization still uses every accepted row. The fit evaluates the validation loss
+    /// `0.5 * sum_i w_i * sum_k r_ik^2` (validation weights `w_i` renormalized to sum 1; without observation weights
+    /// `w_i = 1 / n_validation`) in standardized response coordinates, without the L2 penalty, at the start and after
+    /// each accepted step. It returns the parameters with the lowest validation loss, and `validation_patience`
+    /// decides when training stops. Zero observation-weight mass in the training or validation rows is an input
+    /// error. Both connection modes use the division.
+    ///
+    /// Theory: held-out validation estimates the prediction error on unseen designs. The training loss keeps
+    /// decreasing while the network starts to fit noise, but the validation loss then rises. Stopping at the lowest
+    /// validation loss is early stopping, a form of regularization. Tradeoff: the held-out rows do not train the
+    /// weights, and the result depends on the random division.
+    pub validation_fraction: f64,
+    /// Count of recorded iterates in a row without a new lowest validation loss that ends training, a positive
+    /// integer. Default 6. Only a finite loss strictly lower than the best counts as a new best, so an equal loss (a
+    /// plateau) and a nonfinite loss each count as one failure; a new best resets the count. The start entry can
+    /// count as a failure, but the rule is tested only after accepted steps. Used only when `validation_fraction` is
+    /// positive, but always validated.
+    pub validation_patience: usize,
 }
 
 impl Default for NeuralNetworkOptions {
@@ -84,7 +118,8 @@ impl Default for NeuralNetworkOptions {
     /// base in 10 of 12 cases, often by a factor of 3 to 10 in holdout error against ReLU units on
     /// raw outputs. Tradeoff: 1000 iterations cost more than a smaller limit.
     /// The start is the Glorot uniform rule with random biases (`initial_weight_scale = 1`), followed by a
-    /// least-squares solve of the output layer.
+    /// least-squares solve of the output layer. Every accepted row trains (`validation_fraction = 0`); the
+    /// validation patience is 6.
     fn default() -> Self {
         Self {
             hidden_layer_sizes: vec![10],
@@ -103,13 +138,16 @@ impl Default for NeuralNetworkOptions {
             allow_nonconvergence: true,
             retain_history: false,
             warm_start_updates: false,
+            validation_fraction: 0.0,
+            validation_patience: 6,
         }
     }
 }
 
 impl NeuralNetworkOptions {
-    /// Return cascade-forward defaults with unpenalized mean squared error on every accepted training row.
-    /// The L2 default of zero gives the unpenalized mean squared error, as in DesignOptPy.
+    /// Return cascade-forward defaults with unpenalized mean squared error.
+    /// By default every accepted row trains; a positive `validation_fraction` holds out rows for validation
+    /// early stopping. The L2 default of zero gives the unpenalized mean squared error, as in DesignOptPy.
     /// An explicit positive coefficient remains available.
     /// The cascade network keeps its own limit of 500 iterations.
     pub fn cascade_forward() -> Self {
@@ -126,9 +164,16 @@ impl NeuralNetworkOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NeuralTrainingTermination {
+    /// The largest absolute training-loss derivative reached `gradient_tolerance`.
     GradientTolerance,
+    /// One accepted step decreased the training loss by at most `loss_tolerance` (relative).
     LossTolerance,
+    /// Training reached `maximum_iterations` accepted steps.
     IterationLimit,
+    /// `validation_patience` recorded iterates in a row brought no new lowest validation loss
+    /// (serde and binding text `"validation-patience"`). This is a regular stop, not a nonconvergence, but it does
+    /// not claim a stationary point of the training loss.
+    ValidationPatience,
 }
 
 /// One accepted training step. The gradient norm is the largest absolute parameter derivative.
@@ -143,15 +188,40 @@ pub struct NeuralTrainingStep {
 /// Training evidence retained independently of full optimization history.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct NeuralFitDiagnostics {
+    /// Training ended by a tolerance or by the validation patience rule, not by the iteration limit.
+    /// A patience stop does not claim a stationary point of the training loss.
     pub converged: bool,
+    /// The condition that ended training.
     pub termination: NeuralTrainingTermination,
+    /// Accepted optimizer steps.
     pub iterations: usize,
+    /// Training-objective evaluations, including rejected line-search trials and the final evaluation.
     pub objective_evaluations: usize,
+    /// Training loss of the returned parameters (training rows only when validation is on).
     pub loss: f64,
+    /// Largest absolute training-loss derivative at the returned parameters.
     pub gradient_norm: f64,
+    /// Count of network weights and biases.
     pub parameter_count: usize,
+    /// One record per accepted step when `retain_history` is true, otherwise `None`.
     pub history: Option<Vec<NeuralTrainingStep>>,
+    /// Wall time of the fit in seconds.
     pub elapsed_seconds: f64,
+    /// Ascending zero-based indices of the held-out rows into the accepted rows (`TrainingData` order).
+    /// `None` without validation.
+    pub validation_rows: Option<Vec<usize>>,
+    /// Validation loss of each recorded iterate: index 0 is the start, then one entry per accepted step.
+    /// Kept whenever validation is on, independently of `retain_history`, so it has at most
+    /// `maximum_iterations + 1` values. NaN or infinity marks a nonfinite network output. `None` without validation.
+    pub validation_losses: Option<Vec<f64>>,
+    /// Index into `validation_losses` of the lowest finite validation loss, the iterate of the returned parameters.
+    /// `None` without validation.
+    pub best_validation_iteration: Option<usize>,
+    /// The lowest finite validation loss, equal to `validation_losses[best_validation_iteration]`.
+    /// `None` without validation.
+    pub best_validation_loss: Option<f64>,
+    /// True when the validation patience rule ended training. `None` without validation.
+    pub validation_stopped: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +363,11 @@ impl NeuralNetworkSurrogate {
 
     /// Fit finite paired observations with optional weights, from the seeded start or, when `warm` is true and the
     /// previous fit has the same layout and activation, from its parameters mapped to the new standardization.
-    /// Commit the fit only after successful training under the configured convergence policy.
+    /// With a positive `validation_fraction`, first hold out a sorted random subset of the accepted rows for
+    /// validation early stopping (see `NeuralNetworkOptions::validation_fraction`); every accepted row still sets the
+    /// standardization. Commit the fit only after successful training under the configured convergence policy.
+    /// Errors: invalid options, no finite row, a division without a training row or with zero weight mass on one
+    /// side (all before training), and numerical training failures.
     fn train(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -305,6 +379,18 @@ impl NeuralNetworkSurrogate {
         validate_options(&self.options)?;
         let data = TrainingData::from_arrays(samples, measures, weights)?;
         let layout = network_layout(samples.ncols(), measures.ncols(), &self.options)?;
+        let accepted = data.samples.nrows();
+        // The division size is checked before the generator exists, so a rejected division draws nothing.
+        let validation_count = (self.options.validation_fraction > 0.0).then(|| {
+            ((self.options.validation_fraction * accepted as f64 + 0.5).floor() as usize).max(1)
+        });
+        if let Some(count) = validation_count
+            && count >= accepted
+        {
+            return Err(DesignOptError::InvalidInput(format!(
+                "validation_fraction leaves no training row: {accepted} accepted rows and {count} validation rows"
+            )));
+        }
         let (x_mean, x_scale) =
             location_scale(data.samples.view(), self.options.standardize_inputs)?;
         let (y_mean, y_scale) =
@@ -316,6 +402,31 @@ impl NeuralNetworkSurrogate {
             .clone()
             .unwrap_or_else(|| Array1::ones(x.nrows()));
         let weights = &weights / weights.sum();
+        // One generator draws the division, then the Glorot start. With the default fraction 0 nothing is drawn
+        // before the start, so seeded default fits keep their parameters.
+        let mut rng = ChaCha8Rng::seed_from_u64(self.options.seed);
+        let validation_rows = validation_count.map(|count| {
+            let mut rows = rand::seq::index::sample(&mut rng, accepted, count).into_vec();
+            rows.sort_unstable();
+            rows
+        });
+        let division = match &validation_rows {
+            None => None,
+            Some(held_out) => {
+                let training_rows: Vec<usize> = (0..accepted)
+                    .filter(|row| held_out.binary_search(row).is_err())
+                    .collect();
+                Some((
+                    WeightedRows::select(&x, &y, &weights, &training_rows)?,
+                    WeightedRows::select(&x, &y, &weights, held_out)?,
+                ))
+            }
+        };
+        let (train_x, train_y, train_weights) = match &division {
+            None => (&x, &y, weights.view()),
+            Some((training, _)) => (&training.x, &training.y, training.weights.view()),
+        };
+        let validation = division.as_ref().map(|(_, validation)| validation);
         let warm_start = self
             .fitted
             .as_ref()
@@ -333,7 +444,6 @@ impl NeuralNetworkSurrogate {
             None => {
                 // Glorot (Xavier) uniform start: every weight and bias of a layer is uniform on [-b, b] with
                 // b = initial_weight_scale * sqrt(6 / (fan_in + fan_out)). Random biases give each unit its own offset.
-                let mut rng = ChaCha8Rng::seed_from_u64(self.options.seed);
                 let mut parameters = Array1::zeros(layout.parameter_count);
                 for layer in layout.hidden.iter().chain(std::iter::once(&layout.output)) {
                     let bound = self.options.initial_weight_scale
@@ -345,9 +455,9 @@ impl NeuralNetworkSurrogate {
                 }
                 if self.options.initialize_output_least_squares {
                     initialize_output(
-                        &x,
-                        &y,
-                        weights.view(),
+                        train_x,
+                        train_y,
+                        train_weights,
                         &layout,
                         &mut parameters,
                         self.options.activation,
@@ -357,8 +467,16 @@ impl NeuralNetworkSurrogate {
                 parameters
             }
         };
-        let (parameters, mut diagnostics) =
-            train_network(&x, &y, weights.view(), &layout, parameters, &self.options)?;
+        let (parameters, mut diagnostics) = train_network(
+            train_x,
+            train_y,
+            train_weights,
+            &layout,
+            parameters,
+            &self.options,
+            validation,
+        )?;
+        diagnostics.validation_rows = validation_rows;
         if !diagnostics.converged && !self.options.allow_nonconvergence {
             return Err(DesignOptError::Numerical(format!(
                 "neural training reached its iteration limit with gradient norm {}",
@@ -432,7 +550,7 @@ fn restandardized_parameters(
     parameters
 }
 
-/// Validate finite regularization, initialization scale, and positive optimization budgets.
+/// Validate finite regularization, initialization scale, positive optimization budgets, and the validation division.
 fn validate_options(options: &NeuralNetworkOptions) -> Result<()> {
     if options.hidden_layer_sizes.contains(&0)
         || !options.l2_regularization.is_finite()
@@ -448,6 +566,18 @@ fn validate_options(options: &NeuralNetworkOptions) -> Result<()> {
         || options.memory == 0
     {
         return Err(DesignOptError::InvalidInput("invalid neural layer sizes, regularization, tolerances, initialization scale, or budgets".into()));
+    }
+    if !(options.validation_fraction.is_finite()
+        && (0.0..1.0).contains(&options.validation_fraction))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "validation_fraction must be finite and lie in [0, 1)".into(),
+        ));
+    }
+    if options.validation_patience == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "validation_patience must be positive".into(),
+        ));
     }
     Ok(())
 }
@@ -794,8 +924,132 @@ fn accumulate_layer_gradient(
     }
 }
 
+/// Standardized rows of one side of a validation division, with observation weights renormalized to sum 1.
+struct WeightedRows {
+    /// Standardized inputs, one row per observation.
+    x: Array2<f64>,
+    /// Standardized responses, one row per observation.
+    y: Array2<f64>,
+    /// Nonnegative observation weights that sum to 1.
+    weights: Array1<f64>,
+}
+
+impl WeightedRows {
+    /// Select `rows` of the standardized inputs, responses, and weights, and renormalize the selected weights.
+    ///
+    /// Inputs: standardized matrices and nonnegative weights of every accepted row, and ascending row indices.
+    /// Output: the selected rows. Errors: `InvalidInput` when the selected weights have zero mass.
+    fn select(
+        x: &Array2<f64>,
+        y: &Array2<f64>,
+        weights: &Array1<f64>,
+        rows: &[usize],
+    ) -> Result<Self> {
+        let selected = weights.select(Axis(0), rows);
+        let mass = selected.sum();
+        if !mass.is_finite() || mass <= 0.0 {
+            return Err(DesignOptError::InvalidInput(
+                "validation_fraction leaves zero observation weight in the training or validation rows"
+                    .into(),
+            ));
+        }
+        Ok(Self {
+            x: x.select(Axis(0), rows),
+            y: y.select(Axis(0), rows),
+            weights: selected / mass,
+        })
+    }
+}
+
+/// Return the validation loss `0.5 * sum_i w_i * sum_k r_ik^2` of one parameter vector, without the L2 penalty.
+///
+/// Inputs: the validation rows, the layout, the flattened parameters, and the activation. Output: the loss in
+/// standardized response coordinates. It uses the forward pass only. A nonfinite network output gives a NaN or
+/// infinite loss instead of an error, so the caller can count it as a validation failure. Rows with zero weight
+/// are skipped, as in the training objective.
+fn validation_loss(
+    rows: &WeightedRows,
+    layout: &NetworkLayout,
+    parameters: &Array1<f64>,
+    kind: NeuralActivation,
+) -> f64 {
+    let parameters = parameters.view();
+    let parameters = contiguous(&parameters);
+    let mut features = vec![0.0; layout.feature_count];
+    let mut outputs = vec![0.0; layout.output.width];
+    let mut loss = 0.0;
+    for i in 0..rows.x.nrows() {
+        if rows.weights[i] == 0.0 {
+            continue;
+        }
+        forward_features(rows.x.row(i), layout, &parameters, kind, &mut features);
+        layer_values(&features, &layout.output, &parameters, &mut outputs);
+        for (k, &value) in outputs.iter().enumerate() {
+            let residual = value - rows.y[[i, k]];
+            loss += 0.5 * rows.weights[i] * residual * residual;
+        }
+    }
+    loss
+}
+
+/// Record of validation early stopping during one training run.
+///
+/// Behavior: `record` evaluates and appends the validation loss of one iterate. A finite loss strictly lower than
+/// the best so far becomes the new best: the record keeps a copy of its parameters and resets the failure count.
+/// Every other loss, also an equal loss (a plateau) and a nonfinite loss, adds one failure. The caller stops
+/// training when the count reaches the patience. Keeping the best iterate and stopping after `patience` failures
+/// is validation early stopping.
+struct ValidationMonitor<'a> {
+    /// Held-out rows of the division.
+    rows: &'a WeightedRows,
+    /// Validation loss of each recorded iterate; index 0 is the start.
+    losses: Vec<f64>,
+    /// Index into `losses` of the lowest finite loss, or `None` while no recorded loss is finite.
+    best_iteration: Option<usize>,
+    /// Copy of the parameters of `best_iteration`.
+    best_parameters: Option<Array1<f64>>,
+    /// Recorded iterates since the last new lowest loss.
+    failures: usize,
+}
+
+impl<'a> ValidationMonitor<'a> {
+    /// Start an empty record for the held-out `rows`.
+    fn new(rows: &'a WeightedRows) -> Self {
+        Self {
+            rows,
+            losses: Vec::new(),
+            best_iteration: None,
+            best_parameters: None,
+            failures: 0,
+        }
+    }
+
+    /// Evaluate and record one iterate, then update the best iterate and the failure count.
+    fn record(&mut self, parameters: &Array1<f64>, layout: &NetworkLayout, kind: NeuralActivation) {
+        let value = validation_loss(self.rows, layout, parameters, kind);
+        self.losses.push(value);
+        let best = self.best_iteration.map(|index| self.losses[index]);
+        if value.is_finite() && best.is_none_or(|best| value < best) {
+            self.best_iteration = Some(self.losses.len() - 1);
+            self.best_parameters = Some(parameters.clone());
+            self.failures = 0;
+        } else {
+            self.failures += 1;
+        }
+    }
+}
+
 /// Minimize the network objective by limited-memory BFGS directions and an Armijo backtracking line search.
 /// Keep only curvature pairs with positive resolvable inner products, as required for a descent approximation.
+///
+/// Inputs: the standardized training rows, their normalized weights, the layout, the start, the options, and the
+/// optional held-out validation rows. With validation rows, the run records the validation loss at the start and
+/// after each accepted step. It tests the patience rule right after each step's record, before the loss-tolerance
+/// test and before the iteration limit can end the loop, so a patience stop wins at the same iterate.
+/// Output: the returned parameters and the diagnostics. With validation, the returned parameters are those of the
+/// lowest validation loss, whatever ended training, and the final objective evaluation reports their training loss
+/// and gradient norm. Errors: a nonfinite training objective at the start, a failed line search, or, with
+/// validation, no finite validation loss at any recorded iterate (`Numerical`).
 fn train_network(
     x: &Array2<f64>,
     y: &Array2<f64>,
@@ -803,6 +1057,7 @@ fn train_network(
     layout: &NetworkLayout,
     mut parameters: Array1<f64>,
     options: &NeuralNetworkOptions,
+    validation: Option<&WeightedRows>,
 ) -> Result<(Array1<f64>, NeuralFitDiagnostics)> {
     let (mut loss, mut gradient) =
         network_objective(x, y, weights, layout, parameters.view(), options)?;
@@ -811,6 +1066,11 @@ fn train_network(
     let mut termination = NeuralTrainingTermination::IterationLimit;
     let mut history = options.retain_history.then(Vec::new);
     let mut pairs: VecDeque<(Array1<f64>, Array1<f64>, f64)> = VecDeque::new();
+    // The start entry is recorded, but the patience rule is tested only after accepted steps.
+    let mut monitor = validation.map(ValidationMonitor::new);
+    if let Some(monitor) = &mut monitor {
+        monitor.record(&parameters, layout, options.activation);
+    }
     for iteration in 0..options.maximum_iterations {
         let norm = gradient.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if norm <= options.gradient_tolerance {
@@ -880,19 +1140,49 @@ fn train_network(
                 step_length: step,
             });
         }
+        if let Some(monitor) = &mut monitor {
+            monitor.record(&parameters, layout, options.activation);
+            if monitor.failures >= options.validation_patience {
+                termination = NeuralTrainingTermination::ValidationPatience;
+                break;
+            }
+        }
         if decrease <= options.loss_tolerance * old_loss.abs().max(loss.abs()).max(1.0) {
             termination = NeuralTrainingTermination::LossTolerance;
             break;
         }
+    }
+    let mut validation_record = None;
+    if let Some(monitor) = monitor {
+        let (Some(best_iteration), Some(best_parameters)) =
+            (monitor.best_iteration, monitor.best_parameters)
+        else {
+            return Err(DesignOptError::Numerical(
+                "neural validation loss is not finite at any recorded iterate".into(),
+            ));
+        };
+        parameters = best_parameters;
+        let best_loss = monitor.losses[best_iteration];
+        validation_record = Some((monitor.losses, best_iteration, best_loss));
     }
     let (final_loss, final_gradient) =
         network_objective(x, y, weights, layout, parameters.view(), options)?;
     evaluations += 1;
     loss = final_loss;
     gradient = final_gradient;
-    if gradient.iter().map(|v| v.abs()).fold(0.0_f64, f64::max) <= options.gradient_tolerance {
+    // With validation, the returned parameters can be an earlier iterate, so a small gradient there does not
+    // replace the condition that ended the loop.
+    if validation_record.is_none()
+        && gradient.iter().map(|v| v.abs()).fold(0.0_f64, f64::max) <= options.gradient_tolerance
+    {
         termination = NeuralTrainingTermination::GradientTolerance;
     }
+    let validation_stopped = termination == NeuralTrainingTermination::ValidationPatience;
+    let (validation_losses, best_validation_iteration, best_validation_loss) =
+        match validation_record {
+            Some((losses, iteration, best)) => (Some(losses), Some(iteration), Some(best)),
+            None => (None, None, None),
+        };
     Ok((
         parameters,
         NeuralFitDiagnostics {
@@ -905,6 +1195,11 @@ fn train_network(
             parameter_count: layout.parameter_count,
             history,
             elapsed_seconds: 0.0,
+            validation_rows: None,
+            validation_stopped: best_validation_iteration.map(|_| validation_stopped),
+            validation_losses,
+            best_validation_iteration,
+            best_validation_loss,
         },
     ))
 }

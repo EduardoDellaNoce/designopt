@@ -2,6 +2,8 @@
 
 use designopt_surrogate::*;
 use ndarray::{Array2, array};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 /// Compare finite numerical values with a direct absolute error bound.
 fn close(actual: f64, expected: f64, tolerance: f64) {
@@ -772,4 +774,115 @@ fn base_network_start_fits_a_smooth_two_coordinate_response() {
     let prediction = model.predict(grid.view()).unwrap().mean;
     let rmse = ((&prediction - &truth).mapv(|e| e * e).sum() / 400.0).sqrt();
     assert!(rmse < 0.02, "{rmse}");
+}
+
+/// Return the validation fixture: 40 rows of `y = sin(3 x) + 0.3 e` on `x = linspace(0, 1, 40)`, with seeded
+/// uniform noise `e` in `[-1, 1)`.
+fn noisy_sine_rows() -> (Array2<f64>, Array2<f64>) {
+    let mut rng = ChaCha8Rng::seed_from_u64(1);
+    let x = Array2::from_shape_fn((40, 1), |(i, _)| i as f64 / 39.0);
+    let y = x.mapv(|v| (3.0 * v).sin() + 0.3 * (2.0 * rng.random::<f64>() - 1.0));
+    (x, y)
+}
+
+/// A cascade network with `validation_fraction = 0.25` holds out 10 sorted rows of 40, records one validation loss
+/// per recorded iterate, and returns the parameters of the lowest validation loss: half the mean squared prediction
+/// error over the held-out rows equals `best_validation_loss` (`rtol = 1e-10`; outputs are not standardized, so the
+/// loss is in response units). The best iterate follows training (`best_validation_iteration > 0`). A patience stop
+/// ends exactly `validation_patience` iterates after the best one, reports `ValidationPatience`, and counts as
+/// converged. A second fit with the same seed draws the same division. The default fraction 0 reports no
+/// validation evidence.
+///
+/// Regression: validation early stopping must return the best-validation network and report why it stopped.
+#[test]
+fn network_validation_division_returns_the_lowest_validation_loss() {
+    let (x, y) = noisy_sine_rows();
+    // The Glorot start without the least-squares output solve, as in the DesignOptPy cascade network: the
+    // validation loss then falls over several steps before it rises, so the stop follows real training.
+    let options = NeuralNetworkOptions {
+        hidden_layer_sizes: vec![20],
+        standardize_outputs: false,
+        initialize_output_least_squares: false,
+        validation_fraction: 0.25,
+        validation_patience: 3,
+        maximum_iterations: 2000,
+        seed: 0,
+        ..NeuralNetworkOptions::cascade_forward()
+    };
+    let mut model = NeuralNetworkSurrogate::cascade_forward(Some(options.clone()));
+    model.fit(x.view(), y.view()).unwrap();
+    let diagnostics = model.diagnostics.clone().unwrap();
+    let rows = diagnostics.validation_rows.clone().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(rows.iter().all(|&row| row < 40));
+    let losses = diagnostics.validation_losses.clone().unwrap();
+    assert_eq!(losses.len(), diagnostics.iterations + 1);
+    let best = diagnostics.best_validation_iteration.unwrap();
+    let best_loss = diagnostics.best_validation_loss.unwrap();
+    assert!(best > 0, "the best iterate is the start");
+    assert_eq!(best_loss, losses[best]);
+    assert!(
+        losses
+            .iter()
+            .filter(|loss| loss.is_finite())
+            .all(|&loss| best_loss <= loss)
+    );
+    let stopped = diagnostics.validation_stopped.unwrap();
+    assert_eq!(
+        stopped,
+        diagnostics.termination == NeuralTrainingTermination::ValidationPatience
+    );
+    if stopped {
+        assert_eq!(losses.len() - 1 - best, 3);
+        assert!(diagnostics.converged);
+    }
+    let held_out = x.select(ndarray::Axis(0), &rows);
+    let prediction = model.predict(held_out.view()).unwrap().mean;
+    let residual = &prediction - &y.select(ndarray::Axis(0), &rows);
+    let error = 0.5 * residual.mapv(|r| r * r).sum() / rows.len() as f64;
+    assert!(
+        (error - best_loss).abs() <= 1e-10 * best_loss,
+        "{error} {best_loss}"
+    );
+    let mut again = NeuralNetworkSurrogate::cascade_forward(Some(options.clone()));
+    again.fit(x.view(), y.view()).unwrap();
+    assert_eq!(again.diagnostics.unwrap().validation_rows, Some(rows));
+
+    let mut default = NeuralNetworkSurrogate::cascade_forward(Some(NeuralNetworkOptions {
+        validation_fraction: 0.0,
+        ..options
+    }));
+    default.fit(x.view(), y.view()).unwrap();
+    let evidence = default.diagnostics.unwrap();
+    assert!(evidence.validation_rows.is_none() && evidence.validation_losses.is_none());
+    assert!(
+        evidence.best_validation_iteration.is_none() && evidence.best_validation_loss.is_none()
+    );
+    assert!(evidence.validation_stopped.is_none());
+}
+
+/// Invalid validation settings and a division that leaves no training row return `InvalidInput` before training:
+/// the fractions 1, -0.1, and NaN, the patience 0, and the fraction 0.8 on 2 accepted rows
+/// (`max(1, floor(0.8 * 2 + 0.5)) = 2` held-out rows). The model stays unfitted.
+///
+/// Regression: a division without training rows must fail before any training work.
+#[test]
+fn network_validation_needs_a_training_row() {
+    let x = array![[0.0], [1.0], [f64::NAN]];
+    let y = array![[0.0], [1.0], [2.0]];
+    for (fraction, patience) in [(1.0, 6), (-0.1, 6), (f64::NAN, 6), (0.25, 0), (0.8, 6)] {
+        let mut model = NeuralNetworkSurrogate::cascade_forward(Some(NeuralNetworkOptions {
+            validation_fraction: fraction,
+            validation_patience: patience,
+            ..NeuralNetworkOptions::cascade_forward()
+        }));
+        let result = model.fit(x.view(), y.view());
+        assert!(
+            matches!(result, Err(DesignOptError::InvalidInput(_))),
+            "{fraction} {patience}: {result:?}"
+        );
+        assert!(model.diagnostics.is_none());
+        assert!(model.training_data().is_none());
+    }
 }
