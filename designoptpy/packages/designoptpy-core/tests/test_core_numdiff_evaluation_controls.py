@@ -279,6 +279,60 @@ def test_evaluation_batch_size_splits_calls_and_keeps_values() -> None:
         gradient(unstable, sample, evaluation_batch_size=2)
 
 
+def test_batched_calls_keep_the_outputs_of_a_reused_buffer() -> None:
+    """Check that a function which reuses one output buffer gives the correct derivative.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``f(x) = x0 + 3*x1`` has the gradient ``(1, 3)``. The central gradient at ``(1, 2)`` has
+    four rows, so a cap of two makes two calls. The function writes each answer into the same
+    two-element buffer. The engine must keep the values of the first call before the second
+    call overwrites them.
+
+    Regression: batched outputs alias the buffer of the function, so the last call replaces the
+    values of the earlier calls in the derivative and in the retained trace.
+    """
+    buffer = np.empty(2)
+
+    def linear_in_place(points: FloatArray) -> FloatArray:
+        """Write ``x0 + 3*x1`` of each row into one reused buffer and return that buffer.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape ``(n_rows, 2)`` with at most two rows.
+
+        Returns
+        -------
+        FloatArray
+            A view of the shared buffer with one value per row, shape ``(n_rows,)``.
+        """
+        answer = buffer[: points.shape[0]]
+        answer[:] = points[:, 0] + 3.0 * points[:, 1]
+        return answer
+
+    result = _single(
+        gradient(
+            linear_in_place,
+            np.array([[1.0, 2.0]]),
+            step_size=1e-3,
+            use_relative_step_size=False,
+            evaluation_batch_size=2,
+            retain_evaluation_trace=True,
+        )
+    )
+    assert_allclose(result.values, [[[1.0, 3.0]]], atol=1e-9)
+    points = result.evaluation_points
+    assert_allclose(result.function_values[:, 0], points[:, 0] + 3.0 * points[:, 1], atol=1e-12)
+
+
 def test_callback_metadata_is_kept_once_per_call() -> None:
     """Check that the metadata of each call is kept in call order with the trace.
 

@@ -2209,6 +2209,8 @@ def _evaluate_plan(
     call. It cuts the rows in plan order into consecutive calls of at most ``batch_size`` rows.
     A plan without rows makes one call with zero rows, so the function declares its output
     widths. Each call returns arrays, a tuple of arrays, or a :class:`FunctionEvaluation`.
+    The function copies the outputs of each call before the next call. A function that reuses
+    one output buffer therefore cannot change the rows of an earlier call.
 
     Parameters
     ----------
@@ -2267,7 +2269,8 @@ def _evaluate_plan(
         ):
             raise ValueError("function output groups must remain stable between evaluation batches")
         tuple_form = isinstance(raw, tuple)
-        parts.append(outputs)
+        # Copy now: a function can reuse and overwrite one output buffer in its next call.
+        parts.append(tuple(group.copy() for group in outputs))
     evaluated = (
         parts[0]
         if len(parts) == 1

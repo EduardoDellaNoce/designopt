@@ -317,9 +317,12 @@ def test_derivative_records_hold_the_probes_of_each_iteration() -> None:
     The central gradient of a function of two variables evaluates two probes per coordinate.
     The known objective at the start is the base value, so the record holds four rows, and each
     probe moves exactly one coordinate. The record values are the gradient of the same
-    iteration, bit for bit. The default switch keeps no record.
+    iteration, bit for bit. The solver callbacks supply no call metadata, so the records of the
+    nominal stencil and of a general five-point stencil both have empty ``batch_metadata``.
+    The default switch keeps no record.
 
-    Regression: records are missing, wrong, or kept without the switch.
+    Regression: records are missing, wrong, or kept without the switch, or a general stencil
+    record keeps one metadata entry per callback call.
     """
     problem = _box_problem(_valley, (0.0, 0.0))
     result = steepest_descent(
@@ -330,9 +333,20 @@ def test_derivative_records_hold_the_probes_of_each_iteration() -> None:
         record = iteration.gradient_record
         assert record is not None
         assert record.evaluations == 4
+        assert record.batch_metadata == ()
         np.testing.assert_array_equal(record.values[0, 0], iteration.gradient)
         moved = record.evaluation_points != iteration.starting_point
         assert np.all(np.count_nonzero(moved, axis=1) == 1)
+    general = steepest_descent(
+        problem,
+        options=LocalOptions(
+            max_iterations=1, gradient_relative_points=_FIVE_POINT, retain_derivative_records=True
+        ),
+    )
+    general_record = general.history[0].gradient_record
+    assert general_record is not None
+    assert general_record.evaluations > 0
+    assert general_record.batch_metadata == ()
     default = steepest_descent(problem, options=LocalOptions(max_iterations=3))
     assert all(iteration.gradient_record is None for iteration in default.history)
 

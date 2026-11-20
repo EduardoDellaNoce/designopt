@@ -32,7 +32,7 @@ A derivative that is not finite raises ValueError that names its entry.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -793,7 +793,9 @@ def _general_stencil_derivative(
     Returns
     -------
     DerivativeResult
-        Core result of the single design. Its trace is empty without ``retain_record``.
+        Core result of the single design. Its trace is empty without ``retain_record``. Its
+        ``batch_metadata`` is always empty: the solver callbacks supply no call metadata, so
+        solver records keep none.
 
     Raises
     ------
@@ -834,7 +836,8 @@ def _general_stencil_derivative(
     )
     if not isinstance(result, DerivativeResult):
         raise ValueError("solver callbacks must return one output group.")
-    return result
+    # The core keeps one None entry per call; a solver record keeps no call metadata.
+    return replace(result, batch_metadata=())
 
 
 def finite_difference_gradient(
