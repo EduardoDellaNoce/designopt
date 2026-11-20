@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Styled projection export
+
+- Add `projection_style(config)` and `XRaySession::projection_svg_with_style(index, style, options)`: a projection
+  drawn by `designopt_plotting::projection_svg` with the violation colors and texts of the performance quantities, the
+  pair's variable labels, and the physical feasibility layout of the configuration, as the DesignOptPy X-Ray app draws
+  it. `projection_svg`, `export_svg`, and the bundle export keep their output. Result signal: none.
+
 ### Archived trimming measures describe the trim (result signal)
 
 - Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,

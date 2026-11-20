@@ -199,6 +199,16 @@ The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
 `options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
 
+The module `sso_figures` turns SSO results into figures. `box_run_history` and `component_run_history` convert a
+result into a `designopt_plotting::SsoRunHistory` for `sso_metric_views` (the single-run views) and
+`sso_comparison_views` (several runs); `box_metrics_history` and `component_metrics_history` convert precomputed
+metrics. The per-iteration views need `retain_history` (box) or `retain_iterations` (component); `IntervalBounds`
+also needs `save_candidate_box_before_trim` and `save_candidate_box_after_trim`. `component_evolution` draws the
+initial, grown, and trimmed regions of chosen components and iterations with the evaluated samples; it needs
+`retain_regions`, `retain_samples`, and `retain_evaluations`, and reports missing evidence in its result. The
+functions write nothing: a lesson saves each `NamedPlot` with `out.write_svg(&format!("{}.svg", view.name),
+&view.plot)`, which also creates the subfolders of names such as `Component0/Iteration1`.
+
 ## Continue with a bounded workflow
 
 These short lessons cover the same topics as the DesignOptPy examples.

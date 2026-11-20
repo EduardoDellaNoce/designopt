@@ -58,6 +58,9 @@ Layout rules:
 - In a history or a curve with an increasing x order, a value with a finite coordinate and a missing
   response is marked by an open triangle on the horizontal axis, outside the data area, and counted in the
   legend. Curves with `CoordinateOrder::AsProvided` and scatters can use such records as line breaks.
+  This rule holds for the generic history and curve figures. The SSO run-history, region-evolution, and
+  projection views use an open upward triangle as a data marker; they draw no such mark, and a missing value
+  breaks their lines and counts in `skipped`.
 - Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `convex_hull_svg` with two
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
   "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
@@ -140,6 +143,12 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
 | `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
+| `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
+| `sso_comparison_views` | Several box and component run histories (`SsoComparisonRun`): nine comparison views (see "SSO run histories"). |
+| `component_evolution_svg` | One component in one iteration with one or two coordinates: the region at the start, after growth or before trimming, and after trimming, with the samples by class (see "Region-state evolution"). |
+| `component_evolution_scene` | The same for three coordinates as a `Scene3d` of the grown and trimmed surfaces. |
+| `box_scene` | A three-dimensional box as a `Scene3d`: twelve edges and, with an opacity above zero, six faces. |
+| `projection_svg` | One projection pair (`ProjectionData`): layered markers of physically infeasible, violated, rejected, and valid rows, interval guides, and the solution box, styled by `ProjectionStyle` (see "Projection figures"). |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -153,6 +162,7 @@ the one-scale default of `surrogate_svg`; `None` keeps the rule of each function
 Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
 The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
 For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
+The SSO views (`sso_metric_views`, `sso_comparison_views`) take `style::FigureColumn` instead.
 Image width must be at least 240 pixels. Height must be at least 200 pixels.
 There is no fixed upper image-size cap; dimensions must remain representable.
 Optional axis bounds must be finite and strictly increasing.
@@ -238,7 +248,8 @@ A legend that leaves no room for the data returns an error. Increase figure heig
 Series `i` uses marker shape `i mod 4` (circle, square, diamond, triangle).
 Reference lines are dotted, behind the data, and labeled directly at the line instead of in the legend.
 
-This route covers retained SSO metrics, batch comparisons, surrogate sections, and uncertainty envelopes.
+This route covers other histories, batch comparisons, surrogate sections, and uncertainty envelopes.
+Retained SSO metrics have their own view suites (see "SSO run histories").
 The caller selects actual record coordinates and supplies missing evidence explicitly.
 It also selects uncertainty bounds. Shading alone does not establish probability calibration.
 `svg_grid(plots, columns)` combines at most 64 generated panels and 64 MiB of source SVG.
@@ -311,6 +322,14 @@ point count are required. Other input is an error.
   triangle per facet (opacity 0.15) and no lines, so points inside the hull stay visible.
   Render it with `scene3d_svg`.
 
+`box_scene(lower, upper, dimensions, style)` builds the scene of a three-dimensional box, for example a
+candidate box. `dimensions` selects three distinct coordinates (`None` selects the first three). The scene has
+12 solid edges in `BoxSceneStyle::color` of width `line_width` (default blue, width 2) and, when `alpha` is above
+zero (default 0), two triangles per face at that opacity; a fully transparent face adds no triangle. Equal bounds
+give zero-length edges and flat faces, which are kept. Bounds must be finite and ordered, `alpha` in `[0, 1]`, and
+`line_width` within `(0, 32]`. One and two coordinates already have their figures: `intervals_svg` draws boxes as
+interval rows, `boxes_svg` as rectangles, and `BoxOverlay` adds a box to a scatter.
+
 ## Structural diagnostic diagrams
 
 `TrussData` borrows finite 2D/3D nodes, member indices, optional positive areas, responses, and displacements.
@@ -335,7 +354,9 @@ No Python runtime is required. The existing record-index history and projected-t
 
 ## Numerical interpretation
 
-Axes use a linear map. Scaled coordinate arithmetic avoids opposite-sign span overflow.
+Axes use a linear map, except the logarithmic measure axes of the SSO views (a log scale maps `log10` of the
+values linearly) and their axis break, an upper panel with its own scale. Scaled coordinate arithmetic avoids
+opposite-sign span overflow.
 A constant coordinate gets a visible axis range. An empty plot uses `[0,1]` axes.
 Labels are XML escaped, and invalid XML characters are rejected.
 Nonfinite data stay omitted. They do not become zero or get joined across history gaps.
@@ -382,3 +403,97 @@ The renderer does not widen fixed geometry.
 `candidate_slice_svg` spans the queried envelope by default, draws it as a dashed frame, colors the accepted region green
 with a dark-green boundary, and names fixed coordinates of a slice through more dimensions in a note.
 Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.
+
+## SSO run histories
+
+`SsoRunHistory` is the plain per-iteration history of one stochastic solution space optimization (SSO) run, with
+the field names of the DesignOptPy `BoxRunMetrics` and `ComponentRunMetrics`. `n` is `measure_before_trim.len()`;
+every per-iteration series, recorded optional series, matrix, and stage series has `n` values. NaN marks an
+unavailable value, and an infinite measure, purity, or normalized measure is unavailable as well; a missing value
+breaks a line and never becomes zero. `kind` (`SsoRunKind::Box` or `Component`) selects the wording and the
+kind-specific views; box-only fields on a component history and the reverse are input errors. `stage_times` holds
+`StageTimeSeries { stage, seconds }` for the stages of the stage table of the kind (`BOX_TIME_STAGES`,
+`COMPONENT_TIME_STAGES`); NaN marks a stage that did not run in an iteration. `growth_target` records the target
+purity of the growth adaptation: `Unrecorded`, `NotAdapted`, or `Purity(t)`.
+
+`sso_metric_views(history, options)` returns the views as `NamedPlot { name, plot }` values, in this order:
+
+| View | Box | Component | Drawn when |
+| --- | --- | --- | --- |
+| `TotalMeasure` | yes | yes | always: measure before (dashed) and after (solid) trimming, the trimmed-away band, the normalized right axis, a reference line, the measure cap with off-scale marks, the final value, and the cost axis |
+| `IntervalSizeNormalized` / `ComponentMeasures` | yes | yes | an item series is recorded |
+| `IntervalBounds` | yes | no | `box_bounds` is recorded (at most six variables) |
+| `GrowthRate` | yes | yes | always: growth rate above the sample purity, with the target purity and its binomial ±2σ band |
+| `NumberLabelSamplePoints` | yes | yes | always: good and bad samples, or the recorded label counts under requirement spaces |
+| `TotalMeasureRelativeChange` | yes | yes | always: relative change, fraction kept by trimming, and purity |
+| `NormalizedMeasureSample` | yes | yes | always: the path of purity and normalized measure, with named milestones |
+| `PaddingRatio` | no | yes | `padding_ratio` is recorded |
+| `TimeElapsed` | yes | yes | some stage series or the iteration time is recorded |
+| `CumulativeTimeElapsed` | yes | yes | the stage times stack, or `cumulative_time` has a finite value |
+| `TotalTimeElapsed` | yes | yes | the stage times stack |
+
+A history without iterations gives no view. `SsoMetricOptions` holds `target_accepted_fraction` (drawn only when
+the run's own target allows it: `NotAdapted` rejects a value, `Purity(t)` accepts only `t`), `reference_measure`
+and `reference_label`, `column` (`FigureColumn::Full`, 640 pixels, or `Single`, 453 pixels with heights scaled by
+453/640), and `max_points` per view. The stage times stack when no stage value is infinite, the iteration times are
+finite with a positive sum, and the stages fit inside each iteration; then stages of at least 2 % of the run time
+are major, the others merge into "minor stages", and recorded time that no stage covers reads "not attributed to a
+stage". The box stage table holds the trimming-order and leanness stages, which box runs time too.
+
+`sso_comparison_views(box_runs, component_runs, options)` compares runs (`SsoComparisonRun { history, label,
+color, marker, line_dash }`, with family defaults by position) in the views `Measure`, `NormalizedMeasure`,
+`GrowthRate`, `NumberSamples` (not when every run keeps one sample count), `TotalTime`, `MeasureRatioPurity`,
+`PurityNormalizedMeasure`, `EvaluationsPurityNormalizedMeasure` (only when more than one per-iteration count
+exists), and `ComparisonFinal`. With both methods and more than four runs, the history views draw the box runs
+above the component runs on one scale, each block with the minimum-to-maximum range of the other method as a grey
+band. A measure axis is logarithmic when the last values span more than a factor of 100; otherwise an early peak
+far above the settled values moves to an upper panel (an axis break), and a single value above the break is an
+arrow at the top edge with its value. An open end marker and a degree sign after a name mean a last sample purity
+below 1. When no run has an iteration, the function returns no view after its validation. `SsoComparisonOptions`
+holds `column` (the wide views `PurityNormalizedMeasure` and `ComparisonFinal` are 720 pixels at full width) and
+`max_points`.
+
+Number text: values have three significant digits; a value from 999.5 to below 10 000 reads as a whole number
+(`1230`, `1000`), never in e notation; outside `[0.001, 10 000)` a mantissa and a power of ten (`2.37 × 10^-5`, drawn
+as a superscript). Durations take µs, ms, s, or min by their size.
+
+The adapters of `designopt_examples::sso_figures` convert `designopt-sso` results and metrics into
+`SsoRunHistory` (`box_run_history`, `box_metrics_history`, `component_run_history`, `component_metrics_history`).
+`MarkerShape` (in `style`) names the run markers, with the names of its rustdoc table. Equal-area rule: every filled
+glyph of one radius encloses the area of the circle of that radius, so no shape looks heavier; the Matplotlib size
+ratios of DesignOptPy correct Matplotlib glyphs and are not applied again. The dot is smaller on purpose.
+
+Presentation details that the native views draw in a simpler form: callout and end-label placement and their
+collision avoidance, legend width fitting, direction arrowheads on paths (one triangle marks the longest segment),
+the fixed axes height correction, text halos, label wrapping widths, z-order tricks, the colored iteration key of a
+dense `NormalizedMeasureSample` (a note names the ramp), and the width ratios of `ComparisonFinal`.
+
+## Region-state evolution
+
+`component_evolution_svg(panel, legend, options)` draws one component in one iteration with one or two
+coordinates, and `component_evolution_scene(panel, legend)` with three. An `EvolutionPanel` holds the axis labels
+and design-space limits, the `EvolutionRegion` values in drawing order (state `RegionState::{Initial, Grown,
+BeforeTrim, Trimmed}`, the classified slice of `candidate_slice`, and a `RegionStyle`), the sample rows with one
+`EvolutionSampleClass` and one color each, the point size in square points, the phase, and whether it is the first
+iteration. `RegionStyle::initial()`, `grown()`, and `trimmed()` give the reference styles: a dashed `#8C8C8C`
+outline; blue at opacity 0.2 with a blue edge; blue at opacity 0.32 with a darker edge. Two coordinates draw the
+fills and their outlines; one coordinate draws one row per state and per sample group, each named with its count;
+three coordinates draw the grown and trimmed surfaces and the samples. The renderers draw supplied geometry and
+classes only. The adapter `designopt_examples::sso_figures::component_evolution` classifies the retained regions,
+sorts the samples (`evolution_sample_classes`), and composes separate figures or a series; a series holds at most
+64 iterations (select them with `iteration_indices`). The frame draws major grid lines only and has no minor ticks,
+so the native options have no `grid_style` field.
+
+## Projection figures
+
+`projection_svg(data, style, options)` draws one projection pair. `ProjectionData` holds the projected rows, their
+good, physically feasible, and rejected labels, the zero-based violated requirement of each bad row, and the
+design-space and solution-box bounds. The layers follow the DesignOptPy order: physically infeasible rows (open
+rings), one layer per violated requirement (a cross, then an open triangle, square, diamond, and downward
+triangle), model-rejected rows (plus signs), and valid rows (green dots). Markers shrink above 400 rows. Dashed
+guides extend the solution-box bounds, and the solution box is drawn on top. The legend names each drawn layer with
+its count of rows, then the guides and the box. `ProjectionStyle` sets `axes_labels`, `requirement_colors`,
+`requirement_labels`, `rejected_color`, `plot_intervals`, `plot_solution_box`, and the overrides `valid_options`,
+`bad_options`, `infeasible_options` (`MarkerOptions { color, shape, filled, size, label }`) and
+`interval_options`, `box_options` (`LineOptions { color, width, dash }`). `designopt_xray::projection_style` and
+`XRaySession::projection_svg_with_style` draw X-Ray projections with the colors and texts of the configuration.

@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### SSO, evolution, box, and projection figures
+
+- Add `sso_metric_views(history, options)`, the single-run views of an SSO run history (`TotalMeasure`,
+  `IntervalSizeNormalized` or `ComponentMeasures`, `IntervalBounds`, `GrowthRate`, `NumberLabelSamplePoints`,
+  `TotalMeasureRelativeChange`, `NormalizedMeasureSample`, `PaddingRatio`, `TimeElapsed`, `CumulativeTimeElapsed`,
+  `TotalTimeElapsed`), with the skip rules of DesignOptPy `plot_box_metrics` and `plot_component_metrics`.
+  `SsoMetricOptions` holds `target_accepted_fraction` (checked against the run's own target), `reference_measure`,
+  `reference_label`, `column`, and `max_points`. A run without iterations gives no view.
+- Add the plain input types `SsoRunHistory`, `SsoRunKind`, `SsoPhase`, `GrowthTarget`, `SsoStage`, `StageTimeSeries`,
+  `SsoBoxBounds`, the stage tables `BOX_TIME_STAGES` and `COMPONENT_TIME_STAGES`, and `NamedPlot { name, plot }`.
+  The box table names the trimming-order and leanness stages, which box runs time; DesignOptPy adds them to its box
+  table in the same wave. A misaligned series or a stage or field of the other run kind is an input error.
+- Add `sso_comparison_views(box_runs, component_runs, options)`, the nine comparison views of DesignOptPy
+  `plot_sso_comparison_box_component_metrics`, with per-run style fields (`SsoComparisonRun`), method blocks above
+  four runs, the logarithmic-scale rule, the axis break of start peaks (the NumPy linear percentile, so break values
+  agree), open end markers, and `ComparisonFinal`. `SsoComparisonOptions` holds `column` and `max_points`. When no
+  run has an iteration, it returns no view after its validation.
+- Add `style::FigureColumn` (`Full`, 640 pixels; `Single`, 453 pixels with heights scaled by 453/640) and
+  `style::MarkerShape` with 15 named glyphs (`as_str`, `from_name`). Every filled glyph of one radius encloses the area
+  of the circle of that radius.
+- Add `component_evolution_svg` and `component_evolution_scene`, the region-state evolution figures of one component
+  and iteration (`EvolutionPanel`, `EvolutionRegion`, `RegionState`, `RegionStyle`, `EvolutionSampleClass`,
+  `EvolutionLegend`). They draw supplied slices and classes only.
+- Add `box_scene(lower, upper, dimensions, style)` and `BoxSceneStyle`, the twelve edges and, with an opacity above
+  zero, the six faces of a three-dimensional box, as DesignOptPy `plot_box` draws them.
+- Add `projection_svg(data, style, options)` with `ProjectionData`, `ProjectionStyle`, `MarkerOptions`, and
+  `LineOptions`: the layered projection figure of DesignOptPy `plot_projection` with requirement palettes and labels,
+  rejected color, marker and line overrides, interval guides, and the solution box. The legend counts the rows of
+  each layer.
+- Number text of the SSO views: three significant digits, and values from 999.5 to below 10 000 as whole numbers
+  (`1230`, `1000`), never in e notation.
+- Documentation: the open-triangle mark of a missing value holds for the generic history and curve figures; the SSO,
+  evolution, and projection views use an open upward triangle as a data marker and draw no gap mark. The crate
+  documents the logarithmic axes and the axis break of the SSO views.
+- Result signal: none. Existing figures keep their output.
+- Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector tests.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two
