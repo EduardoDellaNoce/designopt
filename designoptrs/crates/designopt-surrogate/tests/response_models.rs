@@ -348,7 +348,7 @@ fn nonlinear_custom_responses_fit_and_fallbacks_remain_visible() {
         Rc::new(|p, x| Ok(x.column(0).mapv(|v| p[0] * (p[1] * v).exp())));
     let mut model = NonlinearSurrogate::with_response(
         NonlinearOptions {
-            initial_parameters: vec![1.0, 0.0],
+            initial_parameters: NonlinearInitialParameters::Shared(vec![1.0, 0.0]),
             fit_failure_action: FitFailureAction::Error,
             ..NonlinearOptions::default()
         },
@@ -365,7 +365,7 @@ fn nonlinear_custom_responses_fit_and_fallbacks_remain_visible() {
     assert!(!model.diagnostics[0].used_fallback);
     let mut fallback = NonlinearSurrogate::with_response(
         NonlinearOptions {
-            initial_parameters: vec![1.0, 0.0],
+            initial_parameters: NonlinearInitialParameters::Shared(vec![1.0, 0.0]),
             maximum_iterations: 1,
             ..NonlinearOptions::default()
         },

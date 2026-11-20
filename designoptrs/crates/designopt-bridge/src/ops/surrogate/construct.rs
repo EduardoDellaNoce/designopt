@@ -341,7 +341,13 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                     let name = key.clone();
                     match name.as_str() {
                         "initial_parameters" => {
-                            settings.initial_parameters = checked_extract(value)?
+                            // One float list: empty keeps the automatic start, a nonempty list is shared by every output.
+                            let start: Vec<f64> = checked_extract(value)?;
+                            settings.initial_parameters = if start.is_empty() {
+                                NonlinearInitialParameters::Automatic
+                            } else {
+                                NonlinearInitialParameters::Shared(start)
+                            };
                         }
                         "parameter_bounds" => settings.parameter_bounds = checked_extract(value)?,
                         "maximum_iterations" => {

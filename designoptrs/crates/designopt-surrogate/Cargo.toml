@@ -15,5 +15,8 @@ rand_chacha.workspace = true
 serde.workspace = true
 libm = "0.2"
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,21 @@
+{
+  "description": "Nonlinear least squares with the response f(p, x) = (p[0] * x[:, 0])**2, fitted separately to two outputs y0 = 4 x**2 and y1 = 9 x**2 at four designs. The case 'shared' stores one start vector as a flat list; every output starts from it. The case 'per-output' stores one start vector per output as a nested list; output j starts from vector j. The sign of the second fitted parameter shows which start that output used. Predictions are at the training designs, one row per design and one column per output.",
+  "design_samples": [[0.5], [1.0], [1.5], [2.0]],
+  "measures": [[1.0, 2.25], [4.0, 9.0], [9.0, 20.25], [16.0, 36.0]],
+  "cases": [
+    {
+      "name": "shared",
+      "initial_parameters": [1.0],
+      "fitted_parameters": [[2.0], [3.0]],
+      "used_fallback": [false, false],
+      "predictions": [[1.0, 2.25], [4.0, 9.0], [9.0, 20.25], [16.0, 36.0]]
+    },
+    {
+      "name": "per-output",
+      "initial_parameters": [[1.0], [-1.0]],
+      "fitted_parameters": [[2.0], [-3.0]],
+      "used_fallback": [false, false],
+      "predictions": [[1.0, 2.25], [4.0, 9.0], [9.0, 20.25], [16.0, 36.0]]
+    }
+  ]
+}

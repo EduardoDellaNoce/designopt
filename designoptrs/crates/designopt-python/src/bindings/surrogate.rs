@@ -6,9 +6,9 @@ use designopt_surrogate::{
     EnsembleTreeOptions, EnsembleTreeSurrogate, FitFailureAction, ForestStreams,
     GaussianProcessSurrogate, KernelRidgeOptions, KernelRidgeSurrogate, LinearOptions,
     LinearSurrogate, NeuralActivation, NeuralConnections, NeuralNetworkOptions,
-    NeuralNetworkSurrogate, NonlinearOptions, NonlinearSurrogate, PolynomialOptions,
-    PolynomialSurrogate, Prediction, PredictionModel, RadialBasis, RadialBasisOptions,
-    RadialBasisSurrogate, RadialTail, RegressionKernel, RegressionTreeOptions,
+    NeuralNetworkSurrogate, NonlinearInitialParameters, NonlinearOptions, NonlinearSurrogate,
+    PolynomialOptions, PolynomialSurrogate, Prediction, PredictionModel, RadialBasis,
+    RadialBasisOptions, RadialBasisSurrogate, RadialTail, RegressionKernel, RegressionTreeOptions,
     RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate, StepwiseScreening,
     StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
     TrainableModel, TrainingData, UncertaintyKind,
@@ -418,7 +418,13 @@ pub(super) fn construct(
                     let name: String = key.extract()?;
                     match name.as_str() {
                         "initial_parameters" => {
-                            settings.initial_parameters = checked_extract(&value)?
+                            // One float list: empty keeps the automatic start, a nonempty list is shared by every output.
+                            let start: Vec<f64> = checked_extract(&value)?;
+                            settings.initial_parameters = if start.is_empty() {
+                                NonlinearInitialParameters::Automatic
+                            } else {
+                                NonlinearInitialParameters::Shared(start)
+                            };
                         }
                         "parameter_bounds" => settings.parameter_bounds = checked_extract(&value)?,
                         "maximum_iterations" => {

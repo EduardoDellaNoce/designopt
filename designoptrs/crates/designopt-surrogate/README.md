@@ -59,7 +59,10 @@ Changing public options affects the next fit. It does not change an existing fit
 - `NonlinearSurrogate` fits independent scalar callbacks by damped nonlinear least squares.
   Its default response includes an intercept, linear terms, and independent squares.
   Custom response construction returns `Result` and requires initial parameters immediately.
-  Analytic Jacobians, finite parameter bounds, and one reported linear recovery remain available.
+  `NonlinearOptions::initial_parameters` is a `NonlinearInitialParameters`: `Automatic` (zero coefficients, default
+  response only), `Shared` (one vector for every output), or `PerOutput` (one vector per output, so each output can
+  start in the basin of its own solution). A `PerOutput` count that differs from the output count fails before any call.
+  Analytic Jacobians, finite parameter bounds shared by every output, and one reported linear recovery remain available.
 - `KernelRidgeSurrogate` fits a regularized squared-error kernel model.
   Its observation weights retain their absolute scale relative to regularization.
 - `RegressionTreeSurrogate` and `EnsembleTreeSurrogate` fit weighted squared-error trees.

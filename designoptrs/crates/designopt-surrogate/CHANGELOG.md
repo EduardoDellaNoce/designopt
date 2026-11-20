@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Per-output nonlinear starts and Gaussian-process callback candidates (P15, breaking)
+
+- Change `NonlinearOptions::initial_parameters` from `Vec<f64>` to the new enum `NonlinearInitialParameters` (breaking): `Automatic` (the default, replaces the empty vector), `Shared(Vec<f64>)` (replaces a nonempty vector), and `PerOutput(Vec<Vec<f64>>)`. With `PerOutput`, output `j` starts from vector `j`, so each output of a formula with several local minima can start in the basin of its own solution. `fit_weighted` rejects a `PerOutput` count that differs from the measure column count with `InvalidInput("initial_parameters must hold one vector per output")` before any callback call, and `with_response` rejects an empty list. `parameter_bounds` stays one pair for every output, so per-output vectors of different lengths need no bounds. `Automatic` with a custom response now fails at fit time with the construction message "custom nonlinear models require initial_parameters". Fits with an automatic or a shared start are unchanged.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification section of the README no longer refers to a shared build directory, because `PORTING.md`

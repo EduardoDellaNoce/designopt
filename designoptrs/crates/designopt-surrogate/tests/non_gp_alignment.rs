@@ -146,7 +146,7 @@ fn nonlinear_custom_construction_requires_initial_parameters() {
     assert_eq!(calls.get(), 0);
     let mut model = NonlinearSurrogate::with_response(
         NonlinearOptions {
-            initial_parameters: vec![1.0],
+            initial_parameters: NonlinearInitialParameters::Shared(vec![1.0]),
             ..Default::default()
         },
         response,
@@ -157,13 +157,127 @@ fn nonlinear_custom_construction_requires_initial_parameters() {
         .fit(array![[1.0], [2.0]].view(), array![[2.0], [4.0]].view())
         .unwrap();
     let previous = model.predict(array![[1.5]].view()).unwrap();
-    model.options.initial_parameters.clear();
+    model.options.initial_parameters = NonlinearInitialParameters::Automatic;
     assert!(
         model
             .fit(array![[1.0]].view(), array![[3.0]].view())
             .is_err()
     );
     assert_eq!(model.predict(array![[1.5]].view()).unwrap(), previous);
+}
+
+/// Read a JSON array of numbers as a vector.
+fn numbers(value: &serde_json::Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_f64().unwrap())
+        .collect()
+}
+
+/// Read a JSON array of equal-length number rows as a matrix, one row per entry.
+fn matrix(value: &serde_json::Value) -> Array2<f64> {
+    let rows: Vec<Vec<f64>> = value.as_array().unwrap().iter().map(numbers).collect();
+    Array2::from_shape_fn((rows.len(), rows[0].len()), |(i, j)| rows[i][j])
+}
+
+/// The response `f(p, x) = (p[0] * x[:, 0])**2` of the per-output start reference vector.
+fn squared_scaled_response() -> NonlinearResponse {
+    Rc::new(|p, x| Ok(x.column(0).mapv(|v| (p[0] * v).powi(2))))
+}
+
+/// Each output starts from its own vector, so the outputs reach the solutions in the basins of their starts.
+/// Reference vector `G162-per-output-initial-parameters.json` (DesignOptPy): the shared start `[1.0]` fits
+/// `[2.0]` and `[3.0]`; the per-output starts `[1.0]` and `[-1.0]` fit `[2.0]` and `[-3.0]`.
+/// The tolerance is `1e-6` absolute on the fitted parameters and the training-row predictions.
+///
+/// Regression: every output must not start from the first vector of a per-output list.
+#[test]
+fn per_output_initial_parameters_start_each_output_fit() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G162-per-output-initial-parameters.json");
+    let reference: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let x = matrix(&reference["design_samples"]);
+    let y = matrix(&reference["measures"]);
+    for case in reference["cases"].as_array().unwrap() {
+        let starts = &case["initial_parameters"];
+        let initial_parameters = match case["name"].as_str().unwrap() {
+            "shared" => NonlinearInitialParameters::Shared(numbers(starts)),
+            "per-output" => NonlinearInitialParameters::PerOutput(
+                starts.as_array().unwrap().iter().map(numbers).collect(),
+            ),
+            other => panic!("unknown reference case {other}"),
+        };
+        let mut model = NonlinearSurrogate::with_response(
+            NonlinearOptions {
+                initial_parameters,
+                ..Default::default()
+            },
+            squared_scaled_response(),
+            None,
+        )
+        .unwrap();
+        model.fit(x.view(), y.view()).unwrap();
+        let expected = matrix(&case["fitted_parameters"]);
+        for (output, parameters) in model.parameters().into_iter().enumerate() {
+            let parameters = parameters.unwrap();
+            assert_eq!(parameters.len(), expected.ncols());
+            for (actual, wanted) in parameters.iter().zip(expected.row(output)) {
+                assert!(
+                    (actual - wanted).abs() <= 1e-6,
+                    "{case}: {actual} != {wanted}"
+                );
+            }
+        }
+        let fallbacks: Vec<bool> = model.diagnostics.iter().map(|d| d.used_fallback).collect();
+        let expected_fallbacks: Vec<bool> = case["used_fallback"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| flag.as_bool().unwrap())
+            .collect();
+        assert_eq!(fallbacks, expected_fallbacks);
+        let predictions = model.predict(x.view()).unwrap().mean;
+        let expected_predictions = matrix(&case["predictions"]);
+        assert!(
+            predictions
+                .iter()
+                .zip(expected_predictions.iter())
+                .all(|(actual, wanted)| (actual - wanted).abs() <= 1e-6)
+        );
+    }
+}
+
+/// A per-output start list must hold one vector per output column. Two vectors for three outputs fail as an
+/// input error, and the response callback is never called.
+///
+/// Regression: a count mismatch must fail before any model call.
+#[test]
+fn per_output_initial_parameters_must_match_the_output_count() {
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    let response: NonlinearResponse = Rc::new(move |p, x| {
+        observed.set(observed.get() + 1);
+        Ok(x.column(0).mapv(|v| p[0] * v))
+    });
+    let mut model = NonlinearSurrogate::with_response(
+        NonlinearOptions {
+            initial_parameters: NonlinearInitialParameters::PerOutput(vec![vec![1.0], vec![2.0]]),
+            ..Default::default()
+        },
+        response,
+        None,
+    )
+    .unwrap();
+    let x = array![[1.0], [2.0]];
+    let y = array![[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]];
+    assert!(matches!(
+        model.fit(x.view(), y.view()),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    assert_eq!(calls.get(), 0);
 }
 
 /// Endpoint ranks include the middle half-away tie; one check chooses the first rank. Region width fails before evaluation.
