@@ -38,6 +38,9 @@ Other models reject this method with `InvalidInput` unless they explicitly suppo
 Failed and unsupported replacement fits preserve the previous fitted model.
 
 Fits discard paired rows containing NaN or infinity.
+`TrainingData::accepted_rows` lists the kept rows and `discarded_rows` counts the dropped rows, in the coordinates of the rows passed to the fit.
+An append `update` fits `[retained rows; new rows as passed]`, so its record uses the coordinates of that combined matrix:
+the retained rows come first and are always accepted, and the dropped rows are the nonfinite new rows.
 Weights and grouping labels follow the same row mask.
 Queries must be finite and match the fitted input width.
 Empty queries preserve output width.

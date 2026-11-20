@@ -2,10 +2,12 @@
 
 use designopt_core::{DesignBox, Result};
 use designopt_surrogate::*;
-use ndarray::{ArrayView2, array};
+use ndarray::{Array2, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 
 #[derive(Clone, Default)]
 struct RetainedModel {
@@ -323,4 +325,163 @@ fn sampler_defaults_and_classifier_retries_follow_dimension_rules() {
         NeuralNetworkOptions::cascade_forward().l2_regularization,
         0.0
     );
+}
+
+/// Decode one reference value: a JSON number, or the tag `{"state": "nonfinite", "value": NAME}`.
+fn reference_value(value: &Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unknown value tag {value}");
+    match value["value"].as_str() {
+        Some("nan") => f64::NAN,
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        other => panic!("unknown nonfinite value {other:?}"),
+    }
+}
+
+/// Decode a reference matrix given as a list of rows.
+fn reference_matrix(value: &Value) -> Array2<f64> {
+    let rows: Vec<Vec<f64>> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .unwrap()
+                .iter()
+                .map(reference_value)
+                .collect()
+        })
+        .collect();
+    let columns = rows.first().map_or(0, Vec::len);
+    Array2::from_shape_vec((rows.len(), columns), rows.concat()).unwrap()
+}
+
+/// Decode the reference row record `(accepted_rows, discarded_rows)`.
+fn reference_record(value: &Value) -> (Vec<usize>, usize) {
+    let accepted = value["accepted_rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|index| usize::try_from(index.as_u64().unwrap()).unwrap())
+        .collect();
+    let discarded = usize::try_from(value["discarded_rows"].as_u64().unwrap()).unwrap();
+    (accepted, discarded)
+}
+
+/// Return the row record of the last successful fit of `model`.
+fn row_record(model: &dyn SurrogateModel) -> (Vec<usize>, usize) {
+    let data = model.training_data().unwrap();
+    (data.accepted_rows.clone(), data.discarded_rows)
+}
+
+/// Assert that two matrices have one shape and differ by at most `tolerance` in every entry.
+fn assert_matrix_close(
+    actual: &Array2<f64>,
+    expected: &Array2<f64>,
+    tolerance: f64,
+    context: &str,
+) {
+    assert_eq!(actual.dim(), expected.dim(), "{context}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a - e).abs() <= tolerance, "{context}: {a} against {e}");
+    }
+}
+
+/// `fit` records its accepted rows in the coordinates of the rows passed to it. `update` of a fitted model records
+/// them in the coordinates of `[retained rows; new rows as passed]`, and `update` of an unfitted model in the
+/// coordinates of the rows passed to it. The worked example of
+/// `tests/data/reference-vectors/G153-training-row-indices.json` (DesignOptPy values) fits five rows with one NaN design
+/// and one infinite measure, then updates with three rows whose first has a NaN design and whose last has an infinite
+/// measure. `LinearSurrogate` covers the default update and is checked against the vector: exact row records,
+/// retained rows, and predictions within the absolute tolerance `1e-12`. The predictions after the update also equal
+/// those of a fit on the four accepted rows within `1e-12`. A fixed-family Gaussian process, a small neural network,
+/// and a one-fit regression factory cover the three `update` overrides and report the same record.
+///
+/// Regression: an update must report the rows it dropped, in retained-then-new coordinates, instead of zero discarded
+/// rows; an update of an unfitted model must report its rows in the coordinates of the rows passed to it.
+#[test]
+fn update_reports_rows_in_retained_then_new_coordinates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G153-training-row-indices.json");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let tolerance = document["tolerance"]["absolute"].as_f64().unwrap();
+    assert_eq!(tolerance, 1e-12);
+    let fit_x = reference_matrix(&document["fit"]["design_samples"]);
+    let fit_y = reference_matrix(&document["fit"]["measures"]);
+    let update_x = reference_matrix(&document["update"]["design_samples"]);
+    let update_y = reference_matrix(&document["update"]["measures"]);
+    let query = reference_matrix(&document["query"]);
+    let after_fit = &document["after_fit"];
+    let after_update = &document["after_update"];
+
+    let mut linear = LinearSurrogate::default();
+    linear.fit(fit_x.view(), fit_y.view()).unwrap();
+    assert_eq!(row_record(&linear), reference_record(after_fit));
+    linear.update(update_x.view(), update_y.view()).unwrap();
+    assert_eq!(row_record(&linear), reference_record(after_update));
+    let retained = linear.training_data().unwrap();
+    let retained_x = reference_matrix(&after_update["design_samples"]);
+    let retained_y = reference_matrix(&after_update["measures"]);
+    assert_eq!(retained.samples, retained_x);
+    assert_eq!(retained.measures, retained_y);
+    let updated = linear.predict(query.view()).unwrap().mean;
+    let expected = reference_matrix(&after_update["predictions"]);
+    assert_matrix_close(&updated, &expected, tolerance, "linear update");
+    let mut accepted_only = LinearSurrogate::default();
+    accepted_only
+        .fit(retained_x.view(), retained_y.view())
+        .unwrap();
+    let direct = accepted_only.predict(query.view()).unwrap().mean;
+    assert_matrix_close(&updated, &direct, tolerance, "fit on accepted rows");
+
+    let mut fresh = LinearSurrogate::default();
+    fresh.update(update_x.view(), update_y.view()).unwrap();
+    assert_eq!(
+        row_record(&fresh),
+        reference_record(&document["fresh_update"])
+    );
+
+    let overrides: Vec<(&str, Box<dyn SurrogateModel>)> = vec![
+        (
+            "Gaussian process",
+            Box::new(GaussianProcessSurrogate::new(GaussianProcessOptions {
+                kernel_candidates: None,
+                basis_candidates: None,
+                ..Default::default()
+            })),
+        ),
+        (
+            "neural network",
+            Box::new(NeuralNetworkSurrogate::new(NeuralNetworkOptions {
+                hidden_layer_sizes: vec![2],
+                maximum_iterations: 20,
+                ..Default::default()
+            })),
+        ),
+        (
+            "regression factory",
+            Box::new(RegressionFactorySurrogate::new(RegressionFactoryOptions {
+                search: RegressionFactorySearch::OneFit,
+                ..Default::default()
+            })),
+        ),
+    ];
+    for (name, mut model) in overrides {
+        model.fit(fit_x.view(), fit_y.view()).unwrap();
+        assert_eq!(
+            row_record(model.as_ref()),
+            reference_record(after_fit),
+            "{name}"
+        );
+        model.update(update_x.view(), update_y.view()).unwrap();
+        assert_eq!(
+            row_record(model.as_ref()),
+            reference_record(after_update),
+            "{name}"
+        );
+        assert_eq!(model.training_data().unwrap().samples, retained_x, "{name}");
+    }
 }

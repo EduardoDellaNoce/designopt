@@ -6,7 +6,7 @@
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{dense, least_squares};
-use crate::protocol::{appended_training, unfitted, validate_query};
+use crate::protocol::{appended_raw_rows, unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
@@ -270,7 +270,8 @@ impl SurrogateModel for NeuralNetworkSurrogate {
         self.data.as_ref()
     }
 
-    /// Append compatible finite observations and refit all rows without weights.
+    /// Append observations and refit `[retained rows; new rows as passed]` without weights.
+    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix.
     /// With `options.warm_start_updates`, training starts from the previous fitted parameters when the network
     /// layout is unchanged. Otherwise this is the append-and-refit update of every model.
     fn update(
@@ -278,13 +279,8 @@ impl SurrogateModel for NeuralNetworkSurrogate {
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
     ) -> Result<()> {
-        let combined = appended_training(self.training_data(), samples, measures)?;
-        self.train(
-            combined.samples.view(),
-            combined.measures.view(),
-            None,
-            self.options.warm_start_updates,
-        )
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
+        self.train(x.view(), y.view(), None, self.options.warm_start_updates)
     }
 }
 

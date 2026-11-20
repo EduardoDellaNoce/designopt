@@ -1,0 +1,175 @@
+{
+ "description": "Training-row record of a linear least-squares model with an intercept (y = b0 + b1 x). A fit keeps a row only when every design and measure value is finite (complete-case filtering). accepted_rows holds the ascending zero-based indices of the kept rows and discarded_rows the count of dropped rows. After fit, the indices refer to the rows passed to fit. After update of a fitted model, they refer to the combined matrix [previous accepted rows in stored order; new rows as passed], so the previous rows are 0..n_previous-1 and the dropped rows are the nonfinite new rows. fresh_update is an update of an unfitted model, which uses the coordinates of the rows passed to it. predictions are the fitted means at query. Compare indices and counts exactly and values with absolute tolerance 1e-12.",
+ "tolerance": {
+  "absolute": 1e-12
+ },
+ "fit": {
+  "design_samples": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ],
+   [
+    2.0
+   ],
+   [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ],
+   [
+    4.0
+   ]
+  ],
+  "measures": [
+   [
+    1.0
+   ],
+   [
+    3.0
+   ],
+   [
+    5.0
+   ],
+   [
+    7.0
+   ],
+   [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ]
+  ]
+ },
+ "update": {
+  "design_samples": [
+   [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ],
+   [
+    2.0
+   ],
+   [
+    3.0
+   ]
+  ],
+  "measures": [
+   [
+    8.0
+   ],
+   [
+    5.0
+   ],
+   [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ]
+  ]
+ },
+ "query": [
+  [
+   1.5
+  ],
+  [
+   5.0
+  ]
+ ],
+ "after_fit": {
+  "accepted_rows": [
+   0,
+   1,
+   2
+  ],
+  "discarded_rows": 2,
+  "design_samples": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ],
+   [
+    2.0
+   ]
+  ],
+  "measures": [
+   [
+    1.0
+   ],
+   [
+    3.0
+   ],
+   [
+    5.0
+   ]
+  ],
+  "predictions": [
+   [
+    3.999999999999999
+   ],
+   [
+    10.999999999999998
+   ]
+  ]
+ },
+ "after_update": {
+  "accepted_rows": [
+   0,
+   1,
+   2,
+   4
+  ],
+  "discarded_rows": 2,
+  "design_samples": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ],
+   [
+    2.0
+   ],
+   [
+    2.0
+   ]
+  ],
+  "measures": [
+   [
+    1.0
+   ],
+   [
+    3.0
+   ],
+   [
+    5.0
+   ],
+   [
+    5.0
+   ]
+  ],
+  "predictions": [
+   [
+    4.000000000000002
+   ],
+   [
+    11.000000000000002
+   ]
+  ]
+ },
+ "fresh_update": {
+  "accepted_rows": [
+   1
+  ],
+  "discarded_rows": 2
+ }
+}

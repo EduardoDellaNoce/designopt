@@ -2,6 +2,9 @@ The files in reference-vectors/ hold deterministic inputs and the expected outpu
 of DesignOptPy functions. A short script computed them from the DesignOptPy
 sources of the same repository:
 
+- G153-training-row-indices.json: LinearSurrogate of designoptpy.surrogate,
+  its accepted_rows and discarded_rows after a fit and after an update. The
+  test learning_update_contracts.rs reads it.
 - G162-per-output-initial-parameters.json: NonlinearSurrogate of
   designoptpy.surrogate with a shared start and with one start per output.
 - G166-custom-kernel-candidates.json: GaussianProcessSurrogate of
