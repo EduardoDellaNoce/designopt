@@ -883,6 +883,12 @@ fn apply_table_case<'a, O>(
     };
     let mut columns = Vec::with_capacity(configuration.len());
     for (column, value) in configuration {
+        // DesignOptPy reads this column as the record threshold of a run. Native runs have no such option.
+        if column == "logging_level" {
+            return Err(DesignOptError::InvalidInput(
+                "batch table column 'logging_level' has no DesignOptRs option: native runs write records through the log facade, and the application selects them".into(),
+            ));
+        }
         let kind = workflow.column(column).ok_or_else(|| {
             DesignOptError::InvalidInput(format!(
                 "unknown batch table column '{column}' for {} options",

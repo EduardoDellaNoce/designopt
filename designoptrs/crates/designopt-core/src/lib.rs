@@ -115,6 +115,8 @@ pub use interpolation::{
     InterpolationMethod,
 };
 mod mapping;
+mod number_format;
+pub use number_format::format_general;
 // Opt-in parallel loops with results in input order. Callers name it as `designopt_core::parallel`.
 pub mod parallel;
 mod sampling;

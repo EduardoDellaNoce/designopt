@@ -204,6 +204,17 @@ pub enum OptimizationPhase {
     Consolidation,
 }
 
+impl OptimizationPhase {
+    /// Return the phase name of records and archives: `exploration` or `consolidation`.
+    /// The names equal the serialized names and the DesignOptPy phase values.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exploration => "exploration",
+            Self::Consolidation => "consolidation",
+        }
+    }
+}
+
 /// Explain the highest-priority stopping fact without certifying continuous feasibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -11,7 +11,7 @@ use crate::trimming::{
 };
 use designopt_core::{
     DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator,
-    DesignOptError, Result, box_relative_change, label_deficits, sample_box,
+    DesignOptError, Result, box_relative_change, format_general, label_deficits, sample_box,
     score_deficits_with_callbacks,
 };
 use ndarray::{Array1, ArrayView1};
@@ -301,6 +301,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
     let mut facts = TerminationFacts::default();
     let mut incomplete_trim = false;
     let mut last_valid: Option<(ndarray::Array2<f64>, DesignLabels)> = None;
+    // Whether any completed iteration had an acceptable row. It decides the final warning, also without history.
+    let mut any_acceptable = false;
     let (exploration, consolidation) = options.phase_iterations()?;
     facts.has_consolidation = consolidation > 0;
     'phases: for (phase_index, phase, maximum) in [
@@ -401,6 +403,17 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
             timings.label = stage.elapsed().as_secs_f64();
+            log::debug!(
+                "box SSO {} iteration {} counts: samples={} good={} physically_feasible={} acceptable={} useful={} joint={}",
+                phase.as_str(),
+                iteration + 1,
+                requested,
+                labels.is_good_performance.iter().filter(|v| **v).count(),
+                labels.is_physically_feasible.iter().filter(|v| **v).count(),
+                acceptable_count,
+                useful_count,
+                joint_count
+            );
             let rollback = joint_count == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
@@ -436,6 +449,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                     growth_rate_after_rollback = Some(next);
                 }
                 timings.adapt_growth = stage.elapsed().as_secs_f64();
+            }
+            if rollback {
+                log::warn!(
+                    "box SSO {} iteration {} kept the prior box because the sample was unsuitable for trimming{}",
+                    phase.as_str(),
+                    iteration + 1,
+                    rollback_rate_text(growth_rate_after_rollback)
+                );
             }
             let mut trimming = None;
             let mut after = current.clone();
@@ -691,6 +712,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 last_valid = Some((samples, labels));
             }
             total_iterations += 1;
+            any_acceptable |= acceptable_count > 0;
+            log::info!(
+                "box SSO {} iteration {}: purity={} measure={}",
+                record.phase.as_str(),
+                record.iteration,
+                format_general(record.purity, 6),
+                format_general(record.measure_after, 6)
+            );
 
             let requested_stop = callbacks
                 .progress
@@ -761,6 +790,12 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             options.maximum_consolidation_evaluations,
         ],
     );
+    let termination_reason = TerminationFacts::primary(&termination_reasons);
+    if termination_reason == SsoTerminationReason::NoValidSample && !any_acceptable {
+        log::warn!(
+            "box SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
+        );
+    }
     let final_measure = checked_measure(measure(&current, Some(1.0))?)?;
     // A summary failure keeps the completed run, so an unrepresentable domain measure is unavailable.
     // A negative value breaks the measure contract, and another callback error is the caller's own failure.
@@ -783,7 +818,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
         n_iterations: total_iterations,
         evaluated_rows: total_rows,
         evaluation_batches,
-        termination_reason: TerminationFacts::primary(&termination_reasons),
+        termination_reason,
         termination_reasons,
         has_useful_retained_evidence: facts.useful_witness,
         final_measure,
@@ -858,6 +893,18 @@ fn update_box_growth(
         )?,
         GrowthRateUpdate::Adapted,
     ))
+}
+
+/// Return the suffix of a rollback record: empty, or `; the growth rate is reduced to RATE` when the growth
+/// policy reduced the rate after the rollback. RATE has six significant digits (`%.6g`), as in DesignOptPy.
+/// The component loop writes the same suffix.
+pub(crate) fn rollback_rate_text(reduced_rate: Option<f64>) -> String {
+    reduced_rate.map_or_else(String::new, |rate| {
+        format!(
+            "; the growth rate is reduced to {}",
+            format_general(rate, 6)
+        )
+    })
 }
 
 /// Return the rollback multiplier for a finite nonnegative minimum factor.

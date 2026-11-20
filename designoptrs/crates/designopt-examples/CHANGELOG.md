@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Progress records and archived inputs
+
+- Remove `continuous_area_stiffness::format_significant`. The study lines use `designopt_core::format_general`,
+  the one shared copy of the `%g` text rule. The study lines do not change: they format finite nonnegative purities
+  and measures, where both functions give the same text.
+
 ### Named categories in the product-family figures
 
 - The scatter figures of `application_uav_product_family` name their colors in a legend with

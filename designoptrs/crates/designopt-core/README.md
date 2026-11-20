@@ -568,6 +568,18 @@ A parallel random method therefore uses one stream per item.
 The loops use `std::thread::scope`, so workers can borrow the caller's data. No thread pool lives between calls.
 A thread start costs some tens of microseconds, so a parallel loop pays only for items that take clearly longer.
 
+## Number text in progress records
+
+`format_general(value, precision)` writes a value with `precision` significant digits in the general format,
+the `%.<precision>g` conversion of C. DesignOptPy writes its progress records with `%.6g` and `%.3g`,
+so the native records use `format_general(value, 6)` and `format_general(value, 3)` and get the same text.
+The function rounds the value once, and the decimal exponent `x` of the rounded value selects the notation.
+Exponent notation applies when `x < -4` or `x >= precision` (`1.23457e+06`, `1e-05`). Fixed notation applies otherwise (`0.333333`, `10`).
+Both notations drop trailing zeros. NaN gives `nan`, the infinities give `inf` and `-inf`, and a negative zero gives `-0`.
+Precision 0 counts as 1. The function caps the precision at 800 digits, because every finite `f64` has at most
+767 significant decimal digits. The cap changes no text and avoids the panic of the Rust formatter above precision 65535.
+`tests/general_number_format.rs` compares the function with Python texts in `tests/data/reference-vectors`.
+
 ## Qualification
 
 Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.

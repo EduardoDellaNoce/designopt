@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Progress records
+
+- Box and component runs write progress records through the `log` crate facade (new dependency `log` 0.4).
+  Per iteration: a `Debug` record with the label counts, a `Warn` record when the batch rolls back or is invalid,
+  and an `Info` record with the purity and the kept measure. Once at the end: a `Warn` record when the run stops
+  with `NoValidSample` and no iteration had an acceptable row. Component runs also write a `Warn` record when a
+  sampler stops at its proposal or batch cap. The texts equal the DesignOptPy records; the targets are
+  `designopt_sso::workflow` and `designopt_sso::components`. The crate installs no logger, so the application selects the records.
+  No options or callbacks field is added. Results, counts, and seeded draws do not change.
+- Add `OptimizationPhase::as_str`, which returns `exploration` or `consolidation`.
+- A `logging_level` batch-table column still fails, now with the reason: native runs write records through the
+  `log` facade, and the application selects them.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
