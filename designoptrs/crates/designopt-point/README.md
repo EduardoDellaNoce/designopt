@@ -207,6 +207,12 @@ Standalone local objective caps still include numerical probes and rejected tria
 Nested transformed merit rows/batches use their own inner allowance and do not double-count physical work.
 Population policies can reserve a whole initialization or generation before starting that population work.
 
+Population and Pareto results (`PopulationResult`, `FeasiblePopulationResult`, `ParetoResult`, `FeasibleParetoResult`) record `initial_rng_state`.
+It is a copy of the caller's generator before the first draw of the run, when that generator is a `ChaCha8Rng`.
+Passing a clone of it as the generator, with the same inputs, options, and deterministic callbacks, repeats the run.
+It is `None` for another generator type, and for direct sampling of explicit points, which draws nothing.
+The entry points therefore take `rng: &mut (impl Rng + 'static)`. Native seeds do not reproduce NumPy samples.
+
 Counts separate objective and constraint rows from actual callback batches.
 A scalar callback contributes one batch per row. A genuine vectorized call contributes one batch for its complete row set.
 Analytic derivative attempts use optional analytic counters and do not fabricate objective rows.

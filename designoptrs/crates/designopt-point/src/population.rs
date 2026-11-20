@@ -17,6 +17,7 @@ use designopt_core::{DesignBox, DesignOptError, Result, sample_box, sample_latin
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore};
+use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
@@ -371,6 +372,11 @@ pub struct PopulationResult {
     pub final_population: Option<ScalarPopulation>,
     /// Optional retained generation or batch records, ordered by iteration.
     pub history: Vec<PopulationIteration>,
+    /// Copy of the generator before the first draw of this run, when the generator is a
+    /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
+    /// deterministic callbacks, repeats the run. `None` for another generator type, and for direct
+    /// sampling of explicit points, which draws nothing. Native seeds do not reproduce NumPy samples.
+    pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
 /// Choose binomial crossover by default, or explicitly request whole-vector crossover.
@@ -440,17 +446,19 @@ impl DifferentialEvolutionOptions {
 /// Strict improvement replaces a target. The entire selected trial batch must fit the remaining
 /// budget. Return a finite incumbent when available, counts, stop reason, and optional diagnostics.
 /// The caller supplies mutable objective and RNG state. Seeded RNG replay does not reproduce NumPy.
+/// A `ChaCha8Rng` generator is copied into `initial_rng_state` before the first draw.
 pub fn differential_evolution(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &DifferentialEvolutionOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
     validate_population(bounds, initial, &options.population, 4)?;
     options.validate()?;
     let mut run = ScalarRun::new(objective, &options.population);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = initialize(bounds, initial, rng, &mut run)?;
     let initial_state = state.clone();
     let n = options.population.population_size;
@@ -614,11 +622,12 @@ impl Default for ParticleSwarmOptions {
 /// clip proposed coordinates to the box, and zero only velocity components that crossed a bound.
 /// The global incumbent can be absent from the final current population. A complete moved swarm
 /// must fit the remaining evaluation budget. Objective spread is not a stationarity certificate.
+/// A `ChaCha8Rng` generator is copied into `initial_rng_state` before the first draw.
 pub fn particle_swarm(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParticleSwarmOptions,
     progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
@@ -634,7 +643,7 @@ pub fn particle_swarm_with_velocity_sampling(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParticleSwarmOptions,
     mut velocity_sampling: Option<&mut PopulationSamplingCallback<'_>>,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
@@ -653,6 +662,7 @@ pub fn particle_swarm_with_velocity_sampling(
         }
     }
     let mut run = ScalarRun::new(objective, &options.population);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = initialize(bounds, initial, rng, &mut run)?;
     let initial_state = state.clone();
     let n = options.population.population_size;
@@ -1170,11 +1180,12 @@ impl Default for GeneticAlgorithmOptions {
 /// an odd final slot remains available for mutation. Evaluate a complete variation batch or stop
 /// before it. A nonfinite objective is an error by default, as in every other method.
 /// Under an explicit `PositiveInfinity` policy, age replacement can accept a rejection merit. A population with no finite member stops.
+/// A `ChaCha8Rng` generator is copied into `initial_rng_state` before the first draw.
 pub fn genetic_algorithm(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &GeneticAlgorithmOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
@@ -1191,6 +1202,7 @@ pub fn genetic_algorithm(
         nonnegative(relative_scale, "mutation relative_scale")?;
     }
     let mut run = ScalarRun::new(objective, &options.population);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = initialize(bounds, initial, rng, &mut run)?;
     let initial_state = state.clone();
     let n = options.population.population_size;
@@ -1596,11 +1608,12 @@ impl Default for CovarianceMatrixAdaptationOptions {
 /// Mirroring changes Gaussian invariance near bounds. This variant has no active negative weights,
 /// automatic restarts, or elitist parent selection. Each complete generation must fit the call budget.
 /// Under Reject, invalid offspring rank last; fewer than half finite offspring stops without updating.
+/// A `ChaCha8Rng` generator is copied into `initial_rng_state` before the first draw.
 pub fn covariance_matrix_adaptation(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     initial_mean: ArrayView1<'_, f64>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &CovarianceMatrixAdaptationOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
@@ -1636,6 +1649,7 @@ pub fn covariance_matrix_adaptation(
         ..PopulationOptions::default()
     };
     let mut run = ScalarRun::new(objective, &shared);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = ScalarPopulation {
         points: Array2::zeros((0, bounds.dimension())),
         objectives: Vec::new(),
@@ -1964,11 +1978,13 @@ impl Default for BruteForceOptions {
 /// Finishing explicit samples or exhausting a call budget is unsuccessful completion. A threshold
 /// hit is success but does not prove stationarity or global optimality. Explicit samples remain capped.
 /// This entry point requires box-feasible samples; the domain entry point exposes raw sweep semantics.
+/// In generated mode, a `ChaCha8Rng` generator is copied into `initial_rng_state` before the first
+/// draw. Explicit points draw nothing, so they record no generator state.
 pub fn brute_force_sampling(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
     points: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &BruteForceOptions,
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
@@ -1987,6 +2003,7 @@ pub fn brute_force_sampling(
     }
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
     let count = planned.min(options.max_evaluations);
+    let rng_state = points.is_none().then(|| copy_rng_state(&*rng)).flatten();
     let candidates = if let Some(points) = points {
         points.slice_axis(Axis(0), Slice::from(..count)).to_owned()
     } else {
@@ -2009,6 +2026,7 @@ pub fn brute_force_sampling(
         history: options.history.clone(),
     };
     let mut run = ScalarRun::new(objective, &shared);
+    run.initial_rng_state = rng_state;
     run.initial_plan = Some(candidates.clone());
     let mut values = Vec::with_capacity(count);
     let mut processed = 0;
@@ -2524,6 +2542,11 @@ pub struct FeasiblePopulationResult {
     pub history: Vec<FeasiblePopulationIteration>,
     /// Total wall-clock execution time in seconds.
     pub elapsed_seconds: f64,
+    /// Copy of the generator before the first draw of this run, when the generator is a
+    /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
+    /// deterministic callbacks, repeats the run. `None` for another generator type, and for direct
+    /// sampling of explicit points, which draws nothing. Native seeds do not reproduce NumPy samples.
+    pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
 /// Minimize a scalar with differential evolution over a mixed continuous/integer box, with the
@@ -2555,7 +2578,7 @@ pub struct FeasiblePopulationResult {
 pub fn differential_evolution_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &DifferentialEvolutionOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
@@ -2580,7 +2603,7 @@ pub fn differential_evolution_with_domain(
 pub fn differential_evolution_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &DifferentialEvolutionOptions,
     feasibility: &PopulationFeasibilityOptions,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -2599,6 +2622,7 @@ pub fn differential_evolution_with_callbacks(
     probability(options.crossover_probability, "crossover_probability")?;
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     let mut run = PhysicalPopulationRun::new(&options.population, feasibility);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let n = options.population.population_size;
     let d = problem.bounds.dimension();
     let (mut state, initial_stop) =
@@ -2754,7 +2778,7 @@ pub struct DirectSamplingOptions {
 pub fn brute_force_sampling_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     points: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &BruteForceOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
@@ -2782,7 +2806,7 @@ pub fn brute_force_sampling_with_domain(
 pub fn brute_force_sampling_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     points: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &BruteForceOptions,
     feasibility: &PopulationFeasibilityOptions,
     extension: &DirectSamplingOptions,
@@ -2828,6 +2852,8 @@ pub fn brute_force_sampling_with_callbacks(
     let objective_count = planned.min(options.max_evaluations);
     // Plan the requested sample set before callback admission. Constraint caps do not resize batches.
     let pair_count = objective_count;
+    // Explicit points draw nothing, so only generated mode records the generator.
+    let rng_state = points.is_none().then(|| copy_rng_state(&*rng)).flatten();
     let candidates = if let Some(points) = points {
         points
             .slice_axis(Axis(0), Slice::from(..pair_count))
@@ -2880,6 +2906,7 @@ pub fn brute_force_sampling_with_callbacks(
         history: options.history.clone(),
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
+    run.initial_rng_state = rng_state;
     run.outside_points = extension.outside_points;
     run.allow_outside =
         points.is_some() && extension.outside_points == SamplingOutsidePolicy::Sweep;
@@ -3066,6 +3093,8 @@ struct PhysicalPopulationRun<'options> {
     observations: Option<HashMap<Vec<u64>, FeasiblePopulationCandidate>>,
     /// Designs that reused a stored observation without a callback.
     reused: usize,
+    /// Generator copy taken before the first draw; the entry point sets it.
+    initial_rng_state: Option<ChaCha8Rng>,
 }
 
 impl<'options> PhysicalPopulationRun<'options> {
@@ -3098,6 +3127,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             allow_outside: false,
             observations: feasibility.reuse_equal_designs.then(HashMap::new),
             reused: 0,
+            initial_rng_state: None,
         }
     }
 
@@ -3567,6 +3597,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             final_population: self.options.retain_populations.then_some(state),
             history: self.history.into(),
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
+            initial_rng_state: self.initial_rng_state,
         }
     }
 }
@@ -4112,7 +4143,7 @@ fn physical_convergence(
 pub fn particle_swarm_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParticleSwarmOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
@@ -4135,7 +4166,7 @@ pub fn particle_swarm_with_domain(
 pub fn particle_swarm_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParticleSwarmOptions,
     feasibility: &PopulationFeasibilityOptions,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -4163,6 +4194,7 @@ pub fn particle_swarm_with_callbacks(
         }
     }
     let mut run = PhysicalPopulationRun::new(&options.population, feasibility);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let (mut state, stop) =
         initialize_physical(problem, initial, rng, &domain, &mut run, callbacks)?;
     let initial_state = state.clone();
@@ -4318,7 +4350,7 @@ pub struct GeneticOperators<'a> {
 pub fn genetic_algorithm_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &GeneticAlgorithmOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
@@ -4344,7 +4376,7 @@ pub fn genetic_algorithm_with_domain(
 pub fn genetic_algorithm_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &GeneticAlgorithmOptions,
     feasibility: &PopulationFeasibilityOptions,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -4391,6 +4423,7 @@ pub fn genetic_algorithm_with_callbacks(
             .any(|row| ranked_value(row, selection).is_some_and(f64::is_finite))
     };
     let mut run = PhysicalPopulationRun::new(&options.population, feasibility);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let (mut state, stop) =
         initialize_physical(problem, initial, rng, &domain, &mut run, callbacks)?;
     let initial_state = state.clone();
@@ -4720,7 +4753,7 @@ fn candidate_order(
 pub fn covariance_matrix_adaptation_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial_mean: ArrayView1<'_, f64>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &CovarianceMatrixAdaptationOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
@@ -4746,7 +4779,7 @@ pub fn covariance_matrix_adaptation_with_domain(
 pub fn covariance_matrix_adaptation_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial_mean: ArrayView1<'_, f64>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &CovarianceMatrixAdaptationOptions,
     feasibility: &PopulationFeasibilityOptions,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -4802,6 +4835,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         ..PopulationOptions::default()
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
+    run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = Vec::new();
     run.initial_plan = Some(initial_mean.insert_axis(Axis(0)).to_owned());
     if let Some(stop) = run.reserve_batch(1, problem.constraints.is_some()) {
@@ -5274,6 +5308,11 @@ pub struct ParetoResult {
     pub final_hypervolume: Option<f64>,
     /// The requested hypervolume target: reference point and target value. None without a target.
     pub hypervolume_target: Option<HypervolumeTarget>,
+    /// Copy of the generator before the first draw of this run, when the generator is a
+    /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
+    /// deterministic callbacks, repeats the run. `None` for another generator type. Native seeds do
+    /// not reproduce NumPy samples.
+    pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
 /// Approximate a finite-box Pareto front through dominance ranks and crowding selection.
@@ -5294,7 +5333,7 @@ pub fn pareto_search(
     objective: &mut dyn MultiObjective,
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParetoSearchOptions,
     mut progress: Option<&mut ParetoProgressCallback<'_>>,
 ) -> Result<ParetoResult> {
@@ -5342,6 +5381,7 @@ pub fn pareto_search(
         invalid: 0,
         policy: options.invalid_objective,
     };
+    let initial_rng_state = copy_rng_state(&*rng);
     let planned = initial_designs(
         bounds,
         initial,
@@ -5585,6 +5625,7 @@ pub fn pareto_search(
         history: history.into(),
         final_hypervolume: hypervolume,
         hypervolume_target: options.hypervolume_target.clone(),
+        initial_rng_state,
     })
 }
 
@@ -6238,6 +6279,11 @@ pub struct FeasibleParetoResult {
     pub final_hypervolume: Option<f64>,
     /// The requested hypervolume target: reference point and target value. None without a target.
     pub hypervolume_target: Option<HypervolumeTarget>,
+    /// Copy of the generator before the first draw of this run, when the generator is a
+    /// `ChaCha8Rng`. Passing a clone of it as the generator, with the same inputs, options, and
+    /// deterministic callbacks, repeats the run. `None` for another generator type. Native seeds do
+    /// not reproduce NumPy samples.
+    pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
 /// Approximate constrained mixed-domain tradeoffs using feasible-first ranks and objective crowding.
@@ -6249,7 +6295,7 @@ pub struct FeasibleParetoResult {
 pub fn pareto_search_with_domain(
     problem: &mut ParetoProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParetoSearchOptions,
     feasibility: &PopulationFeasibilityOptions,
     progress: Option<&mut FeasibleParetoProgressCallback<'_>>,
@@ -6273,7 +6319,7 @@ pub fn pareto_search_with_domain(
 pub fn pareto_search_with_callbacks(
     problem: &mut ParetoProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     options: &ParetoSearchOptions,
     feasibility: &PopulationFeasibilityOptions,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -6333,6 +6379,7 @@ pub fn pareto_search_with_callbacks(
         d,
     )?;
     let supplied = initial.map_or(0, |x| x.nrows());
+    let initial_rng_state = copy_rng_state(&*rng);
     let planned = if let Some(sampler) = callbacks.sampling.as_mut().filter(|_| supplied < n) {
         let samples = sampler(bounds, n - supplied, rng)?;
         if samples.dim() != (n - supplied, d) || samples.iter().any(|x| !x.is_finite()) {
@@ -6634,6 +6681,7 @@ pub fn pareto_search_with_callbacks(
         elapsed_seconds: run.started.elapsed().as_secs_f64(),
         final_hypervolume,
         hypervolume_target: options.hypervolume_target.clone(),
+        initial_rng_state,
     })
 }
 
@@ -7159,6 +7207,8 @@ struct ScalarRun<'a> {
     best: Option<(Array1<f64>, f64)>,
     history: VecDeque<PopulationIteration>,
     initial_plan: Option<Array2<f64>>,
+    /// Generator copy taken before the first draw; the entry point sets it.
+    initial_rng_state: Option<ChaCha8Rng>,
 }
 
 impl<'a> ScalarRun<'a> {
@@ -7180,6 +7230,7 @@ impl<'a> ScalarRun<'a> {
             best: None,
             history: VecDeque::new(),
             initial_plan: None,
+            initial_rng_state: None,
         }
     }
 
@@ -7383,8 +7434,23 @@ impl<'a> ScalarRun<'a> {
             initial_population: self.options.retain_populations.then_some(initial),
             final_population: self.options.retain_populations.then_some(final_state),
             history: self.history.into(),
+            initial_rng_state: self.initial_rng_state,
         }
     }
+}
+
+/// Copy the caller's generator before the first draw of a run, when it is a `ChaCha8Rng`.
+///
+/// Input: the caller-owned generator, after input validation and before any draw.
+/// Output: a clone of its current state, or None for another generator type, whose state the
+/// generic `Rng` interface cannot copy. The check is a downcast through `std::any::Any`, so the
+/// generator type must be `'static`. Every draw of a run comes from this one generator, so a
+/// clone of the copy, passed with the same inputs, options, and deterministic callbacks, repeats
+/// the run.
+fn copy_rng_state<R: Rng + 'static>(rng: &R) -> Option<ChaCha8Rng> {
+    (rng as &dyn std::any::Any)
+        .downcast_ref::<ChaCha8Rng>()
+        .cloned()
 }
 
 /// Return how many more callback rows fit under an optional total limit. `None` is unlimited.

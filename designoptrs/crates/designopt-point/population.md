@@ -46,10 +46,14 @@ CMA-ES instead accepts exactly one initial mean through `initial_mean`.
 
 All methods accept a caller-owned mutable random number generator, abbreviated RNG.
 Create a new generator with the same seed to replay a solve with the same code and options.
-Clone the generator before a solve to preserve its exact starting state.
 Reusing one mutable generator continues its stream.
 The native generator and draw order do not reproduce NumPy trajectories.
-Results do not embed generic RNG state; the caller retains that state.
+When the generator is a `ChaCha8Rng`, every population and Pareto result records `initial_rng_state`: a copy of the generator after input validation and before the first draw.
+Pass a clone of it as the generator, with the same inputs, options, and deterministic callbacks, to repeat the run, also after the caller advanced its generator.
+DesignOptPy records the NumPy bit-generator state under the same name.
+Another generator type gives `None`, because the generic `Rng` interface cannot copy its state; clone such a generator before the solve instead.
+Direct sampling of explicit points draws nothing, so it also records `None`.
+The record needs a downcast, so the entry points take `rng: &mut (impl Rng + 'static)`.
 
 ## Bounds, observations, and budgets
 
@@ -691,6 +695,7 @@ A denied initialization can return a planned point with no objective or feasibil
 Every returned scalar comes from an invoked callback at that exact design.
 The population observation vectors distinguish finite observations from rejected nonfinite observations.
 No result assigns a successful objective to an unevaluated candidate.
+`initial_rng_state` is replay evidence, not a result signal: `None` means only that the generator state could not be copied or was not used.
 
 `PopulationSpread` requires every current observation to be finite and within the configured absolute range.
 It describes population agreement, not stationarity or global optimality.
