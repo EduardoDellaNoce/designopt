@@ -235,3 +235,24 @@ fn packing_matches_reference_vectors() {
         }
     }
 }
+
+/// Packing rejects a supplied assignment whose width differs from the declared variant count.
+///
+/// The component declares three variants, has no pattern row and no value input, and receives the
+/// two-variant assignment `[0, 0]`. DesignOptPy raises the same width error for a pattern matrix of
+/// shape `(0, 3)`.
+/// Regression: an empty pattern collection skips the width check, and the call returns the
+/// two-variant assignment for a three-variant component.
+#[test]
+fn assignment_width_must_match_the_declared_variant_count() {
+    let assignment = AssignmentScheme::new(vec![0, 0]).expect("canonical labels");
+    let supplied = [Some(vec![assignment])];
+    let result = vectors_for_assignment_schemes(&[3], &[Vec::new()], &[], Some(&supplied));
+    match result {
+        Err(DesignOptError::InvalidInput(message)) => assert_eq!(
+            message,
+            "patterns must be a binary matrix matching assignment width"
+        ),
+        other => panic!("expected the assignment width error, got {other:?}"),
+    }
+}

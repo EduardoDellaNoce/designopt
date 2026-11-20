@@ -1176,8 +1176,10 @@ pub struct AssignmentVectorization {
 /// `"assignment_schemes must contain one entry per component type"`,
 /// `"pattern values must contain one matrix per component type"`, and
 /// `"patterns must have the declared variant width"`, before any component work. Then, for each packed
-/// assignment, the errors of [`vectors_for_assignment_scheme`]. Uniqueness and the value rows are checked
-/// only when a component packs at least one assignment, so a component without an assignment checks neither.
+/// assignment, the errors of [`vectors_for_assignment_scheme`]. The width error
+/// `"patterns must be a binary matrix matching assignment width"` compares the assignment with the declared
+/// `n_variants[c]`, so it also holds for a component without a pattern row. Uniqueness and the value rows are
+/// checked only when a component packs at least one assignment, so a component without an assignment checks neither.
 ///
 /// Theory: the generated assignments are the set partitions whose blocks are all allowed patterns.
 /// The number of set partitions grows as the Bell numbers, so the complete generation can be large.
@@ -1243,7 +1245,13 @@ pub fn vectors_for_assignment_schemes(
         let mut rows = None;
         let mut values_by_assignment = Vec::with_capacity(assignments.len());
         for assignment in &assignments {
-            check_assignment_width(patterns, assignment)?;
+            // Every pattern row has the declared width, so the declared width also covers a
+            // component without a pattern row, where a row check would see nothing.
+            if assignment.groups.len() != width {
+                return Err(DesignOptError::InvalidInput(
+                    "patterns must be a binary matrix matching assignment width".into(),
+                ));
+            }
             if rows.is_none() {
                 rows = Some(pattern_rows(patterns)?);
                 check_pattern_values(&inputs, patterns.len())?;
