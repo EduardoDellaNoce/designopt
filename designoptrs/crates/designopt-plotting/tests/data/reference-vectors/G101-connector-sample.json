@@ -1,0 +1,87 @@
+{
+ "description": "Indices of the targets, couples, or particles whose connectors or arrows a stage panel draws. Generated with Python 3.13.5 from stages._connector_sample of DesignOptPy. Exact.",
+ "cases": [
+  {
+   "count": 0,
+   "sample": []
+  },
+  {
+   "count": 5,
+   "sample": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ]
+  },
+  {
+   "count": 12,
+   "sample": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ]
+  },
+  {
+   "count": 13,
+   "sample": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ]
+  },
+  {
+   "count": 25,
+   "sample": [
+    0,
+    2,
+    4,
+    7,
+    9,
+    11,
+    13,
+    15,
+    17,
+    20,
+    22,
+    24
+   ]
+  },
+  {
+   "count": 100,
+   "sample": [
+    0,
+    9,
+    18,
+    27,
+    36,
+    45,
+    54,
+    63,
+    72,
+    81,
+    90,
+    99
+   ]
+  }
+ ]
+}

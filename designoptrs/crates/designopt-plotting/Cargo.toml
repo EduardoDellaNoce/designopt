@@ -13,6 +13,8 @@ tempfile = "3"
 
 [dev-dependencies]
 quick-xml = "0.39"
+# Exact float parsing, so the reference vectors read back bit for bit (as in designopt-regions).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

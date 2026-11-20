@@ -42,6 +42,17 @@ pub const PHASE_COLOR: [u8; 3] = [0xBB, 0xBB, 0xBB];
 
 /// Figure background.
 pub(crate) const BACKGROUND: &str = "#ffffff";
+/// Figure background as color channels, for white marker edges and white text halos.
+pub(crate) const BACKGROUND_COLOR: [u8; 3] = [0xFF, 0xFF, 0xFF];
+/// Near-black ink of the rings, links, and names that trace one highlighted decision through
+/// the panels of a population stage view (DesignOptPy `HIGHLIGHT_COLOR`).
+pub(crate) const HIGHLIGHT_COLOR: [u8; 3] = [0x1A, 0x1A, 0x1A];
+/// Grey of the thin contour lines of an objective background behind design markers
+/// (DesignOptPy `FIELD_LINE_COLOR`).
+pub(crate) const FIELD_LINE_COLOR: [u8; 3] = [0xA3, 0xAE, 0xBA];
+/// Grey edge of the open circles of population members, also used for the thin outline of the
+/// design bounds and the dotted leader of a stack note (DesignOptPy default edge of `_member`).
+pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
 /// Main text color.
 pub(crate) const TEXT: &str = "#222222";
 /// Secondary text color, for counts and method notes.

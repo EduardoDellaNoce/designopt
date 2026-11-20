@@ -1,0 +1,1147 @@
+{
+ "description": "Differential-evolution stage view, frame 0 of the animation (all legend slots), first pair row. Generated with Python 3.13.5 from plot_population_progress(stage='differential_evolution', show_contour=False, animate=True, variable_names=('x1', 'x2')) of DesignOptPy; the layers, connectors, highlight rings (stages._show_highlight inputs and the placed names), stack notes (stages._show_stack), legend texts, and title lines are read from the figure. Coordinates compare with absolute tolerance 1e-12; texts exactly.",
+ "lower": [
+  -1.0,
+  -1.0
+ ],
+ "upper": [
+  1.0,
+  1.0
+ ],
+ "initial_population": [
+  [
+   0.5,
+   0.5
+  ],
+  [
+   0.5,
+   0.5
+  ],
+  [
+   0.5,
+   0.5
+  ],
+  [
+   -0.6,
+   0.2
+  ],
+  [
+   0.1,
+   -0.7
+  ],
+  [
+   -0.3,
+   -0.4
+  ]
+ ],
+ "record": {
+  "iteration": 1,
+  "starting_population": [
+   [
+    0.5,
+    0.5
+   ],
+   [
+    0.5,
+    0.5
+   ],
+   [
+    0.5,
+    0.5
+   ],
+   [
+    -0.6,
+    0.2
+   ],
+   [
+    0.1,
+    -0.7
+   ],
+   [
+    -0.3,
+    -0.4
+   ]
+  ],
+  "donor_indices": [
+   [
+    1,
+    2,
+    3
+   ],
+   [
+    2,
+    3,
+    4
+   ],
+   [
+    3,
+    4,
+    5
+   ],
+   [
+    4,
+    5,
+    0
+   ],
+   [
+    5,
+    0,
+    1
+   ],
+   [
+    0,
+    1,
+    2
+   ]
+  ],
+  "donor_vectors": [
+   [
+    1.0,
+    0.65
+   ],
+   [
+    0.15000000000000002,
+    0.95
+   ],
+   [
+    -0.39999999999999997,
+    0.050000000000000044
+   ],
+   [
+    -0.30000000000000004,
+    -1.0
+   ],
+   [
+    -0.3,
+    -0.4
+   ],
+   [
+    0.5,
+    0.5
+   ]
+  ],
+  "trial_vectors": [
+   [
+    1.0,
+    0.5
+   ],
+   [
+    0.15000000000000002,
+    0.95
+   ],
+   [
+    -0.39999999999999997,
+    0.5
+   ],
+   [
+    -0.30000000000000004,
+    0.2
+   ],
+   [
+    -0.3,
+    -0.4
+   ],
+   [
+    0.5,
+    -0.4
+   ]
+  ],
+  "accepted": [
+   false,
+   true,
+   false,
+   false,
+   true,
+   false
+  ]
+ },
+ "expected": {
+  "title": [
+   "Differential evolution, iteration 1, population size 6",
+   "highlighted: target 2; its donor is built from members 3, 4, 5; its trial is accepted"
+  ],
+  "panels": [
+   {
+    "heading": "1. donor selection",
+    "layers": [
+     {
+      "role": "population member",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "selected donor member",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "donor members, joined",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ],
+       [
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         -0.6,
+         0.2
+        ]
+       ],
+       [
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.1,
+         -0.7
+        ]
+       ],
+       [
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.3,
+         -0.4
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        0.5,
+        0.5
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.5,
+        0.5
+       ],
+       "role": "target",
+       "name": "target 2, 3"
+      },
+      {
+       "point": [
+        0.5,
+        0.5
+       ],
+       "role": "member",
+       "name": null
+      },
+      {
+       "point": [
+        -0.6,
+        0.2
+       ],
+       "role": "member",
+       "name": "4"
+      },
+      {
+       "point": [
+        0.1,
+        -0.7
+       ],
+       "role": "member",
+       "name": "5"
+      }
+     ]
+    },
+    "stack_note": {
+     "text": "3 members here",
+     "at": [
+      0.5,
+      0.5
+     ]
+    },
+    "legend": [
+     {
+      "text": "population member",
+      "present": true
+     },
+     {
+      "text": "selected donor member",
+      "present": true
+     },
+     {
+      "text": "donor members, joined",
+      "present": true
+     },
+     {
+      "text": "highlighted target",
+      "present": true
+     },
+     {
+      "text": "its donor members",
+      "present": true
+     },
+     {
+      "text": "highlighted links",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "2. donor vectors",
+    "layers": [
+     {
+      "role": "population member",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "selected donor member",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "donor vector",
+      "points": [
+       [
+        1.0,
+        0.65
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ],
+       [
+        -0.39999999999999997,
+        0.050000000000000044
+       ],
+       [
+        -0.30000000000000004,
+        -1.0
+       ],
+       [
+        -0.3,
+        -0.4
+       ],
+       [
+        0.5,
+        0.5
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "member to its donor vector",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         1.0,
+         0.65
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         1.0,
+         0.65
+        ]
+       ],
+       [
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         1.0,
+         0.65
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.15000000000000002,
+         0.95
+        ]
+       ],
+       [
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         0.15000000000000002,
+         0.95
+        ]
+       ],
+       [
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         0.15000000000000002,
+         0.95
+        ]
+       ],
+       [
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         -0.39999999999999997,
+         0.050000000000000044
+        ]
+       ],
+       [
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         -0.39999999999999997,
+         0.050000000000000044
+        ]
+       ],
+       [
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         -0.39999999999999997,
+         0.050000000000000044
+        ]
+       ],
+       [
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         -0.30000000000000004,
+         -1.0
+        ]
+       ],
+       [
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         -0.30000000000000004,
+         -1.0
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.30000000000000004,
+         -1.0
+        ]
+       ],
+       [
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         -0.3,
+         -0.4
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.3,
+         -0.4
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.3,
+         -0.4
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.5,
+         0.5
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ]
+      ],
+      [
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ]
+      ],
+      [
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.15000000000000002,
+        0.95
+       ],
+       "role": "donor",
+       "name": "donor"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "population member",
+      "present": true
+     },
+     {
+      "text": "selected donor member",
+      "present": true
+     },
+     {
+      "text": "donor vector",
+      "present": true
+     },
+     {
+      "text": "member to its donor vector",
+      "present": true
+     },
+     {
+      "text": "its donor vector",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "3. recombination",
+    "layers": [
+     {
+      "role": "target vector",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        0.1,
+        -0.7
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "donor vector",
+      "points": [
+       [
+        1.0,
+        0.65
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ],
+       [
+        -0.39999999999999997,
+        0.050000000000000044
+       ],
+       [
+        -0.30000000000000004,
+        -1.0
+       ],
+       [
+        -0.3,
+        -0.4
+       ],
+       [
+        0.5,
+        0.5
+       ]
+      ]
+     },
+     {
+      "role": "trial vector",
+      "points": [
+       [
+        1.0,
+        0.5
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ],
+       [
+        -0.39999999999999997,
+        0.5
+       ],
+       [
+        -0.30000000000000004,
+        0.2
+       ],
+       [
+        -0.3,
+        -0.4
+       ],
+       [
+        0.5,
+        -0.4
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "target to its trial vector",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         1.0,
+         0.5
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         0.15000000000000002,
+         0.95
+        ]
+       ],
+       [
+        [
+         0.5,
+         0.5
+        ],
+        [
+         -0.39999999999999997,
+         0.5
+        ]
+       ],
+       [
+        [
+         -0.6,
+         0.2
+        ],
+        [
+         -0.30000000000000004,
+         0.2
+        ]
+       ],
+       [
+        [
+         0.1,
+         -0.7
+        ],
+        [
+         -0.3,
+         -0.4
+        ]
+       ],
+       [
+        [
+         -0.3,
+         -0.4
+        ],
+        [
+         0.5,
+         -0.4
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.5,
+        0.5
+       ],
+       "role": "target",
+       "name": "target"
+      },
+      {
+       "point": [
+        0.15000000000000002,
+        0.95
+       ],
+       "role": "trial",
+       "name": "trial"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "target vector",
+      "present": true
+     },
+     {
+      "text": "donor vector",
+      "present": true
+     },
+     {
+      "text": "trial vector",
+      "present": true
+     },
+     {
+      "text": "target to its trial vector",
+      "present": true
+     },
+     {
+      "text": "highlighted target",
+      "present": true
+     },
+     {
+      "text": "its trial vector",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "4. survivor selection",
+    "layers": [
+     {
+      "role": "target kept",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.5,
+        0.5
+       ],
+       [
+        -0.6,
+        0.2
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "trial rejected",
+      "points": [
+       [
+        1.0,
+        0.5
+       ],
+       [
+        -0.39999999999999997,
+        0.5
+       ],
+       [
+        -0.30000000000000004,
+        0.2
+       ],
+       [
+        0.5,
+        -0.4
+       ]
+      ]
+     },
+     {
+      "role": "target replaced",
+      "points": [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.1,
+        -0.7
+       ]
+      ]
+     },
+     {
+      "role": "trial accepted",
+      "points": [
+       [
+        0.15000000000000002,
+        0.95
+       ],
+       [
+        -0.3,
+        -0.4
+       ]
+      ]
+     }
+    ],
+    "connectors": [],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.5,
+        0.5
+       ],
+       [
+        0.15000000000000002,
+        0.95
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.5,
+        0.5
+       ],
+       "role": "target",
+       "name": "target"
+      },
+      {
+       "point": [
+        0.15000000000000002,
+        0.95
+       ],
+       "role": "trial",
+       "name": "trial"
+      }
+     ]
+    },
+    "stack_note": {
+     "text": "2 kept, 1 discarded here",
+     "at": [
+      0.5,
+      0.5
+     ]
+    },
+    "legend": [
+     {
+      "text": "target kept: 4",
+      "present": true
+     },
+     {
+      "text": "trial rejected: 4",
+      "present": true
+     },
+     {
+      "text": "target replaced: 2",
+      "present": true
+     },
+     {
+      "text": "trial accepted: 2",
+      "present": true
+     },
+     {
+      "text": "highlighted target",
+      "present": true
+     },
+     {
+      "text": "its trial vector",
+      "present": true
+     }
+    ]
+   }
+  ]
+ }
+}

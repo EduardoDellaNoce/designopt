@@ -1,0 +1,937 @@
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! SVG drawing of the population stage views: panel frames, markers, connectors, highlight,
+//! notes, legends, and the figure layout that every frame of one history shares.
+
+use super::{
+    Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
+    PopulationStageOptions, RingRole, StagePanel, StageView, build, record_title, resolve_pairs,
+};
+use crate::field::{FieldLimits, contours_2d};
+use crate::frame::{
+    Canvas, Decor, Handle, LEGEND_ROW, LegendEntry, Shape, legend_rows, marker_with_edge,
+    open_marker_svg, text_width,
+};
+use crate::style::{
+    BACKGROUND, BACKGROUND_COLOR, FIELD_LINE_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR,
+    MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
+};
+use crate::{Axis, PlotOptions, Result, SvgPlot, escape, invalid};
+use std::fmt::Write;
+
+/// Text size of the title lines, in pixels.
+const TITLE_SIZE: f64 = 15.0;
+/// Height of one title line, in pixels.
+const TITLE_LINE: f64 = 20.0;
+/// Text size of legend entries, in pixels (the crate legend size).
+const ENTRY_SIZE: f64 = 14.0;
+/// Text size of the stage headings, in pixels.
+const HEADING_SIZE: f64 = 15.0;
+/// Text size of ring names, stack notes, and footnotes, in pixels.
+const NOTE_SIZE: f64 = 12.0;
+/// Height of one footnote line, in pixels.
+const FOOT_LINE: f64 = 16.0;
+/// Ring area as a multiple of the base marker area (DesignOptPy `3.2 * size`).
+const RING_AREA: f64 = 3.2;
+/// Opacity of a legend entry that has no marker in the shown frame (DesignOptPy
+/// `ABSENT_ENTRY_ALPHA`).
+const ABSENT_ENTRY_ALPHA: f64 = 0.3;
+/// Note of an animation frame with faded legend entries.
+const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
+/// Dash array of dashed rings (member, next), in pixels.
+const RING_DASHED: &str = "4.3 2.6";
+/// Dash array of dotted rings (donor, child), in pixels.
+const RING_DOTTED: &str = "1.7 2.3";
+
+/// Draw a population stage view as one SVG figure.
+///
+/// Inputs: `history`, `frame`, `contour`, and `options` as for
+/// [`population_stage_data`](super::population_stage_data), which gives the drawn geometry, and
+/// `plot`:
+/// - `plot.width` and `plot.height` are the size of each panel in pixels (about 330 by 300
+///   reproduce the proportions of the DesignOptPy figure). A panel with one screen scale on both
+///   axes is centered in its cell and can be shorter.
+/// - `plot.max_points` bounds the total design markers of the figure.
+/// - `plot.title`, when not empty, replaces the first title line (method, pair note, iteration,
+///   and population size); the connector, highlight, and zoom lines stay, because they explain
+///   marks in the panels.
+/// - `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
+///   `plot.equal_aspect` are not used: the view names, limits, and scales its own panels.
+///
+/// Output: the figure, its `plotted` design markers (finite positions of the marker layers, also
+/// those clipped by a zoom window), and its `skipped` markers with a nonfinite coordinate. The
+/// count note names them `design markers`.
+///
+/// Drawing: the title lines on top; the legends (one column above each stage panel of the first
+/// pair, or one legend above all particle-swarm panels); the panel grid; then the stack-count
+/// footnote and the count note. Each panel draws, from back to front: the contour lines of
+/// `contour` (six levels at the quantiles of the grid values, three significant digits; without
+/// two distinct inner levels, six evenly spaced levels; none for a constant field), the thin
+/// outline of the bounds (bound limits only), the connector lines, the velocity arrows, the
+/// marker layers (kept designs and the global best on top), the dark links and the step arrow of
+/// the highlighted decision, the rings with their names, the stack note, and the grey edge
+/// triangles of a zoom. Green filled markers are kept designs and red open markers discarded
+/// designs; unlike the red crosses of the other figures, the stage views keep the role shape
+/// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
+/// which design of a decision it is. Ring names sit 9 pixels from the ring toward the panel
+/// center; stack notes point toward the panel corner with the fewest markers. Each data group
+/// carries a `class` attribute: its role in lowercase with hyphens (`population-member`,
+/// `donor-members-joined`, `velocity-displacement`), and `highlight-link`, `highlight-step`,
+/// `highlight-ring`, `ring-name`, `stack-note`, `edge-glyph`, `contour`, and `design-bounds`.
+///
+/// Frames: every frame of one history has the same width, height, and panel geometry, because
+/// the layout depends on the history and the options only: the bound limits, the legend slots,
+/// the title height of the longest title of all records, and a reserved line for the note
+/// `faded legend entries: not drawn in this frame`, which a frame with faded entries shows. Pass
+/// `|k| population_stage_svg(&history, Some(k), contour, &options, &plot)` to a frame writer to
+/// write an animation.
+///
+/// Limits (not ported from DesignOptPy): plain text instead of math text (`x1`, `×`); no filled
+/// contour field and no automatic Matplotlib contour levels; ring names and stack notes use the
+/// placement rules above instead of the DesignOptPy search for free space; markers outside the
+/// axis limits are clipped.
+///
+/// Errors: the errors of [`population_stage_data`](super::population_stage_data), invalid `plot`
+/// options, more design markers than `plot.max_points`, and a figure wider or taller than 32768
+/// pixels.
+pub fn population_stage_svg(
+    history: &PopulationStageHistory<'_>,
+    frame: Option<usize>,
+    contour: Option<&ObjectiveGrid>,
+    options: &PopulationStageOptions,
+    plot: &PlotOptions,
+) -> Result<SvgPlot> {
+    plot.validate()?;
+    let view = build(history, frame, contour, options)?;
+    let data = &view.data;
+    let markers: usize = data
+        .panels
+        .iter()
+        .flat_map(|p| &p.layers)
+        .map(|l| l.points.len())
+        .sum();
+    if markers > plot.max_points {
+        return Err(invalid(&format!(
+            "the population stage view has {markers} design markers, more than plot.max_points"
+        )));
+    }
+    let columns = data.grid[1];
+    let figure_width = plot.width as f64 * columns as f64;
+    if figure_width > 32768.0 {
+        return Err(invalid(
+            "the population stage view exceeds 32768 pixels per side",
+        ));
+    }
+    let text_room = figure_width - 24.0;
+    // Title lines, broken at spaces to fit the figure width.
+    let head = |lines: &mut Vec<String>| {
+        if !plot.title.is_empty() {
+            lines[0] = plot.title.clone();
+        }
+    };
+    let mut lines = data.title.clone();
+    head(&mut lines);
+    let title: Vec<String> = lines
+        .iter()
+        .flat_map(|line| wrap(line, text_room, TITLE_SIZE))
+        .collect();
+    let reserved = if view.animated {
+        // Every frame reserves the height of the longest title of all records.
+        let (_, _, note) = resolve_pairs(data.stage, view.names.len(), options)?;
+        history
+            .records
+            .iter()
+            .map(|record| {
+                let mut lines = record_title(record, &note);
+                head(&mut lines);
+                lines
+                    .iter()
+                    .map(|line| wrap(line, text_room, TITLE_SIZE).len())
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0)
+            .max(title.len())
+    } else {
+        title.len()
+    };
+    let contour_lines = contour.map(contour_polylines).transpose()?;
+
+    // Panels first: their heights decide the row heights.
+    let mut drawn = Vec::with_capacity(data.panels.len());
+    let (mut plotted, mut skipped) = (0usize, 0usize);
+    for index in 0..data.panels.len() {
+        let panel = draw_panel(&view, index, contour_lines.as_deref(), options, plot)?;
+        plotted += panel.plotted;
+        skipped += panel.skipped;
+        drawn.push(panel);
+    }
+    let rows = data.grid[0];
+    let mut row_height = vec![0.0f64; rows];
+    for (panel, body) in data.panels.iter().zip(&drawn) {
+        let r = panel.cell / columns;
+        row_height[r] = row_height[r].max(body.height);
+    }
+
+    let mut svg = String::new();
+    let mut y = 8.0;
+    for (i, line) in title.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{TITLE_SIZE}\">{}</text>",
+            figure_width / 2.0,
+            y + TITLE_LINE * (i + 1) as f64 - 5.0,
+            escape(line)
+        )
+        .unwrap();
+    }
+    y += TITLE_LINE * reserved as f64 + 6.0;
+    // Legend of the whole particle-swarm figure.
+    let swarm = data.stage == PopulationStage::ParticleSwarm;
+    if swarm && let Some(first) = data.panels.first() {
+        let entries: Vec<LegendEntry> = first
+            .legend
+            .iter()
+            .map(|entry| LegendEntry {
+                text: escape(&entry.text),
+                handle: Handle::Line {
+                    color: NEUTRAL_COLOR,
+                    width: 1.0,
+                    dash: None,
+                    marker: None,
+                },
+            })
+            .collect();
+        let legend_lines = legend_rows(&entries, figure_width - 40.0);
+        for (row_index, members) in legend_lines.iter().enumerate() {
+            let total: f64 = members
+                .iter()
+                .map(|&i| entry_width(&entries[i].text))
+                .sum::<f64>()
+                - 22.0;
+            let mut x = (figure_width - total) / 2.0;
+            let middle = y + row_index as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
+            for &i in members {
+                draw_entry(&mut svg, &view, 0, i, x, middle, !first.legend[i].present);
+                x += entry_width(&entries[i].text);
+            }
+        }
+        if !legend_lines.is_empty() {
+            y += legend_lines.len() as f64 * LEGEND_ROW + 8.0;
+        }
+    }
+    // Stage legends: one column above each stage panel of the first pair, all of one height.
+    let band_rows = if swarm {
+        0
+    } else {
+        data.panels
+            .iter()
+            .filter(|p| p.heading.is_some())
+            .map(|p| p.legend.len() + 1)
+            .max()
+            .unwrap_or(0)
+    };
+    let band = |r: usize| {
+        let has = data
+            .panels
+            .iter()
+            .any(|p| p.heading.is_some() && p.cell / columns == r);
+        if has {
+            band_rows as f64 * LEGEND_ROW + 6.0
+        } else {
+            0.0
+        }
+    };
+    let mut row_top = Vec::with_capacity(rows);
+    for (r, height) in row_height.iter().enumerate() {
+        row_top.push(y + band(r));
+        y += band(r) + height;
+    }
+    for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
+        let r = panel.cell / columns;
+        let x = (panel.cell % columns) as f64 * plot.width as f64;
+        if let Some(heading) = &panel.heading {
+            let top = row_top[r] - band(r);
+            write!(
+                svg,
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{HEADING_SIZE}\">{}</text>",
+                x + 16.0,
+                top + LEGEND_ROW / 2.0 + HEADING_SIZE * 0.35,
+                escape(heading)
+            )
+            .unwrap();
+            for (i, entry) in panel.legend.iter().enumerate() {
+                let middle = top + (i + 1) as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
+                draw_entry(&mut svg, &view, index, i, x + 16.0, middle, !entry.present);
+            }
+        }
+        crate::panels::nest(
+            &mut svg,
+            &body.content,
+            index,
+            x,
+            row_top[r],
+            (plot.width, body.height as u32),
+            (plot.width, body.height as u32),
+        );
+    }
+    y += 6.0;
+    let faded = view.animated
+        && data
+            .panels
+            .iter()
+            .any(|p| p.legend.iter().any(|e| !e.present));
+    // Footnotes: the stack-count definition, and in frames a reserved line for the faded-entry
+    // note, drawn only when this frame fades an entry.
+    let mut notes: Vec<(&str, bool)> = Vec::new();
+    if let Some(footnote) = &data.footnote {
+        notes.push((footnote, true));
+    }
+    if view.animated {
+        notes.push((FADED_NOTE, faded));
+    }
+    let mut foot = String::new();
+    for &(note, shown) in &notes {
+        for line in wrap(note, text_room, NOTE_SIZE) {
+            y += FOOT_LINE;
+            if shown {
+                write!(
+                    foot,
+                    "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
+                    figure_width / 2.0,
+                    escape(&line)
+                )
+                .unwrap();
+            }
+        }
+    }
+    y += FOOT_LINE;
+    let height = (y + 8.0).round();
+    if height > 32768.0 {
+        return Err(invalid(
+            "the population stage view exceeds 32768 pixels per side",
+        ));
+    }
+    write!(
+        foot,
+        "<text x=\"8\" y=\"{y:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
+        crate::frame::count_note("design markers", plotted, skipped)
+    )
+    .unwrap();
+    let document = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{ENTRY_SIZE}\" fill=\"{TEXT}\">{svg}{foot}</g></svg>",
+        escape(title.first().map_or("", String::as_str)),
+        w = figure_width,
+    );
+    Ok(SvgPlot {
+        svg: document,
+        plotted,
+        skipped,
+    })
+}
+
+/// One drawn panel: nested SVG content, height, and marker counts.
+struct DrawnPanel {
+    /// Panel document without its root element.
+    content: String,
+    /// Panel height in pixels.
+    height: f64,
+    /// Finite drawn markers.
+    plotted: usize,
+    /// Markers with a nonfinite coordinate.
+    skipped: usize,
+}
+
+/// Break a line at spaces into lines of at most `width` pixels in a serif font of `size`. A word
+/// wider than `width` keeps its own line.
+fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ') {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && text_width(&escape(&candidate), size) > width {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
+        } else {
+            line = candidate;
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// Return the legend width of one entry: symbol, gap, text, and the space before the next entry.
+fn entry_width(text: &str) -> f64 {
+    30.0 + 6.0 + text_width(text, ENTRY_SIZE) + 22.0
+}
+
+/// Return the class attribute of a role text: lowercase, spaces as hyphens, other punctuation
+/// removed (`velocity (displacement)` gives `velocity-displacement`).
+fn class_name(role: &str) -> String {
+    let mut class = String::new();
+    for c in role.chars() {
+        if c.is_alphanumeric() {
+            class.extend(c.to_lowercase());
+        } else if c == ' ' && !class.ends_with('-') {
+            class.push('-');
+        }
+    }
+    class.trim_matches('-').to_string()
+}
+
+/// Return the contour polylines of an objective grid in the coordinates of design variables 0
+/// and 1: the quantile levels of DesignOptPy, or six evenly spaced levels, or none.
+fn contour_polylines(grid: &ObjectiveGrid) -> Result<Vec<[[f64; 2]; 2]>> {
+    let mut values: Vec<f64> = grid.values.iter().copied().collect();
+    values.sort_by(f64::total_cmp);
+    // The grid values are finite (checked with the history), so a constant field has
+    // `high == low` and draws no contour.
+    let (low, high) = (values[0], values[values.len() - 1]);
+    if high <= low {
+        return Ok(Vec::new());
+    }
+    // Six levels at evenly spaced quantiles (k / 7, k = 1..=6), rounded to three significant
+    // digits, distinct, and strictly inside the sampled range: each band between two levels
+    // covers about the same area of the panel.
+    let mut levels: Vec<f64> = (1..=6)
+        .map(|k| {
+            let q = super::quantile(&values, k as f64 / 7.0);
+            format!("{q:.2e}").parse::<f64>().unwrap_or(q)
+        })
+        .filter(|&v| v > low && v < high)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    if levels.len() < 2 {
+        levels = (1..=6)
+            .map(|k| low + k as f64 * (high - low) / 7.0)
+            .collect();
+        levels.dedup();
+    }
+    let data = contours_2d(
+        &grid.x,
+        &grid.y,
+        grid.values.view(),
+        &levels,
+        &FieldLimits::default(),
+    )?;
+    Ok(data.segments.into_iter().map(|s| s.points).collect())
+}
+
+/// Draw the marker of a layer style at `(x, y)` with radius `radius`.
+fn draw_mark(svg: &mut String, style: &LayerStyle, x: f64, y: f64, radius: f64) {
+    match style.fill {
+        Fill::Filled { color, edge } => {
+            marker_with_edge(svg, style.shape, x, y, radius, color, style.opacity, edge);
+        }
+        Fill::Open { color, width } => open_marker_svg(
+            svg,
+            style.shape,
+            x,
+            y,
+            radius,
+            color,
+            width,
+            None,
+            style.opacity,
+        ),
+    }
+}
+
+/// Return the dash array of a ring role, or `None` for a solid ring.
+fn ring_dash(role: RingRole) -> Option<&'static str> {
+    match role {
+        RingRole::Member | RingRole::Next => Some(RING_DASHED),
+        RingRole::Donor | RingRole::Child => Some(RING_DOTTED),
+        _ => None,
+    }
+}
+
+/// Draw one highlight ring of `role` at `(x, y)`: a white halo under a near-black open circle or
+/// square. A square is inscribed in a circle of `radius`.
+fn draw_ring(svg: &mut String, role: RingRole, x: f64, y: f64, radius: f64) {
+    let (shape, r) = if role.is_square() {
+        (Shape::Square, radius / (2f64.sqrt() * 0.886))
+    } else {
+        (Shape::Circle, radius)
+    };
+    open_marker_svg(svg, shape, x, y, r, BACKGROUND_COLOR, 4.7, None, 1.0);
+    open_marker_svg(
+        svg,
+        shape,
+        x,
+        y,
+        r,
+        HIGHLIGHT_COLOR,
+        1.73,
+        ring_dash(role),
+        1.0,
+    );
+}
+
+/// Draw an arrow from `start` to `end` in screen coordinates with a filled head of `head` pixels.
+/// An arrow shorter than half a pixel draws nothing.
+fn draw_arrow(
+    svg: &mut String,
+    start: (f64, f64),
+    end: (f64, f64),
+    color: [u8; 3],
+    width: f64,
+    head: f64,
+    opacity: f64,
+) {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length = dx.hypot(dy);
+    if length.is_nan() || length <= 0.5 {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let head = head.min(0.6 * length);
+    let base = (end.0 - ux * head, end.1 - uy * head);
+    let half = 0.45 * head;
+    let alpha = if opacity < 1.0 {
+        format!(" opacity=\"{opacity:.2}\"")
+    } else {
+        String::new()
+    };
+    write!(
+        svg,
+        "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{c}\" stroke-width=\"{width:.2}\" fill=\"none\"{alpha}/><path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{c}\"{alpha}/>",
+        start.0,
+        start.1,
+        base.0 + ux * 0.5,
+        base.1 + uy * 0.5,
+        end.0,
+        end.1,
+        base.0 - uy * half,
+        base.1 + ux * half,
+        base.0 + uy * half,
+        base.1 - ux * half,
+        c = hex(color),
+    )
+    .unwrap();
+}
+
+/// Draw legend entry `entry` of panel `panel` with its symbol at `x` and its text after it,
+/// centered on `middle`; a faded entry takes the opacity of an absent entry.
+fn draw_entry(
+    svg: &mut String,
+    view: &StageView,
+    panel: usize,
+    entry: usize,
+    x: f64,
+    middle: f64,
+    faded: bool,
+) {
+    if faded {
+        write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
+    }
+    let styles = &view.layer_styles[panel];
+    match view.legend_symbols[panel][entry] {
+        LegendSymbol::Layer(i) => {
+            let style = &styles[i];
+            let radius = (view.base_radius * style.area.sqrt()).clamp(3.3, 5.6);
+            draw_mark(svg, style, x + 15.0, middle, radius);
+        }
+        LegendSymbol::Connector { dashed } => write!(
+            svg,
+            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"1.33\" fill=\"none\"{}/>",
+            hex(PHASE_COLOR),
+            if dashed {
+                " stroke-dasharray=\"4 2\""
+            } else {
+                ""
+            }
+        )
+        .unwrap(),
+        LegendSymbol::Ring(role) => draw_ring(svg, role, x + 15.0, middle, 6.0),
+        LegendSymbol::Links { dashed } => write!(
+            svg,
+            "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
+            hex(HIGHLIGHT_COLOR),
+            if dashed { "1.2" } else { "1.87" },
+            if dashed {
+                " stroke-dasharray=\"3 1.8\""
+            } else {
+                ""
+            }
+        )
+        .unwrap(),
+        LegendSymbol::Arrow => draw_arrow(
+            svg,
+            (x + 2.0, middle),
+            (x + 28.0, middle),
+            NEUTRAL_COLOR,
+            1.2,
+            7.0,
+            0.85,
+        ),
+        LegendSymbol::Step => draw_arrow(
+            svg,
+            (x + 2.0, middle),
+            (x + 28.0, middle),
+            HIGHLIGHT_COLOR,
+            2.4,
+            9.0,
+            1.0,
+        ),
+    }
+    write!(
+        svg,
+        "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+        x + 36.0,
+        middle + ENTRY_SIZE * 0.35,
+        escape(&view.data.panels[panel].legend[entry].text)
+    )
+    .unwrap();
+    if faded {
+        svg.push_str("</g>");
+    }
+}
+
+/// Append a polyline path in screen coordinates, broken at nonfinite points.
+fn polyline_path(path: &mut String, canvas: &Canvas, points: &[[f64; 2]]) {
+    let mut open = false;
+    for p in points {
+        if !(p[0].is_finite() && p[1].is_finite()) {
+            open = false;
+            continue;
+        }
+        let (x, y) = canvas.point(p[0], p[1]);
+        write!(path, "{}{x:.2},{y:.2}", if open { "L" } else { "M" }).unwrap();
+        open = true;
+    }
+}
+
+/// Return the panel corner `(right, top)` with the fewest markers, where a stack note points:
+/// corner zones of 65 % of the width and 20 % of the height; rings weigh 100 markers; ties keep
+/// the order upper left, lower left, upper right, lower right.
+fn emptiest_corner(panel: &StagePanel) -> (bool, bool) {
+    let (x0, x1) = panel.x_limits;
+    let (y0, y1) = panel.y_limits;
+    let marks = panel
+        .layers
+        .iter()
+        .flat_map(|l| l.points.iter().map(|p| (*p, 1.0)))
+        .chain(panel.highlight.rings.iter().map(|r| (r.point, 100.0)));
+    let mut weights = [0.0f64; 4];
+    let corners = [(false, true), (false, false), (true, true), (true, false)];
+    for (p, weight) in marks {
+        let (rx, ry) = ((p[0] - x0) / (x1 - x0), (p[1] - y0) / (y1 - y0));
+        for (k, &(right, top)) in corners.iter().enumerate() {
+            let in_x = if right { rx >= 0.35 } else { rx <= 0.65 };
+            let in_y = if top { ry >= 0.80 } else { ry <= 0.20 };
+            if in_x && in_y {
+                weights[k] += weight;
+            }
+        }
+    }
+    let mut best = 0;
+    for k in 1..4 {
+        if weights[k] < weights[best] {
+            best = k;
+        }
+    }
+    corners[best]
+}
+
+/// Draw one panel of a view as its own SVG document and return its content and counts.
+fn draw_panel(
+    view: &StageView,
+    index: usize,
+    contour: Option<&[[[f64; 2]; 2]]>,
+    options: &PopulationStageOptions,
+    plot: &PlotOptions,
+) -> Result<DrawnPanel> {
+    let panel = &view.data.panels[index];
+    let styles = &view.layer_styles[index];
+    let [a, b] = panel.pair;
+    let zoomed = view.data.zoomed_variables.contains(&a) || view.data.zoomed_variables.contains(&b);
+    let panel_options = PlotOptions {
+        title: String::new(),
+        x_label: view.names[a].clone(),
+        y_label: view.names[b].clone(),
+        width: plot.width,
+        height: plot.height,
+        x_limits: Some(panel.x_limits),
+        y_limits: Some(panel.y_limits),
+        max_points: plot.max_points,
+        color_label: String::new(),
+        equal_aspect: Some(panel.equal_aspect),
+    };
+    let decor = Decor {
+        equal_aspect: panel.equal_aspect,
+        pad: false,
+        grid: options.show_grid,
+        items: "design markers",
+        tick_count: zoomed.then_some(3),
+        ..Decor::default()
+    };
+    let mut canvas = Canvas::new(
+        &panel_options,
+        Axis {
+            low: panel.x_limits.0,
+            high: panel.x_limits.1,
+        },
+        Axis {
+            low: panel.y_limits.0,
+            high: panel.y_limits.1,
+        },
+        &decor,
+    )?;
+    let mut svg = String::new();
+    if let Some(segments) = contour {
+        let mut path = String::new();
+        for [p, q] in segments {
+            // The grid holds variables 0 (across) and 1 (up); a reversed pair swaps them.
+            let (p, q) = if a == 0 {
+                (*p, *q)
+            } else {
+                ([p[1], p[0]], [q[1], q[0]])
+            };
+            polyline_path(&mut path, &canvas, &[p, q]);
+        }
+        write!(
+            svg,
+            "<path class=\"contour\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.6\" stroke-opacity=\"0.6\" fill=\"none\"/>",
+            hex(FIELD_LINE_COLOR)
+        )
+        .unwrap();
+    }
+    if view.design_limits {
+        let (la, ua) = view.bounds[a];
+        let (lb, ub) = view.bounds[b];
+        let mut path = String::new();
+        polyline_path(
+            &mut path,
+            &canvas,
+            &[[la, lb], [ua, lb], [ua, ub], [la, ub], [la, lb]],
+        );
+        write!(
+            svg,
+            "<path class=\"design-bounds\" d=\"{path}Z\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"/>",
+            hex(MEMBER_EDGE_COLOR)
+        )
+        .unwrap();
+    }
+    for set in &panel.connectors {
+        let mut path = String::new();
+        for line in &set.polylines {
+            polyline_path(&mut path, &canvas, line);
+        }
+        write!(
+            svg,
+            "<path class=\"{}\" d=\"{path}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"{}/>",
+            class_name(&set.role),
+            hex(PHASE_COLOR),
+            if set.dashed {
+                " stroke-dasharray=\"4 2\""
+            } else {
+                ""
+            }
+        )
+        .unwrap();
+    }
+    for set in &panel.arrows {
+        write!(svg, "<g class=\"{}\">", class_name(&set.role)).unwrap();
+        for [start, end] in &set.arrows {
+            if start.iter().chain(end).all(|v| v.is_finite()) {
+                draw_arrow(
+                    &mut svg,
+                    canvas.point(start[0], start[1]),
+                    canvas.point(end[0], end[1]),
+                    NEUTRAL_COLOR,
+                    1.0,
+                    6.0,
+                    0.85,
+                );
+            }
+        }
+        svg.push_str("</g>");
+    }
+    let (mut plotted, mut skipped) = (0usize, 0usize);
+    // Kept designs and the global best lie on top, so discarded neighbors do not hide them.
+    for top in [false, true] {
+        for (layer, style) in panel
+            .layers
+            .iter()
+            .zip(styles)
+            .filter(|(_, s)| s.top == top)
+        {
+            write!(svg, "<g class=\"{}\">", class_name(&layer.role)).unwrap();
+            let radius = view.base_radius * style.area.sqrt();
+            for p in &layer.points {
+                if p[0].is_finite() && p[1].is_finite() {
+                    let (x, y) = canvas.point(p[0], p[1]);
+                    draw_mark(&mut svg, style, x, y, radius);
+                    plotted += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            svg.push_str("</g>");
+        }
+    }
+    let highlight = &panel.highlight;
+    let mut path = String::new();
+    for line in &highlight.links {
+        polyline_path(&mut path, &canvas, line);
+    }
+    write!(
+        svg,
+        "<path class=\"highlight-link\" d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\"{}/>",
+        hex(HIGHLIGHT_COLOR),
+        if highlight.dashed_links { "1.2" } else { "1.87" },
+        if highlight.dashed_links {
+            " stroke-dasharray=\"3 1.8\""
+        } else {
+            ""
+        }
+    )
+    .unwrap();
+    if let Some([start, end]) = highlight.step
+        && start.iter().chain(&end).all(|v| v.is_finite())
+    {
+        svg.push_str("<g class=\"highlight-step\">");
+        draw_arrow(
+            &mut svg,
+            canvas.point(start[0], start[1]),
+            canvas.point(end[0], end[1]),
+            HIGHLIGHT_COLOR,
+            2.4,
+            9.0,
+            1.0,
+        );
+        svg.push_str("</g>");
+    }
+    // Rings, names, notes, and edge marks are not clipped, so a design on a bound keeps them.
+    svg.push_str("</g><g>");
+    let spans = [
+        panel.x_limits.1 - panel.x_limits.0,
+        panel.y_limits.1 - panel.y_limits.0,
+    ];
+    let ring_radius = view.base_radius * RING_AREA.sqrt();
+    let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
+    svg.push_str("<g class=\"highlight-ring\">");
+    for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
+        // A ring on a square (a trial on its target) is drawn larger, so both stay visible.
+        let on_square = !ring.role.is_square()
+            && highlight.rings.iter().any(|other| {
+                other.role.is_square()
+                    && (other.point[0] - ring.point[0]).abs() <= 0.01 * spans[0]
+                    && (other.point[1] - ring.point[1]).abs() <= 0.01 * spans[1]
+            });
+        let radius = if on_square {
+            ring_radius * 2f64.sqrt()
+        } else {
+            ring_radius
+        };
+        let (x, y) = canvas.point(ring.point[0], ring.point[1]);
+        draw_ring(&mut svg, ring.role, x, y, radius);
+    }
+    svg.push_str("</g><g class=\"ring-name\">");
+    for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
+        let Some(name) = &ring.name else { continue };
+        // The name sits toward the panel center, with a thin leader to its ring.
+        let right = ring.point[0] - panel.x_limits.0 > 0.5 * spans[0];
+        let top = ring.point[1] - panel.y_limits.0 > 0.5 * spans[1];
+        let (x, y) = canvas.point(ring.point[0], ring.point[1]);
+        let corner = (
+            x + if right { -9.0 } else { 9.0 },
+            y + if top { 9.0 } else { -9.0 },
+        );
+        let edge = (
+            x + (corner.0 - x) * ring_radius / 12.7,
+            y + (corner.1 - y) * ring_radius / 12.7,
+        );
+        write!(
+            svg,
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{NOTE_SIZE}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            edge.0,
+            edge.1,
+            corner.0,
+            corner.1,
+            hex(NEUTRAL_COLOR),
+            corner.0,
+            corner.1 + if top { NOTE_SIZE * 0.8 } else { 0.0 },
+            if right { "end" } else { "start" },
+            escape(name),
+            h = hex(HIGHLIGHT_COLOR),
+        )
+        .unwrap();
+    }
+    svg.push_str("</g>");
+    if let Some(note) = &panel.stack_note
+        && finite(&note.at)
+    {
+        let (right, top) = emptiest_corner(panel);
+        let (x, y) = canvas.point(note.at[0], note.at[1]);
+        let corner = (
+            x + if right { 18.0 } else { -18.0 },
+            y + if top { -18.0 } else { 18.0 },
+        );
+        write!(
+            svg,
+            "<g class=\"stack-note\"><path d=\"M{x:.2},{y:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-dasharray=\"1.3 2\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{NOTE_SIZE}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
+            corner.0,
+            corner.1,
+            hex(MEMBER_EDGE_COLOR),
+            corner.0,
+            corner.1 + if top { 0.0 } else { NOTE_SIZE * 0.8 },
+            if right { "start" } else { "end" },
+            escape(&note.text),
+            h = hex(HIGHLIGHT_COLOR),
+        )
+        .unwrap();
+    }
+    if !panel.outside.is_empty() {
+        // Each design outside the zoom window gets a small grey triangle on the nearest window
+        // edge, pointing outward: left or right when x is outside, otherwise down or up.
+        let (x0, x1) = panel.x_limits;
+        let (y0, y1) = panel.y_limits;
+        svg.push_str("<g class=\"edge-glyph\">");
+        for p in panel.outside.iter().filter(|p| finite(p)) {
+            let (x, y) = canvas.point(p[0].clamp(x0, x1), p[1].clamp(y0, y1));
+            let (dx, dy) = if p[0] < x0 {
+                (-1.0, 0.0)
+            } else if p[0] > x1 {
+                (1.0, 0.0)
+            } else if p[1] < y0 {
+                (0.0, 1.0)
+            } else {
+                (0.0, -1.0)
+            };
+            let (h, w) = (5.0, 3.5);
+            write!(
+                svg,
+                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{}\"/>",
+                x + dx * h,
+                y + dy * h,
+                x - dy * w,
+                y + dx * w,
+                x + dy * w,
+                y - dx * w,
+                hex(NEUTRAL_COLOR)
+            )
+            .unwrap();
+        }
+        svg.push_str("</g>");
+    }
+    canvas.svg.push_str(&svg);
+    let height = canvas.figure_height;
+    let finished = canvas.finish_with_note("", plotted, skipped);
+    let start = finished
+        .svg
+        .find('>')
+        .ok_or_else(|| invalid("panel has no SVG root"))?;
+    Ok(DrawnPanel {
+        content: finished.svg[start + 1..finished.svg.len() - 6].to_string(),
+        height,
+        plotted,
+        skipped,
+    })
+}

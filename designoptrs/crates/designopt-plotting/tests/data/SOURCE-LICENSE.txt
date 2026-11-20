@@ -1,0 +1,38 @@
+The JSON files in reference-vectors/ are reference vectors. Each file holds the
+deterministic inputs and the expected outputs of one behavior, with a short
+description and the comparison tolerances. A script wrote each file from the
+DesignOptPy implementation of the same behavior (package designoptpy-point,
+module designoptpy.point.plotting); the description of each file names the
+Python version:
+
+- G101-connector-sample.json: the sample of joined decisions of a stage panel,
+  from stages._connector_sample. The test
+  connector_sample_and_stack_counts_match_the_reference_vectors in
+  tests/private/stage_helpers.rs reads it (exact).
+- G101-stack-count.json: the stack-count note of a stage panel, from
+  stages._show_stack. The same test reads it (texts exact, anchors 1e-12).
+- G101-differential-evolution-stage.json, G101-genetic-algorithm-stage.json,
+  and G101-particle-swarm-stage.json: frame 0 of the animated stage views, from
+  plot_population_progress(stage=..., animate=True). The test
+  stage_geometry_matches_the_reference_vectors in population_stage_views.rs
+  reads them (coordinates 1e-12, texts exact).
+- G101-static-zoom.json: the zoom of the static differential-evolution view,
+  from plot_population_progress(stage='differential_evolution'). The test
+  static_view_zooms_a_converged_population_and_frames_keep_the_bounds in
+  population_stage_views.rs reads it (limits 1e-12, counts and texts exact).
+- G102-stage-pair-resolution.json: the coordinate pairs, panel grid, and first
+  title line of a stage view, or an input error, from plot_population_progress.
+  The test pair_selection_matches_the_reference_vector in
+  population_stage_views.rs reads it (exact).
+- G103-bayesian-frames.json: the band, acquisition values, numerically-zero
+  test, and acquisition limit of the one-variable Bayesian progress frames, from
+  plot_bayesian_progress_1d and expected_improvement. The test
+  frame_band_and_acquisition_decisions_match_the_reference_vector in
+  bayesian_progress_frames.rs reads it (values 1e-12, flags and texts exact).
+
+The tests of this crate compare the native results with these values within the
+tolerance that each test states, so the native and the Python behavior stay in
+agreement without the Python source tree.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

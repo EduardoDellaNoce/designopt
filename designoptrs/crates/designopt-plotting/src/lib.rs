@@ -20,6 +20,8 @@ mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+// Stage views of differential evolution, genetic algorithms, and particle swarms.
+mod population_stages;
 mod scene;
 pub mod style;
 mod truss_diagnostic;
@@ -47,6 +49,13 @@ pub use field::{
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use population_stages::{
+    HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS, MAX_SWARM_PANELS, ObjectiveGrid,
+    PopulationStage, PopulationStageData, PopulationStageHistory, PopulationStageOptions,
+    PopulationStageRecord, RingRole, STACK_TOLERANCE, StackNote, StageArrows, StageConnectors,
+    StageHighlight, StageLayer, StageLegendEntry, StagePanel, population_stage_data,
+    population_stage_svg,
+};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,

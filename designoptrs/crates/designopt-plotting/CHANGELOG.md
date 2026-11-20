@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Population stage views and Bayesian progress frames
+
+- Add `population_stage_svg(history, frame, contour, options, plot)` and `population_stage_data`,
+  the stage views of differential evolution, genetic algorithms, and particle swarms (a port of the
+  DesignOptPy `plot_population_progress` stage figures). Records borrow the arrays of a result
+  (`PopulationStageHistory`, `PopulationStageRecord`); `PopulationStageOptions` holds the variable
+  names, bound or observed limits, grid, legends, particle-swarm grid sizes, and `selected_pairs`
+  (`Option<Vec<[usize; 2]>>`, the DesignOptPy name and validation message). The views trace one
+  decision with rings and links, join at most `MAX_CONNECTED_GROUPS` decisions per panel, count
+  survivors in the legend and stacked designs in a note (`STACK_TOLERANCE`), and zoom a converged
+  population in the static view. `frame: Some(k)` gives animation frames of one size, with absent
+  legend entries faded. `population_stage_data` returns the drawn geometry for inspection. Result
+  signal: none; these are new figures.
+- Add the internal marker shapes plus and star and an open marker drawing (outline, width, dash) for
+  the stage views. Existing figures are unchanged.
+- Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the reference
+  vectors of DesignOptPy in `tests/data/reference-vectors` (source note in
+  `tests/data/SOURCE-LICENSE.txt`).
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two
