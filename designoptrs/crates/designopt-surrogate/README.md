@@ -555,7 +555,18 @@ Two-class defaults include balanced class priors and 50 hyperparameter trials wi
 Fixed `C` or gamma requires `hyperparameter_trials=None`; defaults are `C=1` and `gamma=1/dimensions`.
 Minority classes with fewer than two rows bypass search. Each represented class needs positive total weight.
 Each search fold owns its preprocessing. Diagnostics retain selected settings, pooled score, folds, and actual estimator fits.
-The 50-trial search performs `min(5, rows)*50+1` internal fits when search is applicable.
+`SvmClassifierOptions::search_validation` selects the validation partition of the search, with the DesignOptPy rules.
+The default `KFold { fold_count: 5, repartition: false }` deals `min(5, rows)` stratified folds once for all trials.
+`KFold` with another `fold_count` deals `min(fold_count, rows)` folds the same way.
+`Holdout { fraction, .. }` validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` shuffled rows of each label `k`
+with `n_k` rows and trains each trial on the others; only these rows score.
+`Partition { folds }` takes the zero-based fold of each row and draws nothing. A search checks it before any fit.
+`repartition: true` draws a new partition for every trial. The selection is then more robust to the luck of one
+partition, but each score is noisier, so a reliable choice needs more trials.
+A search performs at most `F*trials+1` internal fits, where `F` is the fold count of one partition (one for holdout).
+The default 50-trial search performs at most `min(5, rows)*50+1`; the early stops can fit fewer.
+Before any fit, the training part of every fold and the validated rows must give both labels positive weight.
+`train_svm_active` rejects a supplied partition before any evaluation, because each update changes the row count.
 `SvmClassifierOptions::workers` (default one) runs several trials at the same time. The selected pair, the score,
 and the counts do not depend on the worker count. Running trials cannot use each other's scores to skip folds,
 so a parallel search can fit more folds than `estimator_fits` reports.

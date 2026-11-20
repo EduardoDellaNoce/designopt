@@ -1,4 +1,5 @@
-//! Behavior regressions for training weights in top-down learning: `TrainingWeightFitter` and `supports_sample_weights`.
+//! Behavior regressions for training weights in top-down learning: `TrainingWeightFitter` and
+//! `supports_sample_weights`.
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_surrogate::*;

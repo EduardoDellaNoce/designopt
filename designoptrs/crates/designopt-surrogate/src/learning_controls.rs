@@ -230,7 +230,8 @@ where
 ///
 /// An append stage is a complete refit through `fit_weighted`, so a model's own update rule (for example a search
 /// interval or a warm start) does not apply. A resumed model keeps its fit until the first update, so no weight call
-/// happens before it. Pass the limits that the strategy uses; for top-down learning, `ScheduledTopDownStrategy::limits`.
+/// happens before it. Pass the limits that the strategy uses; for top-down learning, these are
+/// `ScheduledTopDownStrategy::limits`.
 /// The fitter slot of [`LearningWorkflowCallbacks`] holds one collaborator, so training weights and another custom
 /// fitter cannot both be set.
 ///

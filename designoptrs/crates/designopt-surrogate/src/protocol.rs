@@ -179,7 +179,7 @@ pub trait TrainableModel: PredictionModel {
     /// Return true when `fit_weighted` with `Some(weights)` fits with those weights, false when it rejects them.
     ///
     /// Output: the weight capability of the model type, without a fit. The default is false, as the default
-    /// `fit_weighted` rejects supplied weights. A model that overrides `fit_weighted` to apply the weights returns true.
+    /// `fit_weighted` rejects supplied weights. A model whose `fit_weighted` applies the weights returns true.
     /// The answer does not check particular weight values; `fit_weighted` still validates them.
     /// `TrainingWeightFitter` reads it before any physical evaluation, so an unweighted model costs no evaluation.
     fn supports_sample_weights(&self) -> bool {

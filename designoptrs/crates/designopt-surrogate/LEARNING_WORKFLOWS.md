@@ -196,13 +196,18 @@ An exactly constant design column gets its actual value as center and unit scale
 Without search, the kernel coefficient is `1/d`, including constant coordinates in `d`.
 
 The default searches 50 independent log-uniform pairs of box constraint and kernel scale in `[1e-3,1e3]`.
-Shuffle each class, concatenate the classes, then deal rows continuously into `min(5,n)` folds.
+The default validation shuffles each class, concatenates the classes, then deals rows continuously into `min(5,n)` folds.
+`SvmClassifierOptions::search_validation` changes the partition: `KFold` deals `min(fold_count,n)` folds the same way,
+`Holdout` validates `min(max(floor(fraction*n_k+0.5),1),n_k-1)` shuffled rows of each label, and `Partition` takes
+the caller's fold of each row. `repartition: true` draws a new partition for every trial.
 Fit each fold's preprocessing on its training rows only.
-Pool all weighted validation predictions and average the two class recalls.
+Pool the weighted validation predictions of every validated row and average the two class recalls.
 The first pair with the best score wins and is refitted on all rows.
 One minority row skips search because every training fold cannot keep both classes.
 Set `hyperparameter_trials=None` for a fixed fit. This cheaper choice can classify worse.
-The default costs `min(5,n)*50+1` estimator fits when search applies.
+A search costs at most `F*trials+1` estimator fits for `F` folds of one partition (one for holdout).
+The default costs at most `min(5,n)*50+1` estimator fits when search applies; the early stops can fit fewer.
+`train_svm_active` accepts k-fold and holdout validation only, because a supplied partition fits one row count.
 Learning `model_fits` counts the trainer once; SVM diagnostics report internal estimator fits separately.
 
 Each fit restarts its own seeded native ChaCha8 search stream.

@@ -43,9 +43,20 @@ pub struct SvmClassifierOptions {
     pub maximum_iterations: usize,
     pub allow_nonconvergence: bool,
     pub retain_history: bool,
+    /// Validation partition of the hyperparameter search. Default: five stratified folds, dealt once for all trials.
+    ///
+    /// It has an effect only when a search runs. `KFold` deals `min(fold_count, rows)` stratified folds, `Holdout`
+    /// validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label `k` with `n_k` rows, and
+    /// `Partition` uses the caller's fold of each row. A search fits at most `F * trials + 1` times, where `F` is the
+    /// fold count of one partition (one for holdout). `repartition = true` draws a new partition for every trial:
+    /// the selection is more robust to partition luck, but each score is noisier, so it needs more trials.
+    /// A supplied partition fits only one data set, so `train_svm_active` rejects it before any evaluation.
+    /// See [`SvmSearchValidation`] for the full rules.
+    pub search_validation: SvmSearchValidation,
     /// Threads for the hyperparameter search. Default: one, the serial search on the calling thread.
     ///
-    /// With more workers, the search prepares its folds in parallel and runs several trials at the same time.
+    /// With more workers, the search prepares the folds of a static partition in parallel and runs several trials
+    /// at the same time.
     /// The selected pair, the search score, every count, and the first error do not depend on the worker count,
     /// because all random draws happen before the trials and the trial results are applied in trial order.
     /// Tradeoff: a trial cannot use the scores of earlier trials that are still running to skip folds, so a
@@ -72,7 +83,60 @@ impl Default for SvmClassifierOptions {
             maximum_iterations: 100_000,
             allow_nonconvergence: false,
             retain_history: false,
+            search_validation: SvmSearchValidation::default(),
             workers: WorkerCount::ONE,
+        }
+    }
+}
+
+/// Validation partition of the SVM hyperparameter search.
+///
+/// Behavior: the search fits each trial on the training part of every fold of a partition, labels the validation
+/// rows of that fold, and scores the pooled labels of all validated rows. The choices differ in which rows validate:
+/// - `KFold` deals the rows to `K = min(fold_count, rows)` stratified folds. It shuffles the rows of each label,
+///   places the label groups one after the other (`false`, then `true`), and deals the whole sequence to the folds
+///   in one continuous modulo-K order. Every row validates once. Cost: at most `K * trials + 1` fits.
+/// - `Holdout` keeps `m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` shuffled rows of each label `k` with
+///   `n_k` rows apart, in the order `false`, `true`. Only these rows validate, and each trial trains once on the other
+///   rows. Both parts keep both labels, because a search needs at least two rows of each label.
+///   Cost: at most `trials + 1` fits, the cheapest choice, but each score rests on fewer rows than a k-fold score.
+///   For example, `fraction = 0.25` with 8 `false` and 12 `true` rows validates 2 `false` and 3 `true` rows.
+/// - `Partition` uses the zero-based fold of each training row that the caller supplies, and draws no random number.
+///   Every fold validates once. Cost: at most `K * trials + 1` fits for `K` folds. When a search runs, the fit checks
+///   it before any fit: one fold per row, folds `0` to `K - 1` without an empty fold, `K >= 2`, and both labels in the
+///   training part (the rows outside the fold) of every fold.
+///
+/// `repartition = false` draws one partition for all trials. `repartition = true` draws a new partition for every
+/// trial, in trial order, after the trial pairs. With one trial, both choices draw the same partition.
+///
+/// Theory: one fixed partition favors the settings that suit its particular folds. A new partition for every trial
+/// averages out this partition luck, so the selected setting is more robust. But each score then mixes the quality
+/// of the setting with the luck of its partition, so a reliable choice needs more trials, about twice as many.
+///
+/// A supplied partition fits exactly one training set, with one row count. A learning run changes the row count at
+/// every update, so `train_svm_active` rejects a supplied partition before any evaluation. The serde tags `"k-fold"`,
+/// `"holdout"`, and `"partition"` name the methods. DesignOptPy offers the same choices as the records
+/// `SvmKFoldValidation`, `SvmHoldoutValidation`, and `SvmPartitionValidation`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "method", rename_all = "kebab-case")]
+pub enum SvmSearchValidation {
+    /// Stratified k-fold with `min(fold_count, rows)` folds. `fold_count >= 2`.
+    KFold {
+        fold_count: usize,
+        repartition: bool,
+    },
+    /// Stratified holdout: `fraction` in (0, 1) of each label validates, the other rows train.
+    Holdout { fraction: f64, repartition: bool },
+    /// Caller assignment: zero-based fold of each training row; every fold validates once.
+    Partition { folds: Array1<usize> },
+}
+
+impl Default for SvmSearchValidation {
+    /// Five stratified folds, dealt once for all trials.
+    fn default() -> Self {
+        Self::KFold {
+            fold_count: 5,
+            repartition: false,
         }
     }
 }
@@ -97,14 +161,19 @@ pub struct SvmFitDiagnostics {
     pub kernel_scale: Option<f64>,
     pub search_score: Option<f64>,
     /// Search trials that ran. The search stops before its trial budget when the best pooled score reaches the
-    /// largest possible score, the score of a trial that labels every positive-weight row correctly.
+    /// largest possible score of every later trial, the score of a trial that labels every validated positive-weight
+    /// row of its partition correctly.
     pub search_trials: usize,
-    /// Fold fits that ran, plus the final refit. A trial skips its remaining folds when even correct labels on every
-    /// row not yet validated cannot beat the best score. Learning `model_fits` still counts this trainer call once.
-    /// With several `SvmClassifierOptions::workers`, the count stays that of the serial search; extra fold fits of
-    /// concurrent trials can run but are not counted.
+    /// Fold fits that ran, plus the final refit: at most `F * trials + 1`, where `F` is the fold count of one
+    /// partition of `SvmClassifierOptions::search_validation` (one for holdout). A trial skips its remaining folds
+    /// when even correct labels on every validated row not yet labeled cannot beat the best score. Learning
+    /// `model_fits` still counts this trainer call once. With several `SvmClassifierOptions::workers`, the count stays
+    /// that of the serial search; extra fold fits of concurrent trials can run but are not counted.
     pub estimator_fits: usize,
-    /// Optional zero-based fold per supplied row, including zero-weight rows.
+    /// Optional fold per supplied row, including zero-weight rows, kept with `retain_history` when a search runs.
+    /// A static k-fold or supplied partition gives the zero-based fold of each row. A static holdout gives `0` for a
+    /// validation row and `1` for a training-only row. `repartition = true` gives `None`, because each trial has its
+    /// own partition.
     pub folds: Option<Array1<usize>>,
 }
 
@@ -167,28 +236,35 @@ impl SvmClassifier {
 
     /// Fit finite nonempty sample-major designs and Boolean labels with optional nonnegative row weights.
     /// Every represented class needs positive total weight. Zero weights keep their search fold slots.
-    /// Search draws C values, kernel scales, then one continuous stratified fold assignment.
-    /// It pools weighted out-of-fold class recalls and keeps the first best pair before a full-data refit.
-    /// Every fold computes its own class prior and preprocessing. Minority counts below two skip search.
+    /// Search draws C values, kernel scales, then the partitions of `options.search_validation`: by default one
+    /// continuous stratified assignment of `min(5, rows)` folds for all trials, and with `repartition` one per trial.
+    /// Before any fit, it checks a supplied partition, and that the training part of every fold and the validated
+    /// rows give both labels a positive total weight (`InvalidInput("each label class needs a positive total sample
+    /// weight")`). It pools the weighted out-of-fold class recalls of the validated rows and keeps the first best pair
+    /// before a full-data refit. Every fold computes its own class prior and preprocessing.
+    /// Minority counts below two skip search.
     /// Failed validation or required convergence preserves the last successful fit.
     ///
     /// The search runs the trials in their drawn order and stops early in two cases. Neither case changes the
     /// selected pair or the search score:
-    /// - It stops the search when the best score equals the largest possible score, the sum of the pooled weights of
-    ///   all rows. No later trial can have a strictly larger score.
+    /// - It stops the search when the best score reaches the largest possible score of every later trial: the sum of
+    ///   the pooled weights of the validated rows of its partition. No later trial can have a strictly larger score.
+    ///   With one partition for all trials, this is one value.
     /// - It stops a trial before a fold when the trial cannot beat the best score, even with correct labels on every
-    ///   row that it has not validated yet. This is a bound: the score adds nonnegative weights in row order, and
-    ///   rounded sums of nonnegative terms cannot grow when terms are left out.
+    ///   validated row that it has not labeled yet. This is a bound: the score adds nonnegative weights in row order,
+    ///   and rounded sums of nonnegative terms cannot grow when terms are left out.
     ///
     /// The skipped fits do not run, so an error that one of them would raise no longer occurs.
-    /// Each fold computes its preprocessing and its gamma-independent kernel inputs once, before the first trial,
-    /// and every trial reuses them. A preparation error is returned when the first trial reaches its fold, so the
-    /// errors keep the order of a fit without this cache. The kernel inputs are kept when all folds need at most
-    /// `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again.
+    /// A static partition computes the preprocessing and the gamma-independent kernel inputs of each fold once, before
+    /// the first trial, and every trial reuses them. A preparation error is returned when the first trial reaches its
+    /// fold, so the errors keep the order of a fit without this cache. The kernel inputs are kept when all folds need
+    /// at most `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again. With `repartition`, each
+    /// trial prepares each fold of its own partition when it reaches the fold, without kernel inputs, because no other
+    /// trial reuses them.
     ///
-    /// With `options.workers` above one, the folds are prepared in parallel and the trials run on several threads
-    /// (`run_search_trial`). A trial skips folds with the scores of the earlier trials that have finished
-    /// (`SearchRound`). This is a lower bound of the best score that the serial search uses, so the trial fits
+    /// With `options.workers` above one, the folds of a static partition are prepared in parallel and the trials run
+    /// on several threads (`run_search_trial`). A trial skips folds with the scores of the earlier trials that have
+    /// finished (`SearchRound`). This is a lower bound of the best score that the serial search uses, so the trial fits
     /// every fold that the serial search fits for it, and possibly more. The trial results are then applied in trial
     /// order with the exact serial bound (`SearchTrial::replay`). The selection, the score, the counts, and the
     /// first error are therefore those of the serial search.
@@ -232,7 +308,13 @@ impl SvmClassifier {
         if minority >= 2
             && let Some(trials) = self.options.hyperparameter_trials
         {
-            let count = labels.len().min(5);
+            let validation = &self.options.search_validation;
+            // Validation folds of one partition: K for k-fold and supplied partitions, one for holdout.
+            let count = match validation {
+                SvmSearchValidation::KFold { fold_count, .. } => (*fold_count).min(labels.len()),
+                SvmSearchValidation::Holdout { .. } => 1,
+                SvmSearchValidation::Partition { folds } => supplied_fold_count(folds, labels)?,
+            };
             // The budget must be representable, although early stops can leave part of it unused.
             trials
                 .checked_mul(count)
@@ -249,42 +331,53 @@ impl SvmClassifier {
             let scales: Vec<f64> = (0..trials)
                 .map(|_| generator.random_range(logarithms.0..logarithms.1).exp())
                 .collect();
-            let folds = svm_stratified_folds(labels, &mut generator)?;
-            // Pooled score weights: each represented class has total mass one half.
-            let pooled = class_prior_weights(labels, weights.view(), true)?;
-            let all_rows = vec![true; labels.len()];
-            let largest_score = pooled_score(pooled.view(), &all_rows);
-            let cache_inputs =
-                search_cache_bytes(&folds, weights.view(), count) <= SVM_SEARCH_CACHE_BYTES;
+            // The partitions follow the trial pairs and precede every fit. Their label weights are checked here.
+            let partitions = search_assignments(validation, labels, trials, &mut generator)
+                .into_iter()
+                .map(|assignment| SearchPartition::new(assignment, count, labels, weights.view()))
+                .collect::<Result<Vec<_>>>()?;
+            // One partition serves every trial, or each trial has its own.
+            let partition_of = |trial: usize| match partitions.as_slice() {
+                [partition] => partition,
+                _ => &partitions[trial],
+            };
+            let later_largest = later_largest_scores(&partitions, trials);
+            let inputs = SearchInputs {
+                samples,
+                labels,
+                weights: weights.view(),
+                options: &self.options,
+            };
             let workers = self.options.workers;
-            // The folds share no state, so they are prepared independently.
-            let fold_indices: Vec<usize> = (0..count).collect();
-            let prepared = map_ordered(workers, &fold_indices, |_, &fold| {
-                SearchFold::new(
-                    samples,
-                    labels,
-                    weights.view(),
-                    &folds,
-                    fold,
-                    &self.options,
-                    cache_inputs,
-                )
-            });
+            // A static partition prepares its folds once, for all trials. The folds share no state, so they are
+            // prepared independently. A trial with its own partition prepares its folds itself.
+            let prepared = match partitions.as_slice() {
+                [partition] => {
+                    let cache_inputs =
+                        search_cache_bytes(&partition.assignment, weights.view(), partition.folds)
+                            <= SVM_SEARCH_CACHE_BYTES;
+                    let fold_indices: Vec<usize> = (0..partition.folds).collect();
+                    Some(map_ordered(workers, &fold_indices, |_, &fold| {
+                        SearchFold::new(&inputs, &partition.assignment, fold, cache_inputs)
+                    }))
+                }
+                _ => None,
+            };
             let mut fold_fits = 0_usize;
             let mut best = f64::NEG_INFINITY;
             let mut first = 0;
             'search: while first < trials {
-                // The trials read only the prepared folds, so they are independent. Each trial bounds its folds by
-                // the scores of the finished earlier trials. With one worker, this is the serial search.
+                // The trials only read the partitions and the prepared folds, so they are independent. Each trial
+                // bounds its folds by the scores of the finished earlier trials. With one worker, this is the serial
+                // search.
                 let round = SearchRound::new(first, trials, best);
                 let indices: Vec<usize> = (first..trials).collect();
                 let outcomes = map_ordered(workers, &indices, |_, &trial| {
                     round.run(trial, |bound| {
                         run_search_trial(
-                            &prepared,
-                            labels,
-                            pooled.view(),
-                            &self.options,
+                            &inputs,
+                            partition_of(trial),
+                            prepared.as_deref(),
                             penalties[trial],
                             scales[trial].powi(-2),
                             bound,
@@ -309,7 +402,7 @@ impl SvmClassifier {
                         c = penalties[trial];
                         gamma = scales[trial].powi(-2);
                     }
-                    if best >= largest_score {
+                    if best >= later_largest[trial] {
                         break 'search;
                     }
                 }
@@ -317,8 +410,21 @@ impl SvmClassifier {
             }
             estimator_fits = fold_fits + 1;
             score = Some(best);
-            if self.options.retain_history {
-                retained_folds = Some(folds);
+            let repartition = matches!(
+                validation,
+                SvmSearchValidation::KFold {
+                    repartition: true,
+                    ..
+                } | SvmSearchValidation::Holdout {
+                    repartition: true,
+                    ..
+                }
+            );
+            if self.options.retain_history && !repartition {
+                retained_folds = partitions
+                    .into_iter()
+                    .next()
+                    .map(|partition| partition.assignment);
             }
         }
         let (fit, mut diagnostics) =
@@ -344,6 +450,11 @@ impl ClassifierModel for SvmClassifier {
 }
 
 /// Fit and return the native boundary, selected hyperparameters, and numerical diagnostics.
+///
+/// Inputs: finite sample-major designs, one Boolean label per row, and the options. The hyperparameter search uses
+/// `options.search_validation`: by default `min(5, rows)` stratified folds dealt once, which costs at most
+/// `min(5, rows) * trials + 1` fits; in general `F * trials + 1` for `F` folds of one partition (one for holdout).
+/// Output: the fitted classifier and its diagnostics, or the errors of [`SvmClassifier::fit`].
 pub fn train_svm_classifier(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
@@ -356,6 +467,7 @@ pub fn train_svm_classifier(
 
 /// Assign nonempty Boolean labels to `min(5,n)` folds. Shuffle each class, concatenate, then deal continuously.
 /// The sequence never restarts at a class boundary. Return zero-based folds, one per supplied row.
+/// This is the default partition of the hyperparameter search (`SvmSearchValidation::default()`).
 pub fn svm_stratified_folds(
     labels: ArrayView1<'_, bool>,
     rng: &mut impl rand::Rng,
@@ -365,6 +477,23 @@ pub fn svm_stratified_folds(
             "SVM folds need nonempty labels".into(),
         ));
     }
+    Ok(deal_stratified_folds(labels, 5, rng))
+}
+
+/// Assign nonempty Boolean labels to `K = min(fold_count, n)` stratified folds, `fold_count >= 1`.
+///
+/// Behavior: shuffle the rows of each label (`false`, then `true`), concatenate the label groups, and deal the whole
+/// sequence to the folds in one continuous modulo-K order. Output: the zero-based fold of each supplied row.
+///
+/// Theory: the rows of one label occupy consecutive positions, and the modulo-K dealing never gives two consecutive
+/// positions to one fold when `K >= 2`. So when every label has at least two rows, no fold holds every row of a label,
+/// and every training part keeps both labels. A label with fewer rows than folds is absent from some validation
+/// folds; the pooled score of the search tolerates that.
+fn deal_stratified_folds(
+    labels: ArrayView1<'_, bool>,
+    fold_count: usize,
+    rng: &mut impl rand::Rng,
+) -> Array1<usize> {
     let mut order = Vec::with_capacity(labels.len());
     for label in [false, true] {
         let mut members: Vec<usize> = (0..labels.len())
@@ -375,9 +504,104 @@ pub fn svm_stratified_folds(
     }
     let mut folds = Array1::zeros(labels.len());
     for (position, row) in order.into_iter().enumerate() {
-        folds[row] = position % labels.len().min(5);
+        folds[row] = position % labels.len().min(fold_count);
     }
-    Ok(folds)
+    folds
+}
+
+/// Draw a stratified holdout split as a one-fold assignment: `0` for a validation row, `1` for a training-only row.
+///
+/// Behavior: for each label in the order `false`, `true`, shuffle the rows of that label and take the first
+/// `m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` as validation rows, computed in `f64`.
+/// Inputs: labels with at least two rows of each label, and `fraction` in `(0, 1)`. The bounds then keep at least one
+/// validation row and one training row of each label, so both parts hold both labels.
+fn stratified_holdout(
+    labels: ArrayView1<'_, bool>,
+    fraction: f64,
+    rng: &mut impl rand::Rng,
+) -> Array1<usize> {
+    let mut assignment = Array1::ones(labels.len());
+    for label in [false, true] {
+        let mut members: Vec<usize> = (0..labels.len())
+            .filter(|&row| labels[row] == label)
+            .collect();
+        members.shuffle(rng);
+        let rounded = (fraction * members.len() as f64 + 0.5).floor() as usize;
+        let count = rounded.clamp(1, members.len() - 1);
+        for &row in &members[..count] {
+            assignment[row] = 0;
+        }
+    }
+    assignment
+}
+
+/// Draw the fold assignments of one search, after the trial pairs and before any fit.
+///
+/// Inputs: the validation choice, the labels (each label with at least two rows), the positive trial count, and the
+/// search stream. Output: one assignment for all trials, or one per trial in trial order with `repartition = true`.
+/// A supplied partition draws nothing. The default choice consumes the draws of one `svm_stratified_folds` call, so
+/// default searches keep their selections.
+fn search_assignments(
+    validation: &SvmSearchValidation,
+    labels: ArrayView1<'_, bool>,
+    trials: usize,
+    rng: &mut impl rand::Rng,
+) -> Vec<Array1<usize>> {
+    let draws = |repartition: bool| if repartition { trials } else { 1 };
+    match validation {
+        SvmSearchValidation::KFold {
+            fold_count,
+            repartition,
+        } => (0..draws(*repartition))
+            .map(|_| deal_stratified_folds(labels, *fold_count, rng))
+            .collect(),
+        SvmSearchValidation::Holdout {
+            fraction,
+            repartition,
+        } => (0..draws(*repartition))
+            .map(|_| stratified_holdout(labels, *fraction, rng))
+            .collect(),
+        SvmSearchValidation::Partition { folds } => vec![folds.clone()],
+    }
+}
+
+/// Check a supplied fold assignment when a search runs, and return its fold count `K`.
+///
+/// Rules, in this order: one fold per training row; folds numbered `0` to `K - 1` with every fold nonempty; `K >= 2`;
+/// and both labels in the training part (the rows outside the fold) of every fold. Each broken rule returns
+/// `InvalidInput` with the DesignOptPy message of that rule.
+fn supplied_fold_count(folds: &Array1<usize>, labels: ArrayView1<'_, bool>) -> Result<usize> {
+    let invalid = |message: &str| Err(DesignOptError::InvalidInput(message.into()));
+    if folds.len() != labels.len() {
+        return invalid("search partition must hold one fold per training row");
+    }
+    let gaps = "search partition folds must be numbered from zero without gaps";
+    // At most one fold per row can be nonempty, so a fold number at or above the row count leaves a gap.
+    let largest = folds.iter().copied().max().unwrap_or(0);
+    if largest >= folds.len() {
+        return invalid(gaps);
+    }
+    // Rows of each label in each fold.
+    let mut members = vec![[0_usize; 2]; largest + 1];
+    for (row, &fold) in folds.iter().enumerate() {
+        members[fold][usize::from(labels[row])] += 1;
+    }
+    if members.iter().any(|fold| fold[0] + fold[1] == 0) {
+        return invalid(gaps);
+    }
+    if members.len() < 2 {
+        return invalid("search partition needs at least two folds");
+    }
+    let positives = labels.iter().filter(|&&label| label).count();
+    let totals = [labels.len() - positives, positives];
+    // A training part lacks a label when its fold holds every row of that label.
+    if members
+        .iter()
+        .any(|fold| fold[0] == totals[0] || fold[1] == totals[1])
+    {
+        return invalid("search partition must leave both labels in every training part");
+    }
+    Ok(members.len())
 }
 
 /// Normalize nonnegative observation weights, giving each represented class equal total mass when balancing is enabled.
@@ -630,7 +854,104 @@ fn search_cache_bytes(folds: &Array1<usize>, weights: ArrayView1<'_, f64>, count
     })
 }
 
-/// Trial-independent data of one search fold. The search computes it once, before the first trial.
+/// Rows, labels, weights, and options that every trial of one search reads.
+#[derive(Clone, Copy)]
+struct SearchInputs<'a> {
+    samples: ArrayView2<'a, f64>,
+    labels: ArrayView1<'a, bool>,
+    /// Nonnegative observation weights of all supplied rows (ones without caller weights).
+    weights: ArrayView1<'a, f64>,
+    options: &'a SvmClassifierOptions,
+}
+
+/// One validation partition of the search, with the score weights of its validated rows.
+struct SearchPartition {
+    /// Fold of each supplied row. Fold `f < folds` validates the rows with `assignment == f` and trains on all other
+    /// rows. A holdout has one fold: `0` marks a validation row and `1` a training-only row.
+    assignment: Array1<usize>,
+    /// Number of validation folds `F`: `K` for k-fold and supplied partitions, one for holdout.
+    folds: usize,
+    /// True for each row that a fold validates.
+    validated: Vec<bool>,
+    /// Pooled score weights: the class-prior weights of the validated rows, so each label has total mass one half
+    /// among them. Training-only rows have weight zero.
+    pooled: Array1<f64>,
+    /// Largest possible trial score: the sum of the pooled weights of all validated rows.
+    largest_score: f64,
+}
+
+impl SearchPartition {
+    /// Check the label weights of one drawn partition and compute its pooled score weights.
+    ///
+    /// Inputs: the fold of each row, the number of validation folds, the labels, and the nonnegative weights of all
+    /// rows. Output: the partition. Error: `InvalidInput("each label class needs a positive total sample weight")`
+    /// when the training part of a fold, or the validated rows together, give a label no positive weight.
+    /// The search checks every partition before any fit, so such a partition never reaches a fit.
+    ///
+    /// A label has a positive total weight among some rows exactly when one of these rows has a positive weight,
+    /// because the weights are finite and nonnegative. The check therefore counts positive-weight rows, without sums.
+    fn new(
+        assignment: Array1<usize>,
+        folds: usize,
+        labels: ArrayView1<'_, bool>,
+        weights: ArrayView1<'_, f64>,
+    ) -> Result<Self> {
+        // Positive-weight rows of each label in each validation fold, and in all rows.
+        let mut in_fold = vec![[0_usize; 2]; folds];
+        let mut total = [0_usize; 2];
+        for row in 0..labels.len() {
+            if weights[row] > 0.0 {
+                let label = usize::from(labels[row]);
+                total[label] += 1;
+                if assignment[row] < folds {
+                    in_fold[assignment[row]][label] += 1;
+                }
+            }
+        }
+        let validated_count = in_fold
+            .iter()
+            .fold([0, 0], |sum, fold| [sum[0] + fold[0], sum[1] + fold[1]]);
+        let training_lacks = in_fold
+            .iter()
+            .any(|fold| total[0] == fold[0] || total[1] == fold[1]);
+        if training_lacks || validated_count.contains(&0) {
+            return Err(DesignOptError::InvalidInput(
+                "each label class needs a positive total sample weight".into(),
+            ));
+        }
+        let validated: Vec<bool> = assignment.iter().map(|&fold| fold < folds).collect();
+        let masked = Array1::from_shape_fn(labels.len(), |row| {
+            if validated[row] { weights[row] } else { 0.0 }
+        });
+        let pooled = class_prior_weights(labels, masked.view(), true)?;
+        let largest_score = pooled_score(pooled.view(), &validated);
+        Ok(Self {
+            assignment,
+            folds,
+            validated,
+            pooled,
+            largest_score,
+        })
+    }
+}
+
+/// Return, for each trial, the largest possible score of all later trials.
+///
+/// The search stops after trial `t` when its best score reaches this value, because no later trial can then score
+/// strictly higher. With one partition for all trials, every entry is the largest score of that partition, the stop
+/// rule of a static search. With one partition per trial, the entry after the last trial is negative infinity.
+fn later_largest_scores(partitions: &[SearchPartition], trials: usize) -> Vec<f64> {
+    if let [partition] = partitions {
+        return vec![partition.largest_score; trials];
+    }
+    let mut later = vec![f64::NEG_INFINITY; trials];
+    for trial in (0..trials.saturating_sub(1)).rev() {
+        later[trial] = later[trial + 1].max(partitions[trial + 1].largest_score);
+    }
+    later
+}
+
+/// Trial-independent data of one search fold. A static partition computes it once, before the first trial.
 ///
 /// The prepared training rows and the gamma-independent kernel inputs ([`KernelInput`]) are the same for every
 /// trial, because only C and gamma change between trials. [`kernel_value`] finishes each entry for the trial gamma
@@ -651,18 +972,22 @@ struct SearchFold {
 impl SearchFold {
     /// Select and prepare the training rows of one fold, and compute their kernel inputs when `cache_inputs` is true.
     ///
-    /// Inputs: all supplied rows, labels, and weights, the fold of each row, the fold index, the options, and the
-    /// cache decision. Output: the fold data, or the errors of [`prepare_rows`]. The fold data keeps the
-    /// standardization error of its validation rows instead of returning it (see `SearchFold::validation`).
+    /// Inputs: all supplied rows, labels, weights, and options, the fold of each row, the fold index, and the cache
+    /// decision. The fold validates the rows with `folds[row] == fold` and trains on all other rows. Output: the fold
+    /// data, or the errors of [`prepare_rows`]. The fold data keeps the standardization error of its validation rows
+    /// instead of returning it (see `SearchFold::validation`).
     fn new(
-        samples: ArrayView2<'_, f64>,
-        labels: ArrayView1<'_, bool>,
-        weights: ArrayView1<'_, f64>,
+        inputs: &SearchInputs<'_>,
         folds: &Array1<usize>,
         fold: usize,
-        options: &SvmClassifierOptions,
         cache_inputs: bool,
     ) -> Result<Self> {
+        let SearchInputs {
+            samples,
+            labels,
+            weights,
+            options,
+        } = *inputs;
         let train: Vec<usize> = (0..labels.len())
             .filter(|&row| folds[row] != fold)
             .collect();
@@ -910,30 +1235,32 @@ impl SearchRound {
     }
 }
 
-/// Run one search trial on the prepared folds, in fold order, until a bound or an error stops it.
+/// Run one search trial on the folds of its partition, in fold order, until a bound or an error stops it.
 ///
-/// Inputs: the prepared folds (or their preparation errors), the labels of all supplied rows, the pooled score
-/// weights, the options, the trial pair `(c, gamma)`, and `bound`, which returns a lower bound of the best score of
-/// the earlier trials. Output: the largest possible score before each reached fold, and the trial score, a bound
-/// stop, or the first error.
+/// Inputs: the rows, labels, weights, and options of the search; the partition of the trial; the prepared folds of
+/// a static partition (or their preparation errors), or `None` for a partition of this trial alone; the trial pair
+/// `(c, gamma)`; and `bound`, which returns a lower bound of the best score of the earlier trials. Output: the largest
+/// possible score before each reached fold, and the trial score, a bound stop, or the first error.
 ///
-/// Before each fold, the trial stops when even correct labels on every row that it has not validated yet cannot
-/// beat the bound. This is the per-fold bound of [`SvmClassifier::fit`]. The trial reads the folds only, so several
-/// trials can run at the same time.
+/// Before each fold, the trial stops when even correct labels on every validated row that it has not labeled yet
+/// cannot beat the bound. This is the per-fold bound of [`SvmClassifier::fit`]. Without prepared folds, the trial
+/// prepares each fold when it reaches it, without kernel inputs, because no other trial reuses them. The trial only
+/// reads shared data, so several trials can run at the same time.
 fn run_search_trial(
-    folds: &[Result<SearchFold>],
-    labels: ArrayView1<'_, bool>,
-    pooled: ArrayView1<'_, f64>,
-    options: &SvmClassifierOptions,
+    inputs: &SearchInputs<'_>,
+    partition: &SearchPartition,
+    prepared: Option<&[Result<SearchFold>]>,
     c: f64,
     gamma: f64,
     bound: &dyn Fn() -> f64,
 ) -> SearchTrial {
-    // A row is "possible" while it is either not yet validated or validated with its correct label.
-    let mut possible = vec![true; labels.len()];
-    let mut reach = Vec::with_capacity(folds.len());
-    for fold in folds {
-        let largest = pooled_score(pooled, &possible);
+    let labels = inputs.labels;
+    // A row is "possible" while it is either validated by a fold not reached yet or validated with its correct
+    // label. A training-only row of a holdout is never possible; its pooled weight is zero.
+    let mut possible = partition.validated.clone();
+    let mut reach = Vec::with_capacity(partition.folds);
+    for index in 0..partition.folds {
+        let largest = pooled_score(partition.pooled.view(), &possible);
         reach.push(largest);
         if largest <= bound() {
             return SearchTrial {
@@ -941,10 +1268,18 @@ fn run_search_trial(
                 end: Ok(None),
             };
         }
+        let own;
+        let fold = match prepared {
+            Some(folds) => &folds[index],
+            None => {
+                own = SearchFold::new(inputs, &partition.assignment, index, false);
+                &own
+            }
+        };
         // A preparation error belongs to the first fit of its fold.
         let labeled = match fold {
             Ok(fold) => fold
-                .classify_trial(options, c, gamma)
+                .classify_trial(inputs.options, c, gamma)
                 .map(|predicted| (fold, predicted)),
             Err(error) => Err(error.clone()),
         };
@@ -961,10 +1296,10 @@ fn run_search_trial(
             possible[row] = predicted[position] == labels[row];
         }
     }
-    // All rows are validated now, so the possible rows are the correctly labeled rows.
+    // Every validated row has its label now, so the possible rows are the correctly labeled validated rows.
     SearchTrial {
         reach,
-        end: Ok(Some(pooled_score(pooled, &possible))),
+        end: Ok(Some(pooled_score(partition.pooled.view(), &possible))),
     }
 }
 
@@ -1016,9 +1351,10 @@ fn svm_decision(
 
 /// Pool weighted validation recalls: add the pooled weights of the selected rows in row order.
 ///
-/// Inputs: pooled weights that give each represented class total mass one half, and one flag per row.
-/// Output: the sum of the weights of the flagged rows. With the correctly labeled rows, this is the balanced
-/// accuracy of the pooled out-of-fold labels. With every row flagged, it is the largest possible score.
+/// Inputs: pooled weights that give each represented class total mass one half among the validated rows (zero for
+/// a training-only row), and one flag per row. Output: the sum of the weights of the flagged rows. With the correctly
+/// labeled validated rows, this is the balanced accuracy of the pooled out-of-fold labels. With every validated row
+/// flagged, it is the largest possible score.
 fn pooled_score(pooled: ArrayView1<'_, f64>, selected: &[bool]) -> f64 {
     (0..pooled.len())
         .filter(|&row| selected[row])
@@ -1026,7 +1362,8 @@ fn pooled_score(pooled: ArrayView1<'_, f64>, selected: &[bool]) -> f64 {
         .sum()
 }
 
-/// Validate finite penalties, positive search/solver budgets, and positive-semidefinite kernel choices.
+/// Validate finite penalties, positive search/solver budgets, positive-semidefinite kernel choices, and the fields of
+/// the search validation.
 fn validate_options(options: &SvmClassifierOptions) -> Result<()> {
     if !options.c.is_finite()
         || options.c <= 0.0
@@ -1053,7 +1390,30 @@ fn validate_options(options: &SvmClassifierOptions) -> Result<()> {
     {
         return Err(DesignOptError::InvalidInput("SVM requires a positive-semidefinite linear, radial, or nonnegative-offset polynomial kernel".into()));
     }
-    Ok(())
+    validate_search_validation(&options.search_validation)
+}
+
+/// Check the fields of a search validation: `fold_count >= 2`, and a finite `fraction` in `(0, 1)`.
+///
+/// Output: `Ok(())`, or `InvalidInput` with `"search_validation fold_count must be at least two"` or
+/// `"search_validation fraction must lie in (0, 1)"`. A supplied partition needs the labels, so the fit checks it
+/// when a search runs. `train_svm_active` calls this check at its entry, before any draw or evaluation.
+pub(crate) fn validate_search_validation(validation: &SvmSearchValidation) -> Result<()> {
+    match validation {
+        SvmSearchValidation::KFold { fold_count, .. } if *fold_count < 2 => {
+            Err(DesignOptError::InvalidInput(
+                "search_validation fold_count must be at least two".into(),
+            ))
+        }
+        SvmSearchValidation::Holdout { fraction, .. }
+            if !(fraction.is_finite() && 0.0 < *fraction && *fraction < 1.0) =>
+        {
+            Err(DesignOptError::InvalidInput(
+                "search_validation fraction must lie in (0, 1)".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Solve the binary C-SVM dual by equality-preserving pairwise working-set updates.

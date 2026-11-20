@@ -10,7 +10,7 @@ use crate::learning::{
 use crate::{
     ClassificationPredicate, ClassificationPrediction, ClassifierModel, LearningResponseChoice,
     LearningRunOptions, LearningStopReason, LogisticClassifier, ResponseLimits, SvmClassifier,
-    SvmClassifierOptions, classify_designs, novel_rows,
+    SvmClassifierOptions, SvmSearchValidation, classify_designs, novel_rows,
 };
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
@@ -441,6 +441,12 @@ impl TrainableClassifier for ScheduledSvm {
 /// Learn a native support-vector boundary, including a one-class bootstrap when only one Boolean label is available.
 /// Physical response limits create labels. Novel candidates nearest the absolute decision margin receive priority.
 /// With `options.reuse_search_fits > 0`, fits between hyperparameter searches reuse the last selected pair.
+///
+/// Every search uses `options.classifier.search_validation` (k-fold or holdout, with optional repartition).
+/// The run checks that option at entry, before any draw or evaluation. A supplied partition returns
+/// `InvalidInput("the active SVM route needs k-fold or holdout search validation; a supplied partition fits one
+/// training set")`, because each update changes the row count, so the partition would fail at a later search,
+/// after expensive evaluations.
 pub fn train_svm_active<E, R>(
     evaluate: E,
     bounds: &DesignBox,
@@ -453,6 +459,17 @@ where
     E: FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>>,
     R: RngCore,
 {
+    // The search validation is checked here, because the classifier options are otherwise checked only in the
+    // first fit, after the initial evaluation.
+    crate::svm::validate_search_validation(&options.classifier.search_validation)?;
+    if matches!(
+        options.classifier.search_validation,
+        SvmSearchValidation::Partition { .. }
+    ) {
+        return Err(DesignOptError::InvalidInput(
+            "the active SVM route needs k-fold or holdout search validation; a supplied partition fits one training set".into(),
+        ));
+    }
     if options.reuse_search_fits == 0 {
         return train_classifier_active(
             || SvmClassifier::new(options.classifier.clone()),
