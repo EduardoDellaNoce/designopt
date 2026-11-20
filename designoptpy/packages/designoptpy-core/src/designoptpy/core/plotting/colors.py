@@ -412,6 +412,7 @@ def _palette(
         Authored color names mapped to three byte-valued channels in palette order.
     index : int, str, sequence, or None
         Indices starting at zero, case-insensitive names, or None for every palette entry.
+        A Boolean is not an index.
 
     Returns
     -------
@@ -421,12 +422,15 @@ def _palette(
     Raises
     ------
     ValueError
-        If a requested name or integer index is not present in the palette.
+        If a requested index or color name is absent from the palette, or an index is a
+        Boolean.
 
     Notes
     -----
     Resolve each request in its supplied order. Divide byte channels by 255 to map their full
     range to [0, 1]. Named palette wrappers share this selection and normalization policy.
+    Python's ``bool`` is a subclass of ``int``, so ``True`` would otherwise select index 1. A
+    Boolean request is almost always a flag or a mask passed by mistake, so it is rejected.
     """
     names = tuple(colors)
     if index is None:
@@ -442,7 +446,7 @@ def _palette(
             if name not in colors:
                 raise ValueError(f"color {choice!r} is not present in the palette")
             selected.append(colors[name])
-        elif isinstance(choice, int) and 0 <= choice < len(names):
+        elif isinstance(choice, int) and not isinstance(choice, bool) and 0 <= choice < len(names):
             selected.append(colors[names[choice]])
         else:
             raise ValueError("palette indices must be valid zero-based integers or names")
@@ -460,7 +464,8 @@ def color_palette_ibm(
     ----------
     index : int, str, sequence, or None
         An index starting at zero for the first color, a case-insensitive color name, a
-        sequence mixing both, or ``None`` for the complete palette.
+        sequence mixing both, or ``None`` for the complete palette. A Boolean is not an
+        index.
 
     Returns
     -------
@@ -471,7 +476,8 @@ def color_palette_ibm(
     Raises
     ------
     ValueError
-        If a requested index or color name is absent from the palette.
+        If a requested index or color name is absent from the palette, or an index is a
+        Boolean.
 
     Notes
     -----
@@ -491,7 +497,8 @@ def color_palette_okabe_ito(
     ----------
     index : int, str, sequence, or None
         An index starting at zero for the first color, a case-insensitive color name, a
-        sequence mixing both, or ``None`` for the complete palette.
+        sequence mixing both, or ``None`` for the complete palette. A Boolean is not an
+        index.
 
     Returns
     -------
@@ -502,7 +509,8 @@ def color_palette_okabe_ito(
     Raises
     ------
     ValueError
-        If a requested index or color name is absent from the palette.
+        If a requested index or color name is absent from the palette, or an index is a
+        Boolean.
 
     Notes
     -----
@@ -525,7 +533,7 @@ def color_palette_tol(
     ----------
     index : int, str, sequence, or None
         Indices starting at zero for the first color or qualitative color names. ``None``
-        selects all.
+        selects all. A Boolean is not an index.
     palette_type : str, default="bright"
         Case-insensitive Tol palette name.
 
@@ -538,8 +546,9 @@ def color_palette_tol(
     Raises
     ------
     ValueError
-        If the palette or selection is invalid, or a named request targets a palette without
-        color names.
+        If the palette name is unknown, a request is neither an integer nor a color name, a
+        requested color name is absent from the palette, a named request targets a palette
+        without color names, or an index is a Boolean.
 
     Notes
     -----

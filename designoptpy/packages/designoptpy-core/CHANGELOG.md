@@ -34,6 +34,8 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   dotless i (U+0131) raised `ValueError`, and `false` spelled with the long s (U+017F) gave `False`. Both are now text.
 - **Breaking:** `color_palette_tum_lpl` and its institutional TUM/LPL color table are removed from `designoptpy.core.plotting`.
   Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
+- **Breaking:** `color_palette_ibm` and `color_palette_okabe_ito` raise `ValueError` for a Boolean index, as `color_palette_tol`
+  already does. Before, `True` selected the second color and `False` the first.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

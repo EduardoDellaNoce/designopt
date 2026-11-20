@@ -11,7 +11,7 @@ in [0, 1] and their endpoints.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pytest
@@ -346,6 +346,41 @@ def test_tol_palette_preserves_named_anchors_and_cyclic_indices() -> None:
     assert_allclose(
         color_palette_tol([0, 12], "sunset"), np.array([[54, 75, 154], [54, 75, 154]]) / 255
     )
+
+
+@pytest.mark.parametrize("request_value", [True, False, [0, True]], ids=["true", "false", "mixed"])
+@pytest.mark.parametrize(
+    "palette",
+    [color_palette_ibm, color_palette_okabe_ito, color_palette_tol],
+    ids=["ibm", "okabe-ito", "tol"],
+)
+def test_palette_functions_reject_boolean_indices(
+    palette: Callable[[int | str | Sequence[int | str] | None], NDArray[np.float64]],
+    request_value: bool | list[int],
+) -> None:
+    """Check that every palette function rejects a Boolean index.
+
+    Parameters
+    ----------
+    palette : Callable[[int | str | Sequence[int | str] | None], NDArray[numpy.float64]]
+        Palette function under test, called with its default palette.
+    request_value : bool or list[int]
+        ``True``, ``False``, or a sequence that holds a Boolean after a valid index.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Python's ``bool`` is a subclass of ``int``, so ``True`` would read as index 1 and
+    ``False`` as index 0. Both error messages contain "palette indices".
+
+    Regression: A Boolean read as index 0 or 1, so a mistaken flag silently selects a color.
+    """
+    with pytest.raises(ValueError, match="palette indices"):
+        palette(request_value)
 
 
 def test_nightfall_and_iridescent_match_authored_intermediate_colors() -> None:
