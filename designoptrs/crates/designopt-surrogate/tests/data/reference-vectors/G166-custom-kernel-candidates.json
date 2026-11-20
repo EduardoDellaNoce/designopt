@@ -1,0 +1,27 @@
+{
+  "description": "Gaussian-process family selection with two named covariance callbacks per output, in fitting coordinates with one length scale l per input column: 'squared-exponential-callback' is exp(-0.5 * sum(((a - b) / l)**2)) and 'linear-callback' is 1 + sum(a * b / l**2). Each callback owns its signal scale. Settings: constant mean basis only, no hyperparameter optimization, length scale 0.5, noise standard deviation 1e-3, five modulo folds, standardized design columns. Designs are 12 points from 0 to 1. Outputs are y0 = sin(2 pi x) and y1 = 2 x + 1. Each output scores both candidates by held-out mean squared error in candidate order and keeps the first candidate with the smallest score. Predictions are means at the training designs.",
+  "design_samples": [[0.0], [0.09090909090909091], [0.18181818181818182], [0.2727272727272727], [0.36363636363636365], [0.4545454545454546], [0.5454545454545454], [0.6363636363636364], [0.7272727272727273], [0.8181818181818182], [0.9090909090909092], [1.0]],
+  "measures": [[0.0, 1.0], [0.5406408174555976, 1.1818181818181819], [0.9096319953545183, 1.3636363636363638], [0.9898214418809328, 1.5454545454545454], [0.7557495743542583, 1.7272727272727273], [0.28173255684142967, 1.9090909090909092], [-0.2817325568414294, 2.090909090909091], [-0.7557495743542582, 2.2727272727272725], [-0.9898214418809327, 2.4545454545454546], [-0.9096319953545182, 2.6363636363636367], [-0.5406408174555974, 2.8181818181818183], [-2.4492935982947064e-16, 3.0]],
+  "length_scale": 0.5,
+  "noise_standard_deviation": 0.001,
+  "model_selection_folds": 5,
+  "outputs": [
+    {
+      "selected_kernel": "squared-exponential-callback",
+      "selected_basis": "constant",
+      "scores": [
+        {"kernel": "squared-exponential-callback", "basis": "constant", "loss": 0.0037190447842668575},
+        {"kernel": "linear-callback", "basis": "constant", "loss": 0.3749369816185997}
+      ]
+    },
+    {
+      "selected_kernel": "linear-callback",
+      "selected_basis": "constant",
+      "scores": [
+        {"kernel": "squared-exponential-callback", "basis": "constant", "loss": 0.005376025295962473},
+        {"kernel": "linear-callback", "basis": "constant", "loss": 6.04983536446131e-13}
+      ]
+    }
+  ],
+  "predictions": [[0.00015713436194702318, 1.0000009767082871], [0.5402911018839446, 1.1818189809431439], [0.9100777189041905, 1.3636369851780008], [0.9893037731325086, 1.5454549894128577], [0.7562144223936754, 1.7272729936477147], [0.2812749706159429, 1.9090909978825716], [-0.28127497061595014, 2.0909090021174284], [-0.7562144223936721, 2.2727270063522855], [-0.9893037731325088, 2.4545450105871423], [-0.9100777189041943, 2.636363014821999], [-0.5402911018839466, 2.818181019056856], [-0.00015713436194715008, 2.999999023291713]]
+}

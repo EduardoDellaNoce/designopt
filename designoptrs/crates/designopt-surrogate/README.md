@@ -169,6 +169,18 @@ Self-covariance shape, finiteness, symmetry, and diagonal checks do not prove po
 Callbacks need no universal thread-safety bound. Their captured state is not serialized or rolled back.
 Changing options or callbacks affects the next fit; fitted provenance describes the retained successful model.
 
+Several named callbacks can compete per output. `with_kernel_candidates` and `with_basis_candidates` take lists of
+`GaussianKernelCandidate` and `GaussianBasisCandidate`. An entry is a built-in family (`Builtin`) or a named callback
+(`Callback`, built with `callback(name, function)`). A list replaces `options.kernel_candidates` and `options.kernel`
+(or the basis pair) for the next fits. Each output scores every kernel and basis pair, kernel then basis, by its
+held-out loss and keeps the first pair with the lowest loss. Its fit, predictions, and diagnostics then use that
+winner; scores and provenance name a callback as `NativeCallback { name }`. A name identifies a callback, so the
+names of one list must be nonempty and unique. `with_covariance` and `with_trend` act as one-entry callback lists
+of their axis. Of a fixed callback and a list of the same axis, the later call wins, and `use_builtin_covariance` or
+`use_builtin_trend` removes both. A callback candidate keeps the family search on the calling thread.
+An append update that reuses the family (`GaussianRefitPolicy::family_search_interval`) fits the selected candidate
+again, also a callback.
+
 ### Hierarchical stepwise regression
 
 `StepwiseLinearSurrogate` starts with an intercept and tests nested weighted least-squares models on raw coordinates.
