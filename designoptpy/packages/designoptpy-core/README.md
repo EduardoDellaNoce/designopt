@@ -354,6 +354,13 @@ Facet planes from `convex_hull`:
 - `convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
   Each plane then passes through the outermost point, and every point satisfies every facet inequality.
 - Membership changes only for points within this rounding distance of a facet.
+- Above three coordinates, Qhull splits each face with more than `d` vertices into simplices of `d` points, and some of them have zero volume.
+  A zero-volume facet has `d` vertices that span fewer than `d - 1` directions, so it has no unique plane.
+  `convex_hull` removes these facets with the edge and rank test of `find_facet_reference_point_normal`: unit edges from the first vertex must have rank `d - 1`.
+  The kept facets still cover every face, so the hull set, its measure, and its membership stay the same.
+  For the 16 corners of `[0, 1]^4`, 48 of the 58 Qhull simplices remain, and `find_convex_hull_facet_normal_inside` succeeds on them.
+- A plane guard checks the removal: each removed equation row must equal a kept row in every entry.
+  Otherwise the kept facets would miss a supporting plane, and `convex_hull` raises `HullConsistencyError`.
 - `convex_hull` also raises `HullConsistencyError` when Qhull fails.
   For nearly degenerate points, the rounded normal can also leave a facet vertex farther inside its plane than the allowance.
   A caller that computes a hull from its own points can therefore report this error as unavailable geometry.

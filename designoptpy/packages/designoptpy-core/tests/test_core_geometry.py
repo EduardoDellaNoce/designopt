@@ -10,6 +10,7 @@ values.
 
 from __future__ import annotations
 
+import itertools
 import pickle
 import warnings
 from collections.abc import Callable
@@ -371,6 +372,47 @@ def test_convex_hull_of_rounded_four_dimensional_points_contains_every_point() -
     assert_array_equal(
         hull.classify([np.mean(points, axis=0), [2.0, 2.0, 2.0, 2.0]])[0], [True, False]
     )
+
+
+def test_four_dimensional_cube_hull_has_no_zero_volume_facet() -> None:
+    """Check that the hull of the corners of a four-dimensional cube keeps only valid facets.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each of the 8 cubic faces of ``[0, 1]^4`` has 8 corners, more than the 4 vertices of one
+    facet simplex. Qhull therefore splits each face into simplices, and some of these simplices
+    have zero volume: their unit edges span fewer than 3 directions. Every kept facet must pass
+    the edge and rank checks of the normal search, and the kept equations must still hold one
+    plane per face. With the offsets of the inward-normal hull, every corner lies inside with
+    zero tolerance. The center lies inside, and a point beyond the face ``x1 = 1`` lies outside.
+
+    Regression: A zero-volume simplex of a flat face returned as a facet (the inward-normal
+    search then raises "facet 1 is degenerate"), or a removal that deletes the plane of a face.
+    """
+    corners = np.array(list(itertools.product([0.0, 1.0], repeat=4)))
+    facet_indices, measure = compute_convex_hull(corners)
+    assert_allclose(measure, 1.0, rtol=1e-12)
+    find_facet_reference_point_normal(corners, facet_indices)
+    planes = np.unique(np.round(convex_hull(corners).equations, 12), axis=0)
+    assert planes.shape[0] == 8
+    facet_points, inward_normals, _, _, facet_offsets = find_convex_hull_facet_normal_inside(
+        corners
+    )
+    inside, _ = is_in_convex_hull_with_facet_normal(
+        facet_points, inward_normals, corners, tolerance=0.0, facet_offset=facet_offsets
+    )
+    assert np.all(inside)
+    inside, _ = is_in_convex_hull_with_facet_normal(
+        facet_points, inward_normals, [[0.5, 0.5, 0.5, 0.5], [1.1, 0.5, 0.5, 0.5]]
+    )
+    assert_array_equal(inside, [True, False])
 
 
 def test_polytope_classification_honors_a_stored_offset_beyond_its_points() -> None:

@@ -877,7 +877,8 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     HullConsistencyError
         If Qhull cannot construct a nondegenerate hull, or its facets fail the
         :class:`ConvexPolytope` checks. Rounding in the facet computation causes both failures
-        for points that pass the rank test.
+        for points that pass the rank test. Also if, above three coordinates, a removed
+        zero-volume facet has no kept facet with the same equation (see the Notes).
 
     Notes
     -----
@@ -887,6 +888,28 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     outermost point, and every point satisfies ``point @ normal + offset <= 0`` exactly in the
     arithmetic that :class:`ConvexPolytope` repeats. The plane moves outward only by the Qhull
     rounding, so membership changes only for points that close to a facet.
+
+    Above three coordinates, Qhull returns a triangulated boundary: each facet is a simplex of
+    ``d`` points. A boundary face with more than ``d`` vertices, such as a cubic face of a
+    four-dimensional box, is split into several simplices. Some of these simplices can have
+    zero ``(d - 1)``-dimensional volume, because their ``d`` vertices lie in a subspace of
+    dimension ``d - 2`` or less. Such a simplex is a zero-volume facet, also called a
+    degenerate facet. The function removes it: it forms the edges ``v_k - v_0`` from the first
+    vertex of each facet, divides each edge by its length, and keeps the facet only when these
+    unit edges have rank ``d - 1``. :func:`find_facet_reference_point_normal` uses the same
+    edge and rank decision, so these checks pass for every kept facet. The measure stays the
+    Qhull measure. The triangulation of a face, and with it the facet count, is not part of
+    the contract.
+
+    Theory: a facet defines a unique supporting hyperplane only when its edges span ``d - 1``
+    directions. Unit edges make the decision depend on the angles between the edges, not on
+    their lengths, so a long and thin valid facet stays. A zero-volume simplex lies in its face,
+    and the other simplices of the face still cover that face. Qhull gives every simplex of one
+    face the plane of the face, so each removed equation row repeats a kept row. The hull set,
+    its measure, and its membership therefore stay the same. The function checks this plane
+    guard: if a removed row equals no kept row in every entry, it raises
+    :class:`HullConsistencyError`, because the kept facets would then miss a supporting plane.
+    In one to three coordinates no facet is removed.
     """
 
     samples = as_samples(points)
@@ -919,12 +942,27 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     equations = np.asarray(hull.equations, dtype=np.float64).copy()
     # offset = -max(points @ normal) places each plane at the outermost point.
     equations[:, -1] = -np.max(samples @ equations[:, :-1].T, axis=0)
-    return ConvexPolytope(
-        samples,
-        np.asarray(hull.simplices, dtype=np.int64),
-        equations,
-        float(hull.volume),
-    )
+    facets = np.asarray(hull.simplices, dtype=np.int64)
+    if dimension > 3:
+        # Qhull splits a face with more than d vertices into simplices. Some of them can span
+        # fewer than d - 1 directions: zero-volume facets without a unique plane. Remove them
+        # with the rank decision of find_facet_reference_point_normal, which then accepts
+        # every kept facet.
+        edge_failed, rank_failed, _ = _unit_facet_edges(samples[facets])
+        removed = edge_failed | rank_failed
+        if np.any(removed):
+            # Plane guard: each removed row must repeat the plane of a kept facet. Otherwise the
+            # hull would lose a supporting plane, and classification would accept points beyond
+            # it. Equal tuples of floats compare every entry exactly.
+            kept_planes = {tuple(plane) for plane in equations[~removed].tolist()}
+            if any(tuple(plane) not in kept_planes for plane in equations[removed].tolist()):
+                raise HullConsistencyError(
+                    "a zero-volume hull facet has no kept facet in its plane"
+                )
+            facets = facets[~removed]
+            equations = equations[~removed]
+    # A zero-volume facet adds no volume, so the Qhull measure holds for the kept facets.
+    return ConvexPolytope(samples, facets, equations, float(hull.volume))
 
 
 def compute_convex_hull(points: ArrayLike) -> tuple[IntArray, float]:
@@ -939,7 +977,9 @@ def compute_convex_hull(points: ArrayLike) -> tuple[IntArray, float]:
     -------
     facet_indices : numpy.ndarray
         Vertex indices starting at zero for the first point, with one row per facet
-        (boundary face).
+        (boundary face). Above three coordinates, every facet has unit-edge rank ``d - 1``,
+        because :func:`convex_hull` removes the zero-volume facets. The edge and rank checks of
+        :func:`find_facet_reference_point_normal` therefore pass for every facet.
     measure : float
         Hull length, area, volume, or hypervolume; ``+inf`` above the float64 range.
 
@@ -1041,18 +1081,9 @@ def find_facet_reference_point_normal(
         return np.asarray(reference, dtype=np.float64), np.ones((n_facets, 1), dtype=np.float64)
     # The steps act on all facets at once. A stacked linear-algebra call decomposes each
     # facet's matrix separately, so every rank and normal equals that of a loop over facets.
-    # An overflowing edge difference gives an infinite entry; the check reports it.
-    with np.errstate(over="ignore", invalid="ignore"):
-        edges = facet_points[:, 1:] - facet_points[:, :1]
-    edge_scales = np.max(np.abs(edges), axis=2)
-    edge_failed = np.any(~np.isfinite(edge_scales) | (edge_scales == 0.0), axis=1)
+    # convex_hull removes facets with the same edge and rank decision.
+    edge_failed, rank_failed, unit_edges = _unit_facet_edges(facet_points)
     usable = np.flatnonzero(~edge_failed)
-    # Divide by the largest entry first, so the squared length cannot overflow or underflow.
-    # Unit edges make the rank test depend on edge angles, not on edge lengths.
-    scaled_edges = edges[usable] / edge_scales[usable, :, np.newaxis]
-    unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=2)[:, :, np.newaxis]
-    rank_failed = np.zeros(n_facets, dtype=np.bool_)
-    rank_failed[usable] = np.linalg.matrix_rank(unit_edges) < dimension - 1
     full_rank = ~rank_failed[usable]
     _, _, right = np.linalg.svd(unit_edges[full_rank], full_matrices=True)
     candidates = right[:, -1, :]
@@ -1073,6 +1104,55 @@ def find_facet_reference_point_normal(
         raise ValueError(f"facet {row} does not define a finite nonzero normal")
     normals = np.asarray(candidates / magnitudes[:, np.newaxis], dtype=np.float64)
     return np.asarray(reference, dtype=np.float64), normals
+
+
+def _unit_facet_edges(facet_points: FloatArray) -> tuple[BoolArray, BoolArray, FloatArray]:
+    """Return the unit edges of each facet and flag facets that span too few directions.
+
+    Parameters
+    ----------
+    facet_points : numpy.ndarray
+        Finite stacked facet vertices of shape ``(n_facets, d, d)`` with ``d >= 2``. Row ``f``
+        holds the ``d`` vertices of facet ``f``, one vertex per row.
+
+    Returns
+    -------
+    edge_failed : numpy.ndarray
+        Boolean flags of shape ``(n_facets,)``. True where an edge is zero or not finite.
+    rank_failed : numpy.ndarray
+        Boolean flags of shape ``(n_facets,)``. True where the unit edges have a rank below
+        ``d - 1``. False where ``edge_failed`` is true, because such a facet has no unit edges.
+    unit_edges : numpy.ndarray
+        Unit edges of shape ``(n_usable, d - 1, d)`` of the facets without an edge failure, in
+        facet order.
+
+    Notes
+    -----
+    The edges of a facet are the differences ``v_k - v_0`` from its first vertex ``v_0``. Each
+    edge is divided by its largest absolute entry and then by its Euclidean norm. The scaled
+    entries lie in ``[-1, 1]``, so the squares cannot overflow or underflow. An edge difference
+    that overflows gives an infinite entry, which counts as an edge failure.
+
+    A facet defines a unique supporting hyperplane only when its edges span ``d - 1``
+    directions. Unit edges make the rank decision depend on the angles between the edges, not
+    on their lengths, so a long and thin valid facet passes. The rank is that of
+    ``numpy.linalg.matrix_rank``: the count of singular values above
+    ``max(d - 1, d) * eps * s_max``, with the machine epsilon ``eps`` and the largest singular
+    value ``s_max`` of the facet's unit edges.
+    """
+    # An overflowing edge difference gives an infinite entry; the edge check reports it.
+    with np.errstate(over="ignore", invalid="ignore"):
+        edges = facet_points[:, 1:] - facet_points[:, :1]
+    edge_scales = np.max(np.abs(edges), axis=2)
+    edge_failed = np.any(~np.isfinite(edge_scales) | (edge_scales == 0.0), axis=1)
+    usable = np.flatnonzero(~edge_failed)
+    # Divide by the largest entry first, so the squared length cannot overflow or underflow.
+    # Unit edges make the rank test depend on edge angles, not on edge lengths.
+    scaled_edges = edges[usable] / edge_scales[usable, :, np.newaxis]
+    unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=2)[:, :, np.newaxis]
+    rank_failed = np.zeros(facet_points.shape[0], dtype=np.bool_)
+    rank_failed[usable] = np.linalg.matrix_rank(unit_edges) < facet_points.shape[2] - 1
+    return edge_failed, rank_failed, unit_edges
 
 
 def _vector_lengths(vectors: FloatArray) -> FloatArray:

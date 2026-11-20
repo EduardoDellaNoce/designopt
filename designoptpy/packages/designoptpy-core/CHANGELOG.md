@@ -94,6 +94,16 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   appears. The rank error now also states the rank. Both errors are `ValueError`. The rank decision changes only for a
   singular value within one rounding of the tolerance, because the tolerance multiplies `s_max * (max(n, d) * eps)`
   instead of `(s_max * max(n, d)) * eps`. Reason: one rank rule for the public function and the hull.
+- Result-signal change: above three coordinates, `convex_hull` removes the zero-volume facets of the Qhull triangulation:
+  simplices of a flat face whose unit edges from the first vertex have a rank below `d - 1`. The facet rows of
+  `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` change (48 instead of 58 for the
+  corners of `[0, 1]^4`), and `find_convex_hull_facet_normal_inside` succeeds on hulls with flat faces where it raised
+  "facet 1 is degenerate" before. The measure stays the Qhull measure. `ConvexPolytope.classify` labels and
+  largest-deficit scores change at most at the rounding level, because each removed row repeats the plane of a kept
+  facet. A plane guard raises `HullConsistencyError` if a removed equation row equals no kept row. Variant scores of
+  `ConvexPolytope.facet_deficits` change, because a face no longer counts once per redundant simplex. One to three
+  coordinates: no change. Reason: each facet must define a unique normal. `find_facet_reference_point_normal` uses the
+  same edge and rank test, so these checks pass for every returned facet.
 - `is_in_convex_hull_with_facet_normal` gains two keyword options. `coordinate_range` (default `None`) supplies one finite
   nonnegative range per coordinate for the inferred tolerance, in place of the range of the facet reference points; a
   caller that knows the hull points passes their range, so the allowance does not depend on the chosen reference points.
