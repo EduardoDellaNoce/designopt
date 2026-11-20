@@ -32,6 +32,9 @@ type PatternKey = tuple[int, ...]
 # One completion vocabulary for the family searches: the run finished, the evaluation budget
 # stopped it, or the caller's cancellation predicate stopped it.
 type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
+# Outcome of the assignment that a metaheuristic family search selected: the vocabulary of
+# SearchOutcome, plus the family without product variants.
+type FamilyFinalStatus = Literal["feasible", "certified-infeasible", "search-miss", "empty-family"]
 type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
     "invalid-design",
@@ -931,6 +934,16 @@ class MetaheuristicFamilyResult:
         assignments. Assignments whose group search missed are not listed.
     subset_results : tuple[SubsetResult, ...]
         Conclusive common-design answers of this run.
+    final_status : {"feasible", "certified-infeasible", "search-miss", "empty-family"}
+        Outcome of the selected assignment, keyword-only. ``"feasible"``: the selected
+        candidate has a verified design. ``"certified-infeasible"``: the memo of the run stores
+        the selected assignment without a design, because one of its groups is certified
+        infeasible (its ``assignment_results`` entry is ``CERTIFIED_INFEASIBLE``).
+        ``"search-miss"``: neither, for example a group whose witness search missed, or a cost
+        solve whose points all failed verification; this proves nothing about the assignment.
+        ``"empty-family"``: the family has no product variant, so the search ran no model
+        callback. The status describes the selected assignment only, not the best assignment
+        that the search evaluated.
     """
 
     candidate: FamilyOptimizationCandidate
@@ -938,6 +951,7 @@ class MetaheuristicFamilyResult:
     diagnostics: SearchDiagnostics
     assignment_results: tuple[AssignmentResult, ...] = ()
     subset_results: tuple[SubsetResult, ...] = ()
+    final_status: FamilyFinalStatus = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

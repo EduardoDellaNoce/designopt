@@ -1440,6 +1440,14 @@ Memoization:
   After a cancellation request through `CommonDesignOptions.cancellation`, a run reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).
+- `MetaheuristicFamilyResult.final_status` names the outcome of the selected assignment: `"feasible"` (it has a verified design),
+  `"certified-infeasible"` (the memo of the call stores it without a design, because one of its groups is certified infeasible), `"search-miss"` (neither; this proves nothing),
+  or `"empty-family"`. The status describes the selected assignment only, not the best assignment that the search evaluated.
+- A family without product variants (`regions=[]`) is valid for the two metaheuristic functions.
+  They check every input that needs no region (tolerance, flags, the `common_design` form and its nested rules, `variant_score_policy`, the outer-search options, and `rng`),
+  then return the empty assignment without a design (cost `+inf`, evidence reason `"empty-family"`), zero counters, and `final_status="empty-family"`.
+  No cost, metaheuristic, constraint, or finder callback runs. The runs function returns one such result per generator and still calls `run_started` per run.
+  The exhaustive optimizers keep their `ValueError` for zero regions.
 
 Constraint functions:
 

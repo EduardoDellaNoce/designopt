@@ -34,6 +34,7 @@ from designoptpy.sso.family import (
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
+    SearchDiagnostics,
     SearchOutcome,
     SubproblemResult,
     component_cumulative_score,
@@ -3106,6 +3107,227 @@ def test_empty_run_sequence_validates_the_outer_search_options(
             metaheuristic=metaheuristic,
             metaheuristic_options=metaheuristic_options,
         )
+
+
+def test_metaheuristic_returns_an_empty_family_result_without_model_calls() -> None:
+    """A family without product variants returns the empty-family result and calls no model.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    With no variant, no assignment exists to search. Both metaheuristic functions check the
+    inputs that need no region, then return the empty assignment without a design and with
+    zero counters. The cost, the metaheuristic, the constraint, and the finder record each call,
+    and the record must stay empty. The runs function still reports each run start, and it
+    measures each run time. An invalid tolerance or flag still raises.
+
+    Regression: An empty family raises, runs a callback, or skips its input checks.
+    """
+    calls: list[str] = []
+
+    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+        """Record a cost call.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Packed design.
+        assignment : AssignmentScheme
+            Assignment of the design.
+
+        Returns
+        -------
+        float
+            Zero.
+        """
+        calls.append("cost")
+        return 0.0
+
+    def metaheuristic(*args: object, **kwargs: object) -> AssignmentMetaheuristicResult:
+        """Record an outer-search call.
+
+        Parameters
+        ----------
+        *args : object
+            Objective and label bounds.
+        **kwargs : object
+            Keyword options.
+
+        Returns
+        -------
+        AssignmentMetaheuristicResult
+            An empty label vector.
+        """
+        calls.append("metaheuristic")
+        return AssignmentMetaheuristicResult(np.zeros(0, dtype=np.int64), None)
+
+    def constraint(design: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Record a constraint call.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Group design.
+
+        Returns
+        -------
+        numpy.ndarray
+            One satisfied residual.
+        """
+        calls.append("constraint")
+        return np.zeros(1)
+
+    def finder(regions: Sequence[object]) -> CommonDesignResult:
+        """Record a finder call.
+
+        Parameters
+        ----------
+        regions : Sequence[object]
+            Regions of a subset.
+
+        Returns
+        -------
+        CommonDesignResult
+            A search miss.
+        """
+        calls.append("finder")
+        return CommonDesignResult(False, None, np.inf, 0)
+
+    single = optimize_component_product_family_metaheuristic(
+        cost, [], metaheuristic=metaheuristic, constraint_function=constraint, common_design=finder
+    )
+    assert single.final_status == "empty-family"
+    assert single.candidate.assignment == AssignmentScheme(())
+    optimization = single.candidate.optimization
+    assert optimization.design is None and np.isposinf(optimization.cost)
+    assert optimization.evidence is not None and optimization.evidence.reason == "empty-family"
+    assert single.metaheuristic_output is None
+    assert single.diagnostics == SearchDiagnostics()
+    assert single.assignment_results == () and single.subset_results == ()
+    started: list[int] = []
+    runs = optimize_component_product_family_metaheuristic_runs(
+        cost,
+        [],
+        rngs=[1, 2],
+        metaheuristic=metaheuristic,
+        constraint_function=constraint,
+        common_design=finder,
+        run_started=started.append,
+    )
+    assert [run.final_status for run in runs] == ["empty-family", "empty-family"]
+    assert started == [0, 1]
+    assert all(run.diagnostics.elapsed_seconds is not None for run in runs)
+    assert calls == []
+    with pytest.raises(ValueError, match="feasibility_tolerance"):
+        optimize_component_product_family_metaheuristic(cost, [], feasibility_tolerance=-1.0)
+    with pytest.raises(TypeError, match="share_solved_assignments"):
+        optimize_component_product_family_metaheuristic_runs(
+            cost,
+            [],
+            rngs=[1],
+            share_solved_assignments=1,  # type: ignore[arg-type]
+        )
+
+
+def test_metaheuristic_final_status_names_the_selected_outcome() -> None:
+    """The final status describes the selected assignment: feasible, certified, or a miss.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The intervals ``[0, 0.6]`` and ``[0.4, 1]`` overlap, so every assignment has a verified
+    design and the status is ``"feasible"``. The intervals ``[0, 0.2]`` and ``[0.6, 1]`` are
+    disjoint: an outer search that selects the shared group (reduced label ``[0]``) selects an
+    assignment whose group the bounds certify infeasible, and the memo stores it without a design.
+    A finder that never finds a witness leaves the selected groups as search misses, which the
+    memo does not store, so that status is ``"search-miss"``.
+
+    Regression: The status claims a design that the selection lacks, or reports a search miss as
+    a certified infeasibility.
+    """
+
+    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+        """Return the squared norm of the packed design.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Packed design.
+        assignment : AssignmentScheme
+            Assignment of the design.
+
+        Returns
+        -------
+        float
+            Squared Euclidean norm.
+        """
+        return float(np.sum(design**2))
+
+    def shared(
+        objective: Callable[[NDArray[np.int64]], float], *args: object, **kwargs: object
+    ) -> AssignmentMetaheuristicResult:
+        """Evaluate and select the shared group of the two variants.
+
+        Parameters
+        ----------
+        objective : Callable[[numpy.ndarray], float]
+            Assignment objective of the family search.
+        *args : object
+            Label bounds.
+        **kwargs : object
+            Keyword options.
+
+        Returns
+        -------
+        AssignmentMetaheuristicResult
+            The reduced label ``[0]``.
+        """
+        objective(np.array([0], dtype=np.int64))
+        return AssignmentMetaheuristicResult(np.array([0], dtype=np.int64), "shared")
+
+    domain = Box([0.0], [1.0])
+    overlapping = [
+        BoundingBoxRegion(domain, Box([0.0], [0.6])),
+        BoundingBoxRegion(domain, Box([0.4], [1.0])),
+    ]
+    disjoint = [
+        BoundingBoxRegion(domain, Box([0.0], [0.2])),
+        BoundingBoxRegion(domain, Box([0.6], [1.0])),
+    ]
+    feasible = optimize_component_product_family_metaheuristic(cost, overlapping, rng=0)
+    assert feasible.final_status == "feasible"
+    assert feasible.candidate.optimization.design is not None
+    certified = optimize_component_product_family_metaheuristic(
+        cost, disjoint, metaheuristic=shared
+    )
+    assert certified.final_status == "certified-infeasible"
+    assert certified.candidate.assignment == AssignmentScheme((0, 0))
+    assert certified.candidate.optimization.design is None
+    assert (
+        AssignmentResult(AssignmentScheme((0, 0)), np.inf, SearchOutcome.CERTIFIED_INFEASIBLE)
+        in certified.assignment_results
+    )
+    missed = optimize_component_product_family_metaheuristic(
+        cost,
+        overlapping,
+        metaheuristic=shared,
+        common_design=lambda regions: CommonDesignResult(False, None, np.inf, 0),
+    )
+    assert missed.final_status == "search-miss"
+    assert missed.candidate.optimization.design is None
+    assert missed.assignment_results == ()
 
 
 def test_metaheuristic_forwards_all_solver_options_and_reports_assignment_answers() -> None:

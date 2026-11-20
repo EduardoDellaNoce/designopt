@@ -82,10 +82,12 @@ from designoptpy.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
+    FamilyFinalStatus,
     FamilyOptimizationCandidate,
     FamilyStopReason,
     MetaheuristicFamilyResult,
     PatternKey,
+    SearchDiagnostics,
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
@@ -455,7 +457,14 @@ def optimize_component_product_family_metaheuristic(
     subproblem, as in :func:`optimize_component_product_family_exhaustive`. A group without a
     common-design witness gives the proposal positive infinity without a cost solve. A later
     proposal of the same assignment searches again, unless ``reuse_search_misses`` is set.
-    Finally, the selected assignment is solved (or read from this call's memo) and returned.
+    Finally, the selected assignment is solved (or read from this call's memo) and returned,
+    with ``final_status``, the outcome of that selected assignment.
+
+    A family without product variants (``regions=[]``) has nothing to search. The function
+    then checks every input that needs no region and returns the empty-family result: the
+    empty assignment, no design (cost ``+inf``, evidence reason ``"empty-family"``), no outer
+    output, zero counters, and ``final_status="empty-family"``. No callback runs: not the
+    cost, the metaheuristic, the constraints, or the finder.
 
     Without ``metaheuristic``, the built-in genetic algorithm runs with its default options of
     ten candidates and one hundred generations. A metaheuristic finds useful assignments within
@@ -467,7 +476,8 @@ def optimize_component_product_family_metaheuristic(
         ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
         region-width block per canonical group, in group-label order.
     regions : Sequence[RegionQuery]
-        One region per product variant, with one shared variable order and width.
+        One region per product variant, with one shared variable order and width. An empty
+        sequence gives the empty-family result.
     metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
         ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``. For ``n`` variants the
         integer bounds have ``n - 1`` entries: zeros and ``[1, 2, ..., n - 1]``. The objective and
@@ -523,8 +533,12 @@ def optimize_component_product_family_metaheuristic(
     Returns
     -------
     MetaheuristicFamilyResult
-        Selected assignment and its verified design, metaheuristic output, diagnostics, and the
-        conclusive assignment and subset answers of this call.
+        Selected assignment and its verified design, metaheuristic output, diagnostics, the
+        conclusive assignment and subset answers of this call, and ``final_status``:
+        ``"feasible"`` when the selected assignment has a verified design,
+        ``"certified-infeasible"`` when the memo of the call stores it without a design (a
+        group is certified infeasible), ``"search-miss"`` otherwise, and ``"empty-family"``
+        for ``regions=[]``. ``diagnostics.elapsed_seconds`` stays ``None``.
 
     Raises
     ------
@@ -534,9 +548,22 @@ def optimize_component_product_family_metaheuristic(
     ValueError
         Regions, options, labels, residuals, or solver proposals are invalid.
     """
-    if not regions:
-        raise ValueError("at least one component candidate region is required")
     generator = np.random.default_rng(rng)
+    if not regions:
+        # Check every input that needs no region; the empty family runs no callback.
+        _family_subset_search(
+            regions,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            variant_score_policy,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
+        )
+        _genetic_options(metaheuristic, metaheuristic_options)
+        return _empty_family_result()
     problem = _ComponentFamilyProblem.start(
         regions,
         cost_function,
@@ -597,7 +624,10 @@ def optimize_component_product_family_metaheuristic_runs(
         ``cost_function(design, assignment)`` returns the scalar family cost, as in
         :func:`optimize_component_product_family_metaheuristic`.
     regions : Sequence[RegionQuery]
-        One region per product variant, with one shared variable order and width.
+        One region per product variant, with one shared variable order and width. An empty
+        sequence gives one empty-family result per run, as
+        :func:`optimize_component_product_family_metaheuristic` does, without any model
+        callback; ``run_started`` is still called once per run.
     rngs : Sequence[numpy.random.Generator | int | None]
         Generator of each run, in run order; the number of entries is the number of runs.
         Each entry is converted once with ``numpy.random.default_rng``. An empty sequence
@@ -659,9 +689,9 @@ def optimize_component_product_family_metaheuristic_runs(
     Returns
     -------
     tuple[MetaheuristicFamilyResult, ...]
-        One result per generator, in run order. ``diagnostics.elapsed_seconds`` of each run
-        holds its wall-clock time in seconds, from the start of its search to its selected
-        assignment.
+        One result per generator, in run order, each with its ``final_status``.
+        ``diagnostics.elapsed_seconds`` of each run holds its wall-clock time in seconds, from
+        the start of its search to its selected assignment.
 
     Raises
     ------
@@ -709,11 +739,30 @@ def optimize_component_product_family_metaheuristic_runs(
     ``assignment_results`` instead of listed as certified infeasible. Its cost is positive
     infinity in both cases, so the genetic decisions do not change.
     """
-    if not regions:
-        raise ValueError("at least one component candidate region is required")
     if not isinstance(share_solved_assignments, bool):
         raise TypeError("share_solved_assignments must be a boolean")
     generators = [np.random.default_rng(rng) for rng in rngs]
+    if not regions:
+        # Check every input that needs no region; the empty family runs no model callback.
+        _family_subset_search(
+            regions,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            variant_score_policy,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
+        )
+        _genetic_options(metaheuristic, metaheuristic_options)
+        empty_results: list[MetaheuristicFamilyResult] = []
+        for run in range(len(generators)):
+            started = perf_counter()
+            if run_started is not None:
+                run_started(run)
+            empty_results.append(_empty_family_result(started=started))
+        return tuple(empty_results)
     shared: dict[PatternKey, SubproblemResult] | None = {} if share_solved_assignments else None
 
     def start_run() -> _ComponentFamilyProblem:
@@ -889,12 +938,57 @@ def _metaheuristic_run(
     memo = problem.search.memo
     if started is not None:
         memo.diagnostics.elapsed_seconds = perf_counter() - started
+    # The memo stores conclusive answers only: a design, or a certified-infeasible group. A
+    # selected assignment without a design that the memo does not hold is a search miss.
+    stored = memo.subproblems.get(assignment.groups)
+    final_status: FamilyFinalStatus
+    if selected.design is not None:
+        final_status = "feasible"
+    elif stored is not None and stored.design is None:
+        final_status = "certified-infeasible"
+    else:
+        final_status = "search-miss"
     return MetaheuristicFamilyResult(
         FamilyOptimizationCandidate(assignment, selected),
         outer_result.output,
         memo.diagnostics.snapshot(),
         memo.assignment_results(),
         memo.subset_results(),
+        final_status=final_status,
+    )
+
+
+def _empty_family_result(*, started: float | None = None) -> MetaheuristicFamilyResult:
+    """Return the metaheuristic result of a family without product variants.
+
+    Parameters
+    ----------
+    started : float | None, default=None, keyword-only
+        ``time.perf_counter`` value at the start of the run. With a value, the diagnostics
+        record the elapsed seconds; ``None`` leaves ``elapsed_seconds`` unset.
+
+    Returns
+    -------
+    MetaheuristicFamilyResult
+        The empty assignment without a design (cost ``+inf``, evidence reason
+        ``"empty-family"``), no outer output, a read-only snapshot of zero counters, no
+        assignment or subset answers, and ``final_status="empty-family"``.
+    """
+    diagnostics = SearchDiagnostics()
+    if started is not None:
+        diagnostics.elapsed_seconds = perf_counter() - started
+    return MetaheuristicFamilyResult(
+        FamilyOptimizationCandidate(
+            AssignmentScheme(()),
+            SubproblemResult(
+                None, np.inf, evidence=SubproblemEvidence("none", reason="empty-family")
+            ),
+        ),
+        None,
+        diagnostics.snapshot(),
+        (),
+        (),
+        final_status="empty-family",
     )
 
 

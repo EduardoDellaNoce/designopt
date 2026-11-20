@@ -437,6 +437,13 @@
 - The nested-options error of the component optimizers names `variant_score_policy` too: "set constraint_function,
   constraint_options, use_variant_score, and variant_score_policy on the family optimization; its common-design search inherits
   them".
+- `MetaheuristicFamilyResult` gains the keyword field `final_status`: `"feasible"`, `"certified-infeasible"`, `"search-miss"`, or
+  `"empty-family"`, the outcome of the selected assignment. `"certified-infeasible"` needs the memo of the call to store the
+  selected assignment without a design. Before, a caller had to infer the outcome from the design and `assignment_results`.
+- `optimize_component_product_family_metaheuristic` and `optimize_component_product_family_metaheuristic_runs` accept
+  `regions=[]`. They check every input that needs no region and return the empty assignment without a design, zero counters, and
+  `final_status="empty-family"`, without any model callback; the runs function returns one such result per generator. Before, they
+  raised `ValueError("at least one component candidate region is required")`. The exhaustive optimizers keep that error.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.
