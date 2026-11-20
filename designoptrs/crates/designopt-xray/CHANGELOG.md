@@ -30,6 +30,12 @@
   back to the same JSON value fails, naming its key.
 - Result signal: a workbook that sets none of the new rows reads the same configuration as before, except the three
   native-sheet values of the breaking item above.
+- The native window (`gui` feature) applies the display options: marker shape, size, fill, edge, width, and opacity
+  of the valid, bad, and infeasible classes; color, width, dash pattern, and opacity of the sample-box extensions and
+  casing and of the current box lines; the current box color in the lines, handles, box fields, and slider ranges;
+  axis label and legend font sizes; and selection patches. Sizes convert from points with the factor 4/3.
+  `patch_relative_width` sets the grab tolerance of a bound line, `max(w * (upper - lower), 6 GUI points)`.
+  Unset options keep the native look. The bundle and `export_svg` keep their fixed SVG style.
 
 ### Workbook violation colors read the Matplotlib color forms
 

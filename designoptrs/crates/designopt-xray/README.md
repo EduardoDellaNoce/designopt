@@ -468,7 +468,7 @@ Square plots in a wide panel would otherwise keep their column count and leave w
 
 | Tab | Content |
 | --- | --- |
-| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. For a model source, a checkbox above the panels makes Update Plot keep the projections whose sampling box did not change after a box-bound edit (off by default). |
+| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots; `draggable_lines_color` replaces the blue. For a model source, a checkbox above the panels makes Update Plot keep the projections whose sampling box did not change after a box-bound edit (off by default). |
 | System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
 | Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
 | Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. A response without a raw measure shows its dimensionless deficit, labelled `(deficit)` and without a unit. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class, with the share of all samples and a bar in the class color. A row under the pointer emphasizes its class in the plots, as a legend row does. |
@@ -588,6 +588,37 @@ Each projection holds two kinds of box lines:
 
 The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
 Where the two boxes coincide, the black casing shows on both sides of the blue edge.
+
+### Display options in the window
+
+`XRayConfig::display` holds the portable keys of the workbook style rows (see "Native exports and workbooks").
+Each unset key keeps the native style above, so a workbook without style rows keeps the native look.
+A set key replaces the native value of its element. The keys use the Matplotlib units: a point is 1/72 inch, and a
+GUI point of the window is 1/96 inch at 100 % scale, so every size key is multiplied by 4/3. The Display menu marker
+scale, marker opacity, and text scale still multiply the result. The options change no sample, label, count, or
+result, so the shown samples stay current.
+
+| Option | Element of the window | Rule |
+| --- | --- | --- |
+| `plot_options_valid` | good or valid dots | Each set key replaces the native value: shape (`marker`), extent `sqrt(s) * 4/3` (`s`), fill (`facecolors`), edge color (`edgecolors`), edge width `linewidths * 4/3`, and opacity (`alpha`). |
+| `plot_options_physically_infeasible` | physically infeasible rings | As above. The native ring is an unfilled circle. |
+| `plot_options_bad` | every violated-requirement class and the rejected class | `marker` replaces the per-requirement shapes and the rejected cross; `facecolors` replaces the requirement colors as fill. `edgecolors`, `s`, `linewidths`, and `alpha` as above. |
+| `plot_options_intervals` | the thin black dashed extensions of the box of the shown samples | `color`, width `linewidth * 4/3`, `linestyle` (`none` hides them), and `alpha`. |
+| `plot_options_box` | the black casing of that box | the same keys. |
+| `draggable_lines_color` | the current box: lines, edges, handles, box fields, and slider ranges | replaces the native blue in these elements only. The blue accent of buttons, status text, and selection marks stays. |
+| `draggable_line_options` | the current box lines and edges | width `linewidth * 4/3` replaces the base widths (a line under the pointer or in a drag keeps its native extra width); `linestyle` sets the extensions; `color` replaces `draggable_lines_color` in the plots; `alpha`. |
+| `patch_relative_width` | grab tolerance of a bound line | `w` gives the tolerance `max(w * (upper - lower), 6 GUI points)`, with the design-space length of the line's variable converted to GUI points on the plot axis. The minimum keeps a thin line usable on small plots, as the pixel minimum of DesignOptPy does. Without it, the native 6 GUI points. |
+| `patch_alpha`, `patch_options` | selection patches | When either is set, a band surrounds each bound line: fill `facecolor` (default the color of the current box lines) at opacity `patch_alpha` (default 0.01, the DesignOptPy default), and edge `edgecolor` with width `linewidth * 4/3` (default no edge). Its half-width is `w * (upper - lower)` without the minimum, as in DesignOptPy, or 6 GUI points without `patch_relative_width`, so the band shows the grab area. Without either option, no band is drawn. |
+| `axis_labels_options` | axis labels | `fontsize * 4/3` (times the text scale) and `color` replace the native label size and color. |
+| `legend_options` | legend class rows | `fontsize * 4/3` (times the text scale) replaces the native size. |
+
+Shapes: `o` circle, `s` square, `^` upward triangle, `v` downward triangle, `D` diamond, `X` filled diagonal cross,
+`P` filled upright cross (two filled bars), and the thin strokes `x` and `+`. A thin stroke has the color `edgecolors`,
+else `facecolors`, else the class color. A shape keeps the native fill and edge of its class unless `facecolors` or
+`edgecolors` replace them, so a violated class with `marker` `D` draws an open diamond in the requirement color.
+The legend and the class tables draw each class with the look of the plots. A dot with a style key is a polygon, not
+the prerasterized disc of a native dot, and the white outline of the Display menu applies only to native dots.
+The bundle and `export_svg` keep their fixed SVG style; the display options apply to the window only.
 
 Editing rules:
 
