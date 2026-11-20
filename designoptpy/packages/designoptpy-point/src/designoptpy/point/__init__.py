@@ -27,6 +27,7 @@ from designoptpy.point.differentiation import (
 )
 from designoptpy.point.evaluation import (
     EvaluationOptions,
+    ObjectiveBaseTerms,
     ObjectiveEvaluator,
     ScalarizationOptions,
     evaluate_optimization_constraint,
@@ -270,6 +271,7 @@ __all__ = [
     "NelderMeadIteration",
     "NelderMeadOptions",
     "NonlinearConstraints",
+    "ObjectiveBaseTerms",
     "ObjectiveEvaluation",
     "ObjectiveEvaluator",
     "ObjectiveLogger",

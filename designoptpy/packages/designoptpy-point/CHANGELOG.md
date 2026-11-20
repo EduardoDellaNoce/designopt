@@ -103,6 +103,11 @@ This distribution provides point optimization: the search for one best design. I
   `constraint_selection="scalar-merit"` keeps the scalar comparison. A merit term in `EvaluationOptions` has an effect only there, and setting one with `"feasible-first"` raises `ValueError`.
   Tradeoff: directly constrained population results move, and a run can use more evaluations. Problems without constraints do not change.
 - Population iteration records keep `population_constraint_excess`, the excess that selection used.
+- **Breaking:** `objective_base_terms` returns an `ObjectiveBaseTerms` record instead of a tuple of four matrices.
+  The record keeps `raw`, `nominal`, `lower`, and `upper` and adds the term-definition masks `has_nominal`, `has_lower`, and `has_upper`: True per objective column where the target is defined (not NaN).
+  Scalarization selects the term of each column with these masks. A defined term of a zero-weight column is the exact `0.0`.
+  Before, an overflowing deviation of a zero-weight column gave NaN and two NumPy warnings; every result that was finite before is unchanged.
+  Limit: a mask marks a declared target; it does not certify a finite term.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

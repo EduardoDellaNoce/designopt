@@ -128,10 +128,12 @@ class ScalarizationOptions(ImmutableArrayRecord):
     Notes
     -----
     The evaluator selects one term per objective column before linear, quadratic, or worst-case
-    aggregation. If either limit is non-NaN, it selects its weighted violation, and it adds both
-    violations when both limits exist. Otherwise, it selects weighted absolute nominal deviation
-    when the nominal value is non-NaN. If no target term exists, it selects the weighted raw
-    objective. This selection does not add all four term families.
+    aggregation. The selection reads the term-definition masks of :class:`ObjectiveBaseTerms`:
+    a target is defined when it is not NaN. If either limit is defined, it selects its weighted
+    violation, and it adds both violations when both limits exist. Otherwise, it selects
+    weighted absolute nominal deviation when the nominal value is defined. If no target term
+    exists, it selects the weighted raw objective. This selection does not add all four term
+    families. A zero weight gives the exact term 0.0 in a defined family.
 
     For an omitted divisor, the evaluator tries upper minus lower, absolute upper, absolute
     lower, then absolute nominal. It uses the first positive finite value in that order. If none
@@ -427,31 +429,94 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
     return result
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ObjectiveBaseTerms(ImmutableArrayRecord):
+    """Four weighted objective term families and the masks of the declared targets.
+
+    :func:`objective_base_terms` returns this record. The four matrices hold, for each design
+    row and objective column, the weighted raw value, the weighted nominal deviation, and the
+    weighted lower and upper target violations. The three masks mark, per objective column,
+    whether a nominal target, a lower limit, or an upper limit is defined. Scalarization reads
+    the masks to select one term per column (see :class:`ScalarizationOptions`).
+
+    A NaN target means "no target declared", not "unobserved value". A mask is therefore
+    ``~isnan(target)`` of the expanded target, a property of the options only. An undefined
+    target gives NaN entries in its term matrix. A defined target gives no NaN entry: a
+    zero-weight column holds exactly ``0.0``, also where the unweighted term overflows. Such a
+    mask is called a term-definition mask.
+
+    Limit: a mask marks a declared target. It does not certify that the term is finite. A
+    nonzero weight times an overflowing deviation is positive or negative infinity.
+
+    Attributes
+    ----------
+    raw : FloatArray
+        Weight times the objective value, shape (n_samples, n_objectives).
+    nominal : FloatArray
+        Weight times ``abs(value - nominal)``, shape (n_samples, n_objectives). NaN in a
+        column without a nominal target.
+    lower : FloatArray
+        Weight times ``max(lower - value, 0) / normalization``, shape (n_samples,
+        n_objectives). NaN in a column without a lower limit. A lower limit of negative
+        infinity gives a zero violation.
+    upper : FloatArray
+        Weight times ``max(value - upper, 0) / normalization``, shape (n_samples,
+        n_objectives). NaN in a column without an upper limit. An upper limit of positive
+        infinity gives a zero violation.
+    has_nominal : BoolArray
+        True where the column has a nominal target, shape (n_objectives,).
+    has_lower : BoolArray
+        True where the column has a lower limit (also negative infinity), shape (n_objectives,).
+    has_upper : BoolArray
+        True where the column has an upper limit (also positive infinity), shape (n_objectives,).
+    """
+
+    raw: FloatArray
+    nominal: FloatArray
+    lower: FloatArray
+    upper: FloatArray
+    has_nominal: BoolArray
+    has_lower: BoolArray
+    has_upper: BoolArray
+
+
 def objective_base_terms(
     values: FloatArray, options: ScalarizationOptions | None = None
-) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return weighted raw, nominal, lower, and upper objective terms.
+) -> ObjectiveBaseTerms:
+    """Return the weighted raw, nominal, lower, and upper objective terms with target masks.
 
     The function returns four weighted matrices for raw values, nominal deviations, and lower
     and upper target violations. Target violations use positive parts divided by positive
-    normalization factors.
+    normalization factors. The three masks of the result mark the defined (not NaN) nominal,
+    lower, and upper targets of each objective column.
+
+    A zero-weight column has the term ``0.0`` in every defined family. The function sets these
+    entries directly and does not compute ``0 * deviation``, so an overflowing deviation such as
+    ``1e308 - (-1e308)`` gives no NaN and no NumPy warning. All other entries are the products
+    of the weight and the unweighted term.
 
     Parameters
     ----------
     values : FloatArray
-        Objective values with samples in rows and objectives in columns. A
-        one-dimensional input is treated as one objective.
+        Finite objective values with samples in rows and objectives in columns. A
+        one-dimensional input is treated as one objective. Zero rows are allowed.
     options : ScalarizationOptions | None
         Per-output weights, normalization divisors, nominal values, and lower/upper targets.
         :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns
     -------
-    tuple[FloatArray, FloatArray, FloatArray, FloatArray]
-        Weighted raw, nominal-deviation, lower-violation, and upper-violation
-        matrices, in that order. Each has shape ``(n_samples, n_objectives)``;
-        omitted or NaN targets produce NaN entries in the corresponding term.
-        Outward infinite limits produce zero violations, rather than omitted terms.
+    ObjectiveBaseTerms
+        The four term matrices, each of shape ``(n_samples, n_objectives)``, and the three
+        masks of shape ``(n_objectives,)``. Omitted or NaN targets produce NaN entries in the
+        corresponding term. Outward infinite limits produce zero violations, rather than
+        omitted terms, and their masks are True.
+
+    Raises
+    ------
+    ValueError
+        The values are not a finite sample-major matrix, a row has no column, a normalization
+        divisor is not positive and finite, or a finite lower target exceeds its upper target.
     """
 
     options = _DEFAULT_SCALARIZATION if options is None else options
@@ -478,13 +543,39 @@ def objective_base_terms(
     paired = np.isfinite(lower) & np.isfinite(upper)
     if np.any(lower[paired] > upper[paired]):
         raise ValueError("lower targets must not exceed upper targets.")
+    has_nominal = ~np.isnan(nominal)
+    has_lower = ~np.isnan(lower)
+    has_upper = ~np.isnan(upper)
     raw = weights * base
-    nominal_term = weights * np.abs(base - nominal)
-    lower_term = weights * np.maximum(lower - base, 0.0) / normalization
-    upper_term = weights * np.maximum(base - upper, 0.0) / normalization
-    lower_term[:, np.isnan(lower)] = np.nan
-    upper_term[:, np.isnan(upper)] = np.nan
-    return raw, nominal_term, lower_term, upper_term
+    # A zero weight gives the exact term 0.0. Compute the products only in weighted columns, so an
+    # overflowing deviation of a zero-weight column cannot give 0 * inf = NaN.
+    weighted = weights != 0.0
+    nominal_term = np.zeros_like(base)
+    lower_term = np.zeros_like(base)
+    upper_term = np.zeros_like(base)
+    nominal_term[:, weighted] = weights[weighted] * np.abs(base[:, weighted] - nominal[weighted])
+    lower_term[:, weighted] = (
+        weights[weighted]
+        * np.maximum(lower[weighted] - base[:, weighted], 0.0)
+        / normalization[weighted]
+    )
+    upper_term[:, weighted] = (
+        weights[weighted]
+        * np.maximum(base[:, weighted] - upper[weighted], 0.0)
+        / normalization[weighted]
+    )
+    nominal_term[:, ~has_nominal] = np.nan
+    lower_term[:, ~has_lower] = np.nan
+    upper_term[:, ~has_upper] = np.nan
+    return ObjectiveBaseTerms(
+        raw=raw,
+        nominal=nominal_term,
+        lower=lower_term,
+        upper=upper_term,
+        has_nominal=has_nominal,
+        has_lower=has_lower,
+        has_upper=has_upper,
+    )
 
 
 def _normalization_factors(nominal: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
@@ -629,7 +720,8 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
 
     The function prefers target violation terms when target limits exist, then nominal
     deviations, then raw objectives. This priority supplies one applicable term per objective
-    column.
+    column. The term-definition masks of :class:`ObjectiveBaseTerms` decide the selection, so a
+    declared target selects its term also when that term is not finite.
 
     With both limits, the term is the sum of the lower and upper violations. With one limit, it
     is that violation. A limit term replaces the raw value, so a column with limits measures
@@ -650,17 +742,18 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
         nonnegative, so these terms take the sign of the weight. A raw term is the weight times
         the objective value. Weights are finite but may be negative.
     """
-    raw, nominal, lower, upper = objective_base_terms(values, options)
-    both = lower + upper
-    terms = raw.copy()
-    has_nominal = ~np.isnan(nominal)
-    terms[has_nominal] = nominal[has_nominal]
-    has_both = ~np.isnan(both)
-    terms[has_both] = both[has_both]
-    only_lower = np.isnan(upper) & ~np.isnan(lower)
-    only_upper = np.isnan(lower) & ~np.isnan(upper)
-    terms[only_lower] = lower[only_lower]
-    terms[only_upper] = upper[only_upper]
+    base_terms = objective_base_terms(values, options)
+    # Select per column from the lowest to the highest priority with the masks.
+    terms = base_terms.raw.copy()
+    has_lower, has_upper = base_terms.has_lower, base_terms.has_upper
+    nominal_only = base_terms.has_nominal & ~has_lower & ~has_upper
+    terms[:, nominal_only] = base_terms.nominal[:, nominal_only]
+    only_lower = has_lower & ~has_upper
+    terms[:, only_lower] = base_terms.lower[:, only_lower]
+    only_upper = has_upper & ~has_lower
+    terms[:, only_upper] = base_terms.upper[:, only_upper]
+    both = has_lower & has_upper
+    terms[:, both] = base_terms.lower[:, both] + base_terms.upper[:, both]
     return terms
 
 
