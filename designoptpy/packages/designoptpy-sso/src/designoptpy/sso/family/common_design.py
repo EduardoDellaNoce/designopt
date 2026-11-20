@@ -1417,7 +1417,10 @@ def _search_common_design(
     diagnostic_score = np.inf
     parts: list[FloatArray] = []
     if settings.known_designs is not None:
-        parts.append(_candidate_matrix(settings.known_designs, dimension, "known_designs"))
+        known = _candidate_matrix(settings.known_designs, dimension, "known_designs")
+        # An empty known-design matrix adds no row, so an empty pool skips the ranking.
+        if known.shape[0]:
+            parts.append(known)
     if settings.check_existing_samples:
         parts.extend(
             samples

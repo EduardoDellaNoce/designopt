@@ -425,6 +425,8 @@
   `find_common_design` scores, and those of them inside the exact common bounds with a signed score at most zero, counted before the
   physical check. `SearchDiagnostics` gains the same two counters, summed over the common-design searches of a family call. Before,
   the search reported only the scored rows (`evaluations`), so the size of the retained-sample step and its candidates were unknown.
+  A `known_designs` matrix with zero rows now gives an empty pool with zero counts; before, step 2 raised `ValueError` from an
+  empty ranking, although an empty known-design input is documented as allowed.
 - Add `variant_score_policy: DeficitScoringPolicy | None = None` to `component_cumulative_score`, `CommonDesignOptions`,
   `component_product_family_constraints`, `optimize_component_product_family_exhaustive`,
   `optimize_component_product_family_metaheuristic`, and `optimize_component_product_family_metaheuristic_runs`. It sets the

@@ -11,7 +11,7 @@ a certified result proves that a group is infeasible.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Never
 
 import numpy as np
@@ -523,9 +523,11 @@ def test_common_design_reports_pooled_and_member_row_counts() -> None:
     The boxes ``[0, 2]`` and ``[1, 3]`` on the domain ``[0, 4]`` share ``[1, 2]``. Of the five
     known designs ``0.5, 1.5, 2.5, 1.2, 3.5``, only ``1.5`` and ``1.2`` lie in both boxes, so the
     pool has 5 rows and 2 member rows. A grouping of the two variants searches only the pair
-    (the whole group is the stored pair answer), so its diagnostics hold the same totals.
+    (the whole group is the stored pair answer), so its diagnostics hold the same totals. An
+    empty known-design matrix gives an empty pool, so both counts are zero.
 
-    Regression: The counts are missing, or they count rows outside a region.
+    Regression: The counts are missing, they count rows outside a region, or an empty pool
+    raises.
     """
     domain = Box([0.0], [4.0])
     regions = [
@@ -545,6 +547,8 @@ def test_common_design_reports_pooled_and_member_row_counts() -> None:
     assert grouping.complete
     diagnostics = grouping.diagnostics
     assert (diagnostics.pooled_rows, diagnostics.pooled_member_rows) == (5, 2)
+    empty = find_common_design(regions, replace(options, known_designs=np.empty((0, 1))))
+    assert (empty.pooled_rows, empty.pooled_member_rows) == (0, 0)
 
 
 @dataclass(frozen=True)
