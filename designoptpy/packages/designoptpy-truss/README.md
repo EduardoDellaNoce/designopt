@@ -1,6 +1,6 @@
 # designoptpy-truss
 
-This package provides truss analysis, plotting, and parametric design models.
+This package provides truss analysis, plotting, parametric design models, and topology catalogues.
 This package has its own installation and version. Import its functions through `designoptpy.truss`.
 
 - After publication, install with `python -m pip install designoptpy-truss`.
@@ -255,6 +255,54 @@ A tube evaluator raises `TrussDesignRejectedError` for the whole call when its f
 For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.
 This parameterization avoids invalid independent radius and thickness draws.
 The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nearly equal squared radii.
+
+## Topology catalogues
+
+The module `designoptpy.truss.topologies` names truss topologies for teaching studies; `designoptpy.truss` exports its functions.
+A topology is the node layout, the bars (connectivity), the supports, and the loads of a truss.
+A movable coordinate is a node coordinate that a design chooses; the base node positions hold NaN there.
+"Planar" means two coordinates per node and "spatial" three.
+The number before `-bar` counts the bars, and the number before `-coordinate` counts the movable coordinates.
+Each name has one spelling; another spelling raises `ValueError` that lists the valid names.
+
+| Function | Names | Contents | Units |
+| --- | --- | --- | --- |
+| `truss_topology(name)` | `TRUSS_TOPOLOGY_NAMES`: `2-bar-planar`, `4-bar-planar`, `2-coordinate-planar`, `6-bar-planar`, `18-bar-planar`, `38-bar-planar`, `12-bar-spatial`, `21-bar-spatial`, `39-bar-spatial`, `crane-jib` | `TrussTopology`: `definition`, `initial_design` (start of the movable coordinates), `design_space` (a `Box`, or `None` without movable coordinates), `figure_size_multiplier`, `camera_position` | m, N (60 kN; the crane jib 12 kN) |
+| `bar_property_truss_study(name)` | `BAR_PROPERTY_TRUSS_STUDY_NAMES`: `2-bar-planar`, `4-bar-planar`, `6-bar-planar`, `18-bar-planar`, `38-bar-planar`, `12-bar-spatial`, `21-bar-spatial`, `39-bar-spatial` | `BarPropertyTrussStudy`: a fixed-node `definition` and the SSO settings `maximum_iterations_per_phase`, `growth_rate`, `trimming_passes` | m, N |
+| `movable_node_truss_study(name)` | `MOVABLE_NODE_TRUSS_STUDY_NAMES`: `2-coordinate-planar`, `4-coordinate-planar`, `16-coordinate-planar`, `36-coordinate-planar`, `9-coordinate-spatial`, `18-coordinate-spatial`, `36-coordinate-spatial` | `MovableNodeTrussStudy`: `definition`, bar `cross_section_area`, `young_modulus`, `density`, `units` (`TrussUnits`), `initial_design`, `displacement_design_space`, `mass_design_space`, and the settings of the displacement, mass, and combined studies | mm, N, kg, MPa |
+
+The movable coordinates follow the order of `evaluate_movable_node_truss`: the coordinates of the first movable node, then those of the next movable node (node-major order).
+`initial_design`, the design spaces, and the evaluator columns share this order, so a start evaluates directly:
+
+```python
+from designoptpy.truss import evaluate_movable_node_truss, truss_topology
+
+topology = truss_topology("4-bar-planar")
+result = evaluate_movable_node_truss(
+    topology.initial_design[None, :],
+    topology.definition,
+    cross_section_areas=1e-4,
+    young_moduli=210e9,
+)
+print(result.physical_feasibility[0, -1])  # -inf: the start is rigid
+```
+
+Every entry is rigid at its start, and every start lies inside its design spaces.
+The values are teaching benchmarks, not optimized designs.
+The bar-property studies use the library geometry at its start, except `4-bar-planar`, whose node 1 is at (1, 0) instead of (1, 0.5).
+The movable-node studies read the library coordinates as millimetres with a 1000 N load.
+`36-coordinate-spatial` divides the `39-bar-spatial` coordinates by 5 and has a 50 N load.
+The combined displacement-and-mass study uses the displacement design space and growth rate.
+
+The SSO settings are plain values, because the truss package does not import the SSO package.
+`trimming_passes` is text with the spelling of the SSO `TrimmingPasses` values (`"single"`, `"reduced"`, `"full"`), which the SSO options accept directly.
+Pass `maximum_iterations_per_phase` to both phase limits of the SSO options.
+
+`camera_position` is a viewpoint in data coordinates for spatial figures.
+To convert it to Matplotlib view angles, let `d = camera_position - target`, where `target` is the center of the bounding box of the plotted nodes.
+Then `azim = degrees(atan2(d_y, d_x))` and `elev = degrees(atan2(d_z, hypot(d_x, d_y)))`.
+The angles give the viewpoint exactly only with equal axis scaling (`ax.set_aspect("equal")`), because Matplotlib applies them to the scaled plot box.
+`figure_size_multiplier` scales a requested figure size for larger trusses.
 
 ## Prepared geometry and repeated batches
 

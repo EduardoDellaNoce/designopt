@@ -44,6 +44,18 @@ This distribution provides truss analysis, plotting, and parametric design model
   physically infeasible. The score still does not gate the solve, and the batch continues. An unknown policy name raises
   `ValueError` before any model work. Reason: an estimator can mark an undefined material, such as a lookup outside its
   table, with NaN; the default stays strict because a NaN score more often means a broken estimator.
+- New module `designoptpy.truss.topologies` with three catalogues, exported from `designoptpy.truss`.
+  `truss_topology(name)` returns one of ten library topologies (`TRUSS_TOPOLOGY_NAMES`, record `TrussTopology`): the
+  base geometry with NaN at the movable coordinates, the node-major start `initial_design`, its `design_space`, a
+  `figure_size_multiplier`, and an optional `camera_position`, in metres and newtons. The entries range from the
+  two-bar truss to a 444-bar crane jib. `bar_property_truss_study(name)` returns eight fixed-node topologies with the
+  SSO settings of the bar-property teaching study (`BarPropertyTrussStudy`). `movable_node_truss_study(name)` returns
+  seven movable-node topologies in millimetres with bar properties, `TrussUnits`, displacement and mass design spaces,
+  and the settings of the displacement, mass, and combined studies (`MovableNodeTrussStudy`). Each name has one
+  spelling, without aliases; an unknown name raises `ValueError` that lists the valid names. Every entry is rigid at
+  its start. Before, only `two_bar_definition` existed; `truss_topology("2-bar-planar").definition` equals it.
+  Limit: `trimming_passes` is text with the SSO `TrimmingPasses` spelling, because the truss package does not import
+  the SSO package.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.
