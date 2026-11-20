@@ -90,7 +90,9 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// Limits (not ported from DesignOptPy): plain text instead of math text (`x1`, `×`); no filled
 /// contour field and no automatic Matplotlib contour levels; ring names and stack notes use the
 /// placement rules above instead of the DesignOptPy search for free space; markers outside the
-/// axis limits are clipped.
+/// axis limits are clipped. The one-column print layout of DesignOptPy (`column="single"`: a
+/// four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not ported; set the
+/// panel size through `plot.width` and `plot.height` instead.
 ///
 /// Errors: the errors of [`population_stage_data`](super::population_stage_data), invalid `plot`
 /// options, more design markers than `plot.max_points`, and a figure wider or taller than 32768

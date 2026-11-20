@@ -285,7 +285,9 @@ global best positions). `designopt_examples::population_stages` converts `design
   its slot (faded when absent), and one figure size for all frames, so the frames can be written as
   a numbered sequence.
 - `plot.width` and `plot.height` are the size of each panel; about 330 by 300 pixels give the
-  proportions of the DesignOptPy figure.
+  proportions of the DesignOptPy figure. The one-column print layout of DesignOptPy
+  (`column="single"`: a four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not
+  ported; set a smaller `plot.width` and `plot.height` for a column figure.
 
 ## Sampled boundaries and spatial scenes
 
