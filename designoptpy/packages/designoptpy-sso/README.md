@@ -1070,6 +1070,8 @@ Final measure and unavailable values:
   For example, consolidation does not grow, a rolled-back batch does not trim or test convergence, and a batch that meets `consolidation_purity` does not trim. `IterationTimings` lists the rules.
   The iteration total is always measured. Both box and component metrics hold `time_elapsed_trimming_order` and `time_elapsed_leanness`.
   The timing views stack a `NaN` stage time as zero seconds, because the stage did not run, and leave out a stage that ran in no iteration.
+  The box timing views draw the stages `adapt_growth_rate`, `grow`, `generate`, `evaluate`, `label`, `count`, `measure`, `trimming_order`, `trim`, `leanness`, and `convergence`; the component views add `shape` and `prepare`.
+  Iteration time that no recorded stage covers reads as "not attributed to a stage".
 
 Measure estimates:
 

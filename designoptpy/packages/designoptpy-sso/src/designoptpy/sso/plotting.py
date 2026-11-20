@@ -2728,6 +2728,9 @@ def plot_selective_projection(
         style_context.close()
 
 
+# Stage keys (the ``time_elapsed_<key>`` metric fields) and display labels of the timing views,
+# in drawing order. Box runs record every stage of their table, including the trimming order
+# and leanness, so no recorded stage time reads as "not attributed to a stage".
 _BOX_TIME_STAGES: tuple[tuple[str, str], ...] = (
     ("adapt_growth_rate", "adapt growth rate"),
     ("grow", "grow"),
@@ -2736,7 +2739,9 @@ _BOX_TIME_STAGES: tuple[tuple[str, str], ...] = (
     ("label", "label"),
     ("count", "count labels"),
     ("measure", "measure"),
+    ("trimming_order", "trimming order"),
     ("trim", "trim"),
+    ("leanness", "leanness"),
     ("convergence", "convergence check"),
     ("iteration", "iteration"),
 )

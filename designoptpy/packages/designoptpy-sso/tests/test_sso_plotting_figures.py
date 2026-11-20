@@ -1788,6 +1788,62 @@ def test_timing_view_stacks_stages_that_ran() -> None:
     assert bars
 
 
+def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
+    """Box timing views draw the recorded trimming-order and leanness times as stages.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each of the two iterations takes 0.1 s: grow 0.03 s, trimming order 0.02 s, trim 0.03 s,
+    and leanness 0.02 s. The stages therefore account for the whole iteration time. Both
+    stages must appear by name, and no time may read "not attributed to a stage". Without
+    the two stages, 0.04 s of each iteration (40 % of the run) would read as unattributed.
+
+    Regression: box runs record trimming-order and leanness times, but the box timing views
+    left them out and reported that time as not attributed to a stage.
+    """
+    metrics = replace(
+        _full_box_metrics(),
+        time_elapsed_grow=np.array([0.03, 0.03]),
+        time_elapsed_trimming_order=np.array([0.02, 0.02]),
+        time_elapsed_trim=np.array([0.03, 0.03]),
+        time_elapsed_leanness=np.array([0.02, 0.02]),
+    )
+    figures = plot_box_metrics(metrics)
+    # Stage names stand in the legends, on the bar containers, and as row tick labels.
+    labels = (
+        [
+            text.get_text()
+            for figure in figures
+            for legend in [*figure.legends, *(axis.get_legend() for axis in figure.axes)]
+            if legend is not None
+            for text in legend.get_texts()
+        ]
+        + [
+            str(container.get_label())
+            for figure in figures
+            for axis in figure.axes
+            for container in axis.containers
+        ]
+        + [
+            tick.get_text()
+            for figure in figures
+            for axis in figure.axes
+            for tick in axis.get_yticklabels()
+        ]
+        + [text.get_text() for figure in figures for axis in figure.axes for text in axis.texts]
+    )
+    assert any(label.startswith("trimming order") for label in labels)
+    assert any(label.startswith("leanness") for label in labels)
+    assert not any("not attributed" in label for label in labels)
+
+
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
     """The good and bad stack uses the recorded good counts.
 
