@@ -1,0 +1,41 @@
+{
+  "description": "Weighted top-down fits of a degree-1 polynomial model (DesignOptPy train_top_down with training_weight_function). The trainer evaluates the initial designs, calls the weight rule with the evaluated measures and the normalized limits, and fits with those weights. One round proposes the fixed design 0.45; the trainer then refits the retained rows followed by the new row, with weights recomputed for these rows. Weight rule 'inverse-one-plus-nearest-limit-distance': w = 1 / (1 + min(|m - lower|, |m - upper|)), with NaN propagation (numpy.minimum); the trainer sets the weight of a row with an infinite measure (a rejected design) to zero, and the fit leaves that row out. Measure 'square': m = x^2. Measure 'square-rejected-above-0.9': m = x^2 for x < 0.9, otherwise +inf. A missing upper limit is +inf. Weights are those stored by each fit (retained rows only, in fit order). Predictions are the model means at query_designs. Tolerances: predictions 1e-12 * max(1, |b|); weights 1e-15 absolute.",
+  "cases": [
+    {
+      "name": "line-model-two-limits",
+      "degree": 1,
+      "design_space": [[0.0], [1.0]],
+      "lower_limits": [0.1],
+      "upper_limits": [0.5],
+      "measure": "square",
+      "weight_rule": "inverse-one-plus-nearest-limit-distance",
+      "initial_designs": [[0.0], [0.5], [1.0]],
+      "proposed_design": [0.45],
+      "query_designs": [[0.0], [0.25], [0.5], [0.75], [1.0]],
+      "expected": {
+        "initial_weights": [0.9090909090909091, 0.8695652173913044, 0.6666666666666666],
+        "initial_predictions": [-0.076388888888889, 0.16666666666666657, 0.40972222222222215, 0.6527777777777777, 0.8958333333333333],
+        "final_weights": [0.9090909090909091, 0.8695652173913044, 0.6666666666666666, 0.9070294784580498],
+        "final_predictions": [-0.119356024406381, 0.1237286811732705, 0.366813386752922, 0.6098980923325735, 0.852982797912225]
+      }
+    },
+    {
+      "name": "line-model-rejected-design",
+      "degree": 1,
+      "design_space": [[0.0], [1.0]],
+      "lower_limits": [0.1],
+      "upper_limits": [{"state": "nonfinite", "value": "positive_infinity"}],
+      "measure": "square-rejected-above-0.9",
+      "weight_rule": "inverse-one-plus-nearest-limit-distance",
+      "initial_designs": [[0.0], [0.5], [1.0]],
+      "proposed_design": [0.45],
+      "query_designs": [[0.0], [0.25], [0.5], [0.75], [1.0]],
+      "expected": {
+        "initial_weights": [0.9090909090909091, 0.8695652173913044],
+        "initial_predictions": [3.1667793985245824e-17, 0.12500000000000006, 0.2500000000000001, 0.37500000000000017, 0.5000000000000001],
+        "final_weights": [0.9090909090909091, 0.8695652173913044, 0.9070294784580498],
+        "final_predictions": [-0.0012102689486552989, 0.11870110024449873, 0.23861246943765274, 0.3585238386308068, 0.4784352078239608]
+      }
+    }
+  ]
+}

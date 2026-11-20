@@ -482,6 +482,10 @@ impl TrainableModel for StepwiseLinearSurrogate {
         self.diagnostics = Some(diagnostics);
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 
     /// Return a predictor count only when every fitted output has the same number of selected nonconstant terms.
     fn n_predictors(&self) -> Option<usize> {

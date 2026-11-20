@@ -301,6 +301,10 @@ impl TrainableModel for RegressionFactorySurrogate {
         let carried = self.carried.take();
         self.fit_in_sequence(samples, measures, weights, carried)
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 }
 
 impl RegressionFactorySurrogate {

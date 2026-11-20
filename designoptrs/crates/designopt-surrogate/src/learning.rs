@@ -680,6 +680,9 @@ where
 }
 
 /// Sample initial uniform observations, then combine boundary and exploration proposals.
+/// This basic route fits and updates without observation weights and has no fitter slot. For training weights that
+/// are recomputed at every fit, run [`crate::train_learning_workflow`] with a `ScheduledTopDownStrategy` and a
+/// [`crate::TrainingWeightFitter`] in the fitter slot.
 pub fn train_top_down<M, F, E, R>(
     factory: F,
     evaluate: E,

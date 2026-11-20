@@ -260,6 +260,10 @@ impl TrainableModel for KernelRidgeSurrogate {
         self.numerical_rank = Some(rank);
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 }
 
 impl SurrogateModel for KernelRidgeSurrogate {

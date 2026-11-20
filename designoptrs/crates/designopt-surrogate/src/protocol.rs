@@ -176,6 +176,16 @@ pub trait TrainableModel: PredictionModel {
         self.fit(samples, measures)
     }
 
+    /// Return true when `fit_weighted` with `Some(weights)` fits with those weights, false when it rejects them.
+    ///
+    /// Output: the weight capability of the model type, without a fit. The default is false, as the default
+    /// `fit_weighted` rejects supplied weights. A model that overrides `fit_weighted` to apply the weights returns true.
+    /// The answer does not check particular weight values; `fit_weighted` still validates them.
+    /// `TrainingWeightFitter` reads it before any physical evaluation, so an unweighted model costs no evaluation.
+    fn supports_sample_weights(&self) -> bool {
+        false
+    }
+
     /// Fit paired observations using a quadratic residual weight matrix `W`.
     /// The finite square matrix has one row and column per raw training row.
     /// Supporting models filter both matrix axes with accepted finite paired rows.
@@ -304,6 +314,10 @@ impl<T: TrainableModel + ?Sized> TrainableModel for Box<T> {
         w: Option<ArrayView1<'_, f64>>,
     ) -> Result<()> {
         (**self).fit_weighted(x, y, w)
+    }
+    /// Forward the weight capability of the boxed model.
+    fn supports_sample_weights(&self) -> bool {
+        (**self).supports_sample_weights()
     }
     /// Forward paired observations and their quadratic weight matrix to the boxed model.
     /// Preserve the model's matrix validation, fit result, and unsupported-operation error.

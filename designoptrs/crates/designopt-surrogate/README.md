@@ -516,6 +516,20 @@ An installed selector owns its sampler settings. The strategy fields `candidate_
 The native optimizers and random generators differ from SciPy and NumPy, so seeded runs propose other designs than DesignOptPy.
 A preset is a starting choice. It does not certify the accuracy of the trained model.
 
+`TrainingWeightFitter` recomputes the observation weights of every row at every fit (training weights).
+It is the native form of the DesignOptPy `training_weight_function` of `train_top_down`.
+Install it in the fitter slot of `train_learning_workflow` with the limits of the `ScheduledTopDownStrategy`.
+Before each fit, it calls its `TrainingWeightFunction` with the selected responses of the fit rows and the limits.
+The initial fit passes the evaluated rows in evaluation order. An append stage refits the retained rows, then the new batch.
+A row with a nonfinite response (a rejected design) gets the weight zero; the model checks the other weights.
+The runner creates each new model before its evaluation and calls `validate_model`, so a model whose
+`supports_sample_weights` is false fails before any expensive evaluation. A resumed model is checked before any work.
+With this fitter, the `gaussian` preset model fails that check, and the `point-prediction` preset model fits with the weights.
+DesignOptPy rejects weights for both default models, so a point-prediction preset run with weights works only in DesignOptRs.
+Large weights near a limit make the rows near the limit dominate the fit, a local weighted least-squares fit.
+Weights cannot repair a model that is too simple near the limits, and a narrow weight profile can make the fit rank deficient.
+The basic `train_top_down` has no fitter slot and fits without weights. `LEARNING_WORKFLOWS.md` has an example.
+
 ## Classification and scope
 
 `ClassificationPredicate` retains the selected response group and normalized limit arrays.

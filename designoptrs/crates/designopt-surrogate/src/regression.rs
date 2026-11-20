@@ -211,6 +211,10 @@ impl TrainableModel for LinearSurrogate {
         self.commit(data, coefficients, rank, start);
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 
     /// Fit finite paired rows with the existing generalized least-squares solver.
     /// The finite symmetric positive-semidefinite matrix addresses both axes of raw observations.
@@ -376,6 +380,10 @@ impl TrainableModel for PolynomialSurrogate {
         self.exponents = Some(exponents);
         self.coefficients = Some(array(&coefficients));
         Ok(())
+    }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
     }
 
     fn n_predictors(&self) -> Option<usize> {
