@@ -6228,8 +6228,14 @@ impl XRayApp {
                 } else {
                     ""
                 };
+                // The display options can give the current box another color than blue.
+                let line = if plot_box_color(&self.session.domain.config().display) == BOX_COLOR {
+                    "blue box line"
+                } else {
+                    "current box line"
+                };
                 format!(
-                    "Drag a blue box line to move a box bound. Ctrl+click a {noun} to inspect it.{stored_note}",
+                    "Drag a {line} to move a box bound. Ctrl+click a {noun} to inspect it.{stored_note}",
                     noun = if stored { "row" } else { "sample" },
                 )
             };
