@@ -545,9 +545,9 @@ impl Default for WorkflowOptions {
 ///   the start and the final design only. A candidate is feasible when its residuals meet the row
 ///   tolerances and it lies in the bounds and on the integer lattice. With
 ///   `reuse_history_residuals`, residuals that a record holds (also the witness of the final
-///   design) are reused; the other candidates are evaluated in one counted batch. The native reuse covers constrained, pattern-search, and
-///   population records, which DesignOptPy cannot reuse, so constraint counts can be lower and
-///   designs agree for a deterministic model. The lowest feasible objective wins (the earliest on a
+///   design) are reused; the other candidates are evaluated in one counted batch. The native
+///   reuse covers constrained, pattern-search, and population records, which DesignOptPy cannot
+///   reuse, so constraint counts can be lower and designs agree for a deterministic model. The lowest feasible objective wins (the earliest on a
 ///   tie) when it is strictly lower than the final objective or the final design is infeasible.
 ///   A replacement reports `BestFeasibleSelected` and `success == false`; `solver_status` keeps the
 ///   run termination. Its verdict comes from the candidate residuals under a finite budget, and
