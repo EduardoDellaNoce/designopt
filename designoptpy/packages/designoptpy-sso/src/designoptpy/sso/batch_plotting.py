@@ -469,15 +469,23 @@ def _number(value: float) -> str:
     Returns
     -------
     str
-        Plain text such as ``"0.466"`` for magnitudes from 0.001 to below 10 000 and zero;
-        otherwise mathematical text such as ``"$2.37 \\times 10^{-5}$"``. ``"nan"`` for a
-        number that is not finite.
+        Plain text such as ``"0.466"``, ``"1230"``, or ``"1000"`` (for 999.5) for magnitudes
+        from 0.001 to below 10 000 and zero; otherwise mathematical text such as
+        ``"$2.37 \\times 10^{-5}$"``. ``"nan"`` for a number that is not finite.
+
+    Notes
+    -----
+    The ``g`` format switches to e notation when the rounded value reaches 1000, also for a
+    value from 999.5 to below 1000. The rounded value therefore decides the form: a value
+    below 10 000 that rounds to 1000 or more is written as that whole number.
     """
     if not np.isfinite(value):
         return "nan"
-    if 1e3 <= abs(value) < 1e4:
-        # Three significant digits of a four-digit number, written without e notation.
-        return f"{float(f'{value:.3g}'):.0f}"
+    rounded = float(f"{value:.3g}")
+    if abs(value) < 1e4 and abs(rounded) >= 1e3:
+        # Three significant digits of a value that rounds to 1000 or more, written without e
+        # notation.
+        return f"{rounded:.0f}"
     if value == 0.0 or 1e-3 <= abs(value) < 1e4:
         return f"{value:#.3g}".rstrip(".")
     mantissa, exponent = f"{value:.2e}".split("e")

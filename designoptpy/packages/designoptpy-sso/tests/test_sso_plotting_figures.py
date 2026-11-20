@@ -1912,6 +1912,46 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     assert "last iteration $V = 1.6$" in texts
 
 
+def test_four_digit_values_are_written_without_e_notation() -> None:
+    """Values that round to four digits below 10 000 read as whole numbers in the views.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The returned measure 1234.5 rounds to three significant digits as 1230. The cumulative
+    run time ends at 74 070 s, which is 1234.5 min in the minute unit of the view (the unit
+    of a run of 120 s or more), so its label also reads 1230. The ``g`` format would write
+    both as ``1.23e+03``.
+
+    Regression: e notation such as ``1.23e+03`` for a four-digit measure or run time
+    (decision P20.1).
+    """
+    figures = plot_box_metrics(
+        replace(_box_metrics(), final_measure=1234.5, cumulative_time=np.array([37035.0, 74070.0]))
+    )
+    # The values can sit in a text on the axes or in a title row above it.
+    texts = " ".join(
+        [text.get_text() for figure in figures for axis in figure.axes for text in axis.texts]
+        + [
+            axis.get_title(loc=location)
+            for figure in figures
+            for axis in figure.axes
+            for location in ("left", "center", "right")
+        ]
+    )
+    line_labels = {
+        str(line.get_label()) for figure in figures for axis in figure.axes for line in axis.lines
+    }
+    assert "returned $V = 1230$" in texts
+    assert "total run time, 1230 min" in line_labels
+
+
 def test_component_metric_series_are_rendered() -> None:
     """Every view backed by the core component metric fields becomes its own figure.
 

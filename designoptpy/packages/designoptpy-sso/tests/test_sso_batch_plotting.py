@@ -604,6 +604,45 @@ def test_start_peak_stays_visible_above_an_axis_break() -> None:
     assert "largest 50.0" in _caption_text(measure_view)
 
 
+def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation() -> None:
+    """The axis-break caption writes a peak that rounds to 1000 as a whole number.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run of :func:`test_start_peak_stays_visible_above_an_axis_break` overshoots to 999.7
+    instead of 50. Three significant digits round 999.7 to 1000, which the ``g`` format
+    writes as ``1.00e+03``. The caption must read "largest 1000".
+
+    Regression: e notation for ``999.5 <= |v| < 1000``, which the old whole-number test of the
+    caption number missed, because it tested the value before rounding (decision P20.1).
+    """
+    count = 12
+    measure = np.ones(count)
+    measure[0] = 30.0
+    measure[1] = 999.7
+    box = BoxRunMetrics(
+        phase=(OptimizationPhase.EXPLORATION,) * count,
+        evaluations=np.full(count, 2),
+        cumulative_evaluations=np.arange(2, 2 * count + 1, 2),
+        purity=np.full(count, 1.0),
+        measure_before_trim=measure,
+        measure_after_trim=measure,
+        normalized_measure=measure / 1000.0,
+        growth_rate=np.full(count, 0.1),
+        cumulative_time=np.linspace(0.1, 1.2, count),
+    )
+    measure_view = plot_sso_comparison_box_component_metrics((box,), ())[0]
+    assert "largest 1000" in _caption_text(measure_view)
+    assert "e+03" not in _caption_text(measure_view)
+
+
 def test_comparison_final_view_names_every_run() -> None:
     """The box-versus-component comparison ends with one named row per run.
 

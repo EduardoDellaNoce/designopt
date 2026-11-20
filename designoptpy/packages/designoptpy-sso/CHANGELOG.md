@@ -15,6 +15,12 @@
 - `plot_intervals` writes the raw-value ticks of a shared design space so that distinct ticks never read the same:
   the fewest decimals (up to six) that keep them exact, else the fewest significant digits that keep them apart (a
   general format wrote 1000000.2 and 1000000.8 both as 1e+06).
+- The metric, comparison, batch, and evolution figures write a value below 10 000 in magnitude that rounds to 1000 or
+  more as a whole number with three significant digits (`1230` for 1234.5, `1000` for 999.7). Before, texts such as
+  the returned measure, the off-scale marks, run times in minutes, and axis-break captions read `1.23e+03` or
+  `1.00e+03`, because the `g` format switches to e notation when the rounded value reaches 1000. Values from 10 000
+  on keep their form (`1.23e+04` for durations, a power of ten elsewhere). This is a figure-text fix, not a
+  result-signal change.
 - **Breaking:** `plot_box_metrics` and `plot_component_metrics` draw a revised set of views, so some saved file names change.
   - `TotalMeasureNormalized` is removed. `TotalMeasure` shows the normalized measure on its right axis.
   - `TotalEvaluationsPurityNormalizedMeasure` is removed. `NumberLabelSamplePoints` and `TotalMeasure` show the cumulative

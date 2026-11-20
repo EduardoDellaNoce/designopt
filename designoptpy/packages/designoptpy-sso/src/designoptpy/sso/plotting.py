@@ -3121,14 +3121,27 @@ def _three_digits(value: float) -> str:
     Parameters
     ----------
     value : float
-        Number to format, for example a duration in the display unit.
+        Finite number to format, for example a duration in the display unit.
 
     Returns
     -------
     str
         Text such as ``"0.970"``, ``"4.25"``, or ``"195"``, so neighbouring labels show the same
-        precision.
+        precision. A value below 10 000 in magnitude that rounds to 1000 or more reads as a
+        whole number: ``"1230"`` for 1234.5, ``"1000"`` for 999.7. From 10 000 on, the text is
+        e notation, such as ``"1.23e+04"``.
+
+    Notes
+    -----
+    The ``g`` format switches to e notation when the rounded value reaches 1000, also for a
+    value from 999.5 to below 1000. The rounded value therefore decides the form. Its trailing
+    zeros (``"1230"``) hold places; the text keeps three significant digits.
     """
+    rounded = float(f"{value:.3g}")
+    if abs(value) < 1e4 and abs(rounded) >= 1e3:
+        # Three significant digits of a value that rounds to 1000 or more, written without e
+        # notation.
+        return f"{rounded:.0f}"
     return f"{value:#.3g}".rstrip(".")
 
 
@@ -3143,11 +3156,23 @@ def _math_number(value: float) -> str:
     Returns
     -------
     str
-        Text such as ``"0.466"`` or ``"2.37 \\times 10^{-5}"``. Magnitudes from 0.001 to below
-        10 000 (and zero) keep the plain form; others use a power of ten, because Python's
-        ``"2.37e-05"`` reads poorly in a figure.
+        Text such as ``"0.466"``, ``"1230"``, ``"1000"`` (for 999.5), or
+        ``"2.37 \\times 10^{-5}"``. Magnitudes from 0.001 to below 10 000 (and zero) keep the
+        plain form; others use a power of ten, because Python's ``"2.37e-05"`` reads poorly in
+        a figure.
+
+    Notes
+    -----
+    The ``g`` format switches to e notation when the rounded value reaches 1000, also for a
+    value from 999.5 to below 1000. The rounded value therefore decides the form: a plain value
+    that rounds to 1000 or more is written as that whole number.
     """
     if value == 0.0 or 1e-3 <= abs(value) < 1e4:
+        rounded = float(f"{value:.3g}")
+        if abs(rounded) >= 1e3:
+            # Three significant digits of a value that rounds to 1000 or more, written without
+            # e notation.
+            return f"{rounded:.0f}"
         return f"{value:.3g}"
     mantissa, exponent = f"{value:.2e}".split("e")
     return rf"{mantissa} \times 10^{{{int(exponent)}}}"
