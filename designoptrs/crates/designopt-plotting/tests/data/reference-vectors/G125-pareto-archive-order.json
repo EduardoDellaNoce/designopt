@@ -1,0 +1,236 @@
+{
+ "description": "Pareto archive view (plot_point_multiobjective_optimization_results, use_design_space_as_axis_limits=False): order is the stable zero-based order of the archive rows by the first objective; ringed_population_rows are the zero-based final-population rows that equal no archive row exactly; value_range is the range of the first-objective colors (a constant first objective widens by 0.5 on each side); magnification is null when the fitted design spans differ by at most a factor of four, otherwise the zero-based narrow and wide design columns and the span ratio. design_title is the DesignOptPy panel title (Matplotlib math text in names). Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit 612b43c144338710fa684db538a0a61965fa4ad2.",
+ "tolerance": {
+  "order": "exact",
+  "membership": "exact",
+  "numbers": {
+   "relative": 1e-12
+  }
+ },
+ "cases": [
+  {
+   "name": "stable order with a tie and exact membership",
+   "pareto_designs": [
+    [
+     0.75,
+     0.1
+    ],
+    [
+     0.25,
+     0.2
+    ],
+    [
+     0.5,
+     0.3
+    ],
+    [
+     0.25,
+     0.4
+    ]
+   ],
+   "pareto_objectives": [
+    [
+     0.75,
+     0.25
+    ],
+    [
+     0.25,
+     0.75
+    ],
+    [
+     0.5,
+     0.5
+    ],
+    [
+     0.25,
+     0.8
+    ]
+   ],
+   "final_population_objectives": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     0.25,
+     0.75
+    ],
+    [
+     0.5,
+     0.5000001
+    ],
+    [
+     0.75,
+     0.25
+    ]
+   ],
+   "expected": {
+    "order": [
+     1,
+     3,
+     2,
+     0
+    ],
+    "ringed_population_rows": [
+     0,
+     2
+    ],
+    "value_range": [
+     0.25,
+     0.75
+    ],
+    "magnification": null,
+    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)"
+   }
+  },
+  {
+   "name": "constant first objective",
+   "pareto_designs": [
+    [
+     0.2,
+     0.3
+    ],
+    [
+     0.4,
+     0.6
+    ]
+   ],
+   "pareto_objectives": [
+    [
+     0.5,
+     0.9
+    ],
+    [
+     0.5,
+     0.1
+    ]
+   ],
+   "final_population_objectives": [
+    [
+     0.5,
+     0.1
+    ],
+    [
+     0.6,
+     0.6
+    ]
+   ],
+   "expected": {
+    "order": [
+     0,
+     1
+    ],
+    "ringed_population_rows": [
+     1
+    ],
+    "value_range": [
+     0.0,
+     1.0
+    ],
+    "magnification": null,
+    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)"
+   }
+  },
+  {
+   "name": "spans 10 and 1",
+   "pareto_designs": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     10.0,
+     1.0
+    ],
+    [
+     5.0,
+     0.5
+    ]
+   ],
+   "pareto_objectives": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.5,
+     0.5
+    ]
+   ],
+   "final_population_objectives": [
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "expected": {
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "ringed_population_rows": [],
+    "value_range": [
+     0.0,
+     1.0
+    ],
+    "magnification": {
+     "narrow": 1,
+     "wide": 0,
+     "ratio": 10.0
+    },
+    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)\nx2 axis magnified 10 times against x1"
+   }
+  },
+  {
+   "name": "spans 1 and 10",
+   "pareto_designs": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     10.0
+    ]
+   ],
+   "pareto_objectives": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ]
+   ],
+   "final_population_objectives": [
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "expected": {
+    "order": [
+     0,
+     1
+    ],
+    "ringed_population_rows": [],
+    "value_range": [
+     0.0,
+     1.0
+    ],
+    "magnification": {
+     "narrow": 0,
+     "wide": 1,
+     "ratio": 10.0
+    },
+    "design_title": "design space of the Pareto designs\naxis ranges fitted to the designs (not the bounds)\nx1 axis magnified 10 times against x2"
+   }
+  }
+ ]
+}

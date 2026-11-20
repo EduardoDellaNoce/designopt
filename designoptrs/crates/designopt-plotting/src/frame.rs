@@ -62,6 +62,15 @@ pub(crate) enum Handle {
     Marker { color: [u8; 3], shape: Shape },
     /// A marker with a darker outline of its own color, whatever its lightness.
     OutlinedMarker { color: [u8; 3], shape: Shape },
+    /// An open marker: a colored outline of `width` pixels around an empty center, as
+    /// [`open_marker_svg`] draws it.
+    OpenMarker {
+        color: [u8; 3],
+        shape: Shape,
+        width: f64,
+    },
+    /// A short arrow with a filled head, as [`arrow_svg`] draws it.
+    Arrow { color: [u8; 3] },
     /// A marker with a vertical error bar, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
     /// A line in three tones of a color map, for lines colored by value, such as truss members.
@@ -98,6 +107,9 @@ pub(crate) enum ColorMap {
     /// Light (first) to dark (last) for an order, starting at a quarter of the sequential ramp so
     /// the first item stays visible on white.
     Order,
+    /// White (low) to light slate grey (high): the shades of an objective field behind data
+    /// ([`crate::style::FIELD_LOW`] to [`crate::style::FIELD_HIGH`]).
+    Field,
 }
 
 impl ColorMap {
@@ -108,6 +120,9 @@ impl ColorMap {
             Self::Ranks => crate::style::sequential_color(1.0 - 0.75 * fraction.clamp(0.0, 1.0)),
             Self::Diverging => crate::style::diverging_color(fraction),
             Self::Order => crate::style::sequential_color(0.25 + 0.75 * fraction.clamp(0.0, 1.0)),
+            Self::Field => {
+                crate::style::blend(crate::style::FIELD_LOW, crate::style::FIELD_HIGH, fraction)
+            }
         }
     }
 }
@@ -124,6 +139,12 @@ pub(crate) struct Colorbar {
     /// Finite minimum and maximum of the colored data. When the key extends beyond them, as a
     /// symmetric diverging key does, the key marks them ("min", "max") instead of its own ends.
     pub(crate) data: Option<(f64, f64)>,
+    /// Edges of a banded key: at least two finite, strictly increasing values. `Some` draws one
+    /// block of equal height per band between two edges, from the low end of `map` (first band)
+    /// to its high end (last band), and labels the edges instead of nice ticks. Bands of unequal
+    /// value steps, such as contour bands at quantile levels, then keep equal heights, and the
+    /// labels state each edge value. `axis`, `integer`, and `data` are then not used.
+    pub(crate) bands: Option<Vec<f64>>,
 }
 
 /// Return the finite minimum and maximum of `values`, or None when no value is finite.
@@ -425,6 +446,14 @@ impl Canvas {
         // the bar, the label column holds the tick labels and the end labels.
         let colorbar_ticks = decor.colorbar.as_ref().map(|c| {
             let ticks = Ticks::new(c.axis, 6, c.integer);
+            if let Some(edges) = &c.bands {
+                // A banded key labels its edges and has no data marks on its left.
+                let width = edges
+                    .iter()
+                    .map(|&edge| text_width(&number(edge), FONT_SIZE))
+                    .fold(0.0, f64::max);
+                return (ticks, width, 0.0);
+            }
             let ends = data_marks(c, 0.0)
                 .iter()
                 .map(|(_, text)| text_width(text, FONT_SIZE))
@@ -1201,12 +1230,14 @@ fn handle_width(handle: &Handle) -> f64 {
     match handle {
         Handle::Marker { .. }
         | Handle::OutlinedMarker { .. }
+        | Handle::OpenMarker { .. }
         | Handle::ErrorBar { .. }
         | Handle::Ring => 14.0,
         Handle::Line { .. }
         | Handle::Ramp { .. }
         | Handle::Patch { .. }
-        | Handle::Outline { .. } => 30.0,
+        | Handle::Outline { .. }
+        | Handle::Arrow { .. } => 30.0,
     }
 }
 
@@ -1320,6 +1351,16 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
                 marker_with_edge(svg, *shape, sx, sy, radius, *color, alpha, edge);
             }
         }
+        Handle::OpenMarker {
+            color,
+            shape,
+            width,
+        } => {
+            open_marker_svg(svg, *shape, x + 7.0, middle, 4.5, *color, *width);
+        }
+        Handle::Arrow { color } => {
+            arrow_svg(svg, (x + 1.0, middle), (x + 29.0, middle), *color, 1.8);
+        }
         Handle::ErrorBar { color } => {
             write!(
                 svg,
@@ -1378,7 +1419,13 @@ fn draw_colorbar(
     let axis = colorbar.axis;
     let classes = axis.high - axis.low + 1.0;
     let mut path = String::new();
-    if colorbar.integer && axis.low.fract() == 0.0 && axis.high.fract() == 0.0 && classes <= 24.0 {
+    if let Some(edges) = &colorbar.bands {
+        draw_bands(svg, &mut path, colorbar.map, edges, x, top, height);
+    } else if colorbar.integer
+        && axis.low.fract() == 0.0
+        && axis.high.fract() == 0.0
+        && classes <= 24.0
+    {
         let count = classes as usize;
         let block = height / count as f64;
         let every = (16.0 / block).ceil().max(1.0) as usize;
@@ -1576,6 +1623,91 @@ fn draw_colorbar(
     }
 }
 
+/// Draw the blocks, inner edge lines, and edge labels of a banded key (see [`Colorbar::bands`]).
+///
+/// Every band has the same height. Band `b` of `B` takes `map.color(b / max(B - 1, 1))`. Each
+/// inner edge gets a thin line across the bar; a field key draws it in the contour-line color,
+/// so the key shows the drawn contour lines. Edges are labeled from the lowest one: every edge
+/// when at most nine edges exist and they are one text line apart, otherwise every second edge
+/// (or a larger stride that keeps one text line between labels). The highest edge is always
+/// labeled; a strided label closer to it than one text line is left out. Tick marks go to `path`.
+fn draw_bands(
+    svg: &mut String,
+    path: &mut String,
+    map: ColorMap,
+    edges: &[f64],
+    x: f64,
+    top: f64,
+    height: f64,
+) {
+    let count = edges.len().saturating_sub(1).max(1);
+    let block = height / count as f64;
+    for band in 0..count {
+        let fraction = if count > 1 {
+            band as f64 / (count - 1) as f64
+        } else {
+            0.0
+        };
+        // Each block reaches 0.3 pixels into the block above, which closes anti-aliasing seams.
+        write!(
+            svg,
+            "<rect x=\"{x:.2}\" y=\"{:.2}\" width=\"14\" height=\"{:.2}\" fill=\"{}\"/>",
+            top + height - (band as f64 + 1.0) * block,
+            block + 0.3,
+            hex(map.color(fraction))
+        )
+        .unwrap();
+    }
+    let line = if matches!(map, ColorMap::Field) {
+        crate::style::FIELD_LINE_COLOR
+    } else {
+        crate::style::BOUNDS_OUTLINE_COLOR
+    };
+    let mut inner = String::new();
+    for edge in 1..count {
+        write!(
+            inner,
+            "M{x:.2},{:.2}h14",
+            top + height - edge as f64 * block
+        )
+        .unwrap();
+    }
+    if !inner.is_empty() {
+        write!(
+            svg,
+            "<path d=\"{inner}\" stroke=\"{}\" stroke-width=\"0.8\" fill=\"none\"/>",
+            hex(line)
+        )
+        .unwrap();
+    }
+    write!(
+        svg,
+        "<rect x=\"{x:.2}\" y=\"{top:.2}\" width=\"14\" height=\"{height:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.6\"/>",
+        hex(crate::style::BOUNDS_OUTLINE_COLOR)
+    )
+    .unwrap();
+    let spacing = FONT_SIZE + 4.0;
+    let stride = (if edges.len() <= 9 { 1 } else { 2 }).max((spacing / block).ceil() as usize);
+    let last = edges.len().saturating_sub(1);
+    for (index, &edge) in edges.iter().enumerate() {
+        let labeled =
+            index == last || (index % stride == 0 && (last - index) as f64 * block >= spacing);
+        if !labeled {
+            continue;
+        }
+        let y = top + height - index as f64 * block;
+        write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
+        write!(
+            svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+            x + 21.0,
+            y + FONT_SIZE * 0.35,
+            number(edge)
+        )
+        .unwrap();
+    }
+}
+
 /// Split a color-key title wider than `limit` pixels (the key height) into two lines at the space
 /// outside markup tags nearest its middle, so a rotated title does not run past its key. A
 /// shorter title, or one without a space, stays one line. The layout reserves room for two lines
@@ -1726,6 +1858,107 @@ pub(crate) fn marker_with_edge(
             )
         }
     }
+    .unwrap();
+}
+
+/// Draw one open marker: an empty center inside a colored outline of `width` pixels.
+///
+/// `radius` is the radius-equivalent size of [`marker_svg`]; the outline follows that shape (a
+/// cross or gap shape draws a circle and a triangle). Open markers mark designs that must not
+/// hide what lies under them, such as the final design on a path, or population members that
+/// are not drawn as filled data.
+pub(crate) fn open_marker_svg(
+    svg: &mut String,
+    shape: Shape,
+    x: f64,
+    y: f64,
+    radius: f64,
+    color: [u8; 3],
+    width: f64,
+) {
+    let stroke = format!(
+        " fill=\"none\" stroke=\"{}\" stroke-width=\"{width:.2}\"",
+        hex(color)
+    );
+    match shape {
+        Shape::Diamond => {
+            let half = radius * 1.253;
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\"{stroke}/>",
+                y - half,
+                x + half,
+                y + half,
+                x - half
+            )
+        }
+        Shape::Square => {
+            let half = radius * 0.886;
+            write!(
+                svg,
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"{stroke}/>",
+                x - half,
+                y - half,
+                2.0 * half,
+                2.0 * half
+            )
+        }
+        Shape::Triangle | Shape::Gap => {
+            let side = radius * 2.694;
+            let h = side * 0.866;
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\"{stroke}/>",
+                y + h * 2.0 / 3.0,
+                x + side / 2.0,
+                y - h / 3.0,
+                x - side / 2.0,
+                y - h / 3.0
+            )
+        }
+        Shape::Circle | Shape::Cross => write!(
+            svg,
+            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\"{stroke}/>"
+        ),
+    }
+    .unwrap();
+}
+
+/// Draw a straight arrow from `start` to `end` (screen pixels): a shaft of `width` pixels and a
+/// filled triangular head whose tip is at `end`.
+///
+/// The head is 10 pixels long and 7 pixels wide; an arrow shorter than about 17 pixels takes a
+/// head of 60 % of its length, so the shaft stays visible. An arrow shorter than half a pixel, or
+/// with a nonfinite end, draws nothing, because it has no visible direction.
+pub(crate) fn arrow_svg(
+    svg: &mut String,
+    start: (f64, f64),
+    end: (f64, f64),
+    color: [u8; 3],
+    width: f64,
+) {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length = dx.hypot(dy);
+    if !length.is_finite() || length < 0.5 {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let head = 10.0_f64.min(0.6 * length);
+    let half = head * 0.35;
+    let (bx, by) = (end.0 - ux * head, end.1 - uy * head);
+    let color = hex(color);
+    write!(
+        svg,
+        "<path d=\"M{:.2},{:.2}L{bx:.2},{by:.2}\" stroke=\"{color}\" stroke-width=\"{width:.2}\" fill=\"none\"/><path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{color}\"/>",
+        start.0,
+        start.1,
+        end.0,
+        end.1,
+        bx - uy * half,
+        by + ux * half,
+        bx + uy * half,
+        by - ux * half
+    )
     .unwrap();
 }
 

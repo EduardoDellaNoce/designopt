@@ -1,0 +1,24 @@
+The JSON files in reference-vectors/ are reference vectors. Each file holds the
+deterministic inputs and the expected outputs of one behavior, with a short
+description and the comparison tolerances. A script wrote each file from the
+DesignOptPy implementation of the same behavior (package designoptpy-point):
+
+- G122-design-normalization.json: the normalized design histories and their
+  final-minus-current differences of plot_point_optimization_results.
+- G122-display-limits.json: the display limits of one design coordinate,
+  _design_limits with use_design_space_limits=True.
+- G122-quantile-contour-levels.json: the contour levels of the objective field,
+  _contour_levels.
+- G122-gradient-arrow-displacement.json: the displacement of the schematic
+  gradient arrow of plot_point_optimization_results.
+- G125-pareto-archive-order.json: the archive order, the ringed population
+  rows, the value range, and the magnification note of
+  plot_point_multiobjective_optimization_results.
+
+The private tests in private/point_result_vectors.rs read these files. They
+compare the native results with these values within the tolerance that each
+test states, so the native and the Python behavior stay in agreement without the
+Python source tree.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

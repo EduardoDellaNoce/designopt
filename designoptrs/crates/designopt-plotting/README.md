@@ -62,6 +62,8 @@ Layout rules:
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
   "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
+  The contour panel of `point_optimization_results_svg` uses one scale when its two design spans differ by at most a factor of four,
+  and the two-variable design panel of `pareto_archive_svg` keeps independent scales; `equal_aspect` set to `Some` overrides both rules.
 
 ## Run folders, figure index, and default viewer
 
@@ -140,6 +142,8 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
 | `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
+| `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized and per-variable panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
+| `pareto_archive_svg` | A Pareto archive (designs and objectives), an optional final population, and the bounds: the sorted front in objective space with ringed non-archive members, and the archive designs, linked by first-objective colors. See "Point-optimization result views". |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -325,11 +329,95 @@ Nonfinite responses omit their displayed members. Dashed undeformed references r
 Returned counts describe members, excluding references, markers, and labels.
 The complete generated primitive count must still fit `max_points`.
 
+## Point-optimization result views
+
+`point_optimization_results_svg(data, style, options)` draws the result dashboard of one point-optimization run.
+It is the port of the DesignOptPy dashboard `plot_point_optimization_results`. It takes plain data:
+
+- `PointHistoryData`: the iteration numbers (row 0 is the initial design; numbers keep their gaps), the finite designs,
+  the recorded scalars (a nonfinite value is missing: skipped, counted, and a break in the line), the bounds, and optional
+  feasibility verdicts.
+- `LandscapeData` (two design variables only): the grid nodes `x` and `y` and the objective and residual matrices, indexed `[y, x]`.
+- `GradientArrow`: an optional gradient at its origin, drawn as a schematic arrow on the contour panel.
+
+The crate calls no model. The caller evaluates the landscape and the gradient, and converts a solver result,
+for example with `designopt_point::trajectory` (see the `designopt-point` README, "Trajectories for result figures").
+`PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
+landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
+(`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (`HistoryLine::Straight` or `Step`),
+`subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), and the two `make_*` switches.
+`PlotOptions` sets the size and the item limit of each panel; its title titles the first panel. Axis limits are input errors,
+because the dashboard sets them itself.
+
+| Panel (`ResultPanel`) | Condition | Content |
+| --- | --- | --- |
+| `DesignHistory` | always | every design variable against the iteration, with a legend |
+| `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records, red crosses at infeasible designs (the start only when infeasible) |
+| `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | values normalized by two finite bounds or by the history range (legend suffix "(history range)"), then final minus current |
+| `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots` | values of one variable, then final minus current; the difference panels share one range |
+| `Contour` | two variables and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded key, hatched infeasible region, constraint boundaries, gradient arrow, and the design path with start and final markers |
+| `Surface` | two variables and `show_surface` | the objective surface over the grid |
+
+The contour levels sit at value quantiles of the sampled field, rounded to three significant digits, when at least two remain;
+otherwise the panel uses evenly spaced levels. The key reads "objective, levels at quantiles" only when the quantile rule set
+the levels. The field is drawn cell by cell: each grid cell takes the shade of the band that holds the mean of its corner values.
+The result returns `panels` in drawing order; the counts sum the panel counts.
+
+The views have linear axes. Where DesignOptPy switches the objective panel to a logarithmic axis (finite values all positive,
+the largest more than 100 times the smallest), the panel keeps its linear axis and notes
+"positive values span more than two decades; a linear axis compresses late progress".
+Stems and logarithmic history renderers are not available yet.
+
+```rust
+use designopt_plotting::{
+    LandscapeData, PlotOptions, PointHistoryData, PointResultData, PointResultPlotOptions, ResultPanel,
+    point_optimization_results_svg,
+};
+use ndarray::{Array2, array};
+
+let designs = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
+let nodes = [-1.0, 0.0, 1.0];
+let objective = Array2::from_shape_fn((3, 3), |(j, i)| nodes[i] * nodes[i] + nodes[j] * nodes[j]);
+let data = PointResultData {
+    history: PointHistoryData {
+        iterations: &[0.0, 1.0, 2.0],
+        designs: designs.view(),
+        objective_values: &[1.0, 0.25, 0.01],
+        lower_bounds: &[-1.0, -1.0],
+        upper_bounds: &[1.0, 1.0],
+        feasible: None,
+    },
+    landscape: Some(LandscapeData {
+        x: &nodes,
+        y: &nodes,
+        objective: Some(objective.view()),
+        inequality: Vec::new(),
+        equality: Vec::new(),
+    }),
+    gradient: None,
+};
+let result = point_optimization_results_svg(&data, &PointResultPlotOptions::default(), &PlotOptions::default())?;
+assert_eq!(result.panels.last(), Some(&ResultPanel::Surface));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+`pareto_archive_svg(data, style, options)` draws a Pareto archive, the port of DesignOptPy
+`plot_point_multiobjective_optimization_results`. `ParetoArchiveData` holds the archive designs and objectives (at least two
+objective columns), an optional final population, and the bounds. A caller of `designopt_point::population::ParetoResult` stacks
+`final_population.objectives` into a matrix with a NaN row for each `None`; the view skips and counts such rows.
+The objective panel joins the archive sorted by the first objective (a guide for the eye, not a certified front) and rings each
+final member that equals no archive row. The design panel shows the archive designs in the first two variables, or every
+objective over a single variable. One first-objective color scale links each front point to its design.
+`ParetoArchivePlotOptions::use_design_space_as_axis_limits` (default false) sets the design axes to the bounds of the displayed
+coordinates; an infinite bound of such a coordinate is an input error. Without it, the axes fit the designs, and the panel says
+how much a narrow axis is magnified when the two spans differ by more than a factor of four.
+
 ## Native workflow boundary
 
 Numerical evidence, sampling, and solver-state retention belong to their numerical workflows.
 This crate draws supplied records and surfaces without reconstructing missing solver states.
 It does not emulate Matplotlib figure/artist objects, GUI callbacks, or rendered GIF rotation.
+The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
 For a rotating view, callers can export native SVG frames with successive camera angles.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 

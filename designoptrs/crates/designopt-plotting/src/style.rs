@@ -40,6 +40,38 @@ pub const NEUTRAL_COLOR: [u8; 3] = [0x44, 0x44, 0x44];
 /// Light grey for shaded regions and undeformed reference geometry.
 pub const PHASE_COLOR: [u8; 3] = [0xBB, 0xBB, 0xBB];
 
+/// Low end of the light objective field behind design paths: white. DesignOptPy `FIELD_COLORMAP`
+/// runs from this color to [`FIELD_HIGH`].
+pub(crate) const FIELD_LOW: [u8; 3] = [0xFF, 0xFF, 0xFF];
+/// High end of the light objective field: slate grey (DesignOptPy `FIELD_COLORMAP`). The field stays
+/// light, so the item colors and the green and red of feasibility stay readable on top of it.
+pub(crate) const FIELD_HIGH: [u8; 3] = [0xCC, 0xD5, 0xDE];
+/// Color of the objective contour lines on the field (DesignOptPy `FIELD_LINE_COLOR`).
+pub(crate) const FIELD_LINE_COLOR: [u8; 3] = [0xA3, 0xAE, 0xBA];
+/// Thin outline of the design bounds inside a padded design panel, and of the field color key
+/// (DesignOptPy: the bounds rectangle of `_set_design_axis_limits` and the field colorbar outline).
+pub(crate) const BOUNDS_OUTLINE_COLOR: [u8; 3] = [0x9A, 0x9A, 0x9A];
+/// Low end of the objective surface of a result dashboard (DesignOptPy `SURFACE_COLORMAP`).
+pub(crate) const SURFACE_LOW: [u8; 3] = [0xE8, 0xED, 0xF2];
+/// High end of the objective surface of a result dashboard (DesignOptPy `SURFACE_COLORMAP`).
+pub(crate) const SURFACE_HIGH: [u8; 3] = [0x3F, 0x53, 0x68];
+/// Open ring of a final population member that is not in the Pareto archive (DesignOptPy: the
+/// edge color of that ring in `plot_point_multiobjective_optimization_results`).
+pub(crate) const POPULATION_RING_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
+
+/// Return the color at `fraction` of the straight sRGB line from `low` to `high`.
+///
+/// Input: a fraction; values outside `[0, 1]` saturate and NaN gives `low`.
+/// Output: the componentwise interpolation, rounded to whole channel values.
+pub(crate) fn blend(low: [u8; 3], high: [u8; 3], fraction: f64) -> [u8; 3] {
+    let t = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, 1.0)
+    };
+    std::array::from_fn(|i| (low[i] as f64 + (high[i] as f64 - low[i] as f64) * t).round() as u8)
+}
+
 /// Figure background.
 pub(crate) const BACKGROUND: &str = "#ffffff";
 /// Main text color.

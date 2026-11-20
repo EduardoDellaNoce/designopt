@@ -20,6 +20,8 @@ mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+// Result dashboards and Pareto archive views of point optimization, from plain data.
+mod point_results;
 mod scene;
 pub mod style;
 mod truss_diagnostic;
@@ -47,6 +49,11 @@ pub use field::{
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use point_results::{
+    ContourLevels, GradientArrow, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
+    PointHistoryData, PointResultData, PointResultFigure, PointResultPlotOptions, ResultPanel,
+    SubplotStructure, pareto_archive_svg, point_optimization_results_svg,
+};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,
@@ -86,7 +93,10 @@ pub struct PlotOptions {
     /// views (scatter, boxes, heatmaps, contours, candidate slices) use one scale when both axis
     /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
     /// sets it for the spatial views and for the surrogate parity plot. Truss, ellipse,
-    /// two-coordinate convex hull, and 3D views keep one scale.
+    /// two-coordinate convex hull, and 3D views keep one scale. The contour panel of
+    /// [`point_optimization_results_svg`] uses one scale when its two design spans differ by at
+    /// most a factor of four, and the two-variable design panel of [`pareto_archive_svg`] keeps
+    /// independent scales; `Some(b)` sets one scale to `b` for both.
     /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
     /// centered instead; limits that would leave a data area under one pixel are an input error.
     pub equal_aspect: Option<bool>,

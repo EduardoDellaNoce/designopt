@@ -13,6 +13,8 @@ tempfile = "3"
 
 [dev-dependencies]
 quick-xml = "0.39"
+# Reference vectors are JSON. Exact float parsing keeps the exact comparisons of quantile levels.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

@@ -90,6 +90,7 @@ pub fn population_svg(
                 map: ColorMap::Ranks,
                 integer: true,
                 data: None,
+                bands: None,
             });
         }
         // Draw higher ranks first, so the first front stays visible on top.
@@ -587,6 +588,7 @@ pub fn truss_svg(
             map,
             integer: false,
             data: crate::frame::data_range(values.iter().copied()),
+            bands: None,
         });
     }
     let mut canvas = Canvas::new(options, x, y, &decor)?;
