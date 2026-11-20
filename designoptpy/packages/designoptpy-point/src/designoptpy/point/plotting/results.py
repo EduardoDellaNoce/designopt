@@ -15,6 +15,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 import matplotlib.pyplot as plt
@@ -28,11 +29,21 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
-from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.differentiation import (
+    DEFAULT_GRADIENT_STEP,
+    FirstDerivativeStencil,
+    _positive_coordinate_control,
+    finite_difference_gradient,
+)
 from designoptpy.point.problem import Bounds, ConstraintValues
-from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designoptpy.point.results import (
+    GradientIteration,
+    IterationRecord,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+)
 
 from .base import (
     _MARKERS,
@@ -74,6 +85,80 @@ from .base import (
 
 SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8EDF2", "#3F5368"])
 """Single-hue slate map of a three-dimensional objective surface: light is low, dark is high."""
+
+ARROW_GID = "summary-gradient-arrow"
+"""Identifier of the schematic gradient arrow on the contour panel of the result dashboard."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ReferenceGradientOptions(ImmutableArrayRecord):
+    """Finite-difference controls of the reference gradient arrow of the result dashboard.
+
+    :func:`plot_point_optimization_results` with ``gradient_policy="reference"`` passes each
+    field to :func:`designoptpy.point.differentiation.finite_difference_gradient`, together with
+    the plotted grid box as the bounds, so every probe design stays inside the drawn slice.
+
+    Attributes
+    ----------
+    relative_step : float | FloatArray
+        Positive finite relative step, one scalar or one value per design variable; default
+        ``cbrt(eps)`` (:data:`~designoptpy.point.differentiation.DEFAULT_GRADIENT_STEP`, about
+        ``6.06e-6``), where eps is the float64 machine epsilon. Coordinate ``i`` starts with the
+        step ``relative_step[i] * max(abs(x_i), typical_x[i])``.
+    typical_x : float | FloatArray
+        Positive finite typical magnitude of the design coordinates, one scalar or one value per
+        design variable; default ``1.0``. It sets the step scale where ``abs(x_i)`` is smaller.
+    stencil : {"three-point", "two-point"}
+        First-derivative stencil; default ``"three-point"``. ``"two-point"`` uses the one-sided
+        difference ``(f(x + h e_i) - f(x)) / h``, or ``(f(x) - f(x - h e_i)) / h`` for a
+        coordinate without room above, with one probe per coordinate instead of two. Tradeoff:
+        the truncation error grows from ``O(h**2)`` to ``O(h)``. Its matching step is
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP`, ``sqrt(eps)``, with
+        a relative error near ``1e-8`` instead of about ``4e-11`` for the three-point stencil at
+        ``cbrt(eps)``; with the default step ``cbrt(eps)`` the two-point error is near ``6e-6``.
+    batched : bool
+        False (default) calls the plotted scalar once per design: once at the arrow origin and
+        once per probe. True sends all these designs to it in one call, as rows of one matrix.
+        The arrow is the same for a callback that treats its rows independently.
+
+    Notes
+    -----
+    The vector lengths of ``relative_step`` and ``typical_x`` are checked when the gradient is
+    computed, because the record does not know the problem dimension.
+    """
+
+    relative_step: float | FloatArray = DEFAULT_GRADIENT_STEP
+    typical_x: float | FloatArray = 1.0
+    stencil: FirstDerivativeStencil = "three-point"
+    batched: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate the steps, the typical magnitudes, the stencil, and the batch switch.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`ReferenceGradientOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this record in place. It stores a scalar
+            control as ``float`` and a vector control as a read-only float64 array.
+
+        Raises
+        ------
+        TypeError
+            If ``batched`` is not a boolean.
+        ValueError
+            If ``relative_step`` or ``typical_x`` is Boolean, complex, empty, multi-axis, not
+            finite, or not positive, or if ``stencil`` is not a listed name.
+        """
+        for name in ("relative_step", "typical_x"):
+            object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
+        if self.stencil not in ("three-point", "two-point"):
+            raise ValueError('stencil must be "three-point" or "two-point".')
+        if not isinstance(self.batched, bool):
+            raise TypeError("batched must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @_close_new_figures_on_error
@@ -193,6 +278,8 @@ def plot_point_optimization_results(
     line_type: HistoryRenderer = "line",
     subplot_structure: Literal["horizontal", "vertical", "grid"] = "grid",
     gradient_arrow_scale: float = 0.25,
+    gradient_policy: Literal["retained", "reference", "none"] = "reference",
+    gradient_options: ReferenceGradientOptions | None = None,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
     style_options: ProgressStyleOptions | None = None,
@@ -239,10 +326,23 @@ def plot_point_optimization_results(
         one figure. The grid keeps every panel readable at one-page width; a row of four or
         more panels shrinks the equal-scale design slice.
     gradient_arrow_scale : float
-        Nonnegative scale for the schematic finite-difference gradient arrow on the contour, drawn
-        at the start design.
-        The plot normalizes the gradient, then stretches each component by its coordinate grid
-        span and this scale.
+        Finite nonnegative scale of the schematic gradient arrow on the contour panel; default
+        0.25. The plot normalizes the gradient, then stretches each component by its coordinate
+        grid span and this scale. The origin depends on ``gradient_policy``. Zero computes no
+        gradient: the reference arrow then has zero length, and the retained policy draws none.
+    gradient_policy : {"reference", "retained", "none"}
+        Source of the arrow on the contour panel of a two-variable result (exact spelling).
+        ``"reference"`` (default) differentiates the plotted scalar by finite differences at
+        the start design, clipped to the grid, only when ``show_contour`` is True. Its legend
+        reads "gradient at the start (ascent, schematic)". ``"retained"`` draws the first
+        saved gradient of a ``GradientIteration`` record whose two entries are finite and
+        nonzero and whose ``starting_point`` is finite and inside the grid box (bounds
+        included). Its legend reads "retained gradient, iteration <k> (ascent, schematic)".
+        It makes no callback, so it also draws on a constraint-only panel; without such a
+        record it draws no arrow. ``"none"`` draws no arrow and makes no derivative call.
+    gradient_options : ReferenceGradientOptions | None
+        Finite-difference controls of the reference arrow; None uses the defaults of
+        :class:`ReferenceGradientOptions`. Only ``gradient_policy="reference"`` accepts them.
     make_individual_design_variable_plots : bool
         Add value and final-value difference panels for each design variable. The difference
         panels share one y scale.
@@ -280,18 +380,38 @@ def plot_point_optimization_results(
     Without ``constraint_function``, the constraint boundaries use one constraint evaluation of the
     grid; with a merit background, it is the evaluation of the merit batch. Each constraint
     callback runs once per grid row.
-    The arrow starts at the start design (the first recorded design, clipped to the grid). Let
-    ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans. The
-    arrow displacement is ``gradient_arrow_scale * s * g / ||g||``, shortened when its head would
-    leave the grid. A zero gradient produces a zero displacement. Without an objective contour,
-    or with a zero scale, the arrow has zero length.
+    The reference arrow starts at the start design (the first recorded design, clipped to the
+    grid); the retained arrow starts at the ``starting_point`` of its record. Let ``g`` be the
+    gradient at the origin and ``s`` contain the coordinate grid spans. The arrow displacement
+    is ``gradient_arrow_scale * s * g / ||g||``, shortened when its head would leave the grid.
+    A zero gradient produces a zero displacement. Without an objective contour, or with a zero
+    scale, the reference arrow has zero length.
     Equal spans preserve the gradient direction in design units. Unequal spans can change it. The
     arrow is a schematic direction cue; its displacement is not a recorded solver step.
+
+    The reference policy calls the plotted scalar at the origin (the dashboard passes no known
+    value) and twice per free coordinate, or once with the two-point stencil. With
+    ``batched=True`` these rows go to one callback call. Retained arrows show the saved
+    derivative at the design where the solver evaluated it; they need no callback. A
+    ``GradientIteration`` keeps the gradient of the solver's evaluator scalar at
+    ``starting_point``; Gauss-Newton and Levenberg-Marquardt records keep ``J.T @ r``, the
+    gradient of half the residual sum of squares. When the result records
+    ``evaluation_options``, the background shows that scalar, or a positive multiple of it,
+    which gives the same arrow direction. Without ``evaluation_options``, the background is the
+    problem objective, which need not be the scalar of the saved gradient. The retained policy
+    does not use the constraint linearizations of SLP, SQP, or MMA records, because they hold
+    the objective gradient without constraint terms, not the gradient of the drawn merit.
     """
 
     dimension = result.problem.bounds.dimension
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
+    if gradient_policy not in ("retained", "reference", "none"):
+        raise ValueError("gradient_policy must be 'retained', 'reference', or 'none'.")
+    if gradient_options is not None and not isinstance(gradient_options, ReferenceGradientOptions):
+        raise TypeError("gradient_options must be a ReferenceGradientOptions record.")
+    if gradient_options is not None and gradient_policy != "reference":
+        raise ValueError("gradient_options requires gradient_policy='reference'.")
     has_constraints = show_constraints and (
         constraint_function is not None or result.problem.has_constraints
     )
@@ -466,38 +586,70 @@ def plot_point_optimization_results(
                         inequality_options=styles.inequality_constraint,
                         equality_options=styles.equality_constraint,
                     )
-                # The schematic gradient arrow starts at the start design, inside the grid.
+                # The schematic gradient arrow starts inside the grid box of the slice.
                 span = np.array([np.ptp(x_grid), np.ptp(y_grid)])
                 grid_low = np.array([np.min(x_grid), np.min(y_grid)])
-                start = np.clip(history[0, :2], grid_low, grid_low + span)
-                gradient = (
-                    _objective_gradient(result, start, Bounds(grid_low, grid_low + span))[:2]
-                    if show_contour and gradient_arrow_scale > 0.0
-                    else np.zeros(2)
-                )
-                norm = float(np.linalg.norm(gradient))
-                direction = np.zeros(2) if norm == 0.0 else gradient / norm
-                delta = gradient_arrow_scale * span * direction
-                # Shorten the arrow when its head would leave the slice, so the head stays seen.
-                end = start + delta
-                inside = np.clip(end, grid_low, grid_low + span)
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    ratios = np.where(delta != 0.0, (inside - start) / delta, 1.0)
-                delta = float(np.clip(np.min(ratios), 0.0, 1.0)) * delta
-                arrow = axis.quiver(
-                    start[0],
-                    start[1],
-                    delta[0],
-                    delta[1],
-                    angles="xy",
-                    scale_units="xy",
-                    scale=1.0,
-                    label="gradient at the start (ascent, schematic)",
-                    **_artist_options(
-                        {"color": NEUTRAL_COLOR, "width": 0.008, "headwidth": 4.0, "zorder": 4.0},
-                        styles.gradient_arrow,
-                    ),
-                )
+                origin: FloatArray | None = None
+                gradient = np.zeros(2)
+                arrow_label = "gradient at the start (ascent, schematic)"
+                if gradient_policy == "reference":
+                    origin = np.clip(history[0, :2], grid_low, grid_low + span)
+                    if show_contour and gradient_arrow_scale > 0.0:
+                        gradient = _objective_gradient(
+                            result, origin, Bounds(grid_low, grid_low + span), gradient_options
+                        )[:2]
+                elif gradient_policy == "retained" and gradient_arrow_scale > 0.0:
+                    # A saved derivative needs no callback, so it is drawn without a contour too.
+                    retained = _retained_gradient(result.history, grid_low, grid_low + span)
+                    if retained is not None:
+                        iteration, origin, gradient = retained
+                        arrow_label = (
+                            f"retained gradient, iteration {iteration} (ascent, schematic)"
+                        )
+                arrow_symbols: list[Artist] = []
+                if origin is not None:
+                    delta = _arrow_displacement(
+                        origin, gradient, grid_low, span, gradient_arrow_scale
+                    )
+                    arrow = axis.quiver(
+                        origin[0],
+                        origin[1],
+                        delta[0],
+                        delta[1],
+                        angles="xy",
+                        scale_units="xy",
+                        scale=1.0,
+                        label=arrow_label,
+                        **_artist_options(
+                            {
+                                "color": NEUTRAL_COLOR,
+                                "width": 0.008,
+                                "headwidth": 4.0,
+                                "zorder": 4.0,
+                                "gid": ARROW_GID,
+                            },
+                            styles.gradient_arrow,
+                        ),
+                    )
+                    # An arrow-shaped key, because a quiver key would be a filled rectangle. An
+                    # arrow without a visible face color gets no key.
+                    arrow_colors = (
+                        np.asarray(arrow.get_facecolor()).reshape(-1, 4)
+                        if float(np.linalg.norm(gradient)) > 0.0
+                        else np.empty((0, 4))
+                    )
+                    if arrow_colors.size and arrow_colors[0, 3] > 0.0:
+                        arrow_symbols.append(
+                            Line2D(
+                                [],
+                                [],
+                                linestyle="None",
+                                marker=r"$\rightarrow$",
+                                markersize=14.0,
+                                color=to_hex(arrow_colors[0]),
+                                label=arrow_label,
+                            )
+                        )
                 path_artists = _draw_design_path(
                     axis, history[:, :2], path_options=_artist_options({}, styles.path)
                 )
@@ -505,28 +657,6 @@ def plot_point_optimization_results(
                 axis.set_ylabel(names[1])
                 if use_design_space_as_axis_limits:
                     _set_design_axis_limits(axis, result, 0, 1)
-                # An arrow-shaped key, because a quiver key would be a filled rectangle. An
-                # arrow without a visible face color gets no key.
-                arrow_colors = (
-                    np.asarray(arrow.get_facecolor()).reshape(-1, 4)
-                    if norm > 0.0
-                    else np.empty((0, 4))
-                )
-                arrow_symbols: list[Artist] = (
-                    [
-                        Line2D(
-                            [],
-                            [],
-                            linestyle="None",
-                            marker=r"$\rightarrow$",
-                            markersize=14.0,
-                            color=to_hex(arrow_colors[0]),
-                            label="gradient at the start (ascent, schematic)",
-                        )
-                    ]
-                    if arrow_colors.size and arrow_colors[0, 3] > 0.0
-                    else []
-                )
                 _legend_above(
                     axis,
                     [*path_artists, *arrow_symbols, *symbols],
@@ -589,7 +719,10 @@ def plot_point_optimization_results(
 
 
 def _objective_gradient(
-    result: OptimizationResult, point: np.ndarray, box: Bounds | None = None
+    result: OptimizationResult,
+    point: np.ndarray,
+    box: Bounds | None = None,
+    options: ReferenceGradientOptions | None = None,
 ) -> np.ndarray:
     """Evaluate a bounds-aware finite-difference objective gradient.
 
@@ -608,19 +741,122 @@ def _objective_gradient(
     box : Bounds | None
         Region that holds every derivative probe, such as the plotted grid; None uses the
         problem bounds.
+    options : ReferenceGradientOptions | None
+        Relative step, typical magnitudes, stencil, and batch switch; None uses the defaults of
+        :class:`ReferenceGradientOptions`. With ``batched=False`` each callback call receives one
+        design row; with ``batched=True`` one call receives every design of the stencil and
+        returns one value per row.
 
     Returns
     -------
     np.ndarray
-        Finite-difference gradient, shape (n_variables,), with the default relative step.
+        Finite-difference gradient, shape (n_variables,).
     """
+    settings = ReferenceGradientOptions() if options is None else options
+    scalar = _plot_objective(result)
+    bounds = result.problem.bounds if box is None else box
+    if settings.batched:
+        return finite_difference_gradient(
+            lambda rows: np.asarray(scalar(rows), dtype=np.float64).reshape(-1),
+            point,
+            relative_step=settings.relative_step,
+            typical_x=settings.typical_x,
+            bounds=bounds,
+            batched=True,
+            stencil=settings.stencil,
+        )
     return finite_difference_gradient(
-        lambda value: float(
-            np.asarray(_plot_objective(result)(value.reshape(1, -1))).reshape(-1)[0]
-        ),
+        lambda value: float(np.asarray(scalar(value.reshape(1, -1))).reshape(-1)[0]),
         point,
-        bounds=result.problem.bounds if box is None else box,
+        relative_step=settings.relative_step,
+        typical_x=settings.typical_x,
+        bounds=bounds,
+        stencil=settings.stencil,
     )
+
+
+def _retained_gradient(
+    history: Sequence[IterationRecord], low: FloatArray, high: FloatArray
+) -> tuple[int, FloatArray, FloatArray] | None:
+    """Select the first saved two-variable gradient whose origin lies in the plotted grid box.
+
+    Parameters
+    ----------
+    history : Sequence[IterationRecord]
+        Retained records in recorded order; only ``GradientIteration`` records are considered.
+    low, high : FloatArray
+        Finite corners of the grid box, shape (2,), with ``low <= high``.
+
+    Returns
+    -------
+    tuple[int, FloatArray, FloatArray] | None
+        The record's iteration number, its ``starting_point``, and its ``gradient`` (each shape
+        (2,)) for the first record whose gradient has two finite entries with a nonzero norm and
+        whose starting point has two finite entries inside the box, bounds included. None when
+        no record qualifies.
+
+    Notes
+    -----
+    An empty gradient (``retain_derivatives=False``) is unavailable evidence, not a zero
+    gradient, so it is skipped. An origin outside the box would place the arrow at an undrawn
+    design, so it is skipped too. The selection makes no callback.
+    """
+    for record in history:
+        if not isinstance(record, GradientIteration):
+            continue
+        gradient = np.asarray(record.gradient, dtype=np.float64).reshape(-1)
+        origin = np.asarray(record.starting_point, dtype=np.float64).reshape(-1)
+        if (
+            gradient.size == 2
+            and origin.size == 2
+            and bool(np.all(np.isfinite(gradient)))
+            and bool(np.all(np.isfinite(origin)))
+            and float(np.linalg.norm(gradient)) > 0.0
+            and bool(np.all((low <= origin) & (origin <= high)))
+        ):
+            return int(record.iteration), origin, gradient
+    return None
+
+
+def _arrow_displacement(
+    origin: FloatArray,
+    gradient: FloatArray,
+    low: FloatArray,
+    span: FloatArray,
+    scale: float,
+) -> FloatArray:
+    """Return the displacement of the schematic gradient arrow, shortened to stay in the grid.
+
+    Parameters
+    ----------
+    origin : FloatArray
+        Arrow origin inside the grid box, shape (2,).
+    gradient : FloatArray
+        Finite gradient at the origin, shape (2,); a zero vector gives a zero displacement.
+    low, span : FloatArray
+        Lower grid corner and nonnegative grid side lengths, shape (2,).
+    scale : float
+        Finite nonnegative arrow scale.
+
+    Returns
+    -------
+    FloatArray
+        ``t * scale * span * gradient / ||gradient||``, shape (2,), with the largest ``t`` in
+        ``[0, 1]`` that keeps ``origin + displacement`` inside the grid box.
+
+    Notes
+    -----
+    The componentwise product with ``span`` gives the arrow the same fraction of each grid side.
+    Shortening keeps the arrow head visible inside the drawn slice.
+    """
+    norm = float(np.linalg.norm(gradient))
+    direction = np.zeros(2) if norm == 0.0 else gradient / norm
+    delta = scale * span * direction
+    end = origin + delta
+    inside = np.clip(end, low, low + span)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratios = np.where(delta != 0.0, (inside - origin) / delta, 1.0)
+    return float(np.clip(np.min(ratios), 0.0, 1.0)) * delta
 
 
 @_close_new_figures_on_error

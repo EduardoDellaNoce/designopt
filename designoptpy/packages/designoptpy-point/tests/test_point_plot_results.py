@@ -23,6 +23,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.quiver import Quiver
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
@@ -65,6 +66,7 @@ from designoptpy.point.plotting import (
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
+    ReferenceGradientOptions,
     plot_bayesian,
     plot_constraint_boundaries_2d,
     plot_gradients,
@@ -1717,3 +1719,185 @@ def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
     legend = plotted.axes[0].get_legend()
     assert legend is not None
     assert [text.get_text() for text in legend.get_texts()] == ["Custom evidence"]
+
+
+def _counted_gradient_trace() -> tuple[OptimizationResult, list[int]]:
+    """Return the two-variable gradient trace with an objective that counts its rows.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    tuple[OptimizationResult, list[int]]
+        The result of ``gradient_trace_result(2)`` whose problem objective appends the row
+        count of each call to the returned list, and that list.
+
+    Notes
+    -----
+    The first record keeps the gradient ``[1.6, 1.6]`` at ``[0.8, 0.8]``. The result records
+    no ``evaluation_options``, so every dashboard background and reference gradient calls the
+    problem objective.
+    """
+    rows: list[int] = []
+    result = gradient_trace_result(2)
+
+    def counted(points: FloatArray) -> FloatArray:
+        """Record the row count, then evaluate the sum of squares.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            The sum of squares of each row, shape (n_rows,).
+        """
+        rows.append(points.shape[0])
+        return np.sum(points**2, axis=1)
+
+    return replace(result, problem=replace(result.problem, objective=counted)), rows
+
+
+def _gradient_arrows(plot: PlotResult) -> list[Quiver]:
+    """Return the schematic gradient arrows of a dashboard.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        Dashboard figure and axes.
+
+    Returns
+    -------
+    list[Quiver]
+        Every quiver with the identifier ``"summary-gradient-arrow"``.
+    """
+    return [
+        artist
+        for axis in plot.axes
+        for artist in axis.collections
+        if isinstance(artist, Quiver) and artist.get_gid() == "summary-gradient-arrow"
+    ]
+
+
+def _legend_texts(plot: PlotResult) -> list[str]:
+    """Return every legend entry text of a figure.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        Figure and axes.
+
+    Returns
+    -------
+    list[str]
+        Entry texts of the legends of all axes, in axes order.
+    """
+    texts: list[str] = []
+    for axis in plot.axes:
+        legend = axis.get_legend()
+        if legend is not None:
+            texts.extend(text.get_text() for text in legend.get_texts())
+    return texts
+
+
+def test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbacks() -> None:
+    """The retained arrow starts at the saved origin and calls no objective beyond the grid.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first record keeps ``[1.6, 1.6]`` at ``[0.8, 0.8]`` in the grid box ``[-1, 1]**2``.
+    The unshortened displacement is ``0.25 * 2 * g / ||g|| = [0.3536, 0.3536]``; the head
+    would leave the box at 1, so the arrow shortens to ``[0.2, 0.2]``. A 5-by-5 grid costs 25
+    objective rows. The retained and empty policies add none; the reference policy adds its
+    finite-difference probes.
+
+    Regression: a derivative query or a moved origin under the retained policy.
+    """
+    result, rows = _counted_gradient_trace()
+    plotted = plot_point_optimization_results(
+        result, gradient_policy="retained", contour_resolution=5, show_surface=False
+    )
+    (arrow,) = _gradient_arrows(plotted)
+    assert_allclose(np.ravel([arrow.X, arrow.Y]), [0.8, 0.8], atol=1e-12)
+    assert_allclose(np.ravel([arrow.U, arrow.V]), [0.2, 0.2], atol=1e-12)
+    assert "retained gradient, iteration 1 (ascent, schematic)" in _legend_texts(plotted)
+    assert sum(rows) == 25
+
+    rows.clear()
+    hidden = plot_point_optimization_results(
+        result, gradient_policy="none", contour_resolution=5, show_surface=False
+    )
+    assert not _gradient_arrows(hidden)
+    assert sum(rows) == 25
+
+    rows.clear()
+    plot_point_optimization_results(result, contour_resolution=5, show_surface=False)
+    assert sum(rows) > 25
+
+
+def test_retained_policy_skips_unusable_gradients() -> None:
+    """An empty saved gradient draws no retained arrow and no legend entry.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    With ``retain_derivatives=False``, steepest descent stores a gradient of shape ``(0,)``.
+    That array is unavailable evidence, not a zero gradient, so no record qualifies.
+
+    Regression: an empty gradient drawn as zero.
+    """
+    result = steepest_descent(
+        quadratic_problem(2), options=LocalOptions(max_iterations=1, retain_derivatives=False)
+    )
+    plotted = plot_point_optimization_results(
+        result, gradient_policy="retained", contour_resolution=5, show_surface=False
+    )
+    assert not _gradient_arrows(plotted)
+    assert not any("gradient" in text for text in _legend_texts(plotted))
+
+
+def test_gradient_options_require_the_reference_policy() -> None:
+    """Reject derivative controls without the reference policy and an unknown policy name.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Only the reference policy computes a derivative, so controls for another policy would have
+    no effect. Policy names are exact, so a capitalized name is unknown.
+
+    Regression: accepted inputs without effect, or an unknown policy that silently draws.
+    """
+    with pytest.raises(ValueError, match="requires gradient_policy='reference'"):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            gradient_policy="retained",
+            gradient_options=ReferenceGradientOptions(),
+            show_surface=False,
+        )
+    with pytest.raises(ValueError, match="gradient_policy must be"):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            gradient_policy="Retained",  # type: ignore[arg-type]
+            show_surface=False,
+        )

@@ -40,6 +40,7 @@ from .gradient import (
 from .population import animate_population, plot_population, plot_population_progress
 from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
 from .results import (
+    ReferenceGradientOptions,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
@@ -53,6 +54,7 @@ __all__ = [
     "PlotOptions",
     "PlotResult",
     "ProgressStyleOptions",
+    "ReferenceGradientOptions",
     "SliderOptions",
     "animate_population",
     "plot_bayesian",

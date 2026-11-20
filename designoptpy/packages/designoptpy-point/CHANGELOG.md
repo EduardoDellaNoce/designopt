@@ -28,6 +28,12 @@ This distribution provides point optimization: the search for one best design. I
 - Plots: `plot_objective_value_progress_nd` arranges its panels in a grid of up to three columns and colors recorded designs by iteration (light is early), also in the objective history. Before, the colors showed the objective value without a key.
 - Plots: `plot_point_gradient_progress` zooms its left panel to the current step and names the gradient norm, step length, and arrow scale.
 - Plots: the dashboard's schematic gradient arrow starts at the start design and is shortened to stay inside the plotted slice (it started at the lower grid corner). The constraint-progress reference arrow is drawn only when `arrow_scale` is at least 0.03.
+- Plots: `plot_point_optimization_results` takes `gradient_policy` and `gradient_options`. `"reference"` (default) keeps the
+  finite-difference arrow at the start design; the new `ReferenceGradientOptions` sets its relative step, typical magnitudes, stencil, and
+  batch switch. `"retained"` draws the first saved `GradientIteration` gradient whose origin lies inside the plotted slice, with the legend
+  "retained gradient, iteration <k> (ascent, schematic)", and makes no callback. `"none"` draws no arrow and makes no derivative call.
+  The arrow has the artist identifier `"summary-gradient-arrow"`. Before, the dashboard drew only the reference arrow with the default
+  derivative settings. The default dashboard draws the same arrow and makes the same calls.
 - Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
 - Plots: new `plot_point_scalarized_objective_results` draws the raw objective columns of a scalarized run (one scalar built from
   several objectives): a matrix with each column's history on the diagonal and pairwise objective projections colored by the recorded

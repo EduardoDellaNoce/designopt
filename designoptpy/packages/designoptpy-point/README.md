@@ -2066,6 +2066,8 @@ Progress plot layout:
 - Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 - To show fewer views, use `selected_pairs` or `panel_budget`. `panel_budget` keeps the objective history.
 - `subplot_structure="grid"` (the default) arranges a two-column dashboard in one figure; `"horizontal"` puts all panels in one row and `"vertical"` in one column.
+- The dashboard arrow defaults to `gradient_policy="reference"`, a finite-difference gradient at the start design with the controls of `ReferenceGradientOptions` (`gradient_options`).
+  `gradient_policy="retained"` draws the first saved gradient inside the plotted slice without a callback; `"none"` omits the arrow.
 - Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair.
   These evaluations are outside the completed solver counts. Disabling both backgrounds avoids model work.
 - For more than two dimensions, unplotted coordinates stay at `initial_point`.
