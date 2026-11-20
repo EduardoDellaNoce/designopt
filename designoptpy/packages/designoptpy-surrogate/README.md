@@ -377,7 +377,16 @@ Weights that are large near a response limit give a fit that is accurate near th
 
 Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
 Hidden activations are unit outputs after applying their configured activation functions.
-Training uses every accepted row and minimizes the mean squared error.
+By default, training uses every accepted row and minimizes the mean squared error.
+`validation_fraction` (default 0, domain `[0, 1)`) turns on validation early stopping.
+Each fit holds out `max(1, floor(validation_fraction * n + 0.5))` of the `n` accepted rows, drawn from `rng`, and trains on the others.
+After each iteration, the fit evaluates the validation loss `0.5 * sum(r**2) / n_validation` of the held-out rows.
+An iteration that does not set a new lowest loss counts as a failure, and `validation_patience` (default 6) failures in a row end training.
+The fitted network is the iterate of the lowest validation loss. A patience stop is a regular stop and records no fit failure.
+The model reports `validation_rows`, `validation_losses` (index 0 is the start), `best_validation_iteration`, `best_validation_loss`, and `validation_stopped`; all are `None` without validation.
+The held-out rows estimate the error at unseen designs, so stopping at their lowest loss limits the fit to noise. This is early stopping, a form of regularization.
+Tradeoff: the held-out rows do not train the weights, and the network depends on the random division.
+`optimization_result` then describes the last optimizer iterate, not the returned network.
 `l2_regularization` (default 0) optionally adds a squared-weight penalty.
 This is L2 regularization, also called weight decay.
 It reduces overfitting on noisy data and biases the weights toward zero.

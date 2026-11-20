@@ -169,6 +169,17 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   observed error, or `None`), `score_strata` (the score range of the rank stratum that each check represents), and
   `initial_rng_state` (the bit-generator state before the first candidate draw, for replay). Before, the checked ranks were
   only in the batch records, and the random state was not kept. Search values and signals do not change.
+- `CascadeForwardSurrogate` options `validation_fraction` (default 0.0, domain `[0, 1)`) and `validation_patience` (default 6).
+  A positive fraction holds out `max(1, floor(validation_fraction * n + 0.5))` of the `n` accepted rows, drawn from `rng` before
+  the initial weights, and trains on the others. The fit evaluates the validation loss at the start and after each L-BFGS-B
+  iteration, stops when `validation_patience` iterates in a row bring no strictly lower loss, and returns the iterate of the
+  lowest validation loss. A patience stop (SciPy status 99) records no fit failure. New attributes: `validation_rows`,
+  `validation_losses`, `best_validation_iteration`, `best_validation_loss`, and `validation_stopped`; all are `None` without
+  validation. Before, every fit trained on all accepted rows until the optimizer stopped. The default 0 draws nothing and passes
+  no optimizer callback, so default fits do not change. With validation, `optimization_result` describes the last optimizer
+  iterate, not the returned network, and a Generator `rng` also advances at a warm-started update. Tradeoff: the held-out rows
+  do not train the weights, and the network depends on the random division. A division that leaves no training row raises
+  `ValueError` before the optimizer runs.
 
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
   `PolynomialSurrogate.fit` and `update` accept `sample_weight` (weighted least squares with rows scaled by `sqrt(w) / max(sqrt(w))`),
