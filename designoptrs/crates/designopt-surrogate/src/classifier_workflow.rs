@@ -292,6 +292,8 @@ impl LearningWorkflowStrategy for ClassifierBoundaryStrategy<'_> {
 /// The factory creates actual classifiers; callbacks operate on `ClassifierWorkflowModel` to keep labels and classifier state aligned.
 /// Reuse a fitted classifier through `ClassifierWorkflowModel::from_fitted` and the mapping Model initialization route.
 /// Classifier rounds retain empty requests and stop after the first exhausted retry. Fresh fits are the default.
+/// Progress records: the run writes the records of [`crate::train_learning_workflow`] through
+/// [`train_mapping_workflow`] (target `designopt_surrogate::learning_controls`).
 #[allow(clippy::too_many_arguments)] // Physical labeling remains distinct from scientific work controls and model collaborators.
 pub fn train_classifier_workflow<'a, M, F, E, P, D>(
     mut factory: F,

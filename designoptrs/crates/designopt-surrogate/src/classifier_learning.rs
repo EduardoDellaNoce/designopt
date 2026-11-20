@@ -12,7 +12,7 @@ use crate::{
     LearningRunOptions, LearningStopReason, LogisticClassifier, ResponseLimits, SvmClassifier,
     SvmClassifierOptions, classify_designs, novel_rows,
 };
-use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
+use designopt_core::{DesignBox, DesignOptError, Result, format_general, sample_box};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
 use rand::RngCore;
 use std::cell::RefCell;
@@ -153,6 +153,28 @@ pub struct ClassifierActiveLearningResult<M> {
 /// Initialization and selected batches respect the physical-row budget. Resumed observations do not consume that budget.
 /// Every candidate pool is validated by prediction before exact-coordinate novelty filtering and stable margin ranking.
 /// Histories and training snapshots are optional. Work counts and the stop reason remain available independently.
+///
+/// Progress records: the run writes live records through the `log` facade, with the target
+/// `designopt_surrogate::classifier_learning`. `K` is the one-based iteration, `N` a count, and `T` a stage time:
+/// - `Info` `Performing initial sampling...` before the `Uniform` initialization draws its designs.
+/// - `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s` after the initial fit of every
+///   initialization. Supplied observations report `new evaluations 0` and evaluation 0.
+/// - `Info` `Starting iteration K...` when a round starts, after the budget check.
+/// - `Info` `No new unique samples to evaluate in iteration K. Trying a candidate pool of N rows...` before the
+///   one retry with the larger pool, when the first pool holds no novel candidate.
+/// - `Warn` `No new points to evaluate found in iteration K. Stopping.` when the retry pool also holds no novel candidate.
+/// - `Info` `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s` at the end of
+///   every round, also of the empty last round.
+/// - `Info` `Completed N rounds; REASON` once at the end. `N` is `completed_rounds`, the productive rounds, and
+///   `REASON` is [`LearningStopReason::as_str`].
+///
+/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits in the general format
+/// of [`format_general`], the `%.3g` of DesignOptPy. The proposal stage covers the candidate pools, their
+/// predictions, the novelty filter, the retry, the margin ranking, and the budget truncation, but not the
+/// training-row copies. The evaluation stage covers the evaluator call and its output check. The fitting stage
+/// covers the classifier creation and fit. The labeling of new responses lies in no stage. A skipped stage
+/// reports 0. The crate installs no logger, so the application selects the records with its backend.
+/// The records change no result, count, or random draw. DesignOptPy `train_svm_active` writes the same texts.
 pub fn train_classifier_active<M, F, E, R>(
     mut factory: F,
     mut evaluate: E,
@@ -203,9 +225,10 @@ where
         effective_options: options.clone(),
         elapsed_seconds: 0.0,
     };
-    let (mut samples, mut measures, evaluated_rows) = match initialization {
+    // Supplied observations cost no evaluation, so their evaluation time is 0.
+    let (mut samples, mut measures, evaluated_rows, evaluation_seconds) = match initialization {
         ClassifierInitialization::Observations { samples, measures } => {
-            (samples.to_owned(), measures.to_owned(), 0)
+            (samples.to_owned(), measures.to_owned(), 0, 0.0)
         }
         initialization => {
             if options.run.max_evaluations == Some(0) {
@@ -227,6 +250,7 @@ where
                         .map_or(options.run.initial_evaluations, |maximum| {
                             maximum.min(options.run.initial_evaluations)
                         });
+                    log::info!("Performing initial sampling...");
                     let pool = sample_box(bounds, count, rng)?;
                     let novel = novel_rows(
                         pool.view(),
@@ -247,10 +271,12 @@ where
                     "classifier initialization needs at least one distinct design".into(),
                 ));
             }
+            let evaluation_started = Instant::now();
             let observed = evaluate(selected.view())?;
             validate_classifier_responses(observed.view(), selected.nrows(), limits)?;
+            let evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
             let rows = selected.nrows();
-            (selected, observed, rows)
+            (selected, observed, rows, evaluation_seconds)
         }
     };
     if samples.nrows() == 0 {
@@ -260,8 +286,15 @@ where
     }
     ledger = append_ledger(ledger.view(), samples.view())?;
     let mut labels = classify_designs(measures.view(), limits)?;
+    let fitting_started = Instant::now();
     let mut model = factory();
     model.fit_labels(samples.view(), labels.view(), None)?;
+    log::info!(
+        "Initial model fitted: new evaluations {}; evaluation {} s, fitting {} s",
+        evaluated_rows,
+        format_general(evaluation_seconds, 3),
+        format_general(fitting_started.elapsed().as_secs_f64(), 3)
+    );
     result.model_fits = 1;
     result.evaluated_rows = evaluated_rows;
     for iteration in 1..=options.run.iterations {
@@ -273,6 +306,8 @@ where
             result.stop_reason = LearningStopReason::EvaluationBudget;
             break;
         }
+        log::info!("Starting iteration {}...", iteration);
+        let proposal_started = Instant::now();
         let allowance = options
             .run
             .max_evaluations
@@ -285,6 +320,14 @@ where
         let mut pools = 0;
         let mut skipped = 0;
         for count in [options.candidate_count, retry_count] {
+            if pools == 1 {
+                // The first pool held no novel candidate, so this pass is the one retry.
+                log::info!(
+                    "No new unique samples to evaluate in iteration {}. Trying a candidate pool of {} rows...",
+                    iteration,
+                    count
+                );
+            }
             let pool = sample_box(bounds, count, rng)?;
             pools += 1;
             let predicted = model.classify(pool.view())?;
@@ -307,15 +350,28 @@ where
         order.truncate(allowance);
         let selected = candidates.select(Axis(0), &order);
         validate_designs(selected.view(), bounds)?;
+        let proposal_seconds = proposal_started.elapsed().as_secs_f64();
+        let new_evaluations = selected.nrows();
+        if new_evaluations == 0 {
+            // The retry pool also held no novel candidate, so the run stops after this round.
+            log::warn!(
+                "No new points to evaluate found in iteration {}. Stopping.",
+                iteration
+            );
+        }
         let snapshot_x = (selected.nrows() > 0 && options.run.retain_training_snapshots)
             .then(|| samples.clone());
         let snapshot_labels =
             (selected.nrows() > 0 && options.run.retain_training_snapshots).then(|| labels.clone());
+        let mut evaluation_seconds = 0.0;
+        let mut fitting_seconds = 0.0;
         let observed = if selected.nrows() == 0 {
             Array2::zeros((0, limits.lower.len()))
         } else {
+            let evaluation_started = Instant::now();
             let observed = evaluate(selected.view())?;
             validate_classifier_responses(observed.view(), selected.nrows(), limits)?;
+            evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
             observed
         };
         let observed_labels = classify_designs(observed.view(), limits)?;
@@ -328,8 +384,10 @@ where
             measures = append_rows(measures.view(), observed.view())?;
             labels = concatenate(Axis(0), &[labels.view(), observed_labels.view()])
                 .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
+            let fitting_started = Instant::now();
             let mut fitted = factory();
             fitted.fit_labels(samples.view(), labels.view(), None)?;
+            fitting_seconds = fitting_started.elapsed().as_secs_f64();
             model = fitted;
             result.model_fits += 1;
             result.completed_rounds += 1;
@@ -353,11 +411,24 @@ where
                 elapsed_seconds: start.elapsed().as_secs_f64(),
             });
         }
+        log::info!(
+            "Done with iteration {}: new evaluations {}; proposal {} s, evaluation {} s, fitting {} s",
+            iteration,
+            new_evaluations,
+            format_general(proposal_seconds, 3),
+            format_general(evaluation_seconds, 3),
+            format_general(fitting_seconds, 3)
+        );
         if order.is_empty() {
             result.stop_reason = LearningStopReason::NoNovelDesigns;
             break;
         }
     }
+    log::info!(
+        "Completed {} rounds; {}",
+        result.completed_rounds,
+        result.stop_reason.as_str()
+    );
     result.model = Some(model);
     result.design_samples = samples;
     result.measures = measures;
@@ -441,6 +512,7 @@ impl TrainableClassifier for ScheduledSvm {
 /// Learn a native support-vector boundary, including a one-class bootstrap when only one Boolean label is available.
 /// Physical response limits create labels. Novel candidates nearest the absolute decision margin receive priority.
 /// With `options.reuse_search_fits > 0`, fits between hyperparameter searches reuse the last selected pair.
+/// Progress records: the run writes the records of [`train_classifier_active`] (target `designopt_surrogate::classifier_learning`).
 pub fn train_svm_active<E, R>(
     evaluate: E,
     bounds: &DesignBox,

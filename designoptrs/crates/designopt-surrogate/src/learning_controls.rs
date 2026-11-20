@@ -17,7 +17,7 @@ use crate::{
     PredictionModel, RegionalSamplingDiagnostics, RegionalSamplingResult, SurrogateModel,
     TrainableModel, TrainingData, novel_rows, uniform_design_box_sampler,
 };
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::RngCore;
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -376,6 +376,31 @@ pub struct LearningWorkflowResult<M, P, A> {
 /// The request model returns latent uncertainty from `predict`, when the original model supports it.
 /// Snapshots occur before physical evaluation and fitting. The caller's snapshot providers must create independent owned state.
 /// Return scientific work counts and optional records. Callback errors propagate; external state and physical work cannot be rolled back.
+///
+/// Progress records: the run writes live records through the `log` facade, with the target
+/// `designopt_surrogate::learning_controls`. `K` is the one-based iteration, `N` a count, and `T` a stage time:
+/// - `Info` `Performing initial sampling...` before the `Sample` initialization draws its designs.
+/// - `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s` after the initial fit of the
+///   `Designs`, `Sample`, and `Observations` initializations. Supplied observations report `new evaluations 0` and
+///   evaluation 0. A resumed `Model` writes no such record.
+/// - `Warn` `No candidate request scheduled. Skipping iteration K.` for a round that the strategy does not schedule
+///   ([`LearningWorkflowStrategy::is_scheduled`]).
+/// - `Info` `Starting iteration K...` when a scheduled round starts, after the budget check.
+/// - `Warn` `No new points to evaluate found in iteration K. Stopping.` for a scheduled round without a novel
+///   design when `stop_without_progress` is true, or `... Continuing.` when it is false.
+/// - `Info` `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s` at the end of
+///   every scheduled round, also of an empty one, after the warning and after the trace sink.
+///   It is written also when the round keeps no record (`retain_empty_rounds: false`).
+/// - `Info` `Completed N rounds; REASON` once at the end. `N` is `completed_rounds`, the productive rounds, and
+///   `REASON` is [`LearningStopReason::as_str`].
+///
+/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits in the general format
+/// of [`format_general`], the `%.3g` of DesignOptPy. The proposal stage covers the strategy, its round
+/// diagnostics, the novelty filter, and the budget truncation, but not the model snapshots and the training-row
+/// copies. The evaluation stage covers the evaluator call and its output check. The fitting stage covers the
+/// model creation and fit, or the append update. A skipped stage reports 0. The crate installs no logger, so
+/// the application selects the records with its backend. The records change no result, count, or random draw.
+/// DesignOptPy `train_top_down` writes the same texts.
 #[allow(clippy::too_many_arguments)] // The algorithm keeps independent scientific collaborators and controls visible.
 pub fn train_learning_workflow<M, F, E, S, P>(
     mut factory: F,
@@ -433,6 +458,7 @@ where
         }
         LearningWorkflowInitialization::Observations { samples, measures } => {
             validate_observations(samples.view(), measures.view(), bounds.dimension(), None)?;
+            let fitting_started = Instant::now();
             let mut model = factory()?;
             fit_workflow(
                 &mut model,
@@ -444,6 +470,13 @@ where
                 },
                 callbacks,
             )?;
+            // Supplied observations cost no evaluation.
+            log::info!(
+                "Initial model fitted: new evaluations {}; evaluation {} s, fitting {} s",
+                0,
+                format_general(0.0, 3),
+                format_general(fitting_started.elapsed().as_secs_f64(), 3)
+            );
             result.design_samples = samples;
             result.measures = measures;
             result.model = Some(model);
@@ -472,6 +505,7 @@ where
                             maximum.min(options.run.initial_evaluations)
                         });
                     result.initial_sampling_calls = 1;
+                    log::info!("Performing initial sampling...");
                     let pool = if let Some(sampler) = &mut callbacks.initial_sampler {
                         sampler.sample(region, count, rng)?
                     } else {
@@ -497,8 +531,11 @@ where
                     "initialization requires at least one distinct design".into(),
                 ));
             }
+            let evaluation_started = Instant::now();
             let measures = evaluate(initial.view())?;
             validate_observations(initial.view(), measures.view(), bounds.dimension(), None)?;
+            let evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
+            let fitting_started = Instant::now();
             let mut model = factory()?;
             fit_workflow(
                 &mut model,
@@ -510,6 +547,12 @@ where
                 },
                 callbacks,
             )?;
+            log::info!(
+                "Initial model fitted: new evaluations {}; evaluation {} s, fitting {} s",
+                initial.nrows(),
+                format_general(evaluation_seconds, 3),
+                format_general(fitting_started.elapsed().as_secs_f64(), 3)
+            );
             result.evaluated_rows = initial.nrows();
             result.evaluator_calls = 1;
             result.model_fits = 1;
@@ -540,8 +583,14 @@ where
             break;
         }
         if !strategy.is_scheduled(iteration, outputs) {
+            log::warn!(
+                "No candidate request scheduled. Skipping iteration {}.",
+                iteration
+            );
             continue;
         }
+        log::info!("Starting iteration {}...", iteration);
+        // The proposal is the first stage of the round, so its time starts with the round.
         let round_started = Instant::now();
         let current = result
             .model
@@ -594,7 +643,9 @@ where
             allowance.min(maximum - result.evaluated_rows)
         }));
         let designs = proposed.select(Axis(0), &rows);
-        let productive = designs.nrows() > 0;
+        let proposal_seconds = round_started.elapsed().as_secs_f64();
+        let new_evaluations = designs.nrows();
+        let productive = new_evaluations > 0;
         let evaluated_repeats = if options.run.allow_repeated_evaluations {
             designs.nrows()
                 - novel_rows(designs.view(), result.evaluation_ledger.view(), false)?.len()
@@ -633,7 +684,10 @@ where
         };
         add_prediction_work(&mut result.prediction_work, prediction_work.get())?;
         result.proposal_rounds += 1;
+        let mut evaluation_seconds = 0.0;
+        let mut fitting_seconds = 0.0;
         let observed = if productive {
+            let evaluation_started = Instant::now();
             let observed = evaluate(designs.view())?;
             validate_observations(
                 designs.view(),
@@ -641,12 +695,14 @@ where
                 bounds.dimension(),
                 Some(outputs),
             )?;
+            evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
             result.evaluated_rows += designs.nrows();
             result.evaluator_calls += 1;
             result.evaluation_ledger =
                 append_unique(result.evaluation_ledger.view(), designs.view())?;
             result.design_samples = append_rows(result.design_samples.view(), designs.view())?;
             result.measures = append_rows(result.measures.view(), observed.view())?;
+            let fitting_started = Instant::now();
             match options.fit_policy {
                 LearningFitPolicy::FreshFit => {
                     // The fresh model continues the refit schedule of the current model, so a model with a
@@ -683,6 +739,7 @@ where
                     )?;
                 }
             }
+            fitting_seconds = fitting_started.elapsed().as_secs_f64();
             result.model_fits += 1;
             result.completed_rounds += 1;
             if options.retain_accepted_training_rows {
@@ -690,6 +747,15 @@ where
             }
             observed
         } else {
+            log::warn!(
+                "No new points to evaluate found in iteration {}. {}.",
+                iteration,
+                if options.stop_without_progress {
+                    "Stopping"
+                } else {
+                    "Continuing"
+                }
+            );
             Array2::zeros((0, outputs))
         };
         let record = Rc::new(LearningWorkflowIteration {
@@ -729,11 +795,24 @@ where
                 history.push(record);
             }
         }
+        log::info!(
+            "Done with iteration {}: new evaluations {}; proposal {} s, evaluation {} s, fitting {} s",
+            iteration,
+            new_evaluations,
+            format_general(proposal_seconds, 3),
+            format_general(evaluation_seconds, 3),
+            format_general(fitting_seconds, 3)
+        );
         if !productive && options.stop_without_progress {
             result.stop_reason = LearningStopReason::NoNovelDesigns;
             break;
         }
     }
+    log::info!(
+        "Completed {} rounds; {}",
+        result.completed_rounds,
+        result.stop_reason.as_str()
+    );
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
