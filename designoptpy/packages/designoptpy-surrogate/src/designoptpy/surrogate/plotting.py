@@ -23,7 +23,7 @@ import copy
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
-from typing import Any, cast
+from typing import Any, Literal, cast
 from weakref import WeakKeyDictionary
 
 import matplotlib.pyplot as plt
@@ -126,6 +126,10 @@ _OCCLUDING_OPACITY = 0.2
 # measure lines; grey stays for references.
 _LIMIT_ROUND_COLOR = item_color(2)
 _EXPLORATION_ROUND_COLOR = item_color(3)
+
+# Panel layout of the cross-validation plot: one panel per measure with all held-out rows,
+# or one panel per measure and fold with the rows of that fold.
+type CrossValidationPanels = Literal["pooled", "per-fold"]
 
 
 def _matrix(value: ArrayLike, name: str) -> np.ndarray:
@@ -247,6 +251,39 @@ def _count(number: int, noun: str) -> str:
         Text such as ``"1 measure"`` or ``"400 samples"``.
     """
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _fit_text(r_squared: float, rmse: float) -> str:
+    """Return the fit text of a cross-validation panel title.
+
+    Parameters
+    ----------
+    r_squared : float
+        Coefficient of determination; any float. A nonfinite value, such as ``-inf``,
+        is unavailable.
+    rmse : float
+        Root mean squared error; any float. A nonfinite value is unavailable.
+
+    Returns
+    -------
+    str
+        ``"$R^2$ = <value>, RMSE = <value>"`` with three significant digits, or
+        ``"$R^2 = 1 - <gap>$, RMSE = <value>"`` for ``0.995 <= r_squared < 1``. An
+        unavailable value reads ``"unavailable"``.
+
+    Notes
+    -----
+    Near a perfect fit, the coefficient rounds to 1.00; writing it as one minus the gap
+    keeps the digits of the gap.
+    """
+    r_squared = r_squared if np.isfinite(r_squared) else float("nan")
+    rmse = rmse if np.isfinite(rmse) else float("nan")
+    fit = (
+        f"$R^2 = 1 - {_number(1.0 - r_squared).strip('$')}$"
+        if 0.995 <= r_squared < 1.0
+        else f"$R^2$ = {_number(r_squared)}"
+    )
+    return f"{fit}, RMSE = {_number(rmse)}"
 
 
 def _point_style(count: int) -> tuple[float, float]:
@@ -848,6 +885,7 @@ def plot_cross_validation_predictions(
     show_reference_line: bool = True,
     show_metrics: bool = True,
     show_residuals: bool = False,
+    panels: CrossValidationPanels = "pooled",
     max_columns: int = 3,
     scatter_options: dict[str, object] | None = None,
     reference_line_options: dict[str, object] | None = None,
@@ -867,15 +905,27 @@ def plot_cross_validation_predictions(
         and predicted values for each output, and the zero line of the residual panels.
     show_metrics : bool, default=True
         True writes the out-of-fold coefficient of determination (:math:`R^2`) and root
-        mean squared error (RMSE) of ``result.metrics`` above each panel, so the text
-        never covers a point. The legend label states the sample and fold counts.
+        mean squared error (RMSE) above each panel, so the text never covers a point:
+        the pooled metrics of ``result.metrics``, or, with ``panels="per-fold"``, the
+        metrics of the panel's fold from ``result.fold_metrics``. The legend label states
+        the sample and fold counts.
     show_residuals : bool, default=False
         True adds a residual panel below each observed-versus-predicted panel. It plots
         the held-out error, predicted minus observed, against the observed value, on the
         same horizontal axis.
+    panels : {"pooled", "per-fold"}, default="pooled"
+        Panel layout. ``"pooled"`` draws one panel per measure with the held-out rows of
+        all folds. ``"per-fold"`` draws one panel per measure and fold, with the rows
+        whose ``result.fold_index`` equals that fold; the folds are the sorted distinct
+        values of ``result.fold_index``, and a panel title starts with ``"fold <k + 1>"``
+        for the zero-based fold ``k``. All panels of one measure share one range, so the
+        folds compare directly. Cost: the figure holds the measure count times the fold
+        count of panels, and twice that with ``show_residuals``.
     max_columns : int, default=3
         Largest number of measures per figure row, at least one. One gives a single
-        column of panels, for example for one column of a paper.
+        column of panels, for example for one column of a paper. With
+        ``panels="per-fold"``, it is the largest number of fold panels per row, and each
+        measure starts a new row.
     scatter_options : dict, optional
         Keyword properties overriding the default prediction-point style, in every panel.
     reference_line_options : dict, optional
@@ -885,15 +935,19 @@ def plot_cross_validation_predictions(
     -------
     matplotlib.figure.Figure
         Newly created figure containing one observed-versus-predicted axes per output
-        measure, at most ``max_columns`` per row, and a legend above the axes. With
-        ``show_residuals``, each of these axes is followed in ``figure.axes`` by its
-        residual axes.
+        measure (``"pooled"``) or per measure and fold (``"per-fold"``, ordered by
+        measure, then by fold), at most ``max_columns`` per row, and a legend above the
+        axes. With ``show_residuals``, each of these axes is followed in ``figure.axes``
+        by its residual axes.
 
     Raises
     ------
     ValueError
         If the result arrays are not real numeric data, ``measure_names`` has the
-        wrong length, or ``max_columns`` is below one.
+        wrong length, or ``max_columns`` is below one. If ``panels`` is not ``"pooled"``
+        or ``"per-fold"``. With ``panels="per-fold"``: if the result has no held-out
+        row, or, with ``show_metrics``, if ``result.fold_metrics`` does not hold one
+        record per fold (its length must be the largest fold index plus one).
     TypeError
         If ``max_columns`` is not an integer.
 
@@ -911,6 +965,13 @@ def plot_cross_validation_predictions(
     computed, including any diagnostic weights of that call; the plot does not compute
     them again. A metric that is not finite shows as "unavailable".
 
+    The per-fold layout shows each fold's own held-out rows and metrics. Fold metrics
+    show how much the out-of-fold error varies from one fold to another: a fold whose
+    validation rows lie in a region that the other folds do not cover can have a much
+    larger error. A pooled metric averages over all folds and hides that spread. The
+    folds of one measure share one range, so a fold with larger errors looks wider
+    around the identity line.
+
     A residual is the held-out prediction minus the observation. The residual panel
     enlarges the vertical scale of the errors, so it shows patterns that the identity
     line hides: a trend with the observed value (a bias at high or low responses) or a
@@ -922,15 +983,56 @@ def plot_cross_validation_predictions(
     predictions = _matrix(result.predictions, "predictions")
     count = truth.shape[1]
     names = _names(measure_names, count, "f", "measure")
-    columns = min(count, validate_integer(max_columns, "max_columns", minimum=1))
-    rows = -(-count // columns)
-    # With residuals, every measure takes a tall cell for the comparison and a short cell
+    column_limit = validate_integer(max_columns, "max_columns", minimum=1)
+    if panels not in ("pooled", "per-fold"):
+        raise ValueError("panels must be pooled or per-fold")
+    fold_index = np.asarray(result.fold_index).reshape(-1)
+    folds = np.unique(fold_index)
+    per_fold = panels == "per-fold"
+    if per_fold:
+        if folds.size == 0:
+            raise ValueError("per-fold panels need at least one held-out row")
+        # The fold metrics are indexed by the zero-based fold.
+        if show_metrics and len(result.fold_metrics) != int(folds[-1]) + 1:
+            raise ValueError("fold_metrics must hold one record per fold")
+    # Grid cells of each panel: (measure, held-out rows, fold or None, grid row, grid
+    # column, labels the vertical axis, labels the horizontal axis). The pooled layout has
+    # one panel per measure. The per-fold layout fills one block of rows per measure,
+    # with at most max_columns folds per row; the panels on the left edge label the
+    # vertical axis, and the lowest panel of each block column the horizontal axis.
+    cells: list[tuple[int, np.ndarray, int | None, int, int, bool, bool]] = []
+    if per_fold:
+        columns = min(folds.size, column_limit)
+        block_rows = -(-folds.size // columns)
+        rows = count * block_rows
+        for index in range(count):
+            for position, fold in enumerate(folds):
+                row, column = divmod(position, columns)
+                cells.append(
+                    (
+                        index,
+                        fold_index == fold,
+                        int(fold),
+                        index * block_rows + row,
+                        column,
+                        column == 0,
+                        position + columns >= folds.size,
+                    )
+                )
+    else:
+        columns = min(count, column_limit)
+        rows = -(-count // columns)
+        everything = np.ones(truth.shape[0], dtype=bool)
+        for index in range(count):
+            row, column = divmod(index, columns)
+            cells.append((index, everything, None, row, column, True, True))
+    # With residuals, every panel takes a tall cell for the comparison and a short cell
     # below it for the residuals.
     cells_per_measure = 2 if show_residuals else 1
     panel_height = 3.1 + (1.9 if show_residuals else 0.0)
     figure_size = (
         (5.0, 5.4 + (1.6 if show_residuals else 0.0))
-        if count == 1
+        if count == 1 and not per_fold
         else (0.6 + 3.3 * columns, 0.7 + panel_height * rows)
     )
     # About one tick interval per 0.6 inch of panel side, from three to seven, so a wide
@@ -938,8 +1040,7 @@ def plot_cross_validation_predictions(
     panel_side = figure_size[0] / columns - 0.9
     tick_intervals = int(min(7, max(3, round(panel_side / 0.6))))
     area, alpha = _point_style(truth.shape[0])
-    folds = np.unique(np.asarray(result.fold_index)).size
-    sample_note = f"{_count(truth.shape[0], 'sample')}, {_count(folds, 'fold')}"
+    sample_note = f"{_count(truth.shape[0], 'sample')}, {_count(folds.size, 'fold')}"
     point_options = _with_defaults(
         {
             "s": area * 1.2,
@@ -967,17 +1068,22 @@ def plot_cross_validation_predictions(
                 height_ratios=[1.0, 0.5] * rows if show_residuals else None,
             )
             handles: list[Artist] = []
-            for index, name in enumerate(names):
-                row, column = divmod(index, columns)
+            for index, rows_shown, fold, row, column, left, bottom in cells:
+                name = names[index]
+                first_panel = not handles
                 axis = figure.add_subplot(grid[row * cells_per_measure, column])
                 residual_axis = (
                     figure.add_subplot(grid[2 * row + 1, column], sharex=axis)
                     if show_residuals
                     else None
                 )
-                points = axis.scatter(truth[:, index], predictions[:, index], **point_options)
-                if index == 0:
+                points = axis.scatter(
+                    truth[rows_shown, index], predictions[rows_shown, index], **point_options
+                )
+                if first_panel:
                     handles.append(points)
+                # The range spans every held-out row of the measure, so all folds of one
+                # measure share it.
                 finite = np.concatenate((truth[:, index], predictions[:, index]))
                 finite = finite[np.isfinite(finite)]
                 if finite.size:
@@ -989,7 +1095,7 @@ def plot_cross_validation_predictions(
                             (low - pad, high + pad),
                             **cast(dict[str, Any], line_options),
                         )
-                        if index == 0:
+                        if first_panel:
                             handles.append(line)
                     axis.set_xlim(low - pad, high + pad)
                     axis.set_ylim(low - pad, high + pad)
@@ -1004,31 +1110,25 @@ def plot_cross_validation_predictions(
                 axis.yaxis.set_major_locator(
                     MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
                 )
+                # The metrics sit above the panel, so they never cover a point: the pooled
+                # metrics, or those of the panel's own fold.
+                title = "" if fold is None else f"fold {fold + 1}"
                 if show_metrics:
-                    # A nonfinite metric, such as R^2 = -inf, is reported as unavailable.
-                    r_squared = float(result.metrics.r_squared[index])
-                    rmse = float(result.metrics.rmse[index])
-                    r_squared = r_squared if np.isfinite(r_squared) else float("nan")
-                    rmse = rmse if np.isfinite(rmse) else float("nan")
-                    # Near a perfect fit, R^2 rounds to 1.00; writing it as 1 minus the gap
-                    # keeps the digits of the gap.
-                    fit = (
-                        f"$R^2 = 1 - {_number(1.0 - r_squared).strip('$')}$"
-                        if 0.995 <= r_squared < 1.0
-                        else f"$R^2$ = {_number(r_squared)}"
-                    )
-                    # The metrics sit above the panel, so they never cover a point.
-                    axis.set_title(
-                        f"{fit}, RMSE = {_number(rmse)}", fontsize=11.0, color=NEUTRAL_COLOR
-                    )
-                axis.set_ylabel(f"predicted {name}")
+                    metrics = result.metrics if fold is None else result.fold_metrics[fold]
+                    fit = _fit_text(float(metrics.r_squared[index]), float(metrics.rmse[index]))
+                    title = fit if fold is None else f"{title}: {fit}"
+                if title:
+                    axis.set_title(title, fontsize=11.0, color=NEUTRAL_COLOR)
+                if left:
+                    axis.set_ylabel(f"predicted {name}")
                 if residual_axis is None:
-                    axis.set_xlabel(f"observed {name}")
+                    if bottom:
+                        axis.set_xlabel(f"observed {name}")
                     continue
                 axis.tick_params(labelbottom=False)
-                error = predictions[:, index] - truth[:, index]
+                error = predictions[rows_shown, index] - truth[rows_shown, index]
                 residual_axis.scatter(
-                    truth[:, index], error, **{**point_options, "label": "_nolegend_"}
+                    truth[rows_shown, index], error, **{**point_options, "label": "_nolegend_"}
                 )
                 if show_reference_line:
                     residual_axis.axhline(
@@ -1042,15 +1142,19 @@ def plot_cross_validation_predictions(
                             },
                         ),
                     )
-                finite_error = np.abs(error[np.isfinite(error)])
+                # One symmetric range from all errors of the measure, shared by its folds.
+                measure_error = predictions[:, index] - truth[:, index]
+                finite_error = np.abs(measure_error[np.isfinite(measure_error)])
                 reach = 1.1 * float(np.max(finite_error, initial=0.0)) or 1.0
                 residual_axis.set_ylim(-reach, reach)
                 residual_axis.set_box_aspect(0.5)
                 residual_axis.yaxis.set_major_locator(
                     MaxNLocator(nbins=3, steps=_TICK_STEPS, symmetric=True)
                 )
-                residual_axis.set_xlabel(f"observed {name}")
-                residual_axis.set_ylabel(f"error in {name}")
+                if bottom:
+                    residual_axis.set_xlabel(f"observed {name}")
+                if left:
+                    residual_axis.set_ylabel(f"error in {name}")
             if handles:
                 _figure_legend(figure, handles)
             if show_residuals:

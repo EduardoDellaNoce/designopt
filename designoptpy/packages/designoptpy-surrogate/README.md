@@ -1050,6 +1050,7 @@ The isosurface view dims a marker that lies behind the shaded lower-limit surfac
 `plot_top_down_learning_history` shows, per iteration, the share of the design space where a model snapshot predicts another limit status than the final model, and the number of designs evaluated per round.
 A curve that falls to zero shows that the learned boundary stopped moving; it does not show that the model is correct.
 `plot_cross_validation_predictions(show_residuals=True)` adds a panel of held-out errors under each measure, and `max_columns=1` stacks the measures in one column.
+`plot_cross_validation_predictions(panels="per-fold")` draws one panel per measure and fold, titled with the metrics of that fold from `result.fold_metrics`; the folds of one measure share one range, so the spread of the out-of-fold error between folds becomes visible, which a pooled metric hides.
 `plot_surrogate_sections` takes `variable_indices` and `measure_indices` to draw only some panels.
 `plot_data_scatter_full(pairs="measure_variable")` plots only each measure against each design variable, in a compact grid.
 `plot_classifier_decision_boundary_2d(show_predicted_sides=True)` shades and names the predicted accepted and rejected sides.

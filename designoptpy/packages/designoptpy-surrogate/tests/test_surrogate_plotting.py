@@ -36,6 +36,7 @@ from designoptpy.surrogate import (
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
+    CrossValidationResult,
     GaussianProcessSurrogate,
     LinearSurrogate,
     MissingModelSnapshotWarning,
@@ -2233,6 +2234,94 @@ def test_cross_validation_residual_panels_show_prediction_minus_observation() ->
         assert len(lefts) == 1
     finally:
         plt.close(figure)
+
+
+def affine_cross_validation() -> CrossValidationResult:
+    """Cross-validate a line on y = 2x + 3 at nine points with three folds.
+
+    No inputs.
+
+    Returns
+    -------
+    CrossValidationResult
+        Out-of-fold predictions, the zero-based fold of each row, and the pooled and
+        per-fold metrics.
+    """
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = 2.0 * x[:, 0] + 3.0
+    return cross_validate(LinearSurrogate, x, y, data_validation_partition=3, rng=0)
+
+
+def test_per_fold_panels_show_each_fold_with_its_metrics() -> None:
+    """Each fold panel shows the held-out rows of its fold and the metrics of that fold.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Panel ``k`` must hold the rows whose ``fold_index`` is ``k``, compared through the
+    result arrays, so the check does not depend on the fit. The three panels of the one
+    measure share one range. A NaN coefficient of determination in the second fold
+    record shows as "unavailable" in the second panel title only.
+
+    Regression: Prevent the per-fold layout from pooling the folds, mixing the rows of
+    two folds, or showing a metric of another fold.
+    """
+    result = affine_cross_validation()
+    figure = plot_cross_validation_predictions(
+        result, panels="per-fold", scatter_options={"gid": "held-out"}
+    )
+    assert len(figure.axes) == 3
+    fold_index = np.asarray(result.fold_index)
+    for fold, axis in enumerate(figure.axes):
+        mask = fold_index == fold
+        (points,) = [item for item in axis.collections if item.get_gid() == "held-out"]
+        expected = np.column_stack(
+            (np.asarray(result.true_measures)[mask, 0], np.asarray(result.predictions)[mask, 0])
+        )
+        assert_allclose(points.get_offsets(), expected, atol=1e-12)
+        assert axis.get_title().startswith(f"fold {fold + 1}:")
+        assert axis.get_xlim() == figure.axes[0].get_xlim()
+        assert axis.get_ylim() == figure.axes[0].get_ylim()
+    second = replace(result.fold_metrics[1], r_squared=np.array([np.nan]))
+    changed = replace(result, fold_metrics=(result.fold_metrics[0], second, result.fold_metrics[2]))
+    titles = [
+        axis.get_title()
+        for axis in plot_cross_validation_predictions(changed, panels="per-fold").axes
+    ]
+    assert ["unavailable" in title for title in titles] == [False, True, False]
+
+
+def test_per_fold_panels_reject_missing_fold_metrics() -> None:
+    """Per-fold titles need one metric record per fold; the layout name must be known.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Without fold records, a per-fold title has no metrics to show, so the call raises.
+    Without metric titles, the same result draws one panel per fold.
+
+    Regression: Prevent per-fold titles from showing wrong or missing metrics without an
+    error, and prevent a mistyped layout name from drawing the default layout.
+    """
+    result = replace(affine_cross_validation(), fold_metrics=())
+    with pytest.raises(ValueError, match="one record per fold"):
+        plot_cross_validation_predictions(result, panels="per-fold")
+    figure = plot_cross_validation_predictions(result, panels="per-fold", show_metrics=False)
+    assert [axis.get_title() for axis in figure.axes] == ["fold 1", "fold 2", "fold 3"]
+    with pytest.raises(ValueError, match="pooled or per-fold"):
+        plot_cross_validation_predictions(result, panels="per_fold")  # type: ignore[arg-type]
 
 
 def test_section_selection_draws_only_the_selected_pairs() -> None:

@@ -577,3 +577,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   or warning; `figure_options` is a mapping of Matplotlib figure properties applied with `Figure.set` to every created
   figure (`TypeError` for another kind); and each model call receives at most `prediction_batch_size` grid designs
   (None: one call per grid). Tradeoff: batched predictions agree with one call up to floating-point rounding.
+- `plot_cross_validation_predictions(panels="per-fold")` (new option, default `"pooled"`). Before, the plot pooled the
+  held-out rows of all folds in one panel per measure, and `fold_index` only counted the folds, so the spread of the
+  error between folds was not visible. Now `"per-fold"` draws one panel per measure and fold with the rows of that
+  fold, titled `fold <k + 1>` and, with `show_metrics`, the R^2 and RMSE of `result.fold_metrics[k]`. Each measure
+  starts a new row with at most `max_columns` folds per row; the panels of one measure share one range, and residual
+  panels one symmetric range. `"pooled"` draws the same figure as before. An unknown layout raises `ValueError`;
+  with `"per-fold"` and `show_metrics`, a `fold_metrics` length other than the largest fold index plus one raises
+  `ValueError`, and a result without held-out rows raises `ValueError`.
