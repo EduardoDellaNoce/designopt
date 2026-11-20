@@ -704,13 +704,29 @@ The numeric sheets read the design-space and solution bounds, the parameter valu
   The reader computes it with `DesignBox::interpolate`, the box interpolation rule that DesignOptPy also uses,
   so both readers give bit-identical default bounds. For the interval [0.3, 0.9], the defaults are 0.45 and 0.75.
 
-A violation color text is trimmed. It is `#` followed by six hexadecimal digits; one of the names `red`, `green`, `blue`,
-`black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; one of the lowercase one-letter codes `r`, `g`, `b`, `k`,
-`y`, `c`, and `m`; or a numeric literal with three entries in [0, 1] in one row or one column, such as `[1 0 0]`.
-Names and codes have the Matplotlib values, as in DesignOptPy: `y`, `c`, and `m` use 0.75 per channel, so `y` is
-(191, 191, 0), and `g` and `green` give 128 in the green channel. Each channel is `round(255 * value)`.
-Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
-DesignOptPy also accepts the other Matplotlib color forms. This reader rejects them.
+A violation color text follows the color rules of DesignOptPy. The text is trimmed and read with the shared spreadsheet
+literal grammar first; a malformed literal fails. A numeric matrix with three entries in [0, 1] in one row or one column,
+such as `[1 0 0]` or `[1;0;0]`, is the RGB triple. Any other value sends the trimmed text to these rules, in order:
+
+1. An optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case: each channel takes one third
+   of the digits, and its value is `int(digits, 16) / (16^width - 1)`. So `abc`, `bad`, `123456`, and `#123456789` are
+   hexadecimal colors.
+2. `C` followed by ASCII digits: color `n mod 10` of the default Matplotlib cycle, the ten Tableau colors. Rule 1 runs
+   first, so `C13` is the hexadecimal color (204, 17, 51), while `C3` is the cycle color (214, 39, 40).
+3. `none` in any ASCII letter case fails with `the color 'none' draws nothing; choose a visible color`. DesignOptPy
+   rejects it with the same message.
+4. A name of the Matplotlib 3.11.1 color table: the CSS4 names, the base codes, the `tab:` names, and the `xkcd:` names,
+   with both `gray` and `grey`. A text of more than one character ignores letter case, so `Red` and `XKCD:Sky Blue`
+   are names. A one-character text must be one of the lowercase codes `b`, `c`, `g`, `k`, `m`, `r`, `w`, and `y`,
+   so `R` fails. `y`, `c`, and `m` use 0.75 per channel, so `y` is (191, 191, 0); `g` and `green` give 128 in the
+   green channel.
+5. `#` followed by four or eight hexadecimal digits (`#rgba`, `#rrggbbaa`): the RGB part. The opacity is ignored.
+6. A decimal number text in [0, 1], such as `0.25`: that gray level.
+
+Each channel is `round(255 * value)`. Any other text fails, for example a bare or parenthesized triple such as
+`0.5 0.5 0.5`, a quoted name such as `'red'`, or `{1,0,0}`. Two limits remain: `C<n>` always uses the default Matplotlib
+cycle, while DesignOptPy reads the active Matplotlib style; and a gray level uses the Rust number parser, which rejects
+digit separators such as `0.2_5` and non-ASCII digits, which Python accepts.
 
 The optional `Active` column of `Quantities of Interest` uses the Boolean rule of the Other Options below.
 A blank cell keeps the quantity active.

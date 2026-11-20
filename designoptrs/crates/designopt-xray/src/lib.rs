@@ -5,6 +5,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// The Matplotlib color names and the default cycle, generated for the color reader.
+mod color_names;
+// The color text rules of the workbook reader, shared with DesignOptPy.
+mod colors;
 mod diagnostics;
 mod digest;
 mod domain;

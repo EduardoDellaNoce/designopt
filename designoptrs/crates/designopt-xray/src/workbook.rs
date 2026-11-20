@@ -1339,61 +1339,35 @@ fn sheet_number(cell: &CellValue) -> Result<Option<f64>> {
 fn parse_bool(cell: &CellValue) -> Result<bool> {
     literal_bool(&cell_literal(cell)?)
 }
-/// Parse a violation color text.
+/// Parse a violation color text with the color rules of DesignOptPy.
 ///
-/// Surrounding white space is removed. The portable forms are `#` followed by six hexadecimal digits in any letter case;
-/// the names `red`, `green`, `blue`, `black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; the lowercase
-/// one-letter codes `r`, `g`, `b`, `k`, `y`, `c`, and `m`; and a numeric literal with three entries in `[0, 1]` in one row
-/// or one column, such as `[1 0 0]` or `[1;0;0]`. Names and codes have the Matplotlib values, as in DesignOptPy.
-/// Channels are `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
+/// Surrounding white space is removed. The text is parsed with the shared spreadsheet literal grammar first, and a
+/// malformed literal fails. A numeric matrix with three entries in one row or one column, such as `[1 0 0]` or
+/// `[1;0;0]`, is the RGB triple; each entry must lie in `[0, 1]`. Every other parsed value, such as text, a number,
+/// or a cell, sends the trimmed original text to `colors::color_from_text`: hexadecimal codes, `C<n>` cycle colors,
+/// the Matplotlib color names, `#rgba` forms, and gray levels in `[0, 1]`. The text `none` fails, because it would
+/// draw nothing. So the quoted text `'red'` and the cell `{1,0,0}` fail, as in DesignOptPy.
+/// Output: channels `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
 fn parse_color(text: &str) -> Result<[u8; 3]> {
     let text = text.trim();
-    if let Some(hex) = text.strip_prefix('#')
-        && hex.len() == 6
-        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        let channel = |start: usize| {
-            u8::from_str_radix(&hex[start..start + 2], 16)
-                .map_err(|_| invalid("invalid RGB hex color"))
+    let channels =
+        match parse_spreadsheet_value(text, &LiteralLimits::default()).map_err(core_input)? {
+            SpreadsheetValue::Matrix(values)
+                if values.len() == 3 && (values.nrows() == 1 || values.ncols() == 1) =>
+            {
+                let mut entries = values.iter().copied();
+                [0; 3].map(|_| entries.next().expect("three entries"))
+            }
+            _ => crate::colors::color_from_text(text)?,
         };
-        return Ok([channel(0)?, channel(2)?, channel(4)?]);
-    }
-    // One-letter codes are lowercase only. The Matplotlib values of `g`, `y`, `c`, and `m` use 0.5 or 0.75 per channel.
-    match text {
-        "r" => return Ok([255, 0, 0]),
-        "g" => return Ok([0, 128, 0]),
-        "b" => return Ok([0, 0, 255]),
-        "k" => return Ok([0, 0, 0]),
-        "y" => return Ok([191, 191, 0]),
-        "c" => return Ok([0, 191, 191]),
-        "m" => return Ok([191, 0, 191]),
-        _ => {}
-    }
-    match text.to_ascii_lowercase().as_str() {
-        "red" => return Ok([255, 0, 0]),
-        "green" => return Ok([0, 128, 0]),
-        "blue" => return Ok([0, 0, 255]),
-        "black" => return Ok([0, 0, 0]),
-        "yellow" => return Ok([255, 255, 0]),
-        "cyan" => return Ok([0, 255, 255]),
-        "magenta" => return Ok([255, 0, 255]),
-        _ => {}
-    }
-    let channels = match parse_spreadsheet_value(text, &LiteralLimits::default()) {
-        Ok(SpreadsheetValue::Matrix(values))
-            if values.len() == 3 && (values.nrows() == 1 || values.ncols() == 1) =>
-        {
-            values
-        }
-        _ => {
-            return Err(invalid(
-                "color requires #RRGGBB, a supported name or one-letter code, or a numeric literal of three RGB components, such as [1 0 0]",
-            ));
-        }
-    };
+    color_bytes(channels)
+}
+
+/// Return the channels `round(255 * value)` of red, green, and blue values. Each value must lie in `[0, 1]`.
+fn color_bytes(channels: [f64; 3]) -> Result<[u8; 3]> {
     let mut result = [0; 3];
-    for (channel, value) in result.iter_mut().zip(channels.iter()) {
-        if !value.is_finite() || !(0.0..=1.0).contains(value) {
+    for (channel, value) in result.iter_mut().zip(channels) {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
             return Err(invalid("RGB components must lie in [0,1]"));
         }
         *channel = (value * 255.0).round() as u8;

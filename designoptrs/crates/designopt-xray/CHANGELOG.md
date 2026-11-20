@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Workbook violation colors read the Matplotlib color forms
+
+- The `Color of points where violated` text of an X-Ray workbook now follows the color rules of DesignOptPy: hexadecimal
+  codes of any channel width with or without `#`, `C<n>` colors of the default Matplotlib cycle, every name of the
+  Matplotlib 3.11.1 color table (CSS4, base codes, `tab:`, and `xkcd:` names; long names in any letter case), `#rgba`
+  and `#rrggbbaa` forms, and gray levels in [0, 1]. The numeric literal of three entries still gives the RGB triple.
+  Before, the reader accepted `#RRGGBB`, seven names, seven codes, and the numeric literal. The values equal the
+  DesignOptPy values; the reference vector `G045-violation-color-text.json` checks them. The table is the generated
+  module `src/color_names.rs`; the Matplotlib license is in `data/matplotlib-LICENSE.txt`.
+- Result signal: the text `none` fails with `the color 'none' draws nothing; choose a visible color`, as in
+  DesignOptPy. It failed before as an unknown color, with another message. Texts that read before keep their color.
+
 ### Archived trimming measures describe the trim (result signal)
 
 - Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,

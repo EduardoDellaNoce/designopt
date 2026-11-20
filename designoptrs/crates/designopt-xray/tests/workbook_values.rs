@@ -156,3 +156,63 @@ fn violation_color_text_uses_the_shared_forms() {
         assert!(color(rejected).is_err(), "{rejected}");
     }
 }
+
+/// Read a reference vector of this crate as JSON.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Read the violation color of the first quantity after `text` replaced its `Color of points where violated` cell.
+fn violation_color(text: &str) -> designopt_xray::Result<[u8; 3]> {
+    read(&with_cell(
+        &shared_workbook(),
+        "Quantities of Interest",
+        "Color of points where violated",
+        CellValue::Text(text.into()),
+    ))
+    .map(|config| config.quantities[0].violation_color)
+}
+
+/// Every case of `G045-violation-color-text.json` gives the DesignOptPy color: Matplotlib names in any letter case,
+/// `C<n>` cycle colors, gray levels, hexadecimal codes of every width, and `#rgba` forms, or an error.
+/// Fixture: the shared sheets of `shared_workbook` with the case text in the first violation color cell.
+/// Tolerance: the bytes `round(255 * rgb)` of the Python channels compare exactly.
+/// Regression: a valid Matplotlib name, gray level, or `#rgba` form is rejected, or a value differs from DesignOptPy.
+#[test]
+fn violation_color_text_follows_the_python_color_rules() {
+    let vector = reference_vector("G045-violation-color-text.json");
+    for case in vector["cases"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        let result = violation_color(text);
+        if case.get("error").is_some() {
+            assert!(result.is_err(), "{text}");
+            continue;
+        }
+        let expected: Vec<u8> = case["rgb"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| (255.0 * value.as_f64().unwrap()).round() as u8)
+            .collect();
+        assert_eq!(result.unwrap().to_vec(), expected, "{text}");
+    }
+}
+
+/// The violation color `none` in any ASCII letter case fails with the message that DesignOptPy also gives.
+/// Fixture: the shared sheets of `shared_workbook`.
+/// Regression: `none` silently becomes black violation markers.
+#[test]
+fn color_none_is_rejected() {
+    for text in ["none", "None", " NONE "] {
+        let error = violation_color(text).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the color 'none' draws nothing; choose a visible color"),
+            "{error}"
+        );
+    }
+}
