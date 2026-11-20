@@ -2,6 +2,10 @@
 //!
 //! A training window changes model inputs only. All observations still define selection and novelty.
 //! A requested fresh final observation can confirm or withdraw threshold success without refitting retained models.
+//!
+//! `designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer,
+//! exploration schedule, equality and direct constraints, and kernel and basis families.
+//! This study examines expected feasible improvement with modeled feasibility.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

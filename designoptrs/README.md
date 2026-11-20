@@ -36,7 +36,7 @@ Native exact geometry and checked numerical kernels remain separate from NumPy-s
 | Component | Responsibility |
 | --- | --- |
 | [Core](crates/designopt-core/README.md) | Checked arrays, boxes, requirements, mappings, sampling, differentiation, integration, filtering, and geometry. |
-| [Point optimization](crates/designopt-point/README.md) | Local, population, constrained, linear/quadratic, least-squares, and multiobjective methods. |
+| [Point optimization](crates/designopt-point/README.md) | Local, population, constrained, Bayesian, linear/quadratic, least-squares, and multiobjective methods. |
 | [Solution spaces](crates/designopt-sso/README.md) | Box and component workflows, composite evaluators, product families, and batch studies. |
 | [Regions](crates/designopt-regions/README.md) | Native and custom region geometry, detached callback snapshots, sampling, and geometric evidence. |
 | [Surrogates](crates/designopt-surrogate/README.md) | Native predictive models, uncertainty, validation, acquisitions, and learning workflows. |

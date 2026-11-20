@@ -251,12 +251,14 @@ Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected r
 Each start predicts about 37 rows per round (at least 19, because a poll row that the box clamps onto the incumbent is not predicted), so the default run predicts about 111,000 rows.
 The binary option `--acquisition-starts N` sets another start count. Fewer starts predict fewer rows,
 but they can miss the best acquisition peak and change the random stream, the selected designs, and the counts.
-The default GP fixes squared-exponential covariance and constant trend; general GP family selection remains separate.
+The default GP fixes squared-exponential covariance and constant trend.
+`designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer, exploration schedule, equality and direct constraints, and kernel and basis families.
+This example studies expected feasible improvement with modeled feasibility.
 `warm_start_hyperparameters` (default false) starts each refit's hyperparameter search at the previous fitted values of each output.
 It usually needs fewer likelihood evaluations, but the search can stay near the previous optimum, so models and selections can change.
 Training windows limit fitting inputs only. All observations still define novelty and historical selection.
 Empty acquisition rounds count and can invoke progress. Model and trial-point retention remain explicit options.
-Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface.
+Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface; the library solver `designopt_point::bayesian` also accepts equality constraints.
 
 [global_compensation](src/bin/global_compensation.rs) supplies an explicit native differential-evolution adapter to the existing compensation evaluator.
 It can follow the population stage with native local coordinate polishing.
