@@ -67,7 +67,11 @@ n**3/3 operations per likelihood evaluation and 8*n**2 bytes for n training rows
 Acquisition uses the surrogate estimates to balance predicted improvement and uncertain regions.
 The exploration offset subtracts from the improvement target and halves after the first iteration
 by default. SciPy sequential least squares programming (SLSQP) is the default acquisition
-optimizer. Direct constraint checks or surrogate constraint means restrict acquisition; actual
+optimizer. When ``retain_trial_points`` is true, the record of each iteration keeps the
+optimizer evidence of every start (:class:`AcquisitionOptimizerOutput`): the design,
+convergence, termination text, iterations, and acquisition calls. A custom optimizer that
+returns only a design reports this evidence as unavailable (None).
+Direct constraint checks or surrogate constraint means restrict acquisition; actual
 residuals qualify the incumbent. The result retains the selected observation index and its original
 constraint residuals. Repeated coordinates remain distinct observations; final qualification does
 not combine a recorded objective with a fresh constraint-only measurement. Surrogate mean
@@ -116,7 +120,7 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeResult, minimize
 from scipy.special import ndtr
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
@@ -460,6 +464,10 @@ class BayesianIteration(IterationRecord):
         iteration, because no later acquisition needed it and ``retain_surrogates`` is False.
         An iteration without new evaluations reports the count of the unchanged current model
         when ``retain_surrogates`` is True.
+    acquisition_optimizer_outputs : tuple[AcquisitionOptimizerOutput, ...]
+        Evidence of the acquisition search from each trial start: one output per row of
+        ``trial_points``, in start order. Empty when ``retain_trial_points`` is False, as the
+        trial and candidate arrays. Default empty.
     """
 
     exploration: float
@@ -474,6 +482,94 @@ class BayesianIteration(IterationRecord):
     evaluation_offset: int | None = None
     acquisition_uncertainty_kind: Literal["latent", "response"] | None = "latent"
     training_sample_count: int | None = None
+    acquisition_optimizer_outputs: tuple[AcquisitionOptimizerOutput, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class AcquisitionOptimizerOutput(ImmutableArrayRecord):
+    """Store the evidence of one acquisition search from one trial start.
+
+    Behavior. The record holds the design that the acquisition optimizer returned for one trial
+    start and the evidence that the optimizer reported about its search. ``None`` marks evidence
+    that the optimizer did not report. A design-only optimizer reports none. The built-in SLSQP
+    search (sequential least squares programming) reports every field. A custom
+    ``acquisition_optimizer`` can return this record instead of a design vector to keep its own
+    evidence.
+
+    Theory. Convergence of this local search is separate from the acquisition score that the
+    solver stores. The solver clips ``design`` to the bounds and scores the clipped candidate
+    again, so ``predicted_improvement`` can differ from ``-negative_acquisition`` when the
+    optimizer left the bounds. Missing evidence stays unavailable: it is never converted into
+    convergence or zero work.
+
+    Attributes
+    ----------
+    design : FloatArray
+        The optimizer's design before clipping, a finite vector of shape (n_variables,).
+        Required. The solver requires the problem width.
+    negative_acquisition : float | None
+        Finite value of the minimized negative acquisition at ``design``, as the optimizer
+        reports it, or None (default) when not reported.
+    converged : bool | None
+        The optimizer's own convergence report, or None (default) when not reported. For SLSQP
+        it includes constraint satisfaction at the SLSQP tolerance.
+    termination : str | None
+        The optimizer's termination text, or None (default) when not reported.
+    iterations : int | None
+        Nonnegative number of optimizer iterations, or None (default) when not reported.
+    acquisition_evaluations : int | None
+        Nonnegative number of negative-acquisition calls made by the optimizer, or None
+        (default) when not reported. A value-and-gradient call counts once.
+    """
+
+    design: FloatArray
+    negative_acquisition: float | None = None
+    converged: bool | None = None
+    termination: str | None = None
+    iterations: int | None = None
+    acquisition_evaluations: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the design and the reported evidence, then freeze the record.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`AcquisitionOptimizerOutput`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this AcquisitionOptimizerOutput instance in
+            place. It returns no value.
+
+        Raises
+        ------
+        TypeError
+            ``design`` or ``negative_acquisition`` cannot be converted to real values;
+            ``converged`` is not a boolean or None; ``termination`` is not a string or None;
+            or ``iterations`` or ``acquisition_evaluations`` is not an integer or None (a
+            boolean is not an integer).
+        ValueError
+            ``design`` is not a finite one-dimensional vector, ``negative_acquisition`` is not
+            finite, or a count is negative.
+        """
+        design = as_float_array(self.design, name="design")
+        if design.ndim != 1 or not np.all(np.isfinite(design)):
+            raise ValueError("design must be a finite design vector.")
+        object.__setattr__(self, "design", design)
+        if self.negative_acquisition is not None:
+            value = _as_real_scalar(self.negative_acquisition, name="negative_acquisition")
+            if not np.isfinite(value):
+                raise ValueError("negative_acquisition must be finite when supplied.")
+            object.__setattr__(self, "negative_acquisition", value)
+        if self.converged is not None and not isinstance(self.converged, bool):
+            raise TypeError("converged must be a boolean or None.")
+        if self.termination is not None and not isinstance(self.termination, str):
+            raise TypeError("termination must be a string or None.")
+        for name in ("iterations", "acquisition_evaluations"):
+            count = getattr(self, name)
+            if count is not None:
+                object.__setattr__(self, name, validate_integer(count, name, minimum=0))
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class SurrogateModel(Protocol):
@@ -519,7 +615,7 @@ AcquisitionOptimizer = Callable[
         Bounds,
         Sequence[dict[str, object]],
     ],
-    FloatArray,
+    FloatArray | AcquisitionOptimizerOutput,
 ]
 
 
@@ -578,12 +674,16 @@ def bayesian_optimization(
         If omitted, the function uses :func:`expected_improvement`. Pass
         ``acquisition_function=probability_of_improvement`` to use probability of improvement.
     acquisition_optimizer : AcquisitionOptimizer | None
-        Optional ``(negative_acquisition, start, bounds, constraints) -> design``
-        callback. start is a copy. The callback minimizes the supplied scalar and returns a finite
-        real vector with shape ``(n_variables,)``. The method clips the design
-        to bounds before scoring it. constraints is a tuple of SciPy dictionaries:
-        inequalities require nonnegative values, and equalities require zero values.
-        If omitted, the function uses sequential least squares programming (SLSQP).
+        Optional ``(negative_acquisition, start, bounds, constraints) -> design | output``
+        callback. start is a copy. The callback minimizes the supplied scalar. It returns either
+        a finite real design vector with shape ``(n_variables,)`` or an
+        :class:`AcquisitionOptimizerOutput` whose ``design`` has that shape. Any array-like
+        design, such as a list of numbers, is valid; the solver records it as an output without
+        evidence (every evidence field None). The method clips the design to bounds before
+        scoring it. constraints is a tuple of SciPy dictionaries: inequalities require
+        nonnegative values, and equalities require zero values. If omitted, the function uses
+        sequential least squares programming (SLSQP) and records its convergence flag,
+        termination message, iteration count, and acquisition call count.
     exploration_update : ExplorationUpdate | None
         Optional callback returning the next nonnegative exploration offset from
         its initial value, current value, and one-based (first index is 1) iteration. By default the
@@ -611,11 +711,14 @@ def bayesian_optimization(
     TypeError
         ``model_trainer`` returns an object without a callable ``predict``, or an object that
         is not a :class:`GaussianProcess` while ``options.acquisition_gradient`` is
-        ``'analytic'``.
+        ``'analytic'``. ``acquisition_optimizer`` returns a value that is not an
+        :class:`AcquisitionOptimizerOutput` and cannot be converted to a real array, for
+        example a ``dict`` or a nonnumeric string.
     ValueError
         An option, a sampler output, an objective value, or an acquisition score is invalid, or
         ``options.acquisition_gradient`` is ``'analytic'`` with a custom acquisition function or
-        a custom acquisition optimizer.
+        a custom acquisition optimizer. ``acquisition_optimizer`` returns a design that is not
+        one finite vector of the problem width; a numeric string or None gives this error.
     """
 
     options = BayesianOptions() if options is None else options
@@ -706,6 +809,8 @@ def bayesian_optimization(
         )
         candidate_points = np.empty_like(trial_points)
         improvements = np.empty(options.trial_batch_size)
+        # One optimizer output per trial start, in start order.
+        optimizer_outputs: list[AcquisitionOptimizerOutput] = []
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
         constraint_models = _constraint_models(constraints, points, options, model_trainer)
         scipy_constraints: list[dict[str, object]] = []
@@ -787,25 +892,20 @@ def bayesian_optimization(
                             "disp": False,
                         },
                     )
-                    candidate = np.asarray(
-                        result.x if result.x is not None else start, dtype=np.float64
-                    )
+                    output = _slsqp_output(result, start)
                 else:
-                    candidate = as_float_array(
+                    output = _custom_optimizer_output(
                         acquisition_optimizer(
                             acquisition_objective,
                             start.copy(),
                             problem.bounds,
                             tuple(scipy_constraints),
                         ),
-                        name="acquisition_optimizer",
+                        start,
                     )
-                    if candidate.shape != start.shape or not np.all(np.isfinite(candidate)):
-                        raise ValueError(
-                            "acquisition_optimizer must return one finite design vector."
-                        )
+                optimizer_outputs.append(output)
                 candidate_points[index] = np.clip(
-                    candidate, problem.bounds.lower, problem.bounds.upper
+                    output.design, problem.bounds.lower, problem.bounds.upper
                 )
                 if not analytic_gradient:
                     improvements[index] = _as_real_scalar(
@@ -868,6 +968,9 @@ def bayesian_optimization(
                 evaluation_offset=points.shape[0],
                 acquisition_uncertainty_kind=acquisition_uncertainty_kind,
                 training_sample_count=training_sample_count if options.retain_surrogates else None,
+                acquisition_optimizer_outputs=tuple(optimizer_outputs)
+                if options.retain_trial_points
+                else (),
             )
             history.append(current_record)
             _retain_history(history, options.history_stride, options.history_limit)
@@ -932,6 +1035,9 @@ def bayesian_optimization(
             evaluation_offset=evaluation_offset,
             acquisition_uncertainty_kind=acquisition_uncertainty_kind,
             training_sample_count=record_training_count,
+            acquisition_optimizer_outputs=tuple(optimizer_outputs)
+            if options.retain_trial_points
+            else (),
         )
         completed_iterations = iteration
         history.append(current_record)
@@ -2689,6 +2795,102 @@ def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> f
     if type(model) is GaussianProcess:
         return model._predict_mean(point)
     return float(model.predict(point).mean[0])
+
+
+def _slsqp_output(result: OptimizeResult, start: FloatArray) -> AcquisitionOptimizerOutput:
+    """Return the evidence of one built-in SLSQP acquisition search.
+
+    Behavior. The function keeps the SLSQP design ``result.x``, the final negative acquisition
+    ``result.fun`` when it is finite, the convergence flag ``result.success``, the termination
+    text ``result.message``, the iteration count ``result.nit``, and the call count
+    ``result.nfev``. If SciPy returns no design, the design is ``start`` and the value is None,
+    because ``result.fun`` then does not describe the returned design; the other reported fields
+    stay.
+
+    Theory. ``result.nfev`` counts every call of the minimized function, also the calls of the
+    forward-difference gradient. With an exact gradient (``jac=True``) each call returns the
+    value and the gradient, so it counts once. SLSQP is sequential least squares programming.
+
+    Parameters
+    ----------
+    result : scipy.optimize.OptimizeResult
+        Result of ``scipy.optimize.minimize(method="SLSQP")``.
+    start : FloatArray
+        Trial start of the search, shape (n_variables,).
+
+    Returns
+    -------
+    AcquisitionOptimizerOutput
+        Output with every evidence field that SLSQP reports.
+    """
+    if result.x is None:
+        design, value = start, None
+    else:
+        design = np.asarray(result.x, dtype=np.float64)
+        value = None if result.fun is None else float(result.fun)
+        if value is not None and not np.isfinite(value):
+            value = None
+    return AcquisitionOptimizerOutput(
+        design=design,
+        negative_acquisition=value,
+        converged=bool(result.success),
+        termination=str(result.message),
+        iterations=int(result.nit),
+        acquisition_evaluations=int(result.nfev),
+    )
+
+
+def _custom_optimizer_output(returned: object, start: FloatArray) -> AcquisitionOptimizerOutput:
+    """Return the checked output of one custom acquisition optimizer call.
+
+    Behavior. An :class:`AcquisitionOptimizerOutput` is used as returned. Every other value is a
+    design vector: the function converts it with the real-array rule of the solver, so a list or
+    tuple of numbers stays valid, and wraps it in an output without evidence. A value that the
+    conversion rejects, for example a ``dict`` or a nonnumeric string, raises ``TypeError``. The
+    design must then be one finite vector with the shape of ``start``. A value that converts but
+    has another shape, for example a numeric string or None (a zero-dimensional array), raises
+    the shape error.
+
+    Theory. The shape check runs before the wrapping, so a wrong design keeps the solver's
+    message instead of the record's own message. A design-only optimizer reports no evidence, and
+    the record keeps that evidence unavailable (None) instead of reporting nonconvergence or zero
+    work.
+
+    Parameters
+    ----------
+    returned : object
+        Value returned by the custom acquisition optimizer: a design vector, an
+        :class:`AcquisitionOptimizerOutput`, or an invalid value to reject.
+    start : FloatArray
+        Trial start of the search, shape (n_variables,).
+
+    Returns
+    -------
+    AcquisitionOptimizerOutput
+        The returned record, or a design-only record of the returned vector.
+
+    Raises
+    ------
+    TypeError
+        The value is not a record and cannot be converted to a real array.
+    ValueError
+        The design is not one finite vector of shape ``start.shape``.
+    """
+    if isinstance(returned, AcquisitionOptimizerOutput):
+        output: AcquisitionOptimizerOutput | None = returned
+        design = returned.design
+    else:
+        output = None
+        try:
+            design = as_float_array(returned, name="acquisition_optimizer")
+        except (TypeError, ValueError) as error:
+            raise TypeError(
+                "acquisition_optimizer must return a design vector or an "
+                "AcquisitionOptimizerOutput."
+            ) from error
+    if design.shape != start.shape or not np.all(np.isfinite(design)):
+        raise ValueError("acquisition_optimizer must return one finite design vector.")
+    return AcquisitionOptimizerOutput(design=design) if output is None else output
 
 
 def _negative_custom_acquisition(

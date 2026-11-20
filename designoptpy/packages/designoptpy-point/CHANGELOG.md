@@ -147,6 +147,13 @@ This distribution provides point optimization: the search for one best design. I
 - `plot_constraint_boundaries_2d` draws sampled zero-level inequality and equality boundaries in given axes.
   It returns separate contour-handle tuples and labels each constraint by kind and number.
   Result dashboards and constraint-progress plots share this public helper and retain their style controls.
+- `BayesianIteration.acquisition_optimizer_outputs` keeps one `AcquisitionOptimizerOutput` per trial start: the optimizer's design,
+  negative acquisition, convergence, termination text, iterations, and acquisition evaluations. A custom `acquisition_optimizer` can
+  return this record instead of a design vector. Before, only the design was kept. Missing evidence is `None`.
+  The tuple is empty when `retain_trial_points` is False. A custom optimizer that returns a value that cannot be converted to a real
+  array, for example a `dict` or a nonnumeric string, raises `TypeError` that names both return forms. Before, the conversion error
+  passed through (`TypeError` for a `dict`, `ValueError` for a nonnumeric string or a complex value). A numeric string or `None`
+  keeps the existing `ValueError` of the shape check. No default, status, count, or seeded result changes.
 
 - Problem records: `OptimizationProblem` holds a scalar or multi-column objective, bounds, `LinearConstraints`,
   `NonlinearConstraints`, integer variables, and an optional `EvaluationBudget`.

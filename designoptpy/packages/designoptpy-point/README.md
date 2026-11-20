@@ -649,6 +649,11 @@ Acquisition and uncertainty:
   One SLSQP request then costs one value-and-gradient evaluation, and one batched call scores the optimized candidates.
   It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
   Tradeoff: the SLSQP iterates follow another gradient, so candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
+- With `retain_trial_points=True` (default), each `BayesianIteration` keeps `acquisition_optimizer_outputs`: one `AcquisitionOptimizerOutput` per trial start, in start order.
+  It holds the optimizer's design before clipping, the final negative acquisition, the convergence flag, the termination text, the iterations, and the acquisition calls.
+  The built-in SLSQP search reports every field. A custom optimizer that returns only a design reports no evidence, so these fields are `None`, never `False` or zero.
+  The stored score `predicted_improvement` is the acquisition at the clipped candidate, so it can differ from `-negative_acquisition` when the optimizer left the bounds.
+  With `retain_trial_points=False`, the tuple is empty, as the trial and candidate arrays.
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
@@ -1162,6 +1167,9 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
 | Bayesian `sampling_function` | `sampling_function(bounds, count, rng, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
+| Bayesian `acquisition_function` | `acquisition_function(points, model, current_best, exploration)` returns one finite nonnegative score per design. Larger scores have priority. |
+| Bayesian `acquisition_optimizer` | `acquisition_optimizer(negative_acquisition, start, bounds, constraints)` returns a design vector or an `AcquisitionOptimizerOutput`. `start` is a copy. `constraints` is a tuple of SciPy dictionaries: `"ineq"` values must be nonnegative and `"eq"` values zero. The solver clips the design to the bounds. A value that cannot be converted to a real array, for example a `dict` or a nonnumeric string, raises `TypeError`. |
+| Bayesian `exploration_update` | `exploration_update(initial, current, iteration)` returns the next finite nonnegative exploration offset. The solver calls it from iteration 2. Return `current` for a constant schedule. |
 | Sampling `sampling_function` | `sampling_optimization(problem, sampling_function=..., sampling_options=...)` calls `sampling_function(problem, remaining_count, rng, sampling_options)`, which returns `remaining_count` design rows. `SamplingOptions` holds no sampler. |
 
 `point` is an independent copy of one design vector.
