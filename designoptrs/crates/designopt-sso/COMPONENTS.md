@@ -47,6 +47,12 @@ region of the last per-exclusion update. `ComponentLeannessResult` counts `combi
 `combined_update_fallbacks` (0 or 1). Each iteration record holds `leanness_combined_updates`,
 `leanness_per_removal_updates`, and `leanness_combined_update_fallbacks`, and the run result holds their totals.
 They are `None` when leanness did not run. `candidates_evaluated` counts one construction per combined update.
+An update counts when it runs, whatever its outcome. `combined_updates` counts one update per planar or corner component
+with accepted cuts, in component order, also a failed one; the first failed check stops them. `per_removal_updates`
+counts one update per exclusion and component whose safe proposals were combined; applying the first safe proposal after
+a failed combination adds nothing. After a fallback, both counts and `candidates_evaluated` hold the discarded and the
+repeated pass, while the regions, the trial counts, the applied cuts, and the completion come from the repeated pass.
+DesignOptPy counts the same way.
 Tradeoff: the combined update saves most of the leanness time when many rows are not useful. Both modes give the same
 regions while every per-exclusion update is available; they differ in the update counts, `candidates_evaluated`, and time.
 With retained cut diagnostics, DesignOptRs keeps per-removal updates also with the option, because each diagnostic needs

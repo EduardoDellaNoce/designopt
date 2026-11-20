@@ -870,13 +870,20 @@ pub struct ComponentLeannessResult {
     /// A box or hull proposal that repeats the removal mask of an earlier proposal for the same target and
     /// component runs no trial, so it adds to no count: trial, shortcut, unavailable, rank-deficient, or applied cut.
     pub rank_deficient_trials: usize,
-    /// Planar and corner components whose accepted cuts applied in one combined update after the last exclusion.
+    /// Combined updates that ran after the last exclusion: one per planar or corner component with accepted cuts,
+    /// in component order, including an update whose check failed. The first failed check stops these updates.
+    /// After a fallback, the count holds the updates of the discarded pass.
     pub combined_updates: usize,
-    /// Region updates applied right after one accepted exclusion: every box and hull exclusion, and every
-    /// planar or corner exclusion when leanness does not combine their cuts.
+    /// Per-removal updates that ran at an exclusion: one per exclusion and component whose safe proposals were
+    /// combined, whatever the outcome of that update. The application of the first safe proposal after a failed
+    /// combination adds nothing. Every box and hull exclusion counts, and every planar or corner exclusion when
+    /// leanness does not combine their cuts. After a fallback, the count holds the discarded and the repeated pass.
     pub per_removal_updates: usize,
     /// 1 when a combined update was unavailable or failed its containment check, so leanness repeated the
-    /// exclusions with one update per exclusion and returned that result; otherwise 0.
+    /// exclusions with one update per exclusion and returned that result; otherwise 0. After a fallback,
+    /// `candidates_evaluated`, `combined_updates`, and `per_removal_updates` state the work of the whole call; the
+    /// regions, the shortcut, rank-deficient, and unavailable trial counts, the applied cuts, and the search
+    /// completion come from the repeated pass only.
     pub combined_update_fallbacks: usize,
     /// False when a proposal was dropped, or when the leaner regions could not be measured.
     /// A rejected rank-deficient proposal is not a dropped proposal.
@@ -1077,10 +1084,14 @@ pub fn make_components_lean_with_ordering(
         && starting.iter().any(Region::has_exact_proposal_masks);
     let (mut result, combined_ok) = run_leanness_exclusions(&setup, &order, combine)?;
     if !combined_ok {
-        // The failed attempt built real regions, so its constructions stay in the count.
-        let constructions = result.candidates_evaluated;
+        // The failed attempt built real regions and ran real updates, so its work counts stay in the totals:
+        // constructions, combined updates (the failed one included), and per-removal updates. Every other field,
+        // the regions and the trial and search signals, comes from the repeated pass.
+        let discarded = result;
         (result, _) = run_leanness_exclusions(&setup, &order, false)?;
-        result.candidates_evaluated += constructions;
+        result.candidates_evaluated += discarded.candidates_evaluated;
+        result.combined_updates += discarded.combined_updates;
+        result.per_removal_updates += discarded.per_removal_updates;
         result.combined_update_fallbacks = 1;
     }
     result.elapsed_seconds = start.elapsed().as_secs_f64();
@@ -1349,6 +1360,9 @@ fn run_leanness_exclusions(
                 &combined_cuts,
                 &options.geometry_work,
             );
+            // The per-removal update of this exclusion and component ran, whatever its outcome. The application
+            // of the first safe proposal below, after a failed combination, is part of it and adds nothing.
+            result.per_removal_updates += 1;
             let mut accepted = None;
             match combined {
                 Ok(value) => {
@@ -1401,7 +1415,6 @@ fn run_leanness_exclusions(
                 }
             }
             let (region, actual, applied, cuts) = accepted.expect("a proposal was accepted");
-            result.per_removal_updates += 1;
             for i in 0..rows {
                 membership[component][i] &= actual[i];
             }

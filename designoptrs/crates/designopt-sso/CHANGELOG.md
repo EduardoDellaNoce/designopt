@@ -132,6 +132,12 @@
   estimates of every component after the first change, and with them the growth updates, trimming decisions, regions,
   and seeded results of component runs that estimate two or more components. Component 0 keeps its seed, so a run with
   one component keeps its results.
+- Result signal: leanness counts every update that ran. A per-removal update counts right after its combination call,
+  also when the update is unavailable or fails its check, and the application of the first safe proposal after that
+  adds nothing. After a combined-update fallback, `combined_updates` and `per_removal_updates` include the discarded
+  pass, as `candidates_evaluated` already did. Before, a per-removal update counted only when an update was applied, and
+  the counts held only the repeated pass. Reason: the counts state the work of the whole call, as in DesignOptPy. The
+  record fields and run totals follow. Regions, labels, measures, statuses, and the other counts do not change.
 
 ### Progress records
 
