@@ -92,6 +92,8 @@ def _session_record(
     model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count,
     the batch size, and ``batch_across_pairs`` of ``projection_effective_options`` then
     describe that model run.
+    ``source_workbook`` holds the path, size, modification time, and digest of the workbook
+    that the domain was read from, or ``{"state": "unavailable"}``.
     The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
@@ -110,6 +112,7 @@ def _session_record(
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
         "source_mode": "stored" if domain.sample_data is not None else "model",
+        "source_workbook": _portable_value(domain.source_workbook),
         "stored_sample_data": (
             {"state": "unavailable"}
             if domain.sample_data is None

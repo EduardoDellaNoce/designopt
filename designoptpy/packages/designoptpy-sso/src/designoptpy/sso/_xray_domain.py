@@ -51,6 +51,7 @@ from ._xray_types import (
     PlotOptions,
     QuantityOfInterest,
     Sampler,
+    SourceWorkbook,
     XRayResourceLimits,
     XRayWorkPlan,
     _validated_evaluator,
@@ -113,6 +114,7 @@ _VALIDATED_OPTIONS = (
     "reuse_unchanged_projections",
     "batch_across_pairs",
     "maximum_evaluation_batch_size",
+    "source_workbook",
 )
 # Views that an application can show first: one projection per selected pair, or the matrix
 # of every ordered pair.
@@ -231,6 +233,12 @@ class XRayDomain:
         ``reuse_unchanged_projections`` copies only the pairs of a run with equal evaluation
         options, so after a change the next computation draws every pair again. Tradeoff:
         fewer, larger calls need more memory per call.
+    source_workbook : SourceWorkbook | None, default=None
+        Path, size, modification time, and SHA-256 digest of the workbook file that
+        :func:`~designoptpy.sso.xray.parse_xray_workbook` read into this domain. ``None`` for a domain that no
+        workbook created. Provenance, not a computation input: it never makes a result
+        stale, a later edit of the records keeps it, and reading another workbook into the
+        domain replaces it.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
@@ -335,6 +343,7 @@ class XRayDomain:
     reuse_unchanged_projections: bool = False
     batch_across_pairs: bool = False
     maximum_evaluation_batch_size: int = 10_000
+    source_workbook: SourceWorkbook | None = None
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -1152,6 +1161,10 @@ class XRayDomain:
                 tuple(item.name for item in self.variables),
                 tuple(item.name for item in self.quantities_of_interest),
             )
+        if name == "source_workbook":
+            if value is not None and not isinstance(value, SourceWorkbook):
+                raise TypeError("source_workbook must be SourceWorkbook or None")
+            return value
         if name in {"performance_deficit_options", "physical_deficit_options"}:
             if not isinstance(value, MeasureDeficitOptions):
                 raise TypeError(f"{name} must be MeasureDeficitOptions")

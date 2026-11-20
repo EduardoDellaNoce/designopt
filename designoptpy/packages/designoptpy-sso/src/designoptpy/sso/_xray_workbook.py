@@ -15,10 +15,12 @@ each option with its exact ``XRayDomain`` field name, such as ``number_samples_p
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass, fields
+from datetime import UTC, datetime, timedelta
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
@@ -55,6 +57,7 @@ from ._xray_types import (
     DesignVariable,
     Evaluator,
     QuantityOfInterest,
+    SourceWorkbook,
     XRayResourceLimits,
     _validated_evaluator,
 )
@@ -63,6 +66,11 @@ from .batch import _number_text, _table_value
 # The workbook row that names extra stored physical measure columns. It is a reader keyword,
 # not an XRayDomain field.
 _PHYSICAL_FEASIBILITY_COLUMNS = "physical_feasibility_columns"
+
+# The Unix epoch and the last whole second of Python ``datetime`` (9999-12-31T23:59:59Z) as
+# seconds after it. Source workbook times outside this range are unavailable.
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_LAST_UTC_SECOND = int((datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC) - _UNIX_EPOCH).total_seconds())
 
 # Other Options that hold one real number. A text value of these options reads a decimal
 # comma, as the numeric sheets do, so "2,0" is 2 here and in DesignOptRs. The physical limits
@@ -213,6 +221,14 @@ def parse_xray_workbook(
     ``resource_limits`` of the supplied domain, or the defaults without one, bound the
     sheet count and the theme size, which only an Excel workbook has.
 
+    Provenance
+        After the file-size and archive checks, and before any sheet is parsed, the reader
+        records the file identity in ``XRayDomain.source_workbook``: the resolved path, the
+        size in bytes, the modification time in UTC with nine fraction digits, and the SHA-256
+        digest of the file bytes (:class:`~designoptpy.sso.xray.SourceWorkbook`). The record
+        describes the file as the reader opened it; a file that changes during the read is not
+        detected. It is not a computation input, so it never makes a result stale.
+
     Workbook schema
         A workbook must have these five sheet names exactly. The first row contains column
         headers.
@@ -353,6 +369,8 @@ def parse_xray_workbook(
         else domain_configuration.resource_limits
     )
     path = _xlsx_path(filename, limits, resource_limits)
+    # The identity describes the admitted file before any sheet is parsed.
+    source = _source_workbook(path)
     sheets = _read_workbook(path, limits, resource_limits, read_stored_samples=sample_data is None)
     variables = _variables_from_rows(sheets["Design Variables"])
     parameters = _parameters_from_rows(sheets["Constant Parameters"])
@@ -382,6 +400,7 @@ def parse_xray_workbook(
         parameters=parameters,
         desired_pairs=raw_pairs,
         resource_limits=resource_limits,
+        source_workbook=source,
     )
     if evaluator is not None or domain_configuration is None:
         values["evaluator"] = evaluator
@@ -419,6 +438,72 @@ def parse_xray_workbook(
         gui_runtime_state.reset_for_new_domain(domain)
         runtime = gui_runtime_state
     return domain, runtime
+
+
+def _source_workbook(path: Path) -> SourceWorkbook:
+    """Return the path, size, modification time, and SHA-256 digest of one workbook file.
+
+    Parameters
+    ----------
+    path : Path
+        Resolved path of an admitted workbook.
+
+    Returns
+    -------
+    SourceWorkbook
+        ``path`` as text, the size and the modification time from one ``stat`` call, and
+        the SHA-256 digest of the file bytes, read in chunks of 1 MiB.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read.
+
+    Notes
+    -----
+    ``modified_utc`` comes from ``st_mtime_ns``, so it keeps the exact nanoseconds that the
+    file system reports. The calendar conversion is the proleptic Gregorian calendar without
+    leap seconds. A time before 1970-01-01 or after 9999-12-31T23:59:59.999999999Z, the last
+    instant of Python ``datetime``, gives ``None``; DesignOptRs applies the same bounds, so
+    both write the same text for the same file.
+    """
+    status = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return SourceWorkbook(
+        path=str(path),
+        size_bytes=status.st_size,
+        modified_utc=_utc_text(status.st_mtime_ns),
+        sha256=digest.hexdigest(),
+    )
+
+
+def _utc_text(nanoseconds: int) -> str | None:
+    """Return a time after the Unix epoch as UTC text with nine fraction digits.
+
+    Parameters
+    ----------
+    nanoseconds : int
+        Nanoseconds after 1970-01-01T00:00:00Z, such as ``os.stat_result.st_mtime_ns``.
+
+    Returns
+    -------
+    str | None
+        ``YYYY-MM-DDTHH:MM:SS.fffffffffZ``, or ``None`` for a negative time or a time after
+        9999-12-31T23:59:59.999999999Z.
+
+    Notes
+    -----
+    The whole seconds go through ``datetime``; the fraction stays an integer, so no float
+    rounding can change a digit.
+    """
+    seconds, fraction = divmod(nanoseconds, 1_000_000_000)
+    if nanoseconds < 0 or seconds > _LAST_UTC_SECOND:
+        return None
+    moment = _UNIX_EPOCH + timedelta(seconds=seconds)
+    return f"{moment:%Y-%m-%dT%H:%M:%S}.{fraction:09d}Z"
 
 
 def _check_workbook_optimization_options(configured: object, *, stored: bool) -> None:

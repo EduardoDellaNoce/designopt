@@ -10,6 +10,8 @@ archives, sheets, and themes before the reader allocates their contents.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -1760,3 +1762,74 @@ def test_workbook_reader_releases_the_file_after_success_or_missing_sheet(
         parse_xray_workbook(filename)
     filename.unlink()
     assert not filename.exists()
+
+
+def test_parsed_workbook_records_its_path_size_time_and_digest(tmp_path: Path) -> None:
+    """The reader records the resolved path, size, UTC time, and SHA-256 digest of the file.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    ``os.utime`` sets the modification time to 951,827,696.1234567 s after the Unix epoch, a
+    multiple of 100 ns (the Windows time resolution). In the proleptic Gregorian calendar this
+    is 2000-02-29T12:34:56.1234567Z, so the record holds the nine-digit fraction
+    ``123456700``. The digest is the SHA-256 digest of the same file bytes. The session record
+    writes the same four fields.
+
+    Regression: the import loses its provenance or writes another time format.
+    """
+    path = tmp_path / "identity.xlsx"
+    _write_xray_workbook(path)
+    moment = 951_827_696_123_456_700
+    os.utime(path, ns=(moment, moment))
+    domain, session = parse_xray_workbook(path)
+    record = domain.source_workbook
+    assert record is not None
+    assert record.path == str(path.resolve())
+    assert record.size_bytes == path.stat().st_size
+    assert record.modified_utc == "2000-02-29T12:34:56.123456700Z"
+    assert record.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert session.session_record()["source_workbook"] == {
+        "path": record.path,
+        "size_bytes": record.size_bytes,
+        "modified_utc": record.modified_utc,
+        "sha256": record.sha256,
+    }
+
+
+def test_source_workbook_is_not_a_computation_input(tmp_path: Path) -> None:
+    """Removing the workbook identity keeps a committed projection current.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The identity is provenance. It is not part of the declared computation inputs, so a
+    change of it cannot make a result stale. A domain without it records the unavailable tag.
+
+    Regression: provenance makes evidence stale.
+    """
+    path = tmp_path / "provenance.xlsx"
+    _write_xray_workbook(path)
+    domain, session = parse_xray_workbook(path, evaluator=_mapping)
+    session.evaluate_projections(rng=0)
+    domain.configure(source_workbook=None)
+    assert session.is_current("projection")
+    assert session.session_record()["source_workbook"] == {"state": "unavailable"}

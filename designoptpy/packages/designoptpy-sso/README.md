@@ -1811,6 +1811,9 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 `parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
 It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
 `input_limits` is the `designoptpy.core.InputLimits` object that every DesignOptPy reader uses; `None` selects its defaults.
+After the size and archive checks, and before it parses any sheet, the reader records the file identity in `XRayDomain.source_workbook`, a `SourceWorkbook` with the resolved `path`, `size_bytes`, `modified_utc` (UTC with nine fraction digits, such as `2000-02-29T12:34:56.123456700Z`, or `None` outside 1970 to 9999), and the `sha256` digest of the file bytes.
+This record is provenance: the recorded origin of the imported values. A path, a size, and a time do not identify content, so the digest identifies the bytes that the reader read.
+It is not a computation input, so it never makes a result stale. A domain that no workbook created has `None`.
 
 | Worksheet | Required columns |
 | --- | --- |
@@ -1911,6 +1914,7 @@ The domain option `batch_across_pairs` (default `False`) evaluates the samples o
 It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator; with the `"random"` marker criterion the markers change.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
+Its key `source_workbook` holds the four fields of the imported workbook identity, or `{"state": "unavailable"}`.
 
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
