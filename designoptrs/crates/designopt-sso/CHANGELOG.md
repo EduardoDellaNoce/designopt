@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Family assignment utilities agree with DesignOptPy (breaking)
+### Family assignment utilities and the caller outer search agree with DesignOptPy (breaking)
 
 - Add `canonicalize_assignment_with_arrays(labels, arrays)`. It relabels group labels by first appearance, as `AssignmentScheme::canonicalize` does, and moves the equal-width column blocks of each companion matrix with their groups, so each group keeps its own values. With at least one companion, every label must index a block from zero. The function and its errors are those of DesignOptPy.
 - Breaking: `vectors_for_assignment_scheme` returns the packed vector (`Array1<f64>`: the value rows of the groups, concatenated in group-label order) instead of one row per group, as DesignOptPy does. It takes the DesignOptPy pattern rules and messages: a repeated pattern row is an input error ("patterns must be unique") also when no group matches it, and an all-false row is valid and matches no group. `AssignmentIter::restricted`, `box_commonality`, and grouping keep their own pattern rules.
@@ -10,6 +10,7 @@
 - Add `compute_bell_number` and `BellNumberResult`: the Bell number, the final Stirling row `S(n, 1), ..., S(n, n)`, and the complete Stirling table with zeros above the diagonal, as DesignOptPy returns them. Counts stay exact `u128` integers; above `n = 42` the Bell number is a `Numerical` error.
 - Breaking: `stirling_numbers(n)` returns `S(n, 1), ..., S(n, n)` (`[1]` for `n = 0`) without the leading `S(n, 0) = 0`, as DesignOptPy does. `bell_number` returns the number of `compute_bell_number`.
 - Add `CommonalityPatternIter::with_order` and `all_commonality_patterns_with_order` with `sort_by_shared_count`. `false` gives the unsorted Boolean-product order of DesignOptPy (the last position changes fastest). `new` and `all_commonality_patterns` keep the sorted order.
+- Add the caller outer assignment search: `FamilyAssignmentSearch::Custom` (`"custom"`), the trait `AssignmentMetaheuristic` (also implemented by closures), `AssignmentMetaheuristicResult { assignment_values, output }`, and `FamilyExecution::metaheuristic` (default `None`). The metaheuristic receives the reduced label bounds of DesignOptPy and an objective that decodes reduced or full labels, canonicalizes them, and requests the assignment with the budget, cancellation, memo, and candidate rules of the genetic search. The first objective error is the result of the call, also when the metaheuristic ignores it. `FamilyOptimizationResult` gains `selected_assignment` and `metaheuristic_output`, both `None` for the built-in searches. A metaheuristic with another search, and the custom search without one, are input errors in `optimize_product_family_with_execution`, `optimize_product_family_runs`, and `optimize_box_product_family_exhaustive`. The built-in searches and their results do not change.
 
 ### Performance work from the audit of 2026-11-11
 

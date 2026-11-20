@@ -270,6 +270,7 @@ fn solve_box_assignment(
         family_constraint: whole
             .as_mut()
             .map(|callback| callback as &mut CompleteFamilyConstraint<'_>),
+        metaheuristic: None,
     };
     solve_assignment(
         &FamilyGeometry::Boxes { boxes, coordinates },

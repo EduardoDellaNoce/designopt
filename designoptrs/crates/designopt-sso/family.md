@@ -296,6 +296,22 @@ Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, cros
 A mutation rate of `1 / variants` keeps one expected change per assignment at every family size.
 An optional stall stop ends a search after `stall_generations` generations whose best cost improves on the best known cost by no more than `function_tolerance`.
 
+`FamilyAssignmentSearch::Custom` replaces the outer search with the caller's `FamilyExecution::metaheuristic`.
+It implements `AssignmentMetaheuristic` and owns its settings and its randomness. The nested common-design and cost solves stay.
+For `n` products, the bounds are `n - 1` zeros and `[1, 2, ..., n - 1]`, because product `p` of a canonical assignment has a label of at most `p`.
+The objective accepts reduced labels (`n - 1` entries inside the bounds, with a leading zero added) or full labels (`n` entries).
+It relabels them by first appearance, so equivalent labelings share one memo answer.
+Each objective call is one requested entry, with the budget, cancellation, memo, and candidate rules of the genetic search.
+It returns the verified finite cost, or `+inf` for an assignment without a verified design.
+A group without a witness gives `+inf` without a cost solve, as in the genetic search.
+After a budget or cancellation stop, the objective returns `+inf` without work.
+Invalid labels and model failures are errors. The first one is the result of the call, also when the metaheuristic ignores it.
+After the search returns, the call decodes the selected labels and requests that assignment once more.
+`selected_assignment` and `metaheuristic_output` report the selection and the output text; both are `None` for the built-in searches.
+`best` keeps its meaning: the cheapest verified candidate of all requests.
+A metaheuristic with another search, or the custom search without one, is an input error before model work.
+Explicit assignment lists and `optimize_product_family_runs` do not take the custom search.
+
 `FamilyOptimizationOptions::reuse_search_misses` (default false) reuses missed group searches and missed
 assignment solves inside one call, with the same thoroughness tradeoff as in grouping.
 During one assignment solve, `reuse_group_evaluations` (default true) keeps the coverage score, the
