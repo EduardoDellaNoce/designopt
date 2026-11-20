@@ -40,6 +40,180 @@ pub const NEUTRAL_COLOR: [u8; 3] = [0x44, 0x44, 0x44];
 /// Light grey for shaded regions and undeformed reference geometry.
 pub const PHASE_COLOR: [u8; 3] = [0xBB, 0xBB, 0xBB];
 
+/// Boundary line of the consolidation shading and edge of light grey bars (#8C8C8C).
+pub(crate) const PHASE_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
+/// Fill of recorded time that no stage timer covers, drawn with a dense hatch (#EEEEEE).
+pub(crate) const UNATTRIBUTED_COLOR: [u8; 3] = [0xEE, 0xEE, 0xEE];
+/// Band of the minimum-to-maximum range of the other method's runs (#BDBDBD).
+pub(crate) const OTHER_METHOD_BAND: [u8; 3] = [0xBD, 0xBD, 0xBD];
+/// Edge of the other-method band (#A6A6A6).
+pub(crate) const OTHER_METHOD_EDGE: [u8; 3] = [0xA6, 0xA6, 0xA6];
+/// Thin reference line of a ratio of one (#777777).
+pub(crate) const RATIO_REFERENCE_COLOR: [u8; 3] = [0x77, 0x77, 0x77];
+/// The other runs, drawn faintly behind the run of a detail panel (#E2E2E2).
+pub(crate) const CONTEXT_RUN_COLOR: [u8; 3] = [0xE2, 0xE2, 0xE2];
+/// Guide lines and detail-window frames (#888888).
+pub(crate) const GUIDE_COLOR: [u8; 3] = [0x88, 0x88, 0x88];
+
+/// Width class of a figure: the full text width of a page, or one column of a two-column paper.
+///
+/// The SSO run-history views (`sso_metric_views`, `sso_comparison_views`) take it. `Full` draws
+/// 640 pixels wide. `Single` draws 453 pixels wide, with heights scaled by 453/640. Reason: the
+/// native text is 14 pixels at every width, while DesignOptPy draws "full" at 6.4 inches with
+/// 12-point text and "single" at 3.4 inches with 9-point text; the single figure therefore has
+/// 1.41 times the text-to-width ratio, and 640 / 1.41 = 453. DesignOptPy names the same choice
+/// `FigureColumn` (`"full"`, `"single"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FigureColumn {
+    /// The full text width (640 pixels).
+    #[default]
+    Full,
+    /// One column of a two-column paper (453 pixels).
+    Single,
+}
+
+impl FigureColumn {
+    /// Return the interface name: `"full"` or `"single"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Single => "single",
+        }
+    }
+
+    /// Return the width class of an exact interface name, or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "full" => Some(Self::Full),
+            "single" => Some(Self::Single),
+            _ => None,
+        }
+    }
+
+    /// Return the figure width in pixels: 640 for `Full`, 453 for `Single`.
+    pub const fn width(self) -> u32 {
+        match self {
+            Self::Full => 640,
+            Self::Single => 453,
+        }
+    }
+
+    /// Return the factor that scales the full-width heights: 1 for `Full`, 453/640 for `Single`.
+    pub fn height_scale(self) -> f64 {
+        f64::from(self.width()) / 640.0
+    }
+}
+
+/// Marker glyph of a data series, named after its shape.
+///
+/// DesignOptPy keeps the Matplotlib marker codes, which Matplotlib owns; DesignOptRs and its
+/// bindings use the names. Every filled glyph of one radius encloses the area of the circle of
+/// that radius, so no shape looks heavier than another; [`MarkerShape::Dot`] is smaller on purpose.
+///
+/// | Variant | Name | Matplotlib code | Drawn as |
+/// | --- | --- | --- | --- |
+/// | `Dot` | `dot` | `.` | small filled circle |
+/// | `Circle` | `circle` | `o` | circle |
+/// | `Square` | `square` | `s` | square |
+/// | `Diamond` | `diamond` | `D` | diamond |
+/// | `ThinDiamond` | `thin-diamond` | `d` | narrow diamond |
+/// | `TriangleUp` | `triangle-up` | `^` | triangle, apex up |
+/// | `TriangleDown` | `triangle-down` | `v` | triangle, apex down |
+/// | `TriangleLeft` | `triangle-left` | `<` | triangle, apex left |
+/// | `TriangleRight` | `triangle-right` | `>` | triangle, apex right |
+/// | `Pentagon` | `pentagon` | `p` | regular pentagon |
+/// | `Hexagon` | `hexagon` | `h` | regular hexagon |
+/// | `Plus` | `plus` | `+` | two strokes |
+/// | `Cross` | `cross` | `x` | two diagonal strokes |
+/// | `FilledPlus` | `filled-plus` | `P` | filled plus shape |
+/// | `FilledCross` | `filled-cross` | `X` | filled x shape |
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerShape {
+    /// Small filled circle.
+    Dot,
+    /// Circle.
+    #[default]
+    Circle,
+    /// Square.
+    Square,
+    /// Diamond (a square on its corner).
+    Diamond,
+    /// Narrow diamond.
+    ThinDiamond,
+    /// Triangle with its apex up.
+    TriangleUp,
+    /// Triangle with its apex down.
+    TriangleDown,
+    /// Triangle with its apex left.
+    TriangleLeft,
+    /// Triangle with its apex right.
+    TriangleRight,
+    /// Regular pentagon.
+    Pentagon,
+    /// Regular hexagon.
+    Hexagon,
+    /// Plus sign of two strokes.
+    Plus,
+    /// Diagonal cross of two strokes.
+    Cross,
+    /// Filled plus shape.
+    FilledPlus,
+    /// Filled diagonal cross shape.
+    FilledCross,
+}
+
+impl MarkerShape {
+    /// Every shape, in the order of the table above.
+    pub const ALL: [Self; 15] = [
+        Self::Dot,
+        Self::Circle,
+        Self::Square,
+        Self::Diamond,
+        Self::ThinDiamond,
+        Self::TriangleUp,
+        Self::TriangleDown,
+        Self::TriangleLeft,
+        Self::TriangleRight,
+        Self::Pentagon,
+        Self::Hexagon,
+        Self::Plus,
+        Self::Cross,
+        Self::FilledPlus,
+        Self::FilledCross,
+    ];
+
+    /// Return the interface name, such as `"triangle-up"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dot => "dot",
+            Self::Circle => "circle",
+            Self::Square => "square",
+            Self::Diamond => "diamond",
+            Self::ThinDiamond => "thin-diamond",
+            Self::TriangleUp => "triangle-up",
+            Self::TriangleDown => "triangle-down",
+            Self::TriangleLeft => "triangle-left",
+            Self::TriangleRight => "triangle-right",
+            Self::Pentagon => "pentagon",
+            Self::Hexagon => "hexagon",
+            Self::Plus => "plus",
+            Self::Cross => "cross",
+            Self::FilledPlus => "filled-plus",
+            Self::FilledCross => "filled-cross",
+        }
+    }
+
+    /// Return the shape of an exact interface name, or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shape| shape.as_str() == name)
+    }
+
+    /// Return whether the glyph is drawn as strokes only (plus and cross), so it has no fill.
+    pub const fn is_stroke(self) -> bool {
+        matches!(self, Self::Plus | Self::Cross)
+    }
+}
+
 /// Figure background.
 pub(crate) const BACKGROUND: &str = "#ffffff";
 /// Main text color.

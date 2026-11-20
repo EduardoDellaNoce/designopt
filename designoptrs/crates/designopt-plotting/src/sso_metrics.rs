@@ -1,0 +1,2526 @@
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Single-run view suite of stochastic solution space optimization (SSO) histories.
+//!
+//! Behavior: [`sso_metric_views`] draws the recorded per-iteration history of one box or component
+//! run as named views, in this order, and leaves out a view whose evidence is not recorded:
+//! `TotalMeasure` (always), `IntervalSizeNormalized` (box) or `ComponentMeasures` (component) when
+//! an item series is recorded, `IntervalBounds` (box, with `box_bounds`), `GrowthRate`,
+//! `NumberLabelSamplePoints`, `TotalMeasureRelativeChange`, `NormalizedMeasureSample` (always),
+//! `PaddingRatio` (component, with `padding_ratio`), `TimeElapsed` (some stage series or the
+//! iteration time recorded), `CumulativeTimeElapsed` (the stage times stack, or `cumulative_time`
+//! has a finite value), and `TotalTimeElapsed` (the stage times stack). A run without iterations
+//! gives no view. Every view over the iterations shades the consolidation phase. Dashed lines with
+//! open markers mean "before trimming"; solid lines with filled markers mean "after trimming";
+//! green and red mean good and bad samples; item colors tell variables, components, and stages
+//! apart.
+//!
+//! Theory: sampled purity is the acceptable fraction of the sampled designs, an estimate with a
+//! binomial sampling error; a high purity does not prove that the whole region is acceptable.
+//! Normalized measures compare the candidate region with the design space. Stage timers measure
+//! parts of an iteration and can overlap or miss work, so the timing views report the time that
+//! no stage covers ("not attributed to a stage") instead of hiding it.
+
+use crate::frame::{GlyphPaint, text_width};
+use crate::sso_frame::{
+    Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
+    Stroke, TickSpec, TopAxis, render,
+};
+use crate::sso_history::validate_history;
+use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
+use crate::style::{
+    BAD_COLOR, BLUE, FigureColumn, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR, PHASE_COLOR,
+    PHASE_EDGE_COLOR, PURPLE, UNATTRIBUTED_COLOR, YELLOW, darker_color, is_light_color, item_color,
+};
+use crate::{
+    DesignOptError, GrowthTarget, NamedPlot, Result, SsoPhase, SsoRunHistory, SsoRunKind, invalid,
+};
+
+/// Options of [`sso_metric_views`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SsoMetricOptions {
+    /// Target purity to draw in `GrowthRate`, finite in `(0, 1]`; `None` draws the run's own target
+    /// when the history records one (see [`GrowthTarget`]). Default `None`.
+    pub target_accepted_fraction: Option<f64>,
+    /// Known positive reference measure, drawn as a dotted line in `TotalMeasure`; `None` draws
+    /// none. Default `None`.
+    pub reference_measure: Option<f64>,
+    /// Name of the reference measure in the legend, followed by a comma and its value. Default
+    /// `"reference"`.
+    pub reference_label: String,
+    /// Width class of the figures. Default [`FigureColumn::Full`].
+    pub column: FigureColumn,
+    /// Largest number of records one view may draw; nothing is subsampled. Default 100 000, the
+    /// [`crate::PlotOptions`] default.
+    pub max_points: usize,
+}
+
+impl Default for SsoMetricOptions {
+    /// No target or reference, the label `"reference"`, full width, and 100 000 records per view.
+    fn default() -> Self {
+        Self {
+            target_accepted_fraction: None,
+            reference_measure: None,
+            reference_label: "reference".into(),
+            column: FigureColumn::Full,
+            max_points: 100_000,
+        }
+    }
+}
+
+/// Item markers in index order: circle, square, triangle-up, diamond, triangle-down, filled plus,
+/// filled cross.
+pub(crate) const ITEM_MARKERS: [MarkerShape; 7] = [
+    MarkerShape::Circle,
+    MarkerShape::Square,
+    MarkerShape::TriangleUp,
+    MarkerShape::Diamond,
+    MarkerShape::TriangleDown,
+    MarkerShape::FilledPlus,
+    MarkerShape::FilledCross,
+];
+
+/// Iterations above which lines lose their markers and bars become step areas.
+const DENSE_ITERATIONS: usize = 40;
+/// Opacity of the consolidation shading.
+const PHASE_ALPHA: f64 = 0.25;
+/// Marker radius of the lines, in pixels.
+const MARKER: f64 = 3.3;
+/// Data-area height of a single-axes view at full width, in pixels.
+const AXES_HEIGHT: f64 = 320.0;
+
+/// Draw the single-run views of an SSO run history.
+///
+/// Inputs: `history`, a run history with aligned series (see [`SsoRunHistory`]); `options`, the
+/// target purity, the reference measure and its label, the width class, and the record limit.
+///
+/// Output: the views in the order of the module documentation, as [`NamedPlot`] values named
+/// after the view; a view whose rule is not met is left out, and a history without iterations
+/// gives an empty vector. Each plot counts the finite drawn records in `plotted` and the omitted
+/// nonfinite records in `skipped`. An infinite measure, purity, or normalized measure counts as
+/// unavailable, as NaN does; unavailable values break lines and never become zero. Stage times
+/// keep NaN as "the stage did not run" (zero seconds in a stack), while an infinite stage time
+/// makes the stacking incomplete, so the timing views fall back to one line per stage.
+///
+/// Target rule on `history.growth_target`: `Unrecorded` draws `options.target_accepted_fraction`
+/// as given; `NotAdapted` draws none and rejects a given value; `Purity(t)` draws `t` and accepts
+/// a given value only when `|value - t| <= 1e-12 |t|`.
+///
+/// Errors (`InvalidInput`): the alignment and kind rules of the history (messages such as
+/// `every per-iteration series must have one value per iteration`); `target_accepted_fraction must
+/// lie in (0, 1]`; `target_accepted_fraction is given, but the run does not adapt its growth rate
+/// (adaptive_growth=false), so it has no target`; `target_accepted_fraction {value} differs from
+/// the target of the run, {t}; omit it to draw the run's target`; `reference_measure must be
+/// finite and positive`; the label check of `reference_label`; `max_points must be positive`; and
+/// `view records exceed max_points` for a view with more records than `max_points`.
+pub fn sso_metric_views(
+    history: &SsoRunHistory,
+    options: &SsoMetricOptions,
+) -> Result<Vec<NamedPlot>> {
+    validate_history(history)?;
+    if options.max_points == 0 {
+        return Err(invalid("max_points must be positive"));
+    }
+    if let Some(target) = options.target_accepted_fraction
+        && !(target.is_finite() && target > 0.0 && target <= 1.0)
+    {
+        return Err(invalid("target_accepted_fraction must lie in (0, 1]"));
+    }
+    if let Some(reference) = options.reference_measure
+        && !(reference.is_finite() && reference > 0.0)
+    {
+        return Err(invalid("reference_measure must be finite and positive"));
+    }
+    crate::diagnostic::label_check(&options.reference_label)?;
+    let target = run_target(history.growth_target, options.target_accepted_fraction)?;
+    let n = history.iterations();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let run = Run::new(history, options.column);
+    let mut views = Vec::new();
+    let limit = options.max_points;
+    let mut push = |name: &str, figure: Option<FigureSpec>| -> Result<()> {
+        if let Some(figure) = figure {
+            if figure.plotted + figure.skipped > limit {
+                return Err(invalid("view records exceed max_points"));
+            }
+            views.push(NamedPlot {
+                name: name.into(),
+                plot: render(&figure),
+            });
+        }
+        Ok(())
+    };
+    push(
+        "TotalMeasure",
+        Some(total_measure(
+            &run,
+            options.reference_measure,
+            &options.reference_label,
+        )),
+    )?;
+    match history.kind {
+        SsoRunKind::Box => push("IntervalSizeNormalized", item_view(&run))?,
+        SsoRunKind::Component => push("ComponentMeasures", item_view(&run))?,
+    }
+    if history.kind == SsoRunKind::Box {
+        push("IntervalBounds", interval_bounds(&run))?;
+    }
+    push("GrowthRate", Some(growth_rate(&run, target)))?;
+    push("NumberLabelSamplePoints", Some(sample_counts(&run)))?;
+    push("TotalMeasureRelativeChange", Some(relative_change(&run)))?;
+    push("NormalizedMeasureSample", Some(measure_sample(&run)))?;
+    if history.kind == SsoRunKind::Component {
+        push("PaddingRatio", padding_ratio(&run))?;
+    }
+    let timing = Timing::new(history);
+    push("TimeElapsed", time_elapsed(&run, &timing))?;
+    push("CumulativeTimeElapsed", cumulative_time(&run, &timing))?;
+    push("TotalTimeElapsed", total_time(&run, &timing))?;
+    Ok(views)
+}
+
+/// Apply the target rule of the run to a caller value and return the purity target to draw.
+///
+/// Inputs: the recorded target of the run and the validated caller value.
+/// Output: the target to draw, or `None`. Errors: the two target messages of
+/// [`sso_metric_views`].
+fn run_target(recorded: GrowthTarget, given: Option<f64>) -> Result<Option<f64>> {
+    match (recorded, given) {
+        (GrowthTarget::Unrecorded, given) => Ok(given),
+        (GrowthTarget::NotAdapted, None) => Ok(None),
+        (GrowthTarget::NotAdapted, Some(_)) => Err(invalid(
+            "target_accepted_fraction is given, but the run does not adapt its growth rate (adaptive_growth=false), so it has no target",
+        )),
+        (GrowthTarget::Purity(t), None) => Ok(Some(t)),
+        (GrowthTarget::Purity(t), Some(value)) => {
+            if (value - t).abs() <= 1e-12 * t.abs() {
+                Ok(Some(t))
+            } else {
+                Err(DesignOptError::InvalidInput(format!(
+                    "target_accepted_fraction {} differs from the target of the run, {}; omit it to draw the run's target",
+                    general(value),
+                    general(t)
+                )))
+            }
+        }
+    }
+}
+
+/// Values shared by every view of one run.
+pub(crate) struct Run<'a> {
+    /// The validated history.
+    pub(crate) history: &'a SsoRunHistory,
+    /// Number of iterations, at least one.
+    pub(crate) n: usize,
+    /// One-based iterations `1..=n`.
+    pub(crate) steps: Vec<f64>,
+    /// Measure before trimming, with infinite values as NaN.
+    pub(crate) before: Vec<f64>,
+    /// Measure after trimming, with infinite values as NaN.
+    pub(crate) after: Vec<f64>,
+    /// Purity, with infinite values as NaN.
+    pub(crate) purity: Vec<f64>,
+    /// More than [`DENSE_ITERATIONS`] iterations.
+    pub(crate) dense: bool,
+    /// Lower and upper limit of the iteration axis.
+    pub(crate) x_range: [f64; 2],
+    /// One-based index of the last exploration iteration, or `None` without exploration.
+    pub(crate) exploration_end: Option<usize>,
+    /// Start of the consolidation shading, or `None` without consolidation.
+    pub(crate) consolidation_start: Option<f64>,
+    /// `"box"` or `"total"`.
+    pub(crate) region: &'static str,
+    /// Factor `1 / V_ds` from the recorded normalized measure, when recoverable.
+    pub(crate) scale: Option<f64>,
+    /// Normalized measure before trimming, recorded or recovered with `scale`.
+    pub(crate) normalized_before: Option<Vec<f64>>,
+    /// Figure width in pixels.
+    pub(crate) width: f64,
+    /// Height scale of the width class.
+    pub(crate) height_scale: f64,
+}
+
+/// Replace infinite values by NaN, so they read as unavailable.
+pub(crate) fn finite_or_nan(values: &[f64]) -> Vec<f64> {
+    values
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { f64::NAN })
+        .collect()
+}
+
+/// Return the median of finite values, or `None` for no value (`numpy.median`).
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    Some(if values.len() % 2 == 1 {
+        values[middle]
+    } else {
+        0.5 * (values[middle - 1] + values[middle])
+    })
+}
+
+/// Return the largest finite value, or `None`.
+pub(crate) fn finite_max(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    values
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |best, v| Some(best.map_or(v, |b: f64| b.max(v))))
+}
+
+/// Return the smallest finite value, or `None`.
+pub(crate) fn finite_min(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    values
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |best, v| Some(best.map_or(v, |b: f64| b.min(v))))
+}
+
+/// Return the finite and nonfinite counts of values.
+fn counts(values: &[f64]) -> (usize, usize) {
+    let finite = values.iter().filter(|v| v.is_finite()).count();
+    (finite, values.len() - finite)
+}
+
+impl<'a> Run<'a> {
+    /// Derive the shared values of a validated history with at least one iteration.
+    pub(crate) fn new(history: &'a SsoRunHistory, column: FigureColumn) -> Self {
+        let n = history.iterations();
+        let before = finite_or_nan(&history.measure_before_trim);
+        let after = finite_or_nan(&history.measure_after_trim);
+        let purity = finite_or_nan(&history.purity);
+        let pad = (0.025 * n as f64).max(0.8);
+        let exploration_end = history
+            .phase
+            .iter()
+            .rposition(|phase| *phase == SsoPhase::Exploration)
+            .map(|index| index + 1);
+        let consolidation_start = match exploration_end {
+            None => history
+                .phase
+                .contains(&SsoPhase::Consolidation)
+                .then_some(0.5),
+            Some(end) => (end < n).then_some(end as f64 + 0.5),
+        };
+        let scale = history.normalized_measure.as_ref().and_then(|normalized| {
+            let ratios: Vec<f64> = normalized
+                .iter()
+                .zip(&history.measure_after_trim)
+                .filter(|(v, a)| v.is_finite() && a.is_finite() && **a != 0.0)
+                .map(|(v, a)| v / a)
+                .collect();
+            median(ratios).filter(|s| s.is_finite() && *s > 0.0)
+        });
+        let normalized_before = match &history.normalized_measure_before_trim {
+            Some(values) => Some(finite_or_nan(values)),
+            None => scale.map(|s| before.iter().map(|v| v * s).collect()),
+        };
+        Self {
+            history,
+            n,
+            steps: (1..=n).map(|k| k as f64).collect(),
+            before,
+            after,
+            purity,
+            dense: n > DENSE_ITERATIONS,
+            x_range: [1.0 - pad, n as f64 + pad],
+            exploration_end,
+            consolidation_start,
+            region: match history.kind {
+                SsoRunKind::Box => "box",
+                SsoRunKind::Component => "total",
+            },
+            scale,
+            normalized_before,
+            width: f64::from(column.width()),
+            height_scale: column.height_scale(),
+        }
+    }
+
+    /// Return the data height of a single-axes view.
+    pub(crate) fn axes_height(&self) -> f64 {
+        AXES_HEIGHT * self.height_scale
+    }
+
+    /// Return the integer ticks of the iteration axis for the data width of a view.
+    pub(crate) fn iteration_ticks(&self) -> Vec<(f64, String)> {
+        let data_width = self.width - 110.0;
+        let mut count = ((data_width / 70.0).floor() as usize).clamp(2, 10);
+        loop {
+            let ticks = crate::frame::Ticks::new(
+                crate::Axis {
+                    low: self.x_range[0],
+                    high: self.x_range[1],
+                },
+                count,
+                true,
+            );
+            let widest = ticks
+                .labels
+                .iter()
+                .map(|t| text_width(t, 14.0))
+                .fold(0.0, f64::max);
+            let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
+            if spacing >= widest + 12.0 || count <= 2 {
+                return ticks.values.into_iter().zip(ticks.labels).collect();
+            }
+            count -= 1;
+        }
+    }
+
+    /// Return the iteration axis, labeled or not.
+    pub(crate) fn iteration_axis(&self, labeled: bool) -> AxisSpec {
+        let axis = AxisSpec::linear(
+            self.x_range[0],
+            self.x_range[1],
+            if labeled { "iteration k" } else { "" },
+        )
+        .with_ticks(TickSpec::Fixed(self.iteration_ticks()));
+        if labeled { axis } else { axis.unlabeled() }
+    }
+
+    /// Return the marks of the consolidation shading: the band and its boundary line.
+    pub(crate) fn shading(&self) -> Vec<Mark> {
+        match self.consolidation_start {
+            Some(start) => vec![
+                Mark::Span {
+                    x: [start, self.x_range[1]],
+                    y: [0.0, 1.0],
+                    fill: Fill::plain(PHASE_COLOR, PHASE_ALPHA),
+                },
+                Mark::VLine {
+                    x: start,
+                    stroke: Stroke::solid(PHASE_EDGE_COLOR, 0.8),
+                },
+            ],
+            None => Vec::new(),
+        }
+    }
+
+    /// Return the legend key of the consolidation shading with a label, when shaded.
+    pub(crate) fn phase_key(&self, label: &str) -> Option<Key> {
+        self.consolidation_start.map(|_| Key::Patch {
+            text: label.into(),
+            fill: Fill::plain(PHASE_COLOR, PHASE_ALPHA).edged(PHASE_EDGE_COLOR, 0.8),
+        })
+    }
+
+    /// Return `(iteration, value)` points of a series.
+    pub(crate) fn points(&self, values: &[f64]) -> Vec<[f64; 2]> {
+        self.steps
+            .iter()
+            .zip(values)
+            .map(|(&k, &v)| [k, v])
+            .collect()
+    }
+
+    /// Return the cost axis: cumulative evaluations at the integer iteration ticks inside
+    /// `[1, n]`, when the cumulative evaluations increase strictly over more than one iteration
+    /// (and, with `only_if_varying`, when the evaluations per iteration vary).
+    pub(crate) fn cost_axis(&self, only_if_varying: bool) -> Option<TopAxis> {
+        let spent = &self.history.cumulative_evaluations;
+        if self.n < 2 || spent.windows(2).any(|pair| pair[1] <= pair[0]) {
+            return None;
+        }
+        if only_if_varying {
+            let per: Vec<usize> = std::iter::once(spent[0])
+                .chain(spent.windows(2).map(|pair| pair[1] - pair[0]))
+                .collect();
+            if per.iter().all(|&v| v == per[0]) {
+                return None;
+            }
+        }
+        let ticks: Vec<f64> = self
+            .iteration_ticks()
+            .into_iter()
+            .map(|(value, _)| value)
+            .filter(|&v| v >= 1.0 && v <= self.n as f64 && v.fract() == 0.0)
+            .collect();
+        let mut labels: Vec<String> = ticks
+            .iter()
+            .map(|&k| thousands(spent[k as usize - 1] as f64))
+            .collect();
+        let used: f64 = labels.iter().map(|l| text_width(l, 14.0)).sum();
+        if used > 0.5 * (self.width - 110.0) {
+            let last = labels.len().saturating_sub(1);
+            for (position, label) in labels.iter_mut().enumerate() {
+                if !(last - position).is_multiple_of(2) {
+                    label.clear();
+                }
+            }
+        }
+        Some(TopAxis {
+            ticks: ticks.into_iter().zip(labels).collect(),
+            label: "cumulative evaluations after iteration k".into(),
+        })
+    }
+}
+
+/// Return a filled glyph paint with an outline for light colors.
+pub(crate) fn filled(color: [u8; 3]) -> GlyphPaint {
+    GlyphPaint {
+        fill: Some(color),
+        edge: is_light_color(color).then(|| (darker_color(color, 0.6), 0.8)),
+        opacity: 1.0,
+    }
+}
+
+/// Return an open glyph paint (white inside) with an outline in `color`.
+pub(crate) fn open(color: [u8; 3]) -> GlyphPaint {
+    GlyphPaint {
+        fill: None,
+        edge: Some((
+            if is_light_color(color) {
+                darker_color(color, 0.6)
+            } else {
+                color
+            },
+            1.2,
+        )),
+        opacity: 1.0,
+    }
+}
+
+/// Return a figure with no panels yet.
+pub(crate) fn figure(width: f64) -> FigureSpec {
+    FigureSpec {
+        width,
+        title: String::new(),
+        legend: Vec::new(),
+        rows: Vec::new(),
+        notes: Vec::new(),
+        items: "records",
+        plotted: 0,
+        skipped: 0,
+    }
+}
+
+/// Add the finite and nonfinite counts of values to a figure.
+fn count_into(figure: &mut FigureSpec, values: &[f64]) {
+    let (finite, nonfinite) = counts(values);
+    figure.plotted += finite;
+    figure.skipped += nonfinite;
+}
+
+/// Return the polygons of the band between `low` and `high` where `high >= low`, with the
+/// crossing points interpolated, split at unavailable values (the `fill_between` rule with
+/// `where=high >= low, interpolate=True`).
+pub(crate) fn band_where_above(x: &[f64], low: &[f64], high: &[f64]) -> Vec<Vec<[f64; 2]>> {
+    let mut polygons = Vec::new();
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    let close =
+        |lower: &mut Vec<[f64; 2]>, upper: &mut Vec<[f64; 2]>, out: &mut Vec<Vec<[f64; 2]>>| {
+            if lower.len() >= 2 {
+                let mut polygon = lower.clone();
+                polygon.extend(upper.iter().rev());
+                out.push(polygon);
+            }
+            lower.clear();
+            upper.clear();
+        };
+    for i in 0..x.len() {
+        let valid = low[i].is_finite() && high[i].is_finite();
+        let inside = valid && high[i] >= low[i];
+        if i > 0 {
+            let previous_valid = low[i - 1].is_finite() && high[i - 1].is_finite();
+            let previous_inside = previous_valid && high[i - 1] >= low[i - 1];
+            if previous_valid && valid && previous_inside != inside {
+                // Linear crossing of the two lines between the iterations: it ends a polygon
+                // when the band closes and starts one when it opens.
+                let d0 = high[i - 1] - low[i - 1];
+                let d1 = high[i] - low[i];
+                let t = if d0 != d1 { d0 / (d0 - d1) } else { 0.5 };
+                let cx = x[i - 1] + t * (x[i] - x[i - 1]);
+                let cy = low[i - 1] + t * (low[i] - low[i - 1]);
+                lower.push([cx, cy]);
+                upper.push([cx, cy]);
+                if previous_inside {
+                    close(&mut lower, &mut upper, &mut polygons);
+                }
+            }
+        }
+        if inside {
+            lower.push([x[i], low[i]]);
+            upper.push([x[i], high[i]]);
+        } else {
+            close(&mut lower, &mut upper, &mut polygons);
+        }
+    }
+    close(&mut lower, &mut upper, &mut polygons);
+    polygons
+}
+
+/// Return the top of a linear axis that starts at zero: the largest finite value plus 5 %, or 1.
+fn top_from(values: impl IntoIterator<Item = f64>) -> f64 {
+    match finite_max(values) {
+        Some(top) if top > 0.0 => top * 1.05,
+        _ => 1.0,
+    }
+}
+
+/// Return the top of the `TotalMeasure` axis when an early measure peak would squeeze the run.
+///
+/// An early peak far above every later measure would push the run to the floor of the axes:
+/// when the largest finite measure before trimming exceeds five times the largest finite measure
+/// after trimming (which is positive), the axis stops at 2.5 times that measure, and at least at
+/// 1.08 times the reference measure. Output: the cap, or `None` when no cap applies.
+pub(crate) fn measure_cap(run: &Run<'_>, reference: Option<f64>) -> Option<f64> {
+    match (
+        finite_max(run.after.iter().copied()),
+        finite_max(run.before.iter().copied()),
+    ) {
+        (Some(a), Some(b)) if a > 0.0 && b > 5.0 * a => {
+            Some(reference.map_or(2.5 * a, |r| (2.5 * a).max(1.08 * r)))
+        }
+        _ => None,
+    }
+}
+
+/// View 1, `TotalMeasure`: the measure before and after trimming, the trimmed-away band, the
+/// normalized right axis, the reference line, the measure cap with off-scale marks, the final
+/// value, and the cost axis.
+fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -> FigureSpec {
+    let mut figure = figure(run.width);
+    let cap = measure_cap(run, reference);
+    let mut top = top_from(run.before.iter().chain(&run.after).copied());
+    if let Some(r) = reference {
+        top = top.max(1.08 * r);
+    }
+    if let Some(cap) = cap {
+        top = cap;
+    }
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, top, &format!("{} measure V", run.region)),
+    );
+    panel.marks.extend(run.shading());
+    for polygon in band_where_above(&run.steps, &run.after, &run.before) {
+        panel.marks.push(Mark::Polygon {
+            points: polygon,
+            fill: Fill::plain(BLUE, 0.22),
+        });
+    }
+    if let Some(r) = reference {
+        panel.marks.push(Mark::HLine {
+            y: r,
+            x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
+        });
+    }
+    let before_stroke = if run.dense {
+        Stroke::solid(BLUE, 0.8).dashed(&[6.0, 2.0]).faded(0.7)
+    } else {
+        Stroke::solid(BLUE, 1.4).dashed(&DASHED)
+    };
+    panel.marks.push(Mark::Line {
+        points: run.points(&run.before),
+        stroke: before_stroke.clone(),
+    });
+    panel.marks.push(Mark::Line {
+        points: run.points(&run.after),
+        stroke: Stroke::solid(BLUE, if run.dense { 1.1 } else { 1.8 }),
+    });
+    if !run.dense {
+        panel.marks.push(Mark::Glyphs {
+            points: run.points(&run.before),
+            shape: MarkerShape::Circle,
+            radius: MARKER,
+            paint: open(BLUE),
+        });
+        panel.marks.push(Mark::Glyphs {
+            points: run.points(&run.after),
+            shape: MarkerShape::Circle,
+            radius: MARKER,
+            paint: filled(BLUE),
+        });
+    }
+    let dark_blue = darker_color(BLUE, 0.7);
+    if let Some(cap) = cap {
+        for (k, value) in run.steps.iter().zip(&run.before) {
+            if value.is_finite() && *value > cap {
+                panel.marks.push(Mark::Arrow { x: *k, color: BLUE });
+                panel.marks.push(Mark::Text {
+                    x: Pos::Data(*k),
+                    y: Pos::Frac(1.0),
+                    dx: 7.0,
+                    dy: 14.0,
+                    text: format!("k = {}: {} (off scale)", *k as usize, math_number(*value)),
+                    anchor: Anchor::Start,
+                    color: dark_blue,
+                    size: 12.0,
+                    clip: false,
+                });
+            }
+        }
+    }
+    if let Some(scale) = run.scale {
+        panel.right = Some(AxisSpec::linear(
+            0.0,
+            top * scale,
+            "normalized measure V/V_ds",
+        ));
+    }
+    let last = run.after[run.n - 1];
+    if last.is_finite() {
+        let returned = run.history.final_measure.filter(|v| v.is_finite());
+        let differs = returned.is_some_and(|r| math_number(r) != math_number(last));
+        let final_value = if differs {
+            returned.unwrap_or(last)
+        } else {
+            last
+        };
+        let mut lines = if differs {
+            vec![
+                format!("last iteration V = {}", math_number(last)),
+                format!("returned V = {}", math_number(final_value)),
+            ]
+        } else {
+            vec![format!("final V = {}", math_number(last))]
+        };
+        if let Some(scale) = run.scale {
+            let line = lines.last_mut().expect("one line exists");
+            line.push_str(&format!(" (V/V_ds = {})", math_number(final_value * scale)));
+        }
+        panel.title_right = lines;
+        panel.title_right_color = dark_blue;
+        panel.marks.push(Mark::Ring {
+            point: [run.n as f64, last],
+            radius: 5.5,
+            color: dark_blue,
+        });
+    }
+    panel.top = run.cost_axis(true);
+    figure.legend.push(Key::Line {
+        text: "before trimming".into(),
+        stroke: before_stroke,
+        glyph: (!run.dense).then_some((MarkerShape::Circle, open(BLUE))),
+    });
+    figure.legend.push(Key::Line {
+        text: "after trimming".into(),
+        stroke: Stroke::solid(BLUE, 1.8),
+        glyph: (!run.dense).then_some((MarkerShape::Circle, filled(BLUE))),
+    });
+    figure.legend.push(Key::Break);
+    figure.legend.push(Key::Patch {
+        text: "trimmed away".into(),
+        fill: Fill::plain(BLUE, 0.22),
+    });
+    if let Some(r) = reference {
+        figure.legend.push(Key::Line {
+            text: format!("{reference_label}, V = {}", math_number(r)),
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
+            glyph: None,
+        });
+    }
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(Key::Break);
+        figure.legend.push(key);
+    }
+    if run.scale.is_some() {
+        figure
+            .notes
+            .push("V_ds: measure of the design space".into());
+    }
+    count_into(&mut figure, &run.before);
+    count_into(&mut figure, &run.after);
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    figure
+}
+
+/// The item series of view 2: before and after matrices, labels, and the normalization flag.
+struct ItemSeries<'a> {
+    before: Option<&'a ndarray::Array2<f64>>,
+    after: Option<&'a ndarray::Array2<f64>>,
+    label: &'static str,
+    normalized: bool,
+    item_name: fn(usize) -> String,
+}
+
+/// View 2, `IntervalSizeNormalized` (box) or `ComponentMeasures` (component): one line per
+/// variable or component, dashed before and solid after trimming. `None` when no item series is
+/// recorded.
+fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
+    let h = run.history;
+    let series = match h.kind {
+        SsoRunKind::Box => ItemSeries {
+            before: h.normalized_interval_size_before_trim.as_ref(),
+            after: h.normalized_interval_size_after_trim.as_ref(),
+            label: "normalized interval width w_j/w_j,ds",
+            normalized: true,
+            item_name: |j| format!("x_{}", j + 1),
+        },
+        SsoRunKind::Component => {
+            let normalized = h.normalized_component_measure_before_trim.is_some()
+                || h.normalized_component_measure_after_trim.is_some();
+            if normalized {
+                ItemSeries {
+                    before: h.normalized_component_measure_before_trim.as_ref(),
+                    after: h.normalized_component_measure_after_trim.as_ref(),
+                    label: "normalized component measure V_j/V_j,ds",
+                    normalized: true,
+                    item_name: |j| format!("component {}", j + 1),
+                }
+            } else {
+                ItemSeries {
+                    before: h.component_measure_before_trim.as_ref(),
+                    after: h.component_measure_after_trim.as_ref(),
+                    label: "component measure V_j",
+                    normalized: false,
+                    item_name: |j| format!("component {}", j + 1),
+                }
+            }
+        }
+    };
+    let present: Vec<&ndarray::Array2<f64>> = [series.before, series.after]
+        .into_iter()
+        .flatten()
+        .collect();
+    if present.is_empty() {
+        return None;
+    }
+    let mut figure = figure(run.width);
+    let items = present.iter().map(|m| m.ncols()).max().unwrap_or(0);
+    let column = |matrix: Option<&ndarray::Array2<f64>>, j: usize| -> Option<Vec<f64>> {
+        matrix
+            .filter(|m| j < m.ncols())
+            .map(|m| finite_or_nan(&m.column(j).to_vec()))
+    };
+    let largest = finite_max(present.iter().flat_map(|m| m.iter().copied())).unwrap_or(0.0);
+    let top_value = if series.normalized {
+        largest.max(1.0)
+    } else {
+        largest
+    };
+    let top = if top_value > 0.0 {
+        1.05 * top_value
+    } else {
+        1.0
+    };
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, top, series.label),
+    );
+    panel.marks.extend(run.shading());
+    let mut ends: Vec<(f64, usize, f64)> = Vec::new();
+    for j in 0..items {
+        let color = item_color(j);
+        let shape = ITEM_MARKERS[j % ITEM_MARKERS.len()];
+        let light = is_light_color(color);
+        let edge = if light {
+            darker_color(color, 0.7)
+        } else {
+            color
+        };
+        let before = column(series.before, j);
+        let after = column(series.after, j);
+        if let Some(values) = &before {
+            let stroke = if run.dense {
+                Stroke::solid(edge, 0.8).dashed(&DASHED).faded(0.7)
+            } else {
+                Stroke::solid(edge, 1.4).dashed(&DASHED)
+            };
+            panel.marks.push(Mark::Line {
+                points: run.points(values),
+                stroke,
+            });
+            if !run.dense {
+                panel.marks.push(Mark::Glyphs {
+                    points: run.points(values),
+                    shape,
+                    radius: MARKER * 0.95,
+                    paint: open(color),
+                });
+            }
+            count_into(&mut figure, values);
+        }
+        if let Some(values) = &after {
+            panel.marks.push(Mark::Line {
+                points: run.points(values),
+                stroke: Stroke::solid(color, if run.dense { 1.0 } else { 1.8 }),
+            });
+            let points = run.points(values);
+            let marked: Vec<[f64; 2]> = if run.dense {
+                // About ten markers per line, staggered between the items.
+                let spacing = (run.n / 10).max(1);
+                let offset = j * spacing / items.max(1);
+                points.into_iter().skip(offset).step_by(spacing).collect()
+            } else {
+                points
+            };
+            panel.marks.push(Mark::Glyphs {
+                points: marked,
+                shape,
+                radius: if run.dense { MARKER * 0.8 } else { MARKER },
+                paint: filled(color),
+            });
+            count_into(&mut figure, values);
+        }
+        // Direct label at the last recorded value: the after line first, else the before line.
+        for values in [&after, &before].into_iter().flatten() {
+            if let Some(index) = values.iter().rposition(|v| v.is_finite()) {
+                ends.push((values[index], j, (index + 1) as f64));
+                break;
+            }
+        }
+        let key_stroke = if after.is_some() {
+            Stroke::solid(color, 1.8)
+        } else {
+            Stroke::solid(edge, 1.4).dashed(&DASHED)
+        };
+        figure.legend.push(Key::Line {
+            text: (series.item_name)(j),
+            stroke: key_stroke,
+            glyph: Some((
+                shape,
+                if after.is_some() {
+                    filled(color)
+                } else {
+                    open(color)
+                },
+            )),
+        });
+    }
+    // Labels right of the axes, spread at least one text line apart.
+    let height = run.axes_height();
+    let per_pixel = top / height;
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut placed: Vec<f64> = Vec::new();
+    for (index, (value, _, _)) in ends.iter().enumerate() {
+        let position = if index == 0 {
+            *value
+        } else {
+            value.max(placed[index - 1] + 14.0 * per_pixel)
+        };
+        placed.push(position);
+    }
+    let mut room: f64 = 0.0;
+    for ((value, j, end), position) in ends.iter().zip(&placed) {
+        let color = item_color(*j);
+        let text_color = if is_light_color(color) {
+            darker_color(color, 0.7)
+        } else {
+            color
+        };
+        let name = (series.item_name)(*j);
+        room = room.max(text_width(&crate::escape(&name), 13.0) + 12.0);
+        if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
+            panel.marks.push(Mark::Line {
+                points: vec![[*end, *value], [run.x_range[1], *position]],
+                stroke: Stroke::solid(text_color, 0.6),
+            });
+        }
+        panel.marks.push(Mark::Text {
+            x: Pos::Frac(1.0),
+            y: Pos::Data(*position),
+            dx: 5.0,
+            dy: 4.5,
+            text: name,
+            anchor: Anchor::Start,
+            color: text_color,
+            size: 13.0,
+            clip: false,
+        });
+    }
+    panel.right_room = room;
+    figure.legend.push(Key::Break);
+    if series.before.is_some() {
+        figure.legend.push(Key::Line {
+            text: "before trimming".into(),
+            stroke: Stroke::solid(NEUTRAL_COLOR, if run.dense { 0.8 } else { 1.4 })
+                .dashed(&DASHED)
+                .faded(if run.dense { 0.7 } else { 1.0 }),
+            glyph: None,
+        });
+    }
+    if series.after.is_some() {
+        figure.legend.push(Key::Line {
+            text: "after trimming".into(),
+            stroke: Stroke::solid(NEUTRAL_COLOR, if run.dense { 1.0 } else { 1.8 }),
+            glyph: None,
+        });
+    }
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    figure.rows.push(PanelRow::single(height, panel));
+    Some(figure)
+}
+
+/// Most variables that `IntervalBounds` draws.
+const MAX_BOUND_PANELS: usize = 6;
+
+/// View 3, `IntervalBounds` (box only): one panel per variable with the normalized interval
+/// after trimming as a band and the bounds before trimming as dashed lines. `None` without bounds
+/// or variables.
+fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
+    let bounds = run.history.box_bounds.as_ref()?;
+    let variables = bounds.lower_after.ncols();
+    if variables == 0 {
+        return None;
+    }
+    let shown = variables.min(MAX_BOUND_PANELS);
+    let mut figure = figure(run.width);
+    let height = 84.0 * run.height_scale;
+    let fraction_ticks = TickSpec::Fixed(vec![
+        (0.0, "0".into()),
+        (0.5, "0.5".into()),
+        (1.0, "1".into()),
+    ]);
+    for j in 0..shown {
+        let color = item_color(j);
+        let column = |m: &ndarray::Array2<f64>| finite_or_nan(&m.column(j).to_vec());
+        let (lower_before, upper_before) =
+            (column(&bounds.lower_before), column(&bounds.upper_before));
+        let (lower_after, upper_after) = (column(&bounds.lower_after), column(&bounds.upper_after));
+        let last_panel = j + 1 == shown;
+        let mut panel = Panel::new(
+            run.iteration_axis(last_panel),
+            AxisSpec::linear(
+                -0.04,
+                1.04,
+                if j == shown / 2 {
+                    "normalized position"
+                } else {
+                    ""
+                },
+            )
+            .with_ticks(fraction_ticks.clone()),
+        );
+        if j != shown / 2 {
+            // Every panel keeps the room of the shared label, so the axes align.
+            panel.y.label = " ".into();
+        }
+        panel.marks.extend(run.shading());
+        for polygon in band_where_above(&run.steps, &lower_after, &upper_after) {
+            panel.marks.push(Mark::Polygon {
+                points: polygon,
+                fill: Fill::plain(color, 0.3),
+            });
+        }
+        let line_color = if is_light_color(color) {
+            darker_color(color, 0.7)
+        } else {
+            color
+        };
+        for values in [&lower_after, &upper_after] {
+            panel.marks.push(Mark::Line {
+                points: run.points(values),
+                stroke: Stroke::solid(line_color, 1.4),
+            });
+            if !run.dense {
+                panel.marks.push(Mark::Glyphs {
+                    points: run.points(values),
+                    shape: MarkerShape::Circle,
+                    radius: 2.2,
+                    paint: filled(color),
+                });
+            }
+        }
+        for values in [&lower_before, &upper_before] {
+            panel.marks.push(Mark::Line {
+                points: run.points(values),
+                stroke: Stroke::solid(line_color, 1.1).dashed(&DASHED),
+            });
+        }
+        for values in [&lower_before, &upper_before, &lower_after, &upper_after] {
+            count_into(&mut figure, values);
+        }
+        panel.title_left = format!("x_{}", j + 1);
+        let (low, high) = (lower_after[run.n - 1], upper_after[run.n - 1]);
+        if low.is_finite() && high.is_finite() {
+            panel.title_right = vec![format!("final [{low:.2}, {high:.2}]")];
+            panel.title_right_color = NEUTRAL_COLOR;
+        }
+        figure.rows.push(PanelRow {
+            height,
+            panels: vec![panel],
+            weights: Vec::new(),
+            gap: if j == 0 { 0.0 } else { 2.0 },
+            heading: String::new(),
+        });
+    }
+    for j in 0..shown {
+        figure.legend.push(Key::Patch {
+            text: if j + 1 == shown {
+                "interval after trimming".into()
+            } else {
+                String::new()
+            },
+            fill: Fill::plain(item_color(j), 0.3),
+        });
+    }
+    figure.legend.push(Key::Line {
+        text: "bounds before trimming".into(),
+        stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DASHED),
+        glyph: None,
+    });
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    figure
+        .notes
+        .push("0 = lower, 1 = upper design-space bound".into());
+    if variables > shown {
+        figure
+            .notes
+            .push(format!("first {shown} of {variables} variables"));
+    }
+    Some(figure)
+}
+
+/// Return the first nice tick at or above `largest` for four bins with the steps 1, 2, 2.5, 5,
+/// and 10 times a power of ten (the Matplotlib `MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])`
+/// rule from zero).
+pub(crate) fn nice_top(largest: f64) -> f64 {
+    let raw = largest / 4.0;
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * magnitude)
+        .find(|s| *s >= raw * (1.0 - 1e-12))
+        .unwrap_or(10.0 * magnitude);
+    ((largest / step) - 1e-9).ceil() * step
+}
+
+/// View 4, `GrowthRate`: the growth rate above the sample purity, the purity target and its
+/// binomial band, and the notes on the adaptation rule.
+fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
+    let mut figure = figure(run.width);
+    let rate = &run.history.growth_rate;
+    let top = match finite_max(rate.iter().copied()) {
+        Some(largest) if largest > 0.0 => 1.06 * nice_top(largest),
+        _ => 1.0,
+    };
+    let mut upper = Panel::new(
+        run.iteration_axis(false),
+        AxisSpec::linear(0.0, top, "growth rate g"),
+    );
+    upper.marks.extend(run.shading());
+    upper.marks.push(Mark::Line {
+        points: run.points(rate),
+        stroke: Stroke::solid(BLUE, if run.dense { 1.1 } else { 1.8 }),
+    });
+    if !run.dense {
+        upper.marks.push(Mark::Glyphs {
+            points: run.points(rate),
+            shape: MarkerShape::Circle,
+            radius: MARKER,
+            paint: filled(BLUE),
+        });
+    }
+    let fraction_ticks = TickSpec::Fixed(vec![
+        (0.0, "0".into()),
+        (0.5, "0.5".into()),
+        (1.0, "1".into()),
+    ]);
+    let mut lower = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(fraction_ticks),
+    );
+    lower.marks.extend(run.shading());
+    let mut reference_keys = Vec::new();
+    if let (Some(t), Some(end)) = (target, run.exploration_end) {
+        let right = run.consolidation_start.unwrap_or(run.x_range[1]);
+        let evaluations = &run.history.evaluations;
+        if evaluations[..end].iter().all(|&e| e > 0) {
+            let sizes: Vec<usize> = evaluations[..end].to_vec();
+            let mut band = Vec::new();
+            let mut top_edge = Vec::new();
+            for (k, &size) in sizes.iter().enumerate() {
+                let spread = 2.0 * (t * (1.0 - t) / size as f64).sqrt();
+                let x = (k + 1) as f64;
+                band.push([x - 0.5, t - spread]);
+                band.push([x + 0.5, t - spread]);
+                top_edge.push([x - 0.5, t + spread]);
+                top_edge.push([x + 0.5, t + spread]);
+            }
+            // Steps centered on each iteration, as `fill_between(step="mid")` draws them; the
+            // outer half steps are cut at the first and last iteration.
+            if let Some(first) = band.first_mut() {
+                first[0] = 1.0;
+            }
+            if let Some(first) = top_edge.first_mut() {
+                first[0] = 1.0;
+            }
+            if let Some(last) = band.last_mut() {
+                last[0] = end as f64;
+            }
+            if let Some(last) = top_edge.last_mut() {
+                last[0] = end as f64;
+            }
+            band.extend(top_edge.into_iter().rev());
+            lower.marks.push(Mark::Polygon {
+                points: band,
+                fill: Fill::plain(PURPLE, 0.15),
+            });
+            let first = sizes[0];
+            let size_text = if sizes.iter().all(|&s| s == first) {
+                format!("n = {first}")
+            } else {
+                "n per iteration".into()
+            };
+            reference_keys.push(Key::Patch {
+                text: format!("binomial ±2σ around the target, {size_text}"),
+                fill: Fill::plain(PURPLE, 0.15),
+            });
+        }
+        lower.marks.push(Mark::HLine {
+            y: t,
+            x: [Pos::Data(0.5), Pos::Data(right)],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
+        });
+        reference_keys.insert(
+            0,
+            Key::Line {
+                text: format!("target purity {}", general(t)),
+                stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
+                glyph: None,
+            },
+        );
+    }
+    lower.marks.push(Mark::Line {
+        points: run.points(&run.purity),
+        stroke: Stroke::solid(PURPLE, if run.dense { 1.1 } else { 1.8 }),
+    });
+    if !run.dense {
+        lower.marks.push(Mark::Glyphs {
+            points: run.points(&run.purity),
+            shape: MarkerShape::Diamond,
+            radius: 2.6,
+            paint: filled(PURPLE),
+        });
+    }
+    figure.notes.push(match run.history.kind {
+        SsoRunKind::Box => "g: outward face move / design-space width".into(),
+        SsoRunKind::Component => "g: outward boundary move / design-space width".into(),
+    });
+    // The update after iteration k uses the purity of iteration k. Where a purity of 1 left g
+    // unchanged, the notes say so; they state facts of this run, not a rule.
+    let mut adaptation = String::from("purity at k sets g_(k+1)");
+    let mut kept_note = None;
+    if run.n > 1 {
+        let full: Vec<bool> = (1..run.n)
+            .map(|k| rate[k].is_finite() && rate[k - 1].is_finite() && run.purity[k - 1] >= 1.0)
+            .collect();
+        let kept: Vec<bool> = (1..run.n)
+            .map(|k| full[k - 1] && (rate[k] - rate[k - 1]).abs() <= 1e-9 * rate[k - 1].abs())
+            .collect();
+        if full.iter().any(|&f| f) && kept == full {
+            adaptation.push_str("; purity 1 at k: g_(k+1) = g_k");
+        } else if kept.iter().any(|&k| k) {
+            let iterations: Vec<String> = kept
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| **k)
+                .map(|(index, _)| (index + 1).to_string())
+                .collect();
+            kept_note = Some(format!(
+                "purity 1 at k = {}: g_(k+1) = g_k",
+                iterations.join(", ")
+            ));
+        }
+    }
+    figure.notes.push(adaptation);
+    figure.notes.extend(kept_note);
+    figure.legend.extend(reference_keys);
+    if let Some(key) = run.phase_key("consolidation (no growth)") {
+        figure.legend.push(key);
+    }
+    count_into(&mut figure, rate);
+    count_into(&mut figure, &run.purity);
+    let total = 360.0 * run.height_scale;
+    figure.rows.push(PanelRow::single(total * 0.6, upper));
+    figure.rows.push(PanelRow {
+        gap: 4.0,
+        ..PanelRow::single(total * 0.4, lower)
+    });
+    figure
+}
+
+/// Return the bar marks of one stacked layer: a bar 0.7 wide per iteration, or one step area one
+/// iteration wide when the run is dense.
+pub(crate) fn columns(run: &Run<'_>, bottom: &[f64], height: &[f64], fill: Fill) -> Vec<Mark> {
+    if run.dense {
+        let mut lower = Vec::new();
+        let mut upper = Vec::new();
+        for k in 0..run.n {
+            let x = (k + 1) as f64;
+            let (b, t) = (bottom[k], bottom[k] + height[k]);
+            if !(b.is_finite() && t.is_finite()) {
+                continue;
+            }
+            lower.push([x - 0.5, b]);
+            lower.push([x + 0.5, b]);
+            upper.push([x - 0.5, t]);
+            upper.push([x + 0.5, t]);
+        }
+        lower.extend(upper.into_iter().rev());
+        vec![Mark::Polygon {
+            points: lower,
+            fill: Fill { edge: None, ..fill },
+        }]
+    } else {
+        (0..run.n)
+            .filter(|&k| bottom[k].is_finite() && height[k].is_finite())
+            .map(|k| {
+                let x = (k + 1) as f64;
+                Mark::Rect {
+                    x: [x - 0.35, x + 0.35],
+                    y: [bottom[k], bottom[k] + height[k]],
+                    fill: fill.clone(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Return the phase-strip marks: the phase boundary drawn again above the bars and, when every
+/// consolidation bar reaches above half the axes height, a strip along the top 3.5 % of the axes.
+fn phase_strip(run: &Run<'_>, tops: &[f64], axis_top: f64) -> Vec<Mark> {
+    let Some(start) = run.consolidation_start else {
+        return Vec::new();
+    };
+    let mut marks = vec![Mark::VLine {
+        x: start,
+        stroke: Stroke::solid(PHASE_EDGE_COLOR, 0.8),
+    }];
+    let late: Vec<f64> = run
+        .steps
+        .iter()
+        .zip(tops)
+        .filter(|(k, _)| **k > start)
+        .map(|(_, t)| *t)
+        .collect();
+    if !late.is_empty() && late.iter().all(|t| t.is_finite() && *t >= 0.5 * axis_top) {
+        marks.push(Mark::Span {
+            x: [start, run.x_range[1]],
+            y: [0.965, 1.0],
+            fill: Fill::plain(PHASE_COLOR, PHASE_ALPHA).edged(PHASE_EDGE_COLOR, 0.5),
+        });
+    }
+    marks
+}
+
+/// View 5, `NumberLabelSamplePoints`: good and bad samples as stacked bars, or the evaluated
+/// samples with the recorded label counts under requirement spaces.
+fn sample_counts(run: &Run<'_>) -> FigureSpec {
+    let mut figure = figure(run.width);
+    let h = run.history;
+    let evaluated: Vec<f64> = h.evaluations.iter().map(|&e| e as f64).collect();
+    let largest = evaluated.iter().copied().fold(0.0, f64::max);
+    let top = if largest > 0.0 { 1.04 * largest } else { 1.0 };
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, top, "samples per iteration"),
+    );
+    panel.marks.extend(run.shading());
+    let zeros = vec![0.0; run.n];
+    match (&h.number_good_designs, h.is_using_requirement_spaces) {
+        (Some(good), false) => {
+            let good: Vec<f64> = good.iter().map(|&g| g as f64).collect();
+            let bad: Vec<f64> = evaluated.iter().zip(&good).map(|(e, g)| e - g).collect();
+            panel
+                .marks
+                .extend(columns(run, &zeros, &good, Fill::plain(GOOD_COLOR, 1.0)));
+            let bad_fill = Fill::plain(BAD_COLOR, 1.0).hatched(Some(Hatch::Forward), [0xFF; 3]);
+            panel
+                .marks
+                .extend(columns(run, &good, &bad, bad_fill.clone()));
+            figure.legend.push(Key::Patch {
+                text: "good samples".into(),
+                fill: Fill::plain(GOOD_COLOR, 1.0),
+            });
+            figure.legend.push(Key::Patch {
+                text: "bad samples".into(),
+                fill: bad_fill,
+            });
+            figure
+                .notes
+                .push("good sample: meets every performance requirement".into());
+            count_into(&mut figure, &good);
+            count_into(&mut figure, &bad);
+        }
+        _ => {
+            let fill = Fill {
+                color: Some([0xFF; 3]),
+                opacity: 1.0,
+                hatch: None,
+                hatch_color: NEUTRAL_COLOR,
+                edge: Some(Stroke::solid(NEUTRAL_COLOR, 0.8)),
+            };
+            if run.dense {
+                let mut outline = Vec::new();
+                for (k, value) in evaluated.iter().enumerate() {
+                    let x = (k + 1) as f64;
+                    outline.push([x - 0.5, *value]);
+                    outline.push([x + 0.5, *value]);
+                }
+                panel.marks.push(Mark::Line {
+                    points: outline,
+                    stroke: Stroke::solid(NEUTRAL_COLOR, 0.8),
+                });
+            } else {
+                panel
+                    .marks
+                    .extend(columns(run, &zeros, &evaluated, fill.clone()));
+            }
+            figure.legend.push(Key::Patch {
+                text: "samples evaluated".into(),
+                fill,
+            });
+            count_into(&mut figure, &evaluated);
+            let mut recorded: Vec<(&str, &Vec<usize>, [u8; 3], MarkerShape)> = Vec::new();
+            if let Some(values) = &h.number_acceptable_and_useful_designs {
+                recorded.push((
+                    "acceptable and useful samples",
+                    values,
+                    GOOD_COLOR,
+                    MarkerShape::Circle,
+                ));
+            }
+            if h.is_using_requirement_spaces {
+                if let Some(values) = &h.number_acceptable_designs {
+                    recorded.push(("acceptable samples", values, BLUE, MarkerShape::Square));
+                }
+                if let Some(values) = &h.number_useful_designs {
+                    recorded.push(("useful samples", values, PURPLE, MarkerShape::TriangleUp));
+                }
+            }
+            for (label, values, color, shape) in recorded {
+                let values: Vec<f64> = values.iter().map(|&v| v as f64).collect();
+                panel.marks.push(Mark::Line {
+                    points: run.points(&values),
+                    stroke: Stroke::solid(color, if run.dense { 1.1 } else { 1.8 }),
+                });
+                if !run.dense {
+                    panel.marks.push(Mark::Glyphs {
+                        points: run.points(&values),
+                        shape,
+                        radius: MARKER,
+                        paint: filled(color),
+                    });
+                }
+                figure.legend.push(Key::Line {
+                    text: label.into(),
+                    stroke: Stroke::solid(color, 1.8),
+                    glyph: (!run.dense).then_some((shape, filled(color))),
+                });
+                count_into(&mut figure, &values);
+            }
+        }
+    }
+    panel.marks.extend(phase_strip(run, &evaluated, top));
+    panel.top = run.cost_axis(false);
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    figure
+}
+
+/// Derived series of view 6: the relative change, the kept fraction, and the vertical limits.
+pub(crate) struct RelativeChange {
+    /// `(after_k - after_{k-1}) / after_{k-1}`, NaN for `k = 1` or a nonpositive predecessor.
+    pub(crate) change: Vec<f64>,
+    /// `after_k / before_k` where `before_k > 0`, else NaN.
+    pub(crate) kept: Vec<f64>,
+    /// Lower and upper vertical limit.
+    pub(crate) limits: [f64; 2],
+}
+
+/// Return the derived series of `TotalMeasureRelativeChange`.
+pub(crate) fn relative_change_series(run: &Run<'_>) -> RelativeChange {
+    let kept: Vec<f64> = run
+        .after
+        .iter()
+        .zip(&run.before)
+        .map(|(a, b)| if *b > 0.0 { a / b } else { f64::NAN })
+        .collect();
+    let change: Vec<f64> = std::iter::once(f64::NAN)
+        .chain(run.after.windows(2).map(|w| {
+            if w[0] > 0.0 {
+                (w[1] - w[0]) / w[0]
+            } else {
+                f64::NAN
+            }
+        }))
+        .take(run.n)
+        .collect();
+    let shown = change.iter().chain(&kept).chain(&run.purity).copied();
+    let lowest = finite_min(shown.clone()).unwrap_or(0.0).min(0.0);
+    let highest = finite_max(shown).unwrap_or(1.0).max(1.0);
+    let top = highest.min(1.6) + 0.05;
+    let bottom = if lowest < 0.0 {
+        (lowest - 0.05).min(-0.28)
+    } else {
+        -0.05
+    };
+    RelativeChange {
+        change,
+        kept,
+        limits: [bottom, top],
+    }
+}
+
+/// One line of `TotalMeasureRelativeChange`: values, color, marker, dash (pixels), marker
+/// radius, and legend text.
+type LineSpec<'a> = (&'a [f64], [u8; 3], MarkerShape, Vec<f64>, f64, &'a str);
+
+/// View 6, `TotalMeasureRelativeChange`: the relative change after trimming, the fraction kept
+/// by trimming, and the purity, with references at 0 and 1 and off-scale marks above the axis.
+fn relative_change(run: &Run<'_>) -> FigureSpec {
+    let mut figure = figure(run.width);
+    let series = relative_change_series(run);
+    let [bottom, top] = series.limits;
+    let quarter_ticks: Vec<(f64, String)> = {
+        let first = (bottom / 0.25).ceil() as i64;
+        let last = (top / 0.25).floor() as i64;
+        (first..=last)
+            .map(|i| (i as f64 * 0.25, crate::frame::signed(i as f64 * 0.25, 2)))
+            .collect()
+    };
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(bottom, top, "relative value").with_ticks(TickSpec::Fixed(quarter_ticks)),
+    );
+    panel.marks.extend(run.shading());
+    for value in [0.0, 1.0] {
+        panel.marks.push(Mark::HLine {
+            y: value,
+            x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DOTTED),
+        });
+    }
+    // A change above the top is removed from its line and marked on the top edge.
+    let off_scale: Vec<usize> = (0..run.n)
+        .filter(|&k| series.change[k].is_finite() && series.change[k] > top)
+        .collect();
+    let drawn: Vec<f64> = series
+        .change
+        .iter()
+        .enumerate()
+        .map(|(k, v)| if off_scale.contains(&k) { f64::NAN } else { *v })
+        .collect();
+    let olive = darker_color(YELLOW, 0.75);
+    let width = if run.dense { 1.1 } else { 1.8 };
+    let lines: [LineSpec<'_>; 3] = [
+        (
+            &drawn,
+            BLUE,
+            MarkerShape::Circle,
+            Vec::new(),
+            MARKER,
+            "(V_k − V_(k−1))/V_(k−1), after trimming",
+        ),
+        (
+            &series.kept,
+            olive,
+            MarkerShape::TriangleUp,
+            if run.dense {
+                vec![6.0 * width, 2.0 * width]
+            } else {
+                vec![6.0, 2.5, 1.5, 2.5]
+            },
+            MARKER,
+            "kept by trimming, V_after/V_before",
+        ),
+        (
+            &run.purity,
+            PURPLE,
+            MarkerShape::Diamond,
+            Vec::new(),
+            2.6,
+            "sample purity",
+        ),
+    ];
+    for (values, color, shape, dash, radius, label) in lines {
+        let stroke = Stroke::solid(color, width).dashed(&dash);
+        panel.marks.push(Mark::Line {
+            points: run.points(values),
+            stroke: stroke.clone(),
+        });
+        if !run.dense {
+            panel.marks.push(Mark::Glyphs {
+                points: run.points(values),
+                shape,
+                radius,
+                paint: filled(color),
+            });
+        }
+        figure.legend.push(Key::Line {
+            text: label.into(),
+            stroke,
+            glyph: (!run.dense).then_some((shape, filled(color))),
+        });
+    }
+    for &k in &off_scale {
+        let x = (k + 1) as f64;
+        panel.marks.push(Mark::Arrow { x, color: BLUE });
+        panel.marks.push(Mark::Text {
+            x: Pos::Data(x),
+            y: Pos::Frac(1.0),
+            dx: 7.0,
+            dy: 14.0,
+            text: format!(
+                "k = {}: +{} (off scale)",
+                k + 1,
+                math_number(series.change[k])
+            ),
+            anchor: Anchor::Start,
+            color: darker_color(BLUE, 0.7),
+            size: 12.0,
+            clip: false,
+        });
+        if !run.dense {
+            for neighbor in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
+                if neighbor < run.n && drawn[neighbor].is_finite() {
+                    panel.marks.push(Mark::Line {
+                        points: vec![[(neighbor + 1) as f64, drawn[neighbor]], [x, top]],
+                        stroke: Stroke::solid(BLUE, 1.2).dashed(&[2.0, 2.0]),
+                    });
+                }
+            }
+        }
+    }
+    figure.legend.push(Key::Break);
+    figure.legend.push(Key::Line {
+        text: "references: change 0; kept fraction and purity 1".into(),
+        stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DOTTED),
+        glyph: None,
+    });
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    count_into(&mut figure, &series.change[1..]);
+    count_into(&mut figure, &series.kept);
+    count_into(&mut figure, &run.purity);
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    figure
+}
+
+/// View 7, `NormalizedMeasureSample`: the path of (purity, normalized measure before trimming)
+/// in iteration order, with the phases as marker shapes and named milestones.
+fn measure_sample(run: &Run<'_>) -> FigureSpec {
+    let mut figure = figure(run.width);
+    let (values, label) = match &run.normalized_before {
+        Some(values) => (values.clone(), "V/V_ds before trimming"),
+        None => (run.before.clone(), "V before trimming"),
+    };
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let log = finite.len() > 1
+        && finite.iter().all(|v| *v > 0.0)
+        && finite_max(finite.iter().copied()).unwrap_or(0.0)
+            > 100.0 * finite_min(finite.iter().copied()).unwrap_or(f64::INFINITY);
+    let y = if log {
+        let low = finite_min(finite.iter().copied()).unwrap_or(1.0);
+        let high = finite_max(finite.iter().copied()).unwrap_or(10.0);
+        let span = (high / low).log10();
+        AxisSpec::log(
+            low / 10f64.powf(0.05 * span),
+            high * 10f64.powf(0.05 * span),
+            label,
+        )
+    } else {
+        AxisSpec::linear(0.0, top_from(values.iter().copied()), label)
+    };
+    let x = AxisSpec::linear(-0.08, 1.08, "sample purity").with_ticks(TickSpec::Fixed(vec![
+        (0.0, "0".into()),
+        (0.25, "0.25".into()),
+        (0.5, "0.5".into()),
+        (0.75, "0.75".into()),
+        (1.0, "1".into()),
+    ]));
+    let mut panel = Panel::new(x, y);
+    let points: Vec<[f64; 2]> = run
+        .purity
+        .iter()
+        .zip(&values)
+        .map(|(p, v)| [*p, *v])
+        .collect();
+    // Path segments from light grey (first) to dark grey (last).
+    let segments = run.n.saturating_sub(1);
+    for k in 0..segments {
+        let fraction = if segments > 1 {
+            k as f64 / (segments - 1) as f64
+        } else {
+            1.0
+        };
+        let level = 0.65 + (0.15 - 0.65) * fraction;
+        let grey = [(level * 255.0).round() as u8; 3];
+        let stroke = if run.dense {
+            Stroke::solid(grey, 0.6).faded(0.18)
+        } else {
+            Stroke::solid(grey, 1.4)
+        };
+        panel.marks.push(Mark::Line {
+            points: vec![points[k], points[k + 1]],
+            stroke,
+        });
+    }
+    let consolidation_color = darker_color(BLUE, 0.7);
+    for (k, point) in points.iter().enumerate() {
+        let phase = run.history.phase[k];
+        let fraction = if run.n > 1 {
+            k as f64 / (run.n - 1) as f64
+        } else {
+            1.0
+        };
+        let color = if run.dense {
+            crate::style::sequential_color(0.25 + 0.75 * fraction)
+        } else if phase == SsoPhase::Exploration {
+            BLUE
+        } else {
+            consolidation_color
+        };
+        let (shape, paint) = if phase == SsoPhase::Exploration {
+            (MarkerShape::Circle, filled(color))
+        } else {
+            (
+                MarkerShape::Square,
+                GlyphPaint {
+                    fill: Some(color),
+                    edge: Some(([0xFF; 3], 0.8)),
+                    opacity: 1.0,
+                },
+            )
+        };
+        panel.marks.push(Mark::Glyphs {
+            points: vec![*point],
+            shape,
+            radius: MARKER + 0.4,
+            paint,
+        });
+    }
+    // Milestones: one label per point; the first named label wins.
+    let mut milestones: Vec<(usize, String)> = vec![(0, "first, k = 1".into())];
+    if let Some(peak) = values
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite())
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(index, _)| index)
+    {
+        milestones.push((peak, format!("largest, k = {}", peak + 1)));
+    }
+    if let Some(end) = run.exploration_end
+        && end > 0
+        && end < run.n
+    {
+        milestones.push((end - 1, format!("end of exploration, k = {end}")));
+    }
+    if run.n > 1 {
+        milestones.push((run.n - 1, format!("last, k = {}", run.n)));
+    }
+    let mut labeled: Vec<usize> = Vec::new();
+    for (index, text) in milestones {
+        if labeled.contains(&index) || !points[index].iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        labeled.push(index);
+        panel.marks.push(Mark::Ring {
+            point: points[index],
+            radius: 6.5,
+            color: NEUTRAL_COLOR,
+        });
+        panel.marks.push(Mark::Text {
+            x: Pos::Data(points[index][0]),
+            y: Pos::Data(points[index][1]),
+            dx: if points[index][0] > 0.6 { -9.0 } else { 9.0 },
+            dy: -8.0,
+            text,
+            anchor: if points[index][0] > 0.6 {
+                Anchor::End
+            } else {
+                Anchor::Start
+            },
+            color: NEUTRAL_COLOR,
+            size: 12.0,
+            clip: false,
+        });
+    }
+    figure.legend.push(Key::Line {
+        text: if run.dense {
+            "path (faded)".into()
+        } else {
+            "path, early → late".into()
+        },
+        stroke: Stroke::solid([0x80; 3], 1.4),
+        glyph: None,
+    });
+    figure.legend.push(Key::Break);
+    let key_color = |color: [u8; 3]| if run.dense { NEUTRAL_COLOR } else { color };
+    figure.legend.push(Key::Glyph {
+        text: "exploration".into(),
+        shape: MarkerShape::Circle,
+        paint: filled(key_color(BLUE)),
+    });
+    if run.history.phase.contains(&SsoPhase::Consolidation) {
+        figure.legend.push(Key::Glyph {
+            text: "consolidation".into(),
+            shape: MarkerShape::Square,
+            paint: filled(key_color(consolidation_color)),
+        });
+    }
+    if run.dense {
+        figure
+            .notes
+            .push("marker color: iteration k, from light (first) to dark (last)".into());
+    }
+    let pairs: Vec<f64> = points
+        .iter()
+        .map(|p| {
+            if p[0].is_finite() && p[1].is_finite() && (!log || p[1] > 0.0) {
+                0.0
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    count_into(&mut figure, &pairs);
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    figure
+}
+
+/// View 8, `PaddingRatio` (component only): the padding share of each iteration. `None` without
+/// a recorded padding share.
+fn padding_ratio(run: &Run<'_>) -> Option<FigureSpec> {
+    let padding = finite_or_nan(run.history.padding_ratio.as_ref()?);
+    let mut figure = figure(run.width);
+    let fraction_ticks = TickSpec::Fixed(vec![
+        (0.0, "0".into()),
+        (0.5, "0.5".into()),
+        (1.0, "1".into()),
+    ]);
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, 1.05, "padding share").with_ticks(fraction_ticks),
+    );
+    panel.marks.extend(run.shading());
+    if run.dense {
+        let zeros = vec![0.0; run.n];
+        panel
+            .marks
+            .extend(columns(run, &zeros, &padding, Fill::plain(BLUE, 0.25)));
+        let mut outline = Vec::new();
+        for (k, value) in padding.iter().enumerate() {
+            let x = (k + 1) as f64;
+            outline.push([x - 0.5, *value]);
+            outline.push([x + 0.5, *value]);
+        }
+        panel.marks.push(Mark::Line {
+            points: outline,
+            stroke: Stroke::solid(BLUE, 0.7),
+        });
+    } else {
+        panel.marks.push(Mark::Line {
+            points: run.points(&padding),
+            stroke: Stroke::solid(BLUE, 1.8),
+        });
+        panel.marks.push(Mark::Glyphs {
+            points: run.points(&padding),
+            shape: MarkerShape::Circle,
+            radius: MARKER,
+            paint: filled(BLUE),
+        });
+    }
+    figure
+        .notes
+        .push("padding share = padding rows / (evaluated samples + padding rows)".into());
+    figure
+        .notes
+        .push("padding rows: extra trimming rows without new evaluations".into());
+    if run.dense {
+        figure
+            .notes
+            .push("gaps in the fill: iterations without padding (share 0)".into());
+    }
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    count_into(&mut figure, &padding);
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    Some(figure)
+}
+
+/// The stacking rule of the timing views (views 9 to 11).
+pub(crate) struct Timing {
+    /// Recorded stages with at least one finite value, in table order: label and seconds.
+    pub(crate) stage_series: Vec<(&'static str, Vec<f64>)>,
+    /// The stage series with NaN as zero, when no stage value is infinite; else empty.
+    pub(crate) aligned: Vec<(&'static str, Vec<f64>)>,
+    /// The stage times stack into the iteration times.
+    pub(crate) stacked: bool,
+    /// Sum of the iteration times when stacked, else zero.
+    pub(crate) run_time: f64,
+    /// Stages of the aligned series by descending total.
+    pub(crate) ranked: Vec<(&'static str, Vec<f64>)>,
+    /// Number of major stages (total at least 2 % of the run time); the first entries of `ranked`.
+    pub(crate) major: usize,
+    /// Recorded time per iteration that no stage covers, when stacked; else zeros.
+    pub(crate) unattributed: Vec<f64>,
+    /// The unattributed time is reported (its sum exceeds 0.1 % of the run time).
+    pub(crate) show_unattributed: bool,
+    /// The unattributed time is a layer (its sum is at least 2 % of the run time).
+    pub(crate) layer_unattributed: bool,
+    /// Legend text of the unattributed time.
+    pub(crate) unattributed_label: String,
+    /// Iteration times, when recorded.
+    pub(crate) iteration: Option<Vec<f64>>,
+}
+
+impl Timing {
+    /// Apply the stacking rule to the stage times of a validated history.
+    pub(crate) fn new(history: &SsoRunHistory) -> Self {
+        let table = history.kind.time_stages();
+        let stage_series: Vec<(&'static str, Vec<f64>)> = table
+            .iter()
+            .filter_map(|stage| {
+                history
+                    .stage_times
+                    .iter()
+                    .find(|series| series.stage == *stage)
+                    .filter(|series| series.seconds.iter().any(|v| v.is_finite()))
+                    .map(|series| (stage.label(), series.seconds.clone()))
+            })
+            .collect();
+        let complete = stage_series
+            .iter()
+            .all(|(_, values)| !values.iter().any(|v| v.is_infinite()));
+        let aligned: Vec<(&'static str, Vec<f64>)> = if complete {
+            stage_series
+                .iter()
+                .map(|(label, values)| {
+                    (
+                        *label,
+                        values
+                            .iter()
+                            .map(|v| if v.is_nan() { 0.0 } else { *v })
+                            .collect(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let n = history.iterations();
+        let attributed: Option<Vec<f64>> = (!aligned.is_empty()).then(|| {
+            (0..n)
+                .map(|k| aligned.iter().map(|(_, values)| values[k]).sum())
+                .collect()
+        });
+        let iteration = history.time_elapsed_iteration.clone();
+        let stacked = match (&attributed, &iteration) {
+            (Some(attributed), Some(iteration)) => {
+                iteration.iter().all(|v| v.is_finite())
+                    && iteration.iter().sum::<f64>() > 0.0
+                    && attributed
+                        .iter()
+                        .zip(iteration)
+                        .all(|(a, t)| *a <= t * (1.0 + 1e-6) + 1e-12)
+            }
+            _ => false,
+        };
+        let run_time = if stacked {
+            iteration.as_ref().map_or(0.0, |t| t.iter().sum())
+        } else {
+            0.0
+        };
+        let mut ranked = aligned.clone();
+        // A stable sort keeps the table order of equal totals.
+        ranked.sort_by(|a, b| {
+            let (ta, tb): (f64, f64) = (a.1.iter().sum(), b.1.iter().sum());
+            tb.total_cmp(&ta)
+        });
+        let major = ranked
+            .iter()
+            .filter(|(_, values)| values.iter().sum::<f64>() >= 0.02 * run_time)
+            .count();
+        let unattributed: Vec<f64> = match (&attributed, &iteration) {
+            (Some(attributed), Some(iteration)) if stacked => iteration
+                .iter()
+                .zip(attributed)
+                .map(|(t, a)| (t - a).max(0.0))
+                .collect(),
+            _ => vec![0.0; n],
+        };
+        let unattributed_sum: f64 = unattributed.iter().sum();
+        let show_unattributed = stacked && unattributed_sum > 0.001 * run_time;
+        let (factor, unit) = time_unit(unattributed_sum);
+        let unattributed_label = if show_unattributed {
+            format!(
+                "not attributed to a stage, {} {unit} ({})",
+                three_digits(unattributed_sum * factor),
+                percent_text(100.0 * unattributed_sum / run_time)
+            )
+        } else {
+            "not attributed to a stage".into()
+        };
+        Self {
+            stage_series,
+            aligned,
+            stacked,
+            run_time,
+            ranked,
+            major,
+            show_unattributed,
+            layer_unattributed: show_unattributed && unattributed_sum >= 0.02 * run_time,
+            unattributed,
+            unattributed_label,
+            iteration,
+        }
+    }
+
+    /// Return the minor stages summed per iteration, when there is a minor stage.
+    fn minor_sum(&self, n: usize) -> Option<Vec<f64>> {
+        let minor = &self.ranked[self.major..];
+        (!minor.is_empty()).then(|| {
+            (0..n)
+                .map(|k| minor.iter().map(|(_, values)| values[k]).sum())
+                .collect()
+        })
+    }
+
+    /// Return the legend text of the merged minor stages.
+    fn minor_label(&self) -> String {
+        format!(
+            "{} minor stages (each <2 % of the run)",
+            self.ranked.len() - self.major
+        )
+    }
+}
+
+/// Fill of the merged minor stages.
+fn minor_fill() -> Fill {
+    Fill::plain(PHASE_COLOR, 1.0).edged(PHASE_EDGE_COLOR, 0.5)
+}
+
+/// Fill of the unattributed time.
+fn unattributed_fill() -> Fill {
+    Fill::plain(UNATTRIBUTED_COLOR, 1.0)
+        .hatched(Some(Hatch::Dense), PHASE_EDGE_COLOR)
+        .edged(PHASE_EDGE_COLOR, 0.4)
+}
+
+/// Fill of a major stage by its rank index: the item color and the hatch of its group of four.
+fn stage_fill(index: usize) -> Fill {
+    Fill::plain(item_color(index), 1.0)
+        .hatched(Hatch::of_group(index / 4), [0xFF; 3])
+        .edged([0xFF; 3], 0.4)
+}
+
+/// Return `values` times `factor`.
+fn scaled(values: &[f64], factor: f64) -> Vec<f64> {
+    values.iter().map(|v| v * factor).collect()
+}
+
+/// View 9, `TimeElapsed`: stacked stage bars when the stage times stack into the iteration
+/// times, else one line per stage and the iteration total. `None` without stage or iteration
+/// times.
+fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
+    if timing.stage_series.is_empty() && timing.iteration.is_none() {
+        return None;
+    }
+    let mut figure = figure(run.width);
+    let mut marks = run.shading();
+    let (factor, unit);
+    let top;
+    match (&timing.iteration, timing.stacked) {
+        (Some(iteration), true) => {
+            let longest = iteration.iter().copied().fold(0.0, f64::max);
+            (factor, unit) = time_unit(longest);
+            top = if longest > 0.0 {
+                1.06 * longest * factor
+            } else {
+                1.0
+            };
+            let mut bottom = vec![0.0; run.n];
+            for (index, (label, values)) in timing.ranked[..timing.major].iter().enumerate() {
+                let fill = stage_fill(index);
+                marks.extend(columns(
+                    run,
+                    &scaled(&bottom, factor),
+                    &scaled(values, factor),
+                    fill.clone(),
+                ));
+                figure.legend.push(Key::Patch {
+                    text: (*label).into(),
+                    fill,
+                });
+                bottom.iter_mut().zip(values).for_each(|(b, v)| *b += v);
+                count_into(&mut figure, values);
+            }
+            if let Some(other) = timing.minor_sum(run.n) {
+                marks.extend(columns(
+                    run,
+                    &scaled(&bottom, factor),
+                    &scaled(&other, factor),
+                    minor_fill(),
+                ));
+                figure.legend.push(Key::Patch {
+                    text: timing.minor_label(),
+                    fill: minor_fill(),
+                });
+                bottom.iter_mut().zip(&other).for_each(|(b, v)| *b += v);
+                for (_, values) in &timing.ranked[timing.major..] {
+                    count_into(&mut figure, values);
+                }
+            }
+            if timing.layer_unattributed {
+                marks.extend(columns(
+                    run,
+                    &scaled(&bottom, factor),
+                    &scaled(&timing.unattributed, factor),
+                    unattributed_fill(),
+                ));
+                figure.legend.push(Key::Break);
+                figure.legend.push(Key::Patch {
+                    text: timing.unattributed_label.clone(),
+                    fill: unattributed_fill(),
+                });
+            } else if timing.show_unattributed {
+                figure
+                    .notes
+                    .push(format!("{}: too thin to draw", timing.unattributed_label));
+            }
+            marks.extend(phase_strip(run, &scaled(iteration, factor), top));
+        }
+        _ => {
+            let mut series: Vec<(&str, Vec<f64>)> = timing
+                .stage_series
+                .iter()
+                .map(|(label, values)| (*label, values.clone()))
+                .collect();
+            if let Some(iteration) = &timing.iteration {
+                series.push(("iteration total", iteration.clone()));
+            }
+            let longest =
+                finite_max(series.iter().flat_map(|(_, v)| v.iter().copied())).unwrap_or(0.0);
+            (factor, unit) = time_unit(longest);
+            top = top_from(
+                series
+                    .iter()
+                    .flat_map(|(_, v)| v.iter().map(|x| x * factor)),
+            );
+            const PATTERNS: [&[f64]; 4] = [&[], &DASHED, &[1.5, 2.5], &[6.0, 2.5, 1.5, 2.5]];
+            for (index, (label, values)) in series.iter().enumerate() {
+                let color = item_color(index);
+                let shape = ITEM_MARKERS[index % ITEM_MARKERS.len()];
+                let stroke = Stroke::solid(color, if run.dense { 1.1 } else { 1.8 })
+                    .dashed(PATTERNS[(index / 4) % 4]);
+                let values = scaled(values, factor);
+                marks.push(Mark::Line {
+                    points: run.points(&values),
+                    stroke: stroke.clone(),
+                });
+                if !run.dense {
+                    marks.push(Mark::Glyphs {
+                        points: run.points(&values),
+                        shape,
+                        radius: MARKER,
+                        paint: filled(color),
+                    });
+                }
+                figure.legend.push(Key::Line {
+                    text: (*label).into(),
+                    stroke,
+                    glyph: (!run.dense).then_some((shape, filled(color))),
+                });
+                count_into(&mut figure, &values);
+            }
+        }
+    }
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, top, &format!("time per iteration ({unit})")),
+    );
+    panel.marks = marks;
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    Some(figure)
+}
+
+/// View 10, `CumulativeTimeElapsed`: the cumulative run time, with the cumulative stage layers
+/// below it when the stage times stack, and the mean time per iteration of each phase. `None`
+/// without a finite cumulative time.
+fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
+    let cumulative: Vec<f64> = match (&timing.iteration, timing.stacked) {
+        (Some(iteration), true) => iteration
+            .iter()
+            .scan(0.0, |sum, v| {
+                *sum += v;
+                Some(*sum)
+            })
+            .collect(),
+        _ => finite_or_nan(&run.history.cumulative_time),
+    };
+    let largest = finite_max(cumulative.iter().copied())?;
+    let mut figure = figure(run.width);
+    let (factor, unit) = time_unit(largest);
+    let top = if largest > 0.0 {
+        1.25 * largest * factor
+    } else {
+        1.0
+    };
+    let mut panel = Panel::new(
+        run.iteration_axis(true),
+        AxisSpec::linear(0.0, top, &format!("cumulative run time ({unit})")),
+    );
+    panel.marks.extend(run.shading());
+    let mut layer_keys = Vec::new();
+    if timing.stacked {
+        let mut layers: Vec<(String, Vec<f64>, Fill)> = timing.ranked[..timing.major]
+            .iter()
+            .enumerate()
+            .map(|(index, (label, values))| {
+                (
+                    (*label).to_string(),
+                    values.clone(),
+                    Fill::plain(item_color(index), 1.0),
+                )
+            })
+            .collect();
+        if let Some(other) = timing.minor_sum(run.n) {
+            layers.push((timing.minor_label(), other, minor_fill()));
+        }
+        if timing.layer_unattributed {
+            layers.push((
+                timing.unattributed_label.clone(),
+                timing.unattributed.clone(),
+                unattributed_fill(),
+            ));
+        } else if timing.show_unattributed {
+            figure
+                .notes
+                .push(format!("{}: too thin to draw", timing.unattributed_label));
+        }
+        let mut floor = vec![0.0; run.n];
+        for (label, values, fill) in layers {
+            let mut sum = 0.0;
+            let top_edge: Vec<f64> = floor
+                .iter()
+                .zip(&values)
+                .map(|(f, v)| {
+                    sum += v;
+                    f + sum
+                })
+                .collect();
+            let mut polygon: Vec<[f64; 2]> = run
+                .steps
+                .iter()
+                .zip(&floor)
+                .map(|(k, f)| [*k, f * factor])
+                .collect();
+            polygon.extend(
+                run.steps
+                    .iter()
+                    .zip(&top_edge)
+                    .rev()
+                    .map(|(k, t)| [*k, t * factor]),
+            );
+            panel.marks.push(Mark::Polygon {
+                points: polygon,
+                fill: fill.clone(),
+            });
+            layer_keys.push(Key::Patch { text: label, fill });
+            floor = top_edge;
+        }
+    }
+    let last = cumulative[run.n - 1];
+    let total_text = if last.is_finite() {
+        format!(", {} {unit}", three_digits(last * factor))
+    } else {
+        String::new()
+    };
+    let curve = scaled(&cumulative, factor);
+    panel.marks.push(Mark::Line {
+        points: run.points(&curve),
+        stroke: Stroke::solid(NEUTRAL_COLOR, if run.dense { 1.1 } else { 1.8 }),
+    });
+    if !run.dense {
+        panel.marks.push(Mark::Glyphs {
+            points: run.points(&curve),
+            shape: MarkerShape::Circle,
+            radius: 2.5,
+            paint: filled(NEUTRAL_COLOR),
+        });
+    }
+    // The mean time per iteration of each phase, with a leader to the curve in its middle.
+    let per_iteration: Vec<f64> = cumulative
+        .iter()
+        .enumerate()
+        .map(|(k, c)| if k == 0 { *c } else { c - cumulative[k - 1] })
+        .collect();
+    let end = run.exploration_end.unwrap_or(0);
+    for (phase, chosen) in [
+        (
+            "exploration",
+            (0..run.n).filter(|&k| k < end).collect::<Vec<_>>(),
+        ),
+        ("consolidation", (0..run.n).filter(|&k| k >= end).collect()),
+    ] {
+        let values: Vec<f64> = chosen
+            .iter()
+            .map(|&k| per_iteration[k])
+            .filter(|v| v.is_finite())
+            .collect();
+        if values.is_empty() || chosen.is_empty() {
+            continue;
+        }
+        let position = chosen[chosen.len() / 2];
+        if !cumulative[position].is_finite() {
+            continue;
+        }
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let (phase_factor, phase_unit) = time_unit(mean);
+        let text = format!(
+            "{phase}:\nmean {} {phase_unit}\nper iteration",
+            three_digits(mean * phase_factor)
+        );
+        let point = [(position + 1) as f64, cumulative[position] * factor];
+        let span = run.x_range[1] - run.x_range[0];
+        let at = if phase == "exploration" {
+            [point[0] - 0.04 * span, point[1] + 0.1 * top]
+        } else {
+            let highest = finite_max(chosen.iter().map(|&k| cumulative[k])).unwrap_or(0.0);
+            [run.x_range[1] - 0.01 * span, highest * factor + 0.04 * top]
+        };
+        let text_top = [at[0], at[1] + 3.0 * 14.0 * top / run.axes_height()];
+        panel.marks.push(Mark::Line {
+            points: vec![point, [at[0], at[1]]],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 0.6),
+        });
+        panel.marks.push(Mark::Text {
+            x: Pos::Data(text_top[0]),
+            y: Pos::Data(text_top[1].min(top)),
+            dx: 0.0,
+            dy: 10.0,
+            text,
+            anchor: Anchor::End,
+            color: NEUTRAL_COLOR,
+            size: 12.0,
+            clip: true,
+        });
+    }
+    figure.legend.push(Key::Line {
+        text: format!("total run time{total_text}"),
+        stroke: Stroke::solid(NEUTRAL_COLOR, 1.8),
+        glyph: Some((MarkerShape::Circle, filled(NEUTRAL_COLOR))),
+    });
+    figure.legend.extend(layer_keys);
+    if let Some(key) = run.phase_key("consolidation phase") {
+        figure.legend.push(key);
+    }
+    count_into(&mut figure, &cumulative);
+    figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    Some(figure)
+}
+
+/// One row of `TotalTimeElapsed`: label, total seconds, and fill.
+pub(crate) struct TimeRow {
+    /// Row label; a line break starts a second line.
+    pub(crate) label: String,
+    /// Total seconds over the run.
+    pub(crate) total: f64,
+    /// Bar fill.
+    fill: Fill,
+}
+
+/// The rows of `TotalTimeElapsed`: the top panel and the optional detail panel.
+pub(crate) struct TimeRows {
+    /// Rows of the top panel.
+    pub(crate) top: Vec<TimeRow>,
+    /// Rows of the lower panel, when the small rows get one.
+    pub(crate) detail: Option<Vec<TimeRow>>,
+    /// The unattributed row is among the small rows.
+    pub(crate) small_unattributed: bool,
+}
+
+/// Return the grey row label of the summed small rows: "{s} minor stages" ("1 minor stage"),
+/// with "\nand not attributed" when the unattributed row is among them ("not attributed to a
+/// stage" when it is the only one).
+pub(crate) fn other_stages_label(others: usize, unattributed: bool) -> String {
+    let stages = if unattributed { others - 1 } else { others };
+    let name = match stages {
+        0 => String::new(),
+        1 => "1 minor stage".into(),
+        s => format!("{s} minor stages"),
+    };
+    if !unattributed {
+        name
+    } else if name.is_empty() {
+        "not attributed to a stage".into()
+    } else {
+        format!("{name}\nand not attributed")
+    }
+}
+
+/// Return the rows of `TotalTimeElapsed` under the 2 % grouping rule of the timing views.
+pub(crate) fn time_rows(timing: &Timing) -> TimeRows {
+    let row = |label: &str, values: &[f64], fill: Fill| TimeRow {
+        label: label.into(),
+        total: values.iter().sum(),
+        fill,
+    };
+    let mut rows: Vec<TimeRow> = timing
+        .ranked
+        .iter()
+        .enumerate()
+        .map(|(index, (label, values))| {
+            row(
+                label,
+                values,
+                if index < timing.major {
+                    Fill::plain(item_color(index), 1.0)
+                } else {
+                    minor_fill()
+                },
+            )
+        })
+        .collect();
+    let unattributed_major = timing.show_unattributed && timing.layer_unattributed;
+    let unattributed = timing.show_unattributed.then(|| {
+        row(
+            "not attributed\nto a stage",
+            &timing.unattributed,
+            unattributed_fill(),
+        )
+    });
+    let small_unattributed = timing.show_unattributed && !unattributed_major;
+    let minor_rows: Vec<TimeRow> = rows.split_off(timing.major);
+    let mut large = rows;
+    let mut small = minor_rows;
+    if let Some(u) = unattributed {
+        if unattributed_major {
+            large.push(u);
+        } else {
+            small.push(u);
+        }
+    }
+    let small_sum: f64 = small.iter().map(|r| r.total).sum();
+    if small.len() >= 2 && small_sum > 0.0 {
+        large.push(TimeRow {
+            label: other_stages_label(small.len(), small_unattributed),
+            total: small_sum,
+            fill: Fill::plain(PHASE_COLOR, 1.0).edged(PHASE_EDGE_COLOR, 0.5),
+        });
+        TimeRows {
+            top: large,
+            detail: Some(small),
+            small_unattributed,
+        }
+    } else {
+        large.extend(small);
+        TimeRows {
+            top: large,
+            detail: None,
+            small_unattributed,
+        }
+    }
+}
+
+/// Return the bar text of a total: its value in its own unit and its share of the run time.
+pub(crate) fn time_text(total: f64, run_time: f64) -> String {
+    let (factor, unit) = time_unit(total);
+    format!(
+        "{} {unit} ({})",
+        three_digits(total * factor),
+        percent_text(100.0 * total / run_time)
+    )
+}
+
+/// Return the horizontal-bar panel of time rows on its own scale.
+fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
+    let largest = rows.iter().map(|r| r.total).fold(0.0, f64::max);
+    let (factor, unit) = time_unit(largest);
+    let top = if largest > 0.0 {
+        1.35 * largest * factor
+    } else {
+        1.0
+    };
+    let count = rows.len();
+    let ticks: Vec<(f64, String)> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, r)| ((count - 1 - index) as f64, r.label.replace('\n', " ")))
+        .collect();
+    let mut panel = Panel::new(
+        AxisSpec::linear(0.0, top, &format!("total time over the run ({unit})")),
+        AxisSpec::linear(-0.6, count as f64 - 0.4, "").with_ticks(TickSpec::Fixed(ticks)),
+    );
+    panel.grid = false;
+    for (index, row) in rows.iter().enumerate() {
+        let y = (count - 1 - index) as f64;
+        panel.marks.push(Mark::Rect {
+            x: [0.0, row.total * factor],
+            y: [y - 0.325, y + 0.325],
+            fill: row.fill.clone(),
+        });
+        panel.marks.push(Mark::Text {
+            x: Pos::Data(row.total * factor),
+            y: Pos::Data(y),
+            dx: 4.0,
+            dy: 4.5,
+            text: time_text(row.total, run_time),
+            anchor: Anchor::Start,
+            color: [0x22; 3],
+            size: 12.0,
+            clip: true,
+        });
+    }
+    panel
+}
+
+/// View 11, `TotalTimeElapsed`: the total time of each stage over the run, with a detail panel
+/// for the minor stages. `None` when the stage times do not stack.
+fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
+    if !timing.stacked || timing.aligned.is_empty() {
+        return None;
+    }
+    let mut figure = figure(run.width);
+    let rows = time_rows(timing);
+    let row_height = 30.0 * run.height_scale.max(0.8);
+    let mut top_panel = time_panel(&rows.top, timing.run_time);
+    let (factor, unit) = time_unit(timing.run_time);
+    top_panel.title_right = vec![format!(
+        "run time {} {unit} over {} iterations",
+        three_digits(timing.run_time * factor),
+        run.n
+    )];
+    figure.rows.push(PanelRow::single(
+        (rows.top.len() as f64 + 0.4) * row_height,
+        top_panel,
+    ));
+    if let Some(detail) = &rows.detail {
+        let mut panel = time_panel(detail, timing.run_time);
+        panel.title_left = format!(
+            "minor stages (each <2 % of the run){}, summed in the grey bar above",
+            if rows.small_unattributed {
+                " and time not attributed"
+            } else {
+                ""
+            }
+        );
+        let lines = crate::sso_frame::wrap(&panel.title_left, run.width - 40.0, 14.0);
+        panel.title_left = lines.join("\n");
+        figure.rows.push(PanelRow {
+            gap: 6.0,
+            ..PanelRow::single((detail.len() as f64 + 0.4) * row_height, panel)
+        });
+    }
+    for (_, values) in &timing.aligned {
+        count_into(&mut figure, values);
+    }
+    Some(figure)
+}
+
+#[cfg(test)]
+#[path = "../tests/private/sso_metric_series.rs"]
+mod sso_metric_series;

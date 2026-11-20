@@ -21,6 +21,16 @@ mod geometry;
 pub mod output;
 mod panels;
 mod scene;
+// SSO run-history comparison views (G016).
+mod sso_comparison;
+// Multi-panel figure frame of the SSO views.
+mod sso_frame;
+// Plain SSO run-history input types.
+mod sso_history;
+// Single-run SSO view suite (G015).
+mod sso_metrics;
+// Number text of the SSO views.
+mod sso_text;
 pub mod style;
 mod truss_diagnostic;
 
@@ -45,12 +55,20 @@ pub use field::{
     contours_2d, isosurfaces_3d, level_crossings_1d,
 };
 pub(crate) use frame::{Canvas, Decor};
-pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
+pub use geometry::{
+    BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
+};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,
 };
+pub use sso_comparison::{SsoComparisonOptions, SsoComparisonRun, sso_comparison_views};
+pub use sso_history::{
+    BOX_TIME_STAGES, COMPONENT_TIME_STAGES, GrowthTarget, NamedPlot, SsoBoxBounds, SsoPhase,
+    SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries,
+};
+pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 

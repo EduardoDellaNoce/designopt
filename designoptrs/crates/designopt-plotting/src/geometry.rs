@@ -6,10 +6,140 @@
 use crate::diagnostic::{DiagnosticExtras, diagnostic_layout};
 use crate::style::BLUE;
 use crate::{
-    CoordinateOrder, FieldLimits, PlotOptions, Result, Scene3d, Series2d, SeriesStyle, SvgPlot,
-    Triangle3d, invalid,
+    CoordinateOrder, FieldLimits, Line3d, LinePattern, PlotOptions, Result, Scene3d, Series2d,
+    SeriesStyle, SvgPlot, Triangle3d, invalid,
 };
 use ndarray::ArrayView2;
+
+/// Color, face opacity, and edge width of a three-dimensional box drawn by [`box_scene`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxSceneStyle {
+    /// Edge and face color.
+    pub color: [u8; 3],
+    /// Face opacity in `[0, 1]`. Zero draws the twelve edges only.
+    pub alpha: f64,
+    /// Edge width in pixels, finite within `(0, 32]` (the limit of [`Line3d`]).
+    pub line_width: f64,
+}
+
+impl Default for BoxSceneStyle {
+    /// Blue edges ([`crate::style::BLUE`]) of width 2 and transparent faces, the DesignOptPy
+    /// `plot_box` defaults.
+    fn default() -> Self {
+        Self {
+            color: BLUE,
+            alpha: 0.0,
+            line_width: 2.0,
+        }
+    }
+}
+
+/// The six faces of a box as corner indices. Corner `k` takes the upper bound of the first,
+/// second, and third displayed coordinate when bit 2, 1, and 0 of `k` is set (product order
+/// `(x, y, z)`), the order of the DesignOptPy `plot_box` faces.
+const BOX_FACES: [[usize; 4]; 6] = [
+    [0, 1, 3, 2],
+    [4, 5, 7, 6],
+    [0, 1, 5, 4],
+    [2, 3, 7, 6],
+    [0, 2, 6, 4],
+    [1, 3, 7, 5],
+];
+
+/// Build the scene of a three-dimensional box: its twelve edges and, with an opacity above zero,
+/// its six faces.
+///
+/// Inputs: `lower` and `upper` bounds of equal length, at least three, finite, with
+/// `lower[i] <= upper[i]`; `dimensions` selects three distinct zero-based coordinates to display
+/// (`None` selects `[0, 1, 2]`); `style` gives the color, the face opacity, and the edge width.
+/// Equal bounds are allowed: they give zero-length edges and flat faces, which are kept.
+///
+/// Output: a scene with 12 solid [`Line3d`] edges in `style.color` and width `style.line_width`
+/// and, when `style.alpha > 0`, 12 [`Triangle3d`] (two per face) in `style.color` at opacity
+/// `style.alpha`. A fully transparent face draws nothing, so no triangle is added for it. The
+/// corners are `lower + (upper - lower) * unit corner` in product order of the displayed
+/// coordinates. The scene has no labels and no legend; the caller adds a
+/// [`crate::SceneLegendEntry`], renders it with [`crate::scene3d_svg`], or appends its primitives to
+/// another scene, such as a candidate slice scene.
+///
+/// One and two coordinates: [`crate::intervals_svg`] draws boxes as interval rows,
+/// [`crate::boxes_svg`] as rectangles, and [`crate::BoxOverlay`] adds a box to a scatter.
+///
+/// Errors (`InvalidInput`): fewer than three coordinates or bounds of unequal length; nonfinite or
+/// reversed bounds; repeated or out-of-range `dimensions`; `alpha` outside `[0, 1]`; `line_width`
+/// not finite or outside `(0, 32]`.
+pub fn box_scene(
+    lower: &[f64],
+    upper: &[f64],
+    dimensions: Option<[usize; 3]>,
+    style: &BoxSceneStyle,
+) -> Result<Scene3d> {
+    if lower.len() != upper.len() || lower.len() < 3 {
+        return Err(invalid("box_scene needs at least three coordinates"));
+    }
+    if lower
+        .iter()
+        .zip(upper)
+        .any(|(low, high)| !low.is_finite() || !high.is_finite() || low > high)
+    {
+        return Err(invalid(
+            "box must contain finite ordered lower and upper bounds",
+        ));
+    }
+    let selected = dimensions.unwrap_or([0, 1, 2]);
+    if selected.iter().any(|&index| index >= lower.len())
+        || selected[0] == selected[1]
+        || selected[0] == selected[2]
+        || selected[1] == selected[2]
+    {
+        return Err(invalid("dimensions must contain unique valid box indices"));
+    }
+    if !style.alpha.is_finite() || !(0.0..=1.0).contains(&style.alpha) {
+        return Err(invalid("alpha must be between zero and one"));
+    }
+    if !style.line_width.is_finite() || style.line_width <= 0.0 || style.line_width > 32.0 {
+        return Err(invalid("line_width must be finite and within (0, 32]"));
+    }
+    // Corner k takes the upper bound of displayed coordinate j when bit (2 - j) of k is set.
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|k| {
+            std::array::from_fn(|j| {
+                let index = selected[j];
+                if (k >> (2 - j)) & 1 == 1 {
+                    upper[index]
+                } else {
+                    lower[index]
+                }
+            })
+        })
+        .collect();
+    let mut scene = Scene3d::default();
+    // Each edge joins two corners that differ in exactly one coordinate bit.
+    for k in 0..8usize {
+        for bit in [4usize, 2, 1] {
+            if k & bit == 0 {
+                scene.lines.push(Line3d {
+                    points: [corners[k], corners[k | bit]],
+                    color: style.color,
+                    width: style.line_width,
+                    pattern: LinePattern::Solid,
+                });
+            }
+        }
+    }
+    if style.alpha > 0.0 {
+        for [a, b, c, d] in BOX_FACES {
+            for triangle in [[a, b, c], [a, c, d]] {
+                scene.triangles.push(Triangle3d {
+                    points: triangle.map(|corner| corners[corner]),
+                    color: style.color,
+                    opacity: style.alpha,
+                });
+            }
+        }
+    }
+    Ok(scene)
+}
 
 /// Draw a rotated ellipse, including a circle when both radii are equal.
 /// Center and rotation are finite; radii are finite and nonnegative. At least eight segments are required.

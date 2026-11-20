@@ -1,0 +1,285 @@
+{
+ "description": "Number text of the SSO run-history views, from the private DesignOptPy helpers _three_digits, _math_number, _percent_text, and _time_unit of designoptpy.sso.plotting (Python 3.13.5). math_number is given after the plain-text mapping: 'a \\times 10^{k}' reads 'a × 10^k'. time_unit gives the factor and the unit; the micro sign of the Python mathtext unit '$\\mu$s' reads 'µs'. Inputs from 999.5 to below 10 000 are left out of three_digits and math_number (the four-digit rule, tested inline). Compare texts exactly and factors with relative tolerance 1e-15.",
+ "three_digits": [
+  {
+   "value": 0.0,
+   "text": "0.00"
+  },
+  {
+   "value": 0.0001,
+   "text": "0.000100"
+  },
+  {
+   "value": 0.0005,
+   "text": "0.000500"
+  },
+  {
+   "value": 0.97,
+   "text": "0.970"
+  },
+  {
+   "value": 4.25,
+   "text": "4.25"
+  },
+  {
+   "value": 1000000.0,
+   "text": "1.00e+06"
+  },
+  {
+   "value": -2.5,
+   "text": "-2.50"
+  },
+  {
+   "value": 0.004,
+   "text": "0.00400"
+  },
+  {
+   "value": 1.98,
+   "text": "1.98"
+  },
+  {
+   "value": 96.8,
+   "text": "96.8"
+  },
+  {
+   "value": 119.0,
+   "text": "119"
+  },
+  {
+   "value": 120.0,
+   "text": "120"
+  },
+  {
+   "value": 5e-05,
+   "text": "5.00e-05"
+  },
+  {
+   "value": 12345.0,
+   "text": "1.23e+04"
+  },
+  {
+   "value": 195.0,
+   "text": "195"
+  },
+  {
+   "value": 0.123456,
+   "text": "0.123"
+  },
+  {
+   "value": 99.95,
+   "text": "100"
+  },
+  {
+   "value": 0.0009999,
+   "text": "0.00100"
+  },
+  {
+   "value": 7.0,
+   "text": "7.00"
+  },
+  {
+   "value": 3.14159,
+   "text": "3.14"
+  }
+ ],
+ "math_number": [
+  {
+   "value": 0.0,
+   "text": "0"
+  },
+  {
+   "value": 0.0001,
+   "text": "1.00 × 10^-4"
+  },
+  {
+   "value": 0.0005,
+   "text": "5.00 × 10^-4"
+  },
+  {
+   "value": 0.97,
+   "text": "0.97"
+  },
+  {
+   "value": 4.25,
+   "text": "4.25"
+  },
+  {
+   "value": 1000000.0,
+   "text": "1.00 × 10^6"
+  },
+  {
+   "value": -2.5,
+   "text": "-2.5"
+  },
+  {
+   "value": 0.004,
+   "text": "0.004"
+  },
+  {
+   "value": 1.98,
+   "text": "1.98"
+  },
+  {
+   "value": 96.8,
+   "text": "96.8"
+  },
+  {
+   "value": 119.0,
+   "text": "119"
+  },
+  {
+   "value": 120.0,
+   "text": "120"
+  },
+  {
+   "value": 2.37e-05,
+   "text": "2.37 × 10^-5"
+  },
+  {
+   "value": 12345.0,
+   "text": "1.23 × 10^4"
+  },
+  {
+   "value": 2.0,
+   "text": "2"
+  },
+  {
+   "value": 0.4661,
+   "text": "0.466"
+  },
+  {
+   "value": 999.0,
+   "text": "999"
+  },
+  {
+   "value": 0.001,
+   "text": "0.001"
+  },
+  {
+   "value": -0.0005,
+   "text": "-5.00 × 10^-4"
+  },
+  {
+   "value": 0.000999,
+   "text": "9.99 × 10^-4"
+  }
+ ],
+ "percent_text": [
+  {
+   "share": 0.0,
+   "text": "0 %"
+  },
+  {
+   "share": 0.004,
+   "text": "<0.01 %"
+  },
+  {
+   "share": 0.0049,
+   "text": "<0.01 %"
+  },
+  {
+   "share": 0.005,
+   "text": "0.01 %"
+  },
+  {
+   "share": 0.45,
+   "text": "0.45 %"
+  },
+  {
+   "share": 1.98,
+   "text": "1.98 %"
+  },
+  {
+   "share": 2.78,
+   "text": "2.78 %"
+  },
+  {
+   "share": 96.8,
+   "text": "96.8 %"
+  },
+  {
+   "share": 100.0,
+   "text": "100 %"
+  },
+  {
+   "share": 1234.5,
+   "text": "1234 %"
+  },
+  {
+   "share": 12.345,
+   "text": "12.3 %"
+  },
+  {
+   "share": 0.0731,
+   "text": "0.07 %"
+  }
+ ],
+ "time_unit": [
+  {
+   "longest": 0.0,
+   "factor": 1.0,
+   "unit": "s"
+  },
+  {
+   "longest": 0.0001,
+   "factor": 1000000.0,
+   "unit": "µs"
+  },
+  {
+   "longest": 0.0005,
+   "factor": 1000000.0,
+   "unit": "µs"
+  },
+  {
+   "longest": 0.97,
+   "factor": 1000.0,
+   "unit": "ms"
+  },
+  {
+   "longest": 4.25,
+   "factor": 1.0,
+   "unit": "s"
+  },
+  {
+   "longest": 1234.5,
+   "factor": 0.016666666666666666,
+   "unit": "min"
+  },
+  {
+   "longest": 119.0,
+   "factor": 1.0,
+   "unit": "s"
+  },
+  {
+   "longest": 120.0,
+   "factor": 0.016666666666666666,
+   "unit": "min"
+  },
+  {
+   "longest": 0.999,
+   "factor": 1000.0,
+   "unit": "ms"
+  },
+  {
+   "longest": 0.001,
+   "factor": 1000.0,
+   "unit": "ms"
+  },
+  {
+   "longest": {
+    "state": "nonfinite",
+    "value": "nan"
+   },
+   "factor": 1.0,
+   "unit": "s"
+  },
+  {
+   "longest": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "factor": 1.0,
+   "unit": "s"
+  }
+ ]
+}
