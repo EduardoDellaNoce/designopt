@@ -394,7 +394,8 @@ Each SLP iteration:
 
 - Solves the elastic linear program of the linearized merit inside a move box, with the Python `simplex` (`SlpOptions.simplex_options`, default `SimplexOptions(tolerance=1e-6)`).
 - Uses elastic variables, so the linear program is always feasible. The method therefore restores feasibility from infeasible starts and moves through infeasible designs.
-  Each elastic variable has a finite upper bound, twice the largest magnitude of its linearized residual in the move box. An optimum never needs more, and the finite bound lets the simplex certify an optimum whose reduced costs keep rounding noise.
+  Each elastic variable has an upper bound, twice the largest magnitude of its linearized residual in the move box. An optimum never needs more, and the finite bound lets the simplex certify an optimum whose reduced costs keep rounding noise.
+  The simplex scales a bounded column by its bound. A variable therefore stays unbounded above when its bound, or its bound times its LP cost, overflows the float64 range.
 - At an infeasible design, multiplies the penalty weight `nu` (initial value `initial_penalty_weight=1`) by ten, at most ten times per subproblem, until the step makes enough linearized feasibility progress.
   A second LP without the objective gives the largest possible violation reduction. SLP solves it only when a step keeps a linearized violation above the constraint tolerance, because a step that removes the violation already makes enough progress.
 - Accepts a trial when the ratio of actual to predicted merit decrease is at least 0.1.

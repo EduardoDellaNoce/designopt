@@ -2025,6 +2025,45 @@ def test_slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() 
     assert_allclose(result.point, [-1.0, -1.0], atol=1e-6)
 
 
+def test_slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> None:
+    """Default SLP converges when an elastic bound times the penalty weight overflows float64.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem is ``min -x`` subject to ``1e300 * x = 0`` on ``[-1, 1]`` from x = 0, with the
+    penalty weight ``1e10`` and analytic derivatives. The equality elastic variables would have
+    the upper bound ``2e300`` in the move box. The simplex scales a bounded column by its bound,
+    so the scaled elastic cost ``1e10 * 2e300`` overflows. These variables stay unbounded above,
+    and the run converges at the feasible design x = 0.
+
+    Regression: SLP raises ``ValueError("simplex objective scaling exceeds finite precision.")``
+    on a problem that it solves with unbounded elastic variables.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: -points[:, 0],
+        [0.0],
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(equality=lambda points: 1e300 * points[:, :1]),
+    )
+    result = sequential_linear_programming(
+        problem,
+        options=SlpOptions(initial_penalty_weight=1e10),
+        gradient_function=lambda scalar, point: np.array([-1.0]),
+        jacobian_function=lambda problem, point: (np.empty((0, 1)), np.array([[1e300]])),
+    )
+    assert result.subproblem_failure is None
+    assert result.status is OptimizationStatus.CONVERGED
+    assert_array_equal(result.point, [0.0])
+
+
 @pytest.mark.parametrize(
     "slope,violation_only_lps,elastic_lps,weight",
     [(1.0, 0, 1, 1.0), (-10.0, 1, 4, 100.0)],

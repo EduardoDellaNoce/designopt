@@ -235,8 +235,10 @@ This distribution provides point optimization: the search for one best design. I
   column a reduced cost of about `-5e-12` from rounding, the simplex dual certificate could not bound that gain, and SLP stopped with
   `NUMERICAL_ERROR`. Example: `min x0 + x1` subject to `x0**2 + x1**2 <= 2` and `x0 = x1` on `[-3, 3]**2` from (0.5, 0.5) stopped at
   iteration 1 and now converges to (-1, -1). The bounds keep every optimum of the elastic LP. Each elastic LP has one more tableau row per
-  elastic variable, and on an LP with several optimal steps the changed pivot path can return another of them. A supplied `linear_solver`
-  receives the bounded program.
+  elastic variable, and on an LP with several optimal steps the changed pivot path can return another of them. A variable stays unbounded
+  above, as before, when its bound or its bound times its LP cost overflows the float64 range. The simplex scales a bounded column by its
+  bound, so such a bound would make the simplex raise `ValueError` for its objective scaling. A supplied `linear_solver` receives the
+  bounded program.
 - `simplex` converts its dual multipliers to caller units with binary mantissas and exponents, so a representable multiplier no longer
   overflows in an intermediate product (`2 * 1e308 / 1e308` gave infinity). A multiplier family with a caller-unit value outside the
   float64 range is now `None`, as documented, instead of infinite. Statuses do not change.
