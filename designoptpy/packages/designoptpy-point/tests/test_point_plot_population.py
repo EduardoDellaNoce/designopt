@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.contour import QuadContourSet
 from matplotlib.quiver import Quiver
 from PIL import Image
 from point_plot_assertions import assert_xy_data
@@ -252,6 +253,164 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
     # The bounds [-1, 1] are shown with a 3 % display margin on each side.
     np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.06, 1.06])
     np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.06, 1.06])
+
+
+def test_population_progress_selected_variables_show_every_selected_pair() -> None:
+    """A variable selection shows each selected pair once, also beyond the default cap.
+
+    Regression: the generic view could not show variables beyond the matrix cap.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The selection (0, 3, 7) of eight variables gives the lower triangle of a two-by-two
+    matrix: (0, 3), (0, 7), and (3, 7), each with the first selected variable across. Variable 7
+    lies beyond the default cap of six. The last frame starts from the population of the
+    preceding record and produces the population of the last record.
+    """
+
+    result = population_trace_result(8)
+    names = tuple("abcdefgh")
+    plotted = plot_population_progress(
+        result,
+        show_contour=False,
+        include_legend=False,
+        variable_names=names,
+        selected_variables=(0, 3, 7),
+        style_options=ProgressStyleOptions(
+            current_population={"marker": "o", "color": "magenta", "gid": "current"},
+            next_population={"marker": "x", "color": "cyan", "gid": "next"},
+        ),
+    )
+    assert isinstance(plotted, PlotResult)
+    shown = [(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes]
+    assert shown == [("a", "d"), ("a", "h"), ("d", "h")]
+    for axis, columns in zip(plotted.axes, ([0, 3], [0, 7], [3, 7]), strict=True):
+        assert_xy_data((axis,), "current", result.history[-2].population[:, columns])
+        assert_xy_data((axis,), "next", result.history[-1].population[:, columns])
+    assert ", 3 of 8 variables" in plotted.figure.get_suptitle()
+
+
+def test_population_progress_shows_more_variables_than_the_default_cap_on_request() -> None:
+    """Selecting all nine variables shows all 36 pairs without a truncation note.
+
+    Regression: a fixed cap without override.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Nine variables have ``9 * 8 / 2 = 36`` unordered pairs. Every variable is shown, so the
+    title names no subset.
+    """
+
+    plotted = plot_population_progress(
+        population_trace_result(9), show_contour=False, selected_variables=range(9)
+    )
+    assert isinstance(plotted, PlotResult)
+    assert len(plotted.axes) == 36
+    assert "variables" not in plotted.figure.get_suptitle()
+
+
+@pytest.mark.parametrize(
+    ("selection", "stage", "error", "message"),
+    [
+        ((1,), "none", ValueError, "at least two distinct"),
+        ((0, 0), "none", ValueError, "at least two distinct"),
+        ((0, 9), "none", ValueError, "at least two distinct"),
+        ((True, 1), "none", TypeError, "must contain integers"),
+        ((0, 1), "particle_swarm", ValueError, "generic population view only"),
+        ((0, 1), "no records", ValueError, "requires retained generation records"),
+    ],
+)
+def test_population_progress_rejects_invalid_variable_selections(
+    selection: tuple[int, ...], stage: str, error: type[Exception], message: str
+) -> None:
+    """Malformed or inapplicable variable selections raise the documented errors.
+
+    Regression: a malformed or ignored selection.
+
+    Parameters
+    ----------
+    selection : tuple[int, ...]
+        Requested variable indices. Cases: one index, a repeated index, an index equal to the
+        dimension, a Boolean entry, and two valid indices for views that would ignore them.
+    stage : str
+        ``"none"`` (generic view of an eight-variable result), ``"particle_swarm"`` (a
+        two-variable particle-swarm trace), or ``"no records"`` (the eight-variable result
+        without generation records, which falls back to the initial and final populations).
+    error : type[Exception]
+        Expected exception class.
+    message : str
+        Expected part of the error message.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The selection is checked before any drawing. Only the generic view with generation
+    records shows a variable matrix, so the other views reject a selection instead of ignoring
+    it.
+    """
+
+    if stage == "particle_swarm":
+        result = population_stage_result("particle_swarm")
+    elif stage == "no records":
+        result = replace(population_trace_result(8), history=(), n_iterations=0)
+    else:
+        result = population_trace_result(8)
+    with pytest.raises(error, match=message):
+        plot_population_progress(
+            result,
+            stage="particle_swarm" if stage == "particle_swarm" else "none",
+            show_contour=False,
+            selected_variables=selection,
+        )
+
+
+def test_population_progress_swapped_selection_keeps_its_contour() -> None:
+    """A two-variable selection (1, 0) puts variable 1 across and keeps the objective contour.
+
+    Regression: the contour of a swapped two-variable panel dropped silently by the
+    ``(row, column)`` cache key.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The panel evaluates the grid of its own orientation, so the contour lines lie on the
+    panel axes: x is variable 1 and y is variable 0. The quadratic objective is symmetric,
+    so any orientation error would show only in the labels; the test therefore checks both
+    the labels and the presence of the contour set.
+    """
+
+    plotted = plot_population_progress(
+        population_trace_result(2), selected_variables=(1, 0), contour_resolution=5
+    )
+    assert isinstance(plotted, PlotResult)
+    assert len(plotted.axes) == 1
+    axis = plotted.axes[0]
+    assert (axis.get_xlabel(), axis.get_ylabel()) == ("$x_{2}$", "$x_{1}$")
+    assert any(isinstance(item, QuadContourSet) for item in axis.collections)
 
 
 def test_population_observed_limits_enclose_shifted_samples() -> None:
