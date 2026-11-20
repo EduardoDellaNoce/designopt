@@ -790,6 +790,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             }
         }
     }
+    // Final processing: final leanness, the witness check, the stop classification, and the final measures.
+    // `FinalizationTimings` keeps its seconds apart from the iteration records.
+    let finalization_start = Instant::now();
+    let mut final_leanness_seconds = None;
     // A box search is incomplete only when the pass cap stopped it, so an incomplete box trim is a work limit.
     if incomplete_trim {
         facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
@@ -798,6 +802,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     if options.apply_leanness != LeannessPolicy::Never
         && let Some((samples, labels)) = &last_valid
     {
+        let stage = Instant::now();
         let joint = Array1::from_iter(
             labels
                 .is_acceptable
@@ -822,6 +827,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             &current,
             options.trimming.slack,
         )?;
+        final_leanness_seconds = Some(stage.elapsed().as_secs_f64());
     }
     if let Some((samples, labels)) = &last_valid {
         let inside = current.contains(samples.view())?;
@@ -862,6 +868,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         Err(DesignOptError::Numerical(_)) => None,
         Err(error) => return Err(error),
     };
+    let finalization_timings = FinalizationTimings {
+        leanness: final_leanness_seconds,
+        total: finalization_start.elapsed().as_secs_f64(),
+    };
     Ok(BoxOptimizationResult {
         initial_design: initial.clone(),
         design_space: domain.clone(),
@@ -880,6 +890,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         final_measure,
         domain_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
+        finalization_timings,
         random_provenance: None,
         initial_rng_state,
     })

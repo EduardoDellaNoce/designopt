@@ -95,6 +95,11 @@
 - The box workflow records exploration convergence and consolidation convergence as two facts, so a consolidation stop
   keeps the exploration fact. Before, it cleared it. `termination_reasons` do not change, because the classification
   reads exploration convergence only without a consolidation phase.
+- Add `FinalizationTimings { leanness, total }` and the field `finalization_timings` of both results: the seconds from
+  the end of the phase loops until the result is built, and the seconds of the final leanness within them (`None` when
+  final leanness did not run). Before, the final box leanness was untimed, and the component final leanness time existed
+  only inside `final_leanness` with `retain_trimming`. The component final leanness time now covers the whole call,
+  also the measure of the lean regions, as in DesignOptPy. `elapsed_seconds` is unchanged.
 
 ### Progress records
 

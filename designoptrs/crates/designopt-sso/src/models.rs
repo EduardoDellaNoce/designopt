@@ -940,6 +940,23 @@ pub struct IterationTimings {
     pub total: f64,
 }
 
+/// Wall-clock seconds of the final processing of one solution space optimization (SSO) run.
+///
+/// Final processing starts after the last iteration of the phase loops. It applies the final leanness when the
+/// policy asks for it, checks the retained useful evidence (the witness check), classifies the stop, and measures
+/// the returned geometry. Iteration records do not contain this work. DesignOptPy `FinalizationTimings` has the
+/// same fields and meanings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FinalizationTimings {
+    /// Seconds of the final leanness, including its removal order; component runs also include the measure of the
+    /// lean regions. `None` means that final leanness did not run: the policy is `Never`, or the run has no accepted
+    /// evaluated evidence. A recorded `0.0` is a measured duration.
+    pub leanness: Option<f64>,
+    /// Seconds from the end of the phase loops until the result is built: the final leanness, the witness check, the
+    /// stop classification, and the final measures (box runs also measure the domain). It includes `leanness`.
+    pub total: f64,
+}
+
 /// One completed sample/trim iteration with optional copied diagnostic arrays.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxIterationRecord {
@@ -1059,8 +1076,10 @@ pub struct BoxOptimizationResult {
     /// Configured measure of the domain with useful fraction one. None when it is not finite.
     /// Iteration summaries divide by this value, so the units of one measure function cancel.
     pub domain_measure: Option<f64>,
-    /// Full elapsed wall time in seconds.
+    /// Full elapsed wall time in seconds, from after the input checks until the result is built.
     pub elapsed_seconds: f64,
+    /// Seconds of the final processing after the phase loops, and of the final leanness within it.
+    pub finalization_timings: FinalizationTimings,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
     pub random_provenance: Option<RandomProvenance>,
     /// Copy of the run generator after option and input validation and before the first draw.

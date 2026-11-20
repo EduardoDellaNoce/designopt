@@ -186,6 +186,10 @@ Measurements inside the trimmer remain in `trim`. `convergence` times the geomet
 Skipped stages remain zero.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
+Final processing after the phase loops has its own times, `finalization_timings` (`FinalizationTimings`): `total` covers
+the final leanness, the witness check, the stop classification, and the final measures, and `leanness` covers the final
+leanness with its order (component runs also the measure of the lean regions). `leanness` is `None` when final leanness
+did not run. Iteration records never contain this work, and `elapsed_seconds` contains both.
 The result records the final candidate, termination, evaluated rows, batches, and optional history.
 `options` holds the requested options, and `effective_options` holds what ran (`effective_options()` of the request):
 the allocated phase limits and their sum, the executed phase sample schedules, and the clipped initial growth rate.

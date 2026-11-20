@@ -9,7 +9,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::models::{
-    GrowthRateUpdate, IterationTimings, SsoTerminationReason, TerminationFacts, TrimmingTimings,
+    FinalizationTimings, GrowthRateUpdate, IterationTimings, SsoOperationSummary,
+    SsoTerminationReason, TerminationFacts, TrimmingTimings,
 };
 use crate::{
     BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LeannessPolicy,
@@ -2285,7 +2286,7 @@ pub struct ComponentOptimizationResult {
     pub termination_reasons: Vec<ComponentTerminationReason>,
     /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
     /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without retained iterations.
-    pub operation_summary: crate::models::SsoOperationSummary,
+    pub operation_summary: SsoOperationSummary,
     /// A useful accepted evaluated row remains inside every returned region.
     pub has_useful_retained_evidence: bool,
     /// Retained unavailable geometry status, including incomplete searches that allowed later iterations.
@@ -2294,8 +2295,11 @@ pub struct ComponentOptimizationResult {
     pub final_measure: Option<f64>,
     /// Per-component final measure estimates and uncertainty. Empty when initial measurement was unavailable.
     pub final_component_measures: Vec<MeasureEstimate>,
-    /// Complete run elapsed seconds.
+    /// Complete run elapsed seconds, from after the input checks until the result is built.
     pub elapsed_seconds: f64,
+    /// Seconds of the final processing after the phase loops, and of the final leanness within it. The final
+    /// leanness time includes the measure of the lean regions. It is available also without `retain_trimming`.
+    pub finalization_timings: FinalizationTimings,
     /// Explicit generator seed/algorithm for the seeded entry point, otherwise None.
     pub random_provenance: Option<RandomProvenance>,
     /// Copy of the run generator after option and input validation and before the first draw.
@@ -2764,6 +2768,8 @@ fn run_components(
     let mut measures = match initial_measurement {
         Ok(value) => value,
         Err(RegionError::GeometryUnavailable { status, .. }) => {
+            // No batch runs. Final processing is the time from the failed measurement to the record.
+            let finalization_start = Instant::now();
             return Ok(ComponentOptimizationResult {
                 trimming_strategy_work: Vec::new(),
                 final_leanness_status: None,
@@ -2800,6 +2806,11 @@ fn run_components(
                 geometry_status: Some(status),
                 final_measure: None,
                 final_component_measures: Vec::new(),
+                // The finalization time is read first, so it stays within the run time read next.
+                finalization_timings: FinalizationTimings {
+                    leanness: None,
+                    total: finalization_start.elapsed().as_secs_f64(),
+                },
                 elapsed_seconds: start.elapsed().as_secs_f64(),
                 random_provenance: None,
                 initial_rng_state,
@@ -3580,12 +3591,18 @@ fn run_components(
             }
         }
     }
+    // Final processing: final leanness, the witness check, the stop classification, and the final measure.
+    // `FinalizationTimings` keeps its seconds apart from the iteration records.
+    let finalization_start = Instant::now();
+    let mut final_leanness_seconds = None;
     // A callback stop stays a stop, also when final leanness is incomplete.
     facts.stopped = termination == ComponentTerminationReason::Stopped;
     let mut final_leanness = None;
     if options.apply_leanness != LeannessPolicy::Never
         && let Some(data) = &last_trimming_data
     {
+        // The final leanness time covers the whole call, also the measure of the lean regions.
+        let stage = Instant::now();
         let (lean, _) = apply_component_leanness(
             &mut regions,
             &mut measures,
@@ -3598,6 +3615,7 @@ fn run_components(
                 .as_mut()
                 .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
         )?;
+        final_leanness_seconds = Some(stage.elapsed().as_secs_f64());
         leanness_candidates += lean.candidates_evaluated;
         leanness_cuts += lean.cuts_applied;
         leanness_updates.add(&lean);
@@ -3647,6 +3665,10 @@ fn run_components(
         Err(RegionError::GeometryUnavailable { .. }) => None,
         Err(error) => return Err(region_error(error)),
     };
+    let finalization_timings = FinalizationTimings {
+        leanness: final_leanness_seconds,
+        total: finalization_start.elapsed().as_secs_f64(),
+    };
     Ok(ComponentOptimizationResult {
         trimming_strategy_work,
         final_leanness_status: final_leanness.as_ref().map(|value| value.status),
@@ -3684,6 +3706,7 @@ fn run_components(
         final_measure,
         final_component_measures: measures,
         elapsed_seconds: start.elapsed().as_secs_f64(),
+        finalization_timings,
         random_provenance: None,
         initial_rng_state,
     })
