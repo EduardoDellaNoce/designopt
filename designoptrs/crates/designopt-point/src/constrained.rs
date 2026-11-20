@@ -1236,8 +1236,25 @@ pub struct ConstrainedOptions {
     pub retain_history: bool,
     /// Positive outer record spacing. The first and latest records are also selected.
     pub history_stride: usize,
-    /// Positive optional cap retaining the most recent selected records.
+    /// Optional cap retaining the most recent selected records. `None` keeps every selected record.
+    /// `Some(0)` keeps no record, the same as `retain_history: false`; progress callbacks still see every record.
     pub history_limit: Option<usize>,
+    /// Keep the derivatives of each SLP, SQP, and MMA record, default `true`. Other methods ignore it.
+    ///
+    /// True keeps `ConstrainedIteration::linearization` (the objective gradient and both residual Jacobians of the
+    /// iteration's linearization, about `n + n * (m + p)` numbers per record), `SqpDiagnostics::curvature_matrix`
+    /// (`n * n` more numbers), and the MMA coefficients `positive_coefficients` and `negative_coefficients`.
+    /// False sets these fields to `None`, and SLP solves its native elastic LPs with `retain_tableau: false`, so
+    /// their pivot records keep no tableau. A supplied `linear_solver` still receives `simplex_options` unchanged.
+    /// The switch never changes the iterates, the counts, the statuses, or the stop decisions.
+    /// DesignOptPy `SlpOptions`, `SqpOptions`, and `MmaOptions` have the same switch.
+    pub retain_derivatives: bool,
+    /// Keep the inner result of each penalty, barrier, and augmented-Lagrangian record, default `true`.
+    ///
+    /// False sets `ConstrainedIteration::inner_result` to `None`. The outer endpoints, multipliers, penalty
+    /// parameters, duality gaps, and every decision stay, so the run does not change. Other methods ignore it.
+    /// DesignOptPy `AugmentedLagrangianOptions` and `PenaltyOptions` have the same switch.
+    pub retain_inner_results: bool,
 }
 
 impl Default for ConstrainedOptions {
@@ -1257,6 +1274,8 @@ impl Default for ConstrainedOptions {
             retain_history: true,
             history_stride: 1,
             history_limit: None,
+            retain_derivatives: true,
+            retain_inner_results: true,
         }
     }
 }
@@ -1270,9 +1289,9 @@ impl ConstrainedOptions {
         positive("jacobian_step", self.jacobian_step)?;
         nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
         nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
-        if self.history_stride == 0 || self.history_limit == Some(0) {
+        if self.history_stride == 0 {
             return Err(DesignOptError::InvalidInput(
-                "history_stride and supplied history_limit must be positive".into(),
+                "history_stride must be positive".into(),
             ));
         }
         if let Some(solver) = &self.inner_solver {
@@ -1481,6 +1500,10 @@ pub struct ConstrainedIteration {
     /// Augmented-Lagrangian start-of-iteration evidence: starting design, starting multipliers, and progress measure.
     /// `Some` for every augmented-Lagrangian record and `None` for every other method.
     pub augmented_lagrangian: Option<AugmentedLagrangianDiagnostics>,
+    /// Derivatives of this iteration's linearization, taken at the design before the iteration
+    /// (`linearization.point`). `Some` for SLP, SQP, and MMA records when `ConstrainedOptions::retain_derivatives`
+    /// is true; `None` for every other method and for an MMA record with every coordinate fixed.
+    pub linearization: Option<ConstraintLinearization>,
     /// One-based completed outer iteration.
     pub iteration: usize,
     /// Retained physical design.
@@ -1501,7 +1524,8 @@ pub struct ConstrainedIteration {
     pub equality_multipliers: Array1<f64>,
     /// Penalty strength or penalty divisor used for this inner subproblem.
     pub penalty_parameter: f64,
-    /// Actual bounded inner solve, when the method uses one.
+    /// Actual bounded inner solve of penalty, barrier, and augmented-Lagrangian records.
+    /// `None` for other methods and when `ConstrainedOptions::retain_inner_results` is false.
     pub inner_result: Option<ConstrainedInnerResult>,
     /// Native linear or quadratic model result for sequential programming methods.
     pub program_result: Option<ProgramResult>,
@@ -2569,6 +2593,14 @@ fn convergence_status(
     })
 }
 
+/// Report whether the history keeps any outer record: `retain_history` and a cap other than `Some(0)`.
+///
+/// The solvers call [`retain_record`] and build record-only copies, such as the MMA diagnostics and the
+/// linearization, only when this is true or a progress callback observes the record.
+fn keeps_records(options: &ConstrainedOptions) -> bool {
+    options.retain_history && options.history_limit != Some(0)
+}
+
 /// Keep first, stride-aligned, and latest outer records, then enforce the optional recent-record cap.
 fn retain_record(
     history: &mut VecDeque<ConstrainedIteration>,
@@ -3103,12 +3135,7 @@ fn stationarity_evidence(
             c.is_finite() && (c >= -activity || weighted > threshold)
         },
     ));
-    let linearization = ConstraintLinearization {
-        point: value.point.clone(),
-        objective_gradient: derivatives.objective.clone(),
-        inequality_jacobian: derivatives.inequality.clone(),
-        equality_jacobian: derivatives.equality.clone(),
-    };
+    let linearization = linearization_record(&value.point, derivatives);
     // Sign restrictions only at active bounds: no positive part at an active upper bound and no negative
     // part at an active lower bound. A fixed coordinate has neither, so its direction entry is zero.
     let mut columns = Vec::new();
@@ -3664,7 +3691,8 @@ pub fn penalty_barrier_with_callbacks(
                 slp: None,
                 sqp: None,
                 augmented_lagrangian: None,
-                inner_result: Some(inner),
+                linearization: None,
+                inner_result: controls.retain_inner_results.then_some(inner),
                 program_result: None,
                 approximation_result: None,
                 moving_asymptotes: None,
@@ -3676,7 +3704,7 @@ pub fn penalty_barrier_with_callbacks(
             current = Some(value);
             n_iterations = iteration;
             let stopped = progress.as_mut().is_some_and(|p| p(&record));
-            if controls.retain_history {
+            if keeps_records(controls) {
                 retain_record(&mut history, record, controls);
             }
             if stopped || inner_status == OptimizationStatus::Stopped {
@@ -3967,7 +3995,8 @@ fn augmented_lagrangian_impl(
                 starting_equality_multipliers: mu.clone(),
                 progress_measure: measure,
             }),
-            inner_result: Some(inner),
+            linearization: None,
+            inner_result: controls.retain_inner_results.then_some(inner),
             program_result: None,
             approximation_result: None,
             moving_asymptotes: None,
@@ -3982,7 +4011,7 @@ fn augmented_lagrangian_impl(
         comp = candidate_comp;
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
-        if controls.retain_history {
+        if keeps_records(controls) {
             retain_record(&mut history, record, controls);
         }
         if stopped || inner_status == OptimizationStatus::Stopped {
@@ -4525,12 +4554,31 @@ pub struct SqpDiagnostics {
     pub line_search: Option<crate::LineSearchResult>,
     /// Diagonal curvature modification of this step model.
     pub curvature_shift: f64,
+    /// Curvature matrix of the step model before the diagonal shift, shape `(n, n)`: the numerical or supplied
+    /// Hessian of the objective or the Lagrangian, or the damped BFGS matrix. The step model used this matrix plus
+    /// `curvature_shift` on its diagonal. `None` when `ConstrainedOptions::retain_derivatives` is false.
+    pub curvature_matrix: Option<Array2<f64>>,
     /// Damped BFGS update diagnostics, absent before the first update or in exact-Hessian mode.
     pub bfgs_update: Option<BfgsUpdateRecord>,
     /// Row-wise inequality merit weights.
     pub inequality_weights: Array1<f64>,
     /// Row-wise equality merit weights.
     pub equality_weights: Array1<f64>,
+}
+
+/// Copy the derivatives of one sweep at `point` into a public linearization record.
+///
+/// The record owns copies, so later sweeps or a reused output buffer of a provider cannot change it.
+fn linearization_record(
+    point: &Array1<f64>,
+    derivatives: &ModelDerivatives,
+) -> ConstraintLinearization {
+    ConstraintLinearization {
+        point: point.clone(),
+        objective_gradient: derivatives.objective.clone(),
+        inequality_jacobian: derivatives.inequality.clone(),
+        equality_jacobian: derivatives.equality.clone(),
+    }
 }
 
 /// Store physical objective and constraint derivatives from the same bounded stencil sweep.
@@ -5095,8 +5143,17 @@ fn elastic_step(
     calls.counts.subproblems += 1;
     let result = if let Some(solver) = callbacks.linear_solver.as_deref_mut() {
         solver.solve(&program, &options.simplex_options)?
-    } else {
+    } else if options.common.retain_derivatives {
         solve_linear_program(&program, &options.simplex_options)?
+    } else {
+        // Without retained derivatives, the pivot records of the elastic LP keep no tableau.
+        solve_linear_program(
+            &program,
+            &SimplexOptions {
+                retain_tableau: false,
+                ..options.simplex_options.clone()
+            },
+        )?
     };
     if !result.success {
         return Ok((None, result));
@@ -5388,6 +5445,9 @@ fn slp_impl(
             (next.objective - value.objective).abs() <= controls.objective_tolerance
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
+        // Derivative copies serve only a retained record or a progress callback.
+        let record_derivatives =
+            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
         let diagnostic = SlpDiagnostics {
             move_limit,
             penalty_weight: weight,
@@ -5413,6 +5473,7 @@ fn slp_impl(
             slp: Some(diagnostic),
             sqp: None,
             augmented_lagrangian: None,
+            linearization: record_derivatives.then(|| linearization_record(&point, &derivative)),
             inner_result: None,
             program_result: Some(program),
             approximation_result: None,
@@ -5425,7 +5486,7 @@ fn slp_impl(
         current = Some(next);
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
-        if controls.retain_history {
+        if keeps_records(controls) {
             retain_record(&mut history, record, controls);
         }
         if stopped {
@@ -6193,12 +6254,16 @@ fn sqp_impl(
             (next.objective - value.objective).abs() <= controls.objective_tolerance
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
+        // Derivative copies serve only a retained record or a progress callback.
+        let record_derivatives =
+            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
         let diagnostic = SqpDiagnostics {
             starting_point: point.clone(),
             search_direction: direction,
             step_size,
             line_search: search,
             curvature_shift: shift,
+            curvature_matrix: record_derivatives.then(|| hessian.clone()),
             bfgs_update: bfgs,
             inequality_weights: iw.clone(),
             equality_weights: ew.clone(),
@@ -6219,6 +6284,7 @@ fn sqp_impl(
             slp: None,
             sqp: Some(diagnostic),
             augmented_lagrangian: None,
+            linearization: record_derivatives.then(|| linearization_record(&point, &derivative)),
             inner_result: None,
             program_result: Some(result),
             approximation_result: None,
@@ -6233,7 +6299,7 @@ fn sqp_impl(
         mu = next_mu;
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
-        if controls.retain_history {
+        if keeps_records(controls) {
             retain_record(&mut history, record, controls);
         }
         if stopped {
@@ -6467,11 +6533,13 @@ pub struct MovingAsymptotesDiagnostics {
     pub move_lower: Array1<f64>,
     /// Inclusive physical move upper bounds.
     pub move_upper: Array1<f64>,
-    /// Upper reciprocal coefficients, objective row first. Fixed columns are zero.
-    pub positive_coefficients: Array2<f64>,
-    /// Lower reciprocal coefficients with matching row/column order.
-    pub negative_coefficients: Array2<f64>,
-    /// Matched row constants. Negative infinity marks omitted inactive inequalities.
+    /// Upper reciprocal coefficients `p`, objective row first, then one row per inequality. Fixed columns are zero.
+    /// `None` when `ConstrainedOptions::retain_derivatives` is false or every coordinate is fixed.
+    pub positive_coefficients: Option<Array2<f64>>,
+    /// Lower reciprocal coefficients `q` with matching row/column order and the same presence rule.
+    pub negative_coefficients: Option<Array2<f64>>,
+    /// Matched row constants `r`, kept whatever `retain_derivatives` holds. Negative infinity marks omitted inactive
+    /// inequalities. Empty when every coordinate is fixed, because no reciprocal model exists (DesignOptPy: None).
     pub constant: Array1<f64>,
 }
 
@@ -6587,6 +6655,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 slp: None,
                 sqp: None,
                 augmented_lagrangian: None,
+                linearization: None,
                 inner_result: None,
                 program_result: None,
                 approximation_result: None,
@@ -6597,8 +6666,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                     upper_poles: Array1::from_elem(n, f64::NAN),
                     move_lower: point.clone(),
                     move_upper: point.clone(),
-                    positive_coefficients: Array2::zeros((0, n)),
-                    negative_coefficients: Array2::zeros((0, n)),
+                    // No reciprocal model exists without a free coordinate.
+                    positive_coefficients: None,
+                    negative_coefficients: None,
                     constant: Array1::zeros(0),
                 }),
                 counts: calls.counts,
@@ -6606,7 +6676,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             };
             n_iterations = iteration;
             let stopped = progress.as_mut().is_some_and(|p| p(&record));
-            if controls.retain_history {
+            if keeps_records(controls) {
                 retain_record(&mut history, record, controls);
             }
             status = if stopped {
@@ -6786,7 +6856,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             }
         }
         // The physical-order model copies serve only a retained record or a progress callback.
-        let diagnostic = (controls.retain_history || progress.is_some()).then(|| {
+        let record_derivatives =
+            controls.retain_derivatives && (keeps_records(controls) || progress.is_some());
+        let diagnostic = (keeps_records(controls) || progress.is_some()).then(|| {
             let mut full_p = Array2::zeros((1 + lambda.len(), n));
             let mut full_q = full_p.clone();
             let mut full_r = Array1::from_elem(1 + lambda.len(), f64::NEG_INFINITY);
@@ -6810,8 +6882,8 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 ),
                 move_lower: alpha,
                 move_upper: beta,
-                positive_coefficients: full_p,
-                negative_coefficients: full_q,
+                positive_coefficients: controls.retain_derivatives.then_some(full_p),
+                negative_coefficients: controls.retain_derivatives.then_some(full_q),
                 constant: full_r,
             }
         });
@@ -6845,6 +6917,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             slp: None,
             sqp: None,
             augmented_lagrangian: None,
+            linearization: record_derivatives.then(|| linearization_record(&point, &derivative)),
             inner_result: None,
             program_result: None,
             approximation_result: Some(Box::new(approximation)),
@@ -6858,7 +6931,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         current = Some(next);
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
-        if controls.retain_history {
+        if keeps_records(controls) {
             retain_record(&mut history, record, controls);
         }
         if stopped {

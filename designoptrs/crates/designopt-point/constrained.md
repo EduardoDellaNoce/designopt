@@ -87,6 +87,28 @@ Final infeasibility replaces both converged status fields with `Infeasible`, as 
 `budget_exhausted` reports a denied required physical operation.
 The iteration count describes completed outer records, including records omitted by retention controls.
 
+Retention controls of `ConstrainedOptions` decide which evidence the outer records keep. None of them changes the
+iterates, the counts, the statuses, the messages, or a stop decision, and a progress callback still observes every
+completed record, built with the switches applied.
+
+| Control | Default | Methods | Effect |
+| --- | --- | --- | --- |
+| `retain_history` | `true` | all | `false` keeps no outer record. |
+| `history_stride` | `1` | all | Positive record spacing; the first and latest records are also kept. |
+| `history_limit` | `None` | all | `Some(k)` keeps the newest `k` selected records; `Some(0)` keeps none, as `retain_history: false` does. |
+| `retain_derivatives` | `true` | SLP, SQP, MMA | `false` sets `linearization`, `SqpDiagnostics::curvature_matrix`, and the MMA coefficients to `None`, and the native SLP elastic LPs keep no tableau. |
+| `retain_inner_results` | `true` | penalty, barrier, augmented Lagrangian | `false` sets `inner_result` to `None`. |
+
+`ConstrainedIteration::linearization` holds the objective gradient and both residual Jacobians of the iteration's
+linearization, taken at the design before the iteration (`linearization.point`), as a `ConstraintLinearization`.
+A record keeps about `n + n * (m + p)` derivative numbers, and SQP keeps `n * n` more for its curvature matrix.
+Record-only copies are built only for a kept record or a progress callback, so a run without history and without a
+progress callback copies no derivative.
+DesignOptPy has the same switches on its SLP, SQP, MMA, augmented-Lagrangian, and penalty options, and also
+`retain_evaluations`, which keeps the objective evaluation record of each design. DesignOptRs has no such switch:
+the native `Objective` returns one scalar, which `objective_value` already holds, so no objective decomposition exists
+to retain.
+
 Feasible-start recovery uses residual-only callback rows and a required final residual observation.
 Its `feasible` value is `Some(bool)` after that observation and `None` when admission is denied.
 Its `solver_status` preserves the nominal recovery outcome before final qualification.
@@ -232,7 +254,8 @@ The default factor update halves the factor.
 It runs only when another subproblem will run.
 No minimum-factor floor replaces the continuation criterion.
 An outer stop request takes priority over an inner numerical failure.
-History retains the actual factor and optional duality gap.
+History retains the actual factor, optional duality gap, and the inner result.
+`retain_inner_results: false` sets `inner_result` of each record to `None`; the outer decisions stay.
 
 ## Augmented Lagrangian
 
@@ -271,6 +294,8 @@ Each augmented-Lagrangian record holds `ConstrainedIteration::augmented_lagrangi
 
 With the record's endpoint, updated multipliers, and `penalty_parameter`, these fields explain each penalty decision.
 Other methods leave the field `None`. Progress callbacks see the field also when history is off.
+`retain_inner_results: false` sets `inner_result` of each record to `None`; the outer endpoints, multipliers, and
+penalty decisions stay.
 DesignOptPy stores the same four values in `AugmentedLagrangianIteration`.
 
 Stationarity uses the Lagrangian gradient with only bound-blocked components set to zero.
@@ -334,6 +359,10 @@ The resulting move box must be finite and inside the physical bounds.
 A supplied move callback overrides both selections.
 SLP has no line-search callback in this interface.
 History retains move allowance, weight, actual/predicted reductions, rejected trials, and the elastic LP result.
+With `retain_derivatives` (default `true`), each record also keeps `linearization`, the gradient and Jacobians of its
+elastic LP, and the elastic LP keeps its pivot records with tableaus (`SequentialOptions::simplex_options`).
+`retain_derivatives: false` drops the linearization and solves the native elastic LPs with `retain_tableau: false`;
+a supplied `linear_solver` still receives `simplex_options` unchanged.
 
 ## Sequential quadratic programming
 
@@ -354,6 +383,10 @@ This also handles zero and weak positive curvature.
 `Strict` passes the assembled matrix unchanged to the convex QP validator.
 The shift changes only the current step model, not the stored BFGS approximation.
 History and the final result report shifts.
+With `retain_derivatives` (default `true`), each record keeps `linearization` and `SqpDiagnostics::curvature_matrix`,
+the matrix of the step model before the shift: the numerical or supplied Hessian, or the damped BFGS matrix.
+The step model used this matrix plus `curvature_shift` on its diagonal. DesignOptPy and DesignOptRs differentiate the
+Lagrangian directly when the multipliers are nonzero, so no separate objective Hessian is kept.
 
 The merit line search fits no parabola through a rejected or clipped sample, because a placeholder has no curvature.
 It then takes the best sample of its final bracket.
@@ -389,6 +422,10 @@ r = f-sum(p/(U-x)+q/(x-L))
 ```
 
 The common addition cancels in the first derivative and adds curvature to both reciprocal sides.
+Each record keeps `MovingAsymptotesDiagnostics` with `p` in `positive_coefficients`, `q` in `negative_coefficients`,
+and `r` in `constant`, objective row first, and the iteration's `linearization`. With `retain_derivatives: false`,
+the two coefficient matrices and the linearization are `None`; `constant` stays. A record with every coordinate fixed
+has no reciprocal model: both coefficient fields and the linearization are `None`, and `constant` is empty.
 The default `raa0=1e-2` gives conservative near-stationary steps on normally scaled problems.
 It supports interior optima that the earlier nearly monotone approximation could miss.
 Larger regularization changes step quality and speed. It is an exposed mathematical choice.
