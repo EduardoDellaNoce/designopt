@@ -268,6 +268,8 @@ def boundary_samples(
     Each statistic belongs to one metric. :func:`prepare_distance_metric` forwards it only to
     that metric, so one explicit option list stays valid with the default list of several
     metrics. A distance function adds its own selection to the union, as a named metric does.
+    It receives the row blocks of :func:`closest_points_with_different_labels`, so each entry
+    must depend only on its own two rows.
     """
 
     points = as_samples(samples)

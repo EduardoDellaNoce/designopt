@@ -1330,9 +1330,9 @@ def is_in_convex_hull_with_facet_normal(
         false label for a query-to-facet difference that overflows. With an omitted tolerance,
         also if the rounding allowance of a facet projection is not finite; an explicit
         tolerance does not use that allowance. Also if a deficit is not finite, for example
-        when a large offset and tolerance overflow. Each of these messages names the facet and
-        the query row of ``query_points``. The variant policy also raises ``ValueError`` for
-        invalid weights or scorer results.
+        when a large offset and tolerance overflow. The projection, allowance, and deficit
+        messages name the facet and the query row of ``query_points``. The variant policy also
+        raises ``ValueError`` for invalid weights or scorer results.
 
     Notes
     -----
