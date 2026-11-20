@@ -43,7 +43,9 @@ fn matrix(value: &Value) -> Array2<f64> {
 /// Relabeling gives the DesignOptPy labels and moves each companion block with its group.
 ///
 /// Every case of `G055-canonicalize-with-arrays.json` gives the same labels and matrices (exact),
-/// or an input error where DesignOptPy raises `ValueError` (error class only).
+/// or an input error where DesignOptPy raises `ValueError` (error class only). The copy omits the
+/// cases of the former label-index error: the blocks now follow the label rank, and
+/// `G326-canonicalize-gapped-labels.json` covers gapped labels.
 /// Regression: blocks stay in the old order after relabeling, or invalid blocks pass silently.
 #[test]
 fn relabeling_moves_companion_blocks_with_their_groups() {
@@ -67,6 +69,47 @@ fn relabeling_moves_companion_blocks_with_their_groups() {
         }
         let (assignment, reordered) = result.unwrap_or_else(|error| panic!("{name}: {error}"));
         let expected = &case["expected"];
+        assert_eq!(assignment.groups(), labels(&expected["groups"]), "{name}");
+        let expected_arrays: Vec<Array2<f64>> = expected["arrays"]
+            .as_array()
+            .expect("expected arrays")
+            .iter()
+            .map(matrix)
+            .collect();
+        assert_eq!(reordered, expected_arrays, "{name}");
+    }
+}
+
+/// Gapped labels move each companion block by the rank of its label, as DesignOptPy does.
+///
+/// Every case of `G326-canonicalize-gapped-labels.json` gives the same labels and matrices (exact):
+/// labels `[9, 5, 9]` with `[[50, 51, 90, 91]]` give `[0, 1, 0]` and `[[90, 91, 50, 51]]`, and labels
+/// `[7, 3, 7, 4]` give the result of `[2, 0, 2, 1]`. A column count that is not a multiple of the label
+/// count is an input error with the DesignOptPy message.
+/// Regression: gapped labels raise, or a block moves by label value instead of rank.
+#[test]
+fn gapped_labels_match_reference_vectors() {
+    let file = reference_vectors("G326-canonicalize-gapped-labels.json");
+    for case in file["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("case name");
+        let arrays: Vec<Array2<f64>> = case["arrays"]
+            .as_array()
+            .expect("companion arrays")
+            .iter()
+            .map(matrix)
+            .collect();
+        let views: Vec<_> = arrays.iter().map(|array| array.view()).collect();
+        let result = canonicalize_assignment_with_arrays(&labels(&case["labels"]), &views);
+        let expected = &case["expected"];
+        if let Some(message) = expected.get("message") {
+            assert_eq!(expected["error_class"], "input", "{name}");
+            match result {
+                Err(DesignOptError::InvalidInput(actual)) => assert_eq!(actual, *message, "{name}"),
+                other => panic!("{name}: expected an input error, got {other:?}"),
+            }
+            continue;
+        }
+        let (assignment, reordered) = result.unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(assignment.groups(), labels(&expected["groups"]), "{name}");
         let expected_arrays: Vec<Array2<f64>> = expected["arrays"]
             .as_array()

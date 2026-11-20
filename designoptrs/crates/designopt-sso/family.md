@@ -11,9 +11,10 @@ Equal labels identify variants that share one component design.
 The first label is zero. Each later label introduces at most one new group.
 `canonicalize` relabels arbitrary nonnegative labels by first appearance.
 `canonicalize_assignment_with_arrays` also moves the column blocks of companion matrices with their groups.
-Each companion holds one equal-width block per distinct label, and block `j` belongs to label `j`.
+Each companion holds one equal-width block per distinct label, in ascending label order: block `j` belongs to
+the label of rank `j`. Gapped labels are valid, so labels `[9, 5, 9]` with `[[50, 51, 90, 91]]` give `[0, 1, 0]`
+and `[[90, 91, 50, 51]]`. Labels `0..k` keep the label-indexed layout, because their rank equals their value.
 After relabeling, block `g` holds the values of canonical group `g`, and every row is kept.
-With a companion, each label must index a block from zero.
 
 `vectors_for_assignment_scheme` packs values for one assignment.
 For each group in label order, it takes the value row of the pattern row that equals the group membership.
@@ -187,16 +188,22 @@ an outer linear description of the physical constraint such as catalogue hull fa
 In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
 The program minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`.
 Its point is the Chebyshev center, the center of the largest inscribed ball, so it lies far from every boundary.
-`s < 0` gives a point that is checked like every other witness; a passing point gives `LinearProgramWitness`.
+`s < 0` gives `Interior`, and its point is checked like every other witness; a passing point gives `LinearProgramWitness`.
 Otherwise the row multipliers are checked as a Farkas certificate in original units with rounding allowances that
 cover the planar membership allowance (`K = max(10, d + 2) * eps`), the rounding of the membership test, and the
 feasibility tolerance of the caller rows. A passing certificate gives `CertifiedInfeasible` with
 `CertifiedEmptyLinearProgram`. The certificate trusts no solver output: any multipliers that pass prove emptiness.
 Grouping caches the certified group and prunes its supersets, as for disjoint bounds.
-Anything else, including another region class (`NotApplicable`) or a set of zero measure such as two half-planes that
-share one line, keeps the earlier outcome. `CommonDesignResult::linear_program` holds the evidence, and
-`FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
+Without a certificate, the test is `Undecided`, for example for an intersection of zero volume such as two
+half-planes that share one line, or for a system that is empty only by a margin below the allowance of its caller
+rows. Its minimax-residual point (`minimax_point`, `s >= 0`) is checked like any witness as well, and a passing
+point also gives `LinearProgramWitness`: a point on a shared plane that every region accepts, or a design that the
+physical check accepts within `feasibility_tolerance`, becomes the witness. The check does not trust the program,
+so the point cannot be a false witness. A point that fails the check, an undecided test without a point, and an
+inapplicable test (`NotApplicable`) keep the earlier outcome. `CommonDesignResult::linear_program` holds the evidence,
+and `FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
 Result signal: a group that ended as a search miss can now be feasible or certified infeasible.
+The check of an undecided point costs at most one scored row and one physical call per test.
 `check_with_linear_program = false` keeps the sampled and numerical search alone.
 
 The program has one variable per free coordinate and one for `t = -s`; a fixed coordinate has no variable.
@@ -230,15 +237,15 @@ finite. With constraint generation it is the minimax point of the active rows of
 
 `linear_program_placement` selects when the test runs. `AfterScoreSearch` is the default.
 `BeforeScoreSearch` runs it after the retained rows and before the score search. A certificate then ends the
-search without the score search, its callbacks, and its random draws; a checked interior point becomes the
-witness and the solver start. A subset that the score search alone resolves pays one program more.
-`WitnessBeforeScoreSearch` also returns a checked interior point without the score search. Its witness is the
-Chebyshev center, not the design with the best aggregate score, so it reduces search thoroughness.
-The score search remains the fallback for an undecided or inapplicable test and for a point that fails its check.
+search without the score search, its callbacks, and its random draws; a checked program point (interior or
+undecided) becomes the witness and the solver start. A subset that the score search alone resolves pays one program more.
+`WitnessBeforeScoreSearch` also returns a checked program point without the score search. Its witness is the
+program point, not the design with the best aggregate score, so it reduces search thoroughness.
+The score search remains the fallback for an inapplicable test, a test without a point, and a point that fails its check.
 
 Inside one grouping or family call, the evidence of a subset that ended as a search miss is kept.
 A repeated search of that subset reuses it instead of solving the same program again, and counts it in
-`linear_program_reuses`. An interior point is still checked again, because callbacks can hold state.
+`linear_program_reuses`. Its point (interior or undecided) is still checked again, because callbacks can hold state.
 A certificate lists the regions whose rows carry it (`certificate_regions`). When they form a smaller subset,
 grouping tests that subset with its own common bounds. A passing certificate stores it as certified
 infeasible, so each of its supersets is pruned without a search. Such core subsets appear in `subset_results`.

@@ -507,6 +507,8 @@ pub struct CommonDesignOptions {
 ///
 /// The test runs only when the retained rows kept no witness. Its certificate of emptiness is a
 /// proof, so an earlier test never changes the outcome of an empty subset. It changes which work runs.
+/// The program point of the test is its witness candidate: the Chebyshev center of an interior test or
+/// the minimax-residual point of an undecided test. The search checks it like every other witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LinearProgramPlacement {
@@ -516,13 +518,13 @@ pub enum LinearProgramPlacement {
     AfterScoreSearch,
     /// Run the test before the score search. A certificate of emptiness then ends the search without
     /// the score search, so its callbacks, evaluations, and random draws do not occur. A checked
-    /// interior point becomes the witness and the solver start (unless `initial_design` is given);
+    /// program point becomes the witness and the solver start (unless `initial_design` is given);
     /// the score search can still replace it with a better design. Cost: a subset that the score
     /// search alone would resolve pays one linear program more. The test does not run a second time.
     BeforeScoreSearch,
-    /// As `BeforeScoreSearch`, and a checked interior point ends the search without the score search.
-    /// The score search remains the fallback for an undecided or inapplicable test and for a point
-    /// that fails its check. Tradeoff: the witness is the Chebyshev center, not the design with the
+    /// As `BeforeScoreSearch`, and a checked program point ends the search without the score search.
+    /// The score search remains the fallback for an inapplicable test, a test without a point, and a
+    /// point that fails its check. Tradeoff: the witness is the program point, not the design with the
     /// best aggregate score, so witness designs, scores, reasons, and later solver starts change, and
     /// fewer random numbers are drawn. This reduces search thoroughness.
     WitnessBeforeScoreSearch,
@@ -686,7 +688,8 @@ pub enum CommonDesignReason {
     SampledWitness,
     /// A caller-supplied finder returned this answer.
     ConfiguredFinder,
-    /// The Chebyshev center of the linear-program test met the requirements of every region.
+    /// The verified point of the linear-program test met the requirements of every region: the Chebyshev
+    /// center of an interior test or the minimax-residual point of an undecided test.
     LinearProgramWitness,
     /// A checked Farkas certificate of the linear-program test proves that the regions share no design.
     CertifiedEmptyLinearProgram,
@@ -964,7 +967,12 @@ pub fn find_common_design<'a, R: Rng>(
 /// Steps: (1) classify the known designs and the retained inside rows; (2) test the physical
 /// constraint on the qualifying rows in rank order, and keep the first row that passes; (3) by option,
 /// run the linear-program test before the score search; (4) run the score search; (5) run the
-/// linear-program test last when no step kept a witness. See `LinearProgramPlacement`.
+/// linear-program test last when no step kept a witness. See `LinearProgramPlacement`. The linear-program
+/// steps check the program point like any witness: the Chebyshev center of an interior test or the
+/// minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgramWitness`.
+///
+/// The variant score of `options` (rules and weights) and of `execution.variant_scorers` ranks the rows,
+/// the solver points, and the refinement; membership alone decides feasibility.
 pub fn find_common_design_with_execution<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &CommonDesignOptions,
@@ -987,7 +995,8 @@ pub fn find_common_design_with_execution<R: Rng>(
 /// `reuse.linear_program` is the evidence of an earlier test of the same regions, common bounds, caller
 /// rows, and tolerance. The test reads no callback and draws no random number, so a repeat gives the same
 /// evidence. The search then reuses it instead of solving the program again, and counts it in
-/// `linear_program_reuses`. An interior point is still checked again, because the callbacks can hold state.
+/// `linear_program_reuses`. The point of a stored test (the interior point or the minimax point of an
+/// undecided test) is still checked again, because the callbacks can hold state.
 /// `reuse.pool` supplies stored classifications of the known designs and retained rows (see
 /// `PoolClassifications`). Only newly classified cells count in `classification_cells`.
 pub(super) fn find_common_design_reusing<R: Rng>(
@@ -1104,8 +1113,9 @@ pub(super) fn find_common_design_reusing<R: Rng>(
     );
     let mut certified_empty = false;
     let mut linear_program_done = false;
-    // Run or reuse the linear-program test once, then check an interior point like every other witness.
-    // Return the checked witness and its score, and whether the test certified emptiness.
+    // Run or reuse the linear-program test once, then check its point like every other witness: the
+    // interior point, or the minimax point of an undecided test. Return the checked witness and its
+    // score, and whether the test certified emptiness.
     let linear_program_step = |context: &mut CommonCalls<'_, '_, '_, '_>,
                                result: &mut CommonDesignResult|
      -> Result<(Option<Witness>, bool)> {
@@ -1123,22 +1133,26 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             evidence
         };
         let mut witness = None;
-        let mut empty = false;
-        match (evidence.outcome, &evidence.point) {
-            (PolyhedralOutcome::Interior, Some(point)) => {
-                // The program point is checked like every other witness.
-                let signed = context.point_score(point.view())?;
-                if signed <= 0.0
-                    && context
-                        .physical(point.view())?
-                        .iter()
-                        .all(|&value| value <= options.feasibility_tolerance)
-                {
-                    witness = Some((point.clone(), signed));
-                }
+        let empty = evidence.outcome == PolyhedralOutcome::Empty;
+        // The witness candidate: the Chebyshev center of an interior test, or the minimax-residual point
+        // of an undecided test. An empty test proves emptiness, and the other decisions have no candidate.
+        let candidate = match evidence.outcome {
+            PolyhedralOutcome::Interior => evidence.point.as_ref(),
+            PolyhedralOutcome::Undecided => evidence.minimax_point.as_ref(),
+            PolyhedralOutcome::Empty | PolyhedralOutcome::NotApplicable => None,
+        };
+        if let Some(point) = candidate {
+            // The program point is checked like every other witness. The check does not trust the
+            // program, so a point of a row subset or of a zero-volume intersection cannot be a false witness.
+            let signed = context.point_score(point.view())?;
+            if signed <= 0.0
+                && context
+                    .physical(point.view())?
+                    .iter()
+                    .all(|&value| value <= options.feasibility_tolerance)
+            {
+                witness = Some((point.clone(), signed));
             }
-            (PolyhedralOutcome::Empty, _) => empty = true,
-            _ => {}
         }
         result.linear_program = Some(evidence);
         Ok((witness, empty))

@@ -1,0 +1,112 @@
+{
+  "description": "find_common_design checks the minimax point of an undecided linear-program test as a witness: score at most zero, exact bounds, and physical residuals C @ x - c at most the tolerance. The caller rows A @ x <= b feed the test. Feasibility and the test decision compare exactly; the design with absolute tolerance 1e-9.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "(a) the physical residuals are the caller rows",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "caller_rows": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.40000050000000004
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "physical_residual_rows": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.40000050000000004
+        ]
+      },
+      "options": {
+        "check_existing_samples": false,
+        "check_score_optimization": false
+      },
+      "expected": {
+        "feasible": true,
+        "design": [
+          0.40000025000000006
+        ],
+        "linear_program_decision": "undecided"
+      }
+    },
+    {
+      "name": "(b) the physical residual is 1 everywhere",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "caller_rows": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.40000050000000004
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "physical_residual_rows": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            0.0
+          ]
+        },
+        "rhs": [
+          -1.0
+        ]
+      },
+      "options": {
+        "check_existing_samples": false,
+        "check_score_optimization": false
+      },
+      "expected": {
+        "feasible": false,
+        "design": {
+          "state": "unavailable"
+        },
+        "linear_program_decision": "undecided"
+      }
+    }
+  ]
+}

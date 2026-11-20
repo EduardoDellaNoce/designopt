@@ -500,3 +500,72 @@ fn equality_rows_match_reference_vectors() {
 fn minimax_point_matches_reference_vectors() {
     check_polyhedral_cases("G060-minimax-point.json");
 }
+
+/// The common-design search checks the minimax point of an undecided test like any witness.
+///
+/// Cases of `G325-undecided-linear-program-witness.json`: one bounding-box region on `[0, 1]`, the caller rows
+/// `x <= 0.4` and `x >= 0.4 + 5e-7` (empty only by a margin below the tolerance `1e-6`), no retained rows,
+/// and no score search. (a) The physical residuals are the caller rows: the minimax point `0.4 + 2.5e-7`
+/// meets them within the tolerance, so it is the witness (`LinearProgramWitness`). (b) The physical residual
+/// is 1 everywhere: the point fails the check, and the search stays a miss (`ScoreSearchDisabled`). Both
+/// tests are undecided. The decisions compare exactly and the design with the absolute tolerance 1e-9.
+/// Regression: the point of an undecided test is ignored, or a point that fails its check becomes a witness.
+#[test]
+fn undecided_program_point_matches_reference_vectors() {
+    for case in reference_vectors("G325-undecided-linear-program-witness.json")["cases"]
+        .as_array()
+        .unwrap()
+    {
+        let label = case["name"].as_str().unwrap();
+        let (region, _) = bounds_region(case);
+        let (matrix, rhs) = caller_rows(&case["caller_rows"]).unwrap();
+        let (coefficients, offsets) = caller_rows(&case["physical_residual_rows"]).unwrap();
+        let options = CommonDesignOptions {
+            check_existing_samples: case["options"]["check_existing_samples"].as_bool().unwrap(),
+            check_score_optimization: case["options"]["check_score_optimization"]
+                .as_bool()
+                .unwrap(),
+            feasibility_tolerance: number(&case["feasibility_tolerance"]),
+            physical_linear_rows: Some(LinearInequalities { matrix, rhs }),
+            ..CommonDesignOptions::default()
+        };
+        let mut physical = |point: ndarray::ArrayView1<'_, f64>| {
+            Ok((coefficients.dot(&point) - &offsets).to_vec())
+        };
+        let regions: [&dyn CandidateRegion; 1] = [&region];
+        let result = find_common_design(
+            &regions,
+            &options,
+            &mut ChaCha8Rng::seed_from_u64(8),
+            Some(&mut physical),
+            None,
+        )
+        .unwrap();
+        let expected = &case["expected"];
+        assert_eq!(
+            serde_json::to_value(result.linear_program.as_ref().unwrap().outcome).unwrap(),
+            expected["linear_program_decision"],
+            "{label}"
+        );
+        let feasible = expected["feasible"].as_bool().unwrap();
+        assert_eq!(
+            result.outcome == SearchOutcome::Feasible,
+            feasible,
+            "{label}"
+        );
+        if feasible {
+            assert_eq!(
+                result.reason,
+                CommonDesignReason::LinearProgramWitness,
+                "{label}"
+            );
+        } else {
+            assert_eq!(
+                result.reason,
+                CommonDesignReason::ScoreSearchDisabled,
+                "{label}"
+            );
+        }
+        assert_optional_vector(result.design.as_ref(), &expected["design"], label);
+    }
+}
