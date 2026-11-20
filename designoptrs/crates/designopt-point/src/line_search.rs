@@ -5,8 +5,8 @@
 
 use crate::PointBounds;
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, bounded_step_point,
-    calculate_gradient, maximum_step as bounded_maximum, validate_domain,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DerivativeControls, FirstDerivativeStencil,
+    bounded_step_point, calculate_gradient, maximum_step as bounded_maximum, validate_domain,
 };
 use designopt_core::{DesignOptError, Result};
 use nalgebra::Matrix3;
@@ -381,17 +381,21 @@ pub fn backtracking_search(
             || PointBounds::unbounded(start.len()),
             |domain| Ok(domain.clone()),
         )?;
+        // The directional derivative keeps the nominal central stencil with its relative step.
         calculate_gradient(
             &mut calls,
             &start,
             value,
             &derivative_bounds,
-            &CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
-            &CoordinateControl::Scalar(1.0),
+            &DerivativeControls::nominal(
+                &CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
+                &CoordinateControl::Scalar(1.0),
+            ),
             FirstDerivativeStencil::Central,
             &mut None,
         )?
         .expect("unlimited derivative boundary")
+        .value
         .dot(&direction)
     };
     if !derivative.is_finite() {

@@ -7,14 +7,15 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
-use designopt_core::{DesignOptError, Result};
+use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::differentiation::{
-    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
-    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, bounded_step_point,
-    calculate_axial_stage, calculate_gradient, calculate_solver_hessian, complete_axial_hessian,
-    maximum_step, projected_gradient_norm, stable_norm, validate_domain,
+    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
+    bounded_step_point, calculate_axial_stage, calculate_gradient, calculate_solver_hessian,
+    complete_axial_hessian, maximum_step, projected_gradient_norm, stable_norm, validate_domain,
+    validate_evaluation_batch_size, validate_first_derivative_points, validate_hessian_points,
 };
 use crate::evaluation::CountedObjective;
 use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
@@ -28,19 +29,47 @@ pub struct TrustRegionOptions {
     pub max_evaluations: Option<usize>,
     /// Finite nonnegative projected-gradient tolerance, scaled by max(1, initial norm).
     pub gradient_tolerance: f64,
-    /// Positive finite relative numerical gradient step.
+    /// Positive finite numerical gradient step: relative, or absolute when `use_relative_step_size` is false.
     pub gradient_step: CoordinateControl,
-    /// Positive finite relative numerical Hessian step.
+    /// Positive finite numerical Hessian step: relative, or absolute when `use_relative_step_size` is false.
     pub hessian_step: CoordinateControl,
-    /// Positive scalar/vector coordinate magnitude near zero.
+    /// Positive scalar/vector coordinate magnitude of relative steps, used near zero.
     pub typical_x: CoordinateControl,
     /// Difference formula of the numerical gradient. `Central` is the default.
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
     /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
-    /// the counts, and the status. With equal gradient and Hessian steps and no derivative
-    /// callbacks, the gradient comes from the Hessian axial samples, so this choice does not apply.
+    /// the counts, and the status. With equal gradient and Hessian steps, no general offsets, and
+    /// no derivative callbacks, the gradient comes from the Hessian axial samples, so this choice
+    /// does not apply.
     pub gradient_stencil: FirstDerivativeStencil,
+    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    ///
+    /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`.
+    /// With offsets, the gradient and the Hessian are computed separately. Tradeoff: more rows per
+    /// gradient, and the default step suits the three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the numerical Hessian, or None (the default) for the nominal stencil.
+    ///
+    /// At least three distinct finite integers; they require `HessianDifferences::ObjectiveFourProbe`.
+    /// Tradeoff: about `n^2` times the rows of one offset per Hessian.
+    pub hessian_relative_points: Option<Array1<f64>>,
+    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    ///
+    /// It applies to every finite-difference derivative of the run. Tradeoff: an absolute step can
+    /// round away at large coordinates; the representability check then returns a numerical error.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted objective batch of a derivative sweep.
+    ///
+    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
+    /// consecutive chunk of at most `k` rows separately. `Some(0)` is invalid.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference records of the numerical derivatives in the iteration records.
+    ///
+    /// False is the default. A rejected trial reuses the derivatives of its unchanged design, so
+    /// its record holds none. Tradeoff: a Hessian record holds about `2 n^2` rows per iteration;
+    /// counts, iterates, and statuses do not change.
+    pub retain_derivative_records: bool,
     /// Numerical Hessian formula without a Hessian callback. `ObjectiveFourProbe` is the default.
     ///
     /// `ObjectiveTwoProbe` evaluates about half the objective rows per Hessian with larger
@@ -78,6 +107,11 @@ impl Default for TrustRegionOptions {
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
             gradient_stencil: FirstDerivativeStencil::Central,
+            gradient_relative_points: None,
+            hessian_relative_points: None,
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_derivative_records: false,
             hessian_differences: HessianDifferences::ObjectiveFourProbe,
             initial_radius: 1.0,
             maximum_radius: 100.0,
@@ -93,8 +127,18 @@ impl Default for TrustRegionOptions {
 }
 
 impl TrustRegionOptions {
-    /// Validate ordered finite radii, derivative steps, residual controls, and history settings.
+    /// Validate ordered finite radii, derivative steps and stencils, residual controls, and history settings.
     pub fn validate(&self) -> Result<()> {
+        validate_first_derivative_points(
+            self.gradient_relative_points.as_ref(),
+            "gradient_relative_points",
+            self.gradient_stencil,
+        )?;
+        validate_hessian_points(
+            self.hessian_relative_points.as_ref(),
+            self.hessian_differences,
+        )?;
+        validate_evaluation_batch_size(self.evaluation_batch_size)?;
         self.gradient_step.validate("gradient_step")?;
         self.hessian_step.validate("hessian_step")?;
         self.typical_x.validate("typical_x")?;
@@ -168,6 +212,16 @@ pub struct TrustRegionIteration {
     pub gradient: Option<Array1<f64>>,
     /// Starting symmetric Hessian when derivative diagnostics are enabled.
     pub hessian: Option<Array2<f64>>,
+    /// Finite-difference record of the gradient computed for this trial, with `retain_derivative_records`.
+    ///
+    /// None without the switch, for an analytic gradient, and for a trial that reuses the gradient
+    /// of a rejected trial. With the shared Hessian sweep it is a copy of `hessian_record`.
+    pub gradient_record: Option<StencilDerivativeResult>,
+    /// Finite-difference record of the objective Hessian computed for this trial, with the switch.
+    ///
+    /// None without the switch, for a Hessian callback, for `GradientDifferences`, and for a
+    /// trial that reuses the Hessian of a rejected trial.
+    pub hessian_record: Option<StencilDerivativeResult>,
     /// Proposed bounded design, whether accepted or rejected.
     pub trial_point: Array1<f64>,
     /// Trial scalar, unavailable when the budget prevented its call.
@@ -280,11 +334,14 @@ pub fn trust_region(
             "hessian_differences GradientDifferences requires a gradient callback".into(),
         ));
     }
-    // With equal steps and no derivative callbacks, the Hessian axial samples also give the
-    // gradient. The axial stage runs before the stationarity test; the mixed stage runs after it.
+    // With equal steps, nominal stencils, and no derivative callbacks, the Hessian axial samples
+    // also give the gradient. The axial stage runs before the stationarity test; the mixed stage
+    // runs after it. General offsets compute the gradient and the Hessian separately.
     let dimension = current.len();
     let shared_stencil = gradient_callback.is_none()
         && hessian_callback.is_none()
+        && options.gradient_relative_points.is_none()
+        && options.hessian_relative_points.is_none()
         && matches!(
             (
                 options.gradient_step.expand(dimension, "gradient_step"),
@@ -292,11 +349,25 @@ pub fn trust_region(
             ),
             (Ok(gradient_step), Ok(hessian_step)) if gradient_step == hessian_step
         );
-    let hessian_controls = HessianControls {
-        relative_step: &options.hessian_step,
+    let diagnostics = options.retain_history || progress.is_some();
+    let gradient_controls = DerivativeControls {
+        step: &options.gradient_step,
         typical_x: &options.typical_x,
+        use_relative_step_size: options.use_relative_step_size,
+        relative_points: options.gradient_relative_points.as_ref(),
+        evaluation_batch_size: options.evaluation_batch_size,
+        retain_record: diagnostics && options.retain_derivative_records,
+    };
+    let hessian_controls = HessianControls {
+        derivative: DerivativeControls {
+            step: &options.hessian_step,
+            relative_points: options.hessian_relative_points.as_ref(),
+            ..gradient_controls
+        },
         differences: options.hessian_differences,
     };
+    // The record of the gradient that the next trial record uses.
+    let mut gradient_record: Option<StencilDerivativeResult> = None;
     let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut gradient: Option<Array1<f64>> = None;
@@ -313,7 +384,6 @@ pub fn trust_region(
         OptimizationStatus::MaxEvaluations
     };
     let mut message = "Maximum model trials reached without a stationarity certificate.";
-    let diagnostics = options.retain_history || progress.is_some();
 
     for iteration in 1..=options.max_iterations {
         let Some(current_value) = value else { break };
@@ -323,11 +393,17 @@ pub fn trust_region(
                 &current,
                 current_value,
                 bounds,
-                options,
+                &gradient_controls,
+                &hessian_controls.derivative,
+                options.gradient_stencil,
                 shared_stencil,
                 &mut axial,
                 &mut gradient_callback,
-            )?;
+            )?
+            .map(|computed| {
+                gradient_record = computed.record;
+                computed.value
+            });
         }
         let Some(g) = gradient.as_ref() else {
             status = OptimizationStatus::MaxEvaluations;
@@ -341,14 +417,17 @@ pub fn trust_region(
             message = "Stable projected gradient is within gradient_tolerance.";
             break;
         }
+        // Only a newly computed Hessian has a record in this trial.
+        let mut hessian_record = None;
         if hessian.is_none() {
-            hessian = match axial.take() {
+            let computed = match axial.take() {
                 Some(stage) => complete_axial_hessian(
                     &mut calls,
                     &current,
                     bounds,
                     stage,
                     options.hessian_differences,
+                    &hessian_controls.derivative,
                 )?,
                 None => calculate_solver_hessian(
                     &mut calls,
@@ -361,6 +440,14 @@ pub fn trust_region(
                     &mut gradient_callback,
                 )?,
             };
+            hessian = computed.map(|computed| {
+                hessian_record = computed.record;
+                computed.value
+            });
+            if shared_stencil {
+                // The gradient came from the axial samples of this sweep, so it shares its evidence.
+                gradient_record = hessian_record.clone();
+            }
         }
         let Some(h) = hessian.as_ref() else {
             status = OptimizationStatus::MaxEvaluations;
@@ -462,6 +549,8 @@ pub fn trust_region(
             objective_value: next_value,
             gradient: (diagnostics && options.retain_derivatives).then(|| g.clone()),
             hessian: (diagnostics && options.retain_derivatives).then(|| h.clone()),
+            gradient_record: gradient_record.take(),
+            hessian_record,
             trial_point: trial,
             trial_objective_value: trial_value,
             search_direction: displacement,
@@ -509,11 +598,17 @@ pub fn trust_region(
                 &current,
                 next_value,
                 bounds,
-                options,
+                &gradient_controls,
+                &hessian_controls.derivative,
+                options.gradient_stencil,
                 shared_stencil,
                 &mut axial,
                 &mut gradient_callback,
-            )?;
+            )?
+            .map(|computed| {
+                gradient_record = computed.record;
+                computed.value
+            });
             let Some(new_gradient) = gradient.as_ref() else {
                 status = OptimizationStatus::MaxEvaluations;
                 break;
@@ -562,39 +657,37 @@ pub fn trust_region(
 
 /// Calculate the gradient at a trust-region design. None indicates a denied objective row.
 ///
-/// Shared mode evaluates the axial Hessian samples, keeps them in `axial` for the later mixed
-/// stage, and returns their gradient. Otherwise the analytic callback or the selected gradient
-/// stencil gives the gradient, and `axial` stays empty.
+/// Shared mode evaluates the axial Hessian samples with the Hessian controls, keeps them in
+/// `axial` for the later mixed stage, and returns their gradient without a record (the Hessian
+/// record covers it). Otherwise the analytic callback, the general offsets, or the selected
+/// gradient stencil gives the gradient with its optional record, and `axial` stays empty.
 #[allow(clippy::too_many_arguments)]
 fn trust_gradient(
     calls: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     value: f64,
     bounds: &PointBounds,
-    options: &TrustRegionOptions,
+    gradient_controls: &DerivativeControls<'_>,
+    hessian_controls: &DerivativeControls<'_>,
+    stencil: FirstDerivativeStencil,
     shared_stencil: bool,
     axial: &mut Option<AxialStage>,
     callback: &mut Option<&mut dyn Gradient>,
-) -> Result<Option<Array1<f64>>> {
+) -> Result<Option<RecordedDerivative<Array1<f64>>>> {
     if shared_stencil {
-        *axial = calculate_axial_stage(
-            calls,
-            point,
-            value,
-            bounds,
-            &options.hessian_step,
-            &options.typical_x,
-        )?;
-        return Ok(axial.as_ref().map(|stage| stage.gradient.clone()));
+        *axial = calculate_axial_stage(calls, point, value, bounds, hessian_controls)?;
+        return Ok(axial.as_ref().map(|stage| RecordedDerivative {
+            value: stage.gradient.clone(),
+            record: None,
+        }));
     }
     calculate_gradient(
         calls,
         point,
         value,
         bounds,
-        &options.gradient_step,
-        &options.typical_x,
-        options.gradient_stencil,
+        gradient_controls,
+        stencil,
         callback,
     )
 }

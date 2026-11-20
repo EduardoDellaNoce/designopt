@@ -3,8 +3,12 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignOptError, Result};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use designopt_core::{
+    DerivativeOrder, DesignOptError, Result, StencilDerivativeResult,
+    StencilDifferentiationOptions, StencilDifferentiationPlan, StencilStepSize,
+    finite_differences_coefficients_with_diagnostics,
+};
+use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, Axis, Slice};
 use std::cmp::Ordering;
 
 use crate::PointBounds;
@@ -211,10 +215,310 @@ pub(crate) fn validate_domain(
 /// weights are zero, so only gradient and Jacobian sweeps use them.
 #[derive(Clone, Copy, Debug)]
 struct Stencil {
+    /// Nominal offsets of the three slots in units of `step`. A forward stencil repeats offset zero.
+    nominal: [f64; 3],
     probes: [f64; 3],
     first: [f64; 3],
     second: [f64; 3],
     step: f64,
+}
+
+/// Validate optional general stencil offsets of a solver derivative before model work.
+///
+/// Inputs: the offsets or None, the field name for the message, and the smallest number of offsets
+/// (2 for gradients and Jacobians, 3 for Hessians). Output: `Ok` for None or for at least `minimum`
+/// distinct finite integer values; otherwise `InvalidInput`. Moment and representability checks
+/// run later in the core plan, at the design.
+pub(crate) fn validate_relative_points(
+    points: Option<&Array1<f64>>,
+    name: &str,
+    minimum: usize,
+) -> Result<()> {
+    let Some(points) = points else {
+        return Ok(());
+    };
+    let distinct = (0..points.len()).all(|i| (i + 1..points.len()).all(|j| points[i] != points[j]));
+    if points.len() < minimum
+        || !distinct
+        || points
+            .iter()
+            .any(|value| !value.is_finite() || value.fract() != 0.0)
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} must hold at least {minimum} distinct finite integer offsets"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate optional gradient or Jacobian offsets and their conflict with the forward stencil.
+///
+/// Output: `Ok` for None, or for at least two distinct finite integers with the central stencil;
+/// otherwise `InvalidInput`. A general stencil replaces the nominal one, so a forward choice would
+/// be an unused input.
+pub(crate) fn validate_first_derivative_points(
+    points: Option<&Array1<f64>>,
+    name: &str,
+    stencil: FirstDerivativeStencil,
+) -> Result<()> {
+    validate_relative_points(points, name, 2)?;
+    if points.is_some() && stencil == FirstDerivativeStencil::Forward {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} requires the central first-derivative stencil"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate optional Hessian offsets and their conflict with the other numerical Hessian formulas.
+///
+/// Output: `Ok` for None, or for at least three distinct finite integers with
+/// `HessianDifferences::ObjectiveFourProbe`; otherwise `InvalidInput`.
+pub(crate) fn validate_hessian_points(
+    points: Option<&Array1<f64>>,
+    differences: HessianDifferences,
+) -> Result<()> {
+    validate_relative_points(points, "hessian_relative_points", 3)?;
+    if points.is_some() && differences != HessianDifferences::ObjectiveFourProbe {
+        return Err(DesignOptError::InvalidInput(
+            "hessian_relative_points requires HessianDifferences::ObjectiveFourProbe".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate an optional row cap per objective batch: None, or a positive count.
+pub(crate) fn validate_evaluation_batch_size(size: Option<usize>) -> Result<()> {
+    if size == Some(0) {
+        return Err(DesignOptError::InvalidInput(
+            "evaluation_batch_size must be positive when supplied".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Name the numerical controls of one solver derivative: step, step mode, stencil, row cap, and record.
+///
+/// Behavior: `relative_points == None` keeps the nominal stencils of this module. Offsets select a
+/// general stencil of the core plan `designopt_core::StencilDifferentiationPlan`, fitted inside the
+/// bounds, with the known value at the design as its base value. The physical step of coordinate i
+/// is `step_i * max(|x_i|, typical_x_i)` with `use_relative_step_size`, else `step_i`.
+/// `evaluation_batch_size == None` admits one sweep as one counted batch; `Some(k)` admits and
+/// evaluates each consecutive chunk of at most k rows separately.
+#[derive(Clone, Copy)]
+pub(crate) struct DerivativeControls<'a> {
+    /// Positive finite base step: relative, or absolute when `use_relative_step_size` is false.
+    pub(crate) step: &'a CoordinateControl,
+    /// Positive finite coordinate magnitude of relative steps. Unused for absolute steps.
+    pub(crate) typical_x: &'a CoordinateControl,
+    /// True scales the step by `max(|x_i|, typical_x_i)`; false uses it as the physical step.
+    pub(crate) use_relative_step_size: bool,
+    /// Distinct integer offsets of a general stencil, or None for the nominal stencil.
+    pub(crate) relative_points: Option<&'a Array1<f64>>,
+    /// Largest number of rows in one counted objective batch, or None for one batch per sweep.
+    pub(crate) evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference record of the derivative.
+    pub(crate) retain_record: bool,
+}
+
+impl<'a> DerivativeControls<'a> {
+    /// Return the controls of the nominal stencil with relative steps, one batch, and no record.
+    pub(crate) fn nominal(step: &'a CoordinateControl, typical_x: &'a CoordinateControl) -> Self {
+        Self {
+            step,
+            typical_x,
+            use_relative_step_size: true,
+            relative_points: None,
+            evaluation_batch_size: None,
+            retain_record: false,
+        }
+    }
+
+    /// Return the requested physical step of every coordinate, before bound fitting.
+    ///
+    /// The value is `step_i * max(|x_i|, typical_x_i)` in the relative mode and `step_i` in the
+    /// absolute mode, for every coordinate, a fixed one included. Records keep these steps.
+    pub(crate) fn requested_steps(&self, point: &Array1<f64>) -> Result<Array1<f64>> {
+        let steps = self
+            .step
+            .expand(point.len(), step_name(self.use_relative_step_size))?;
+        if !self.use_relative_step_size {
+            return Ok(steps);
+        }
+        let typical = self.typical_x.expand(point.len(), "typical_x")?;
+        Ok(Array1::from_iter(
+            (0..point.len()).map(|i| steps[i] * point[i].abs().max(typical[i])),
+        ))
+    }
+}
+
+/// Name the step control of a sweep in messages: `relative_step` or `absolute step`.
+fn step_name(use_relative_step_size: bool) -> &'static str {
+    if use_relative_step_size {
+        "relative_step"
+    } else {
+        "absolute step"
+    }
+}
+
+/// A counted row evaluator of the derivative sweeps: one output row per design row, or None
+/// when the evaluation budget denied the batch.
+pub(crate) type RowEvaluator<'a> =
+    dyn FnMut(ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>> + 'a;
+
+/// A gradient and a symmetric Hessian with its optional record, from one second-order sweep.
+type GradientAndHessian = (Array1<f64>, RecordedDerivative<Array2<f64>>);
+
+/// A completed solver derivative with its optional finite-difference record.
+pub(crate) struct RecordedDerivative<T> {
+    /// The derivative: a gradient vector, a Jacobian, or a symmetric Hessian.
+    pub(crate) value: T,
+    /// The record of its probes, or None without record retention or for an analytic derivative.
+    pub(crate) record: Option<StencilDerivativeResult>,
+}
+
+/// Evaluate design rows through a counted row evaluator, in one call or in chunks of at most `batch` rows.
+///
+/// Inputs: a nonempty design matrix, the optional row cap, and the evaluator, which returns one
+/// output row per design or None for a denied batch. Output: the stacked outputs in row order, or
+/// None as soon as one chunk is denied. Chunks evaluated before a denial stay counted.
+pub(crate) fn evaluate_in_chunks(
+    points: ArrayView2<'_, f64>,
+    batch: Option<usize>,
+    evaluate: &mut RowEvaluator<'_>,
+) -> Result<Option<Array2<f64>>> {
+    let size = batch.unwrap_or(points.nrows()).max(1);
+    if size >= points.nrows() {
+        return evaluate(points);
+    }
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < points.nrows() {
+        let end = (start + size).min(points.nrows());
+        let Some(values) = evaluate(points.slice_axis(Axis(0), Slice::from(start..end)))? else {
+            return Ok(None);
+        };
+        if values.nrows() != end - start
+            || parts
+                .first()
+                .is_some_and(|first: &Array2<f64>| first.ncols() != values.ncols())
+        {
+            return Err(DesignOptError::Evaluation(
+                "derivative batches must keep one output row per design and a fixed width".into(),
+            ));
+        }
+        parts.push(values);
+        start = end;
+    }
+    let views: Vec<_> = parts.iter().map(|part| part.view()).collect();
+    Ok(Some(
+        ndarray::concatenate(Axis(0), &views).expect("chunks share their width"),
+    ))
+}
+
+/// Differentiate a solver callback at one design with a general stencil of the core plan.
+///
+/// Inputs: the finite design inside `bounds`, the derivative order, the controls with their
+/// offsets, the known finite output row at the design (its base value), and the counted row
+/// evaluator. The plan fits the offsets inside the bounds and replaces its base row with the known
+/// row. Its rows go to the evaluator in one call, or in chunks of `evaluation_batch_size` rows. A
+/// plan without rows (no free coordinate) makes no call and assembles from an empty matrix.
+/// Output: the core result of the single design, whose trace is kept only with `retain_record`,
+/// or None when the evaluator denied a chunk. Its `batch_metadata` is empty: solver callbacks
+/// supply no call metadata. Errors: the plan rejects the offsets or the steps, or the outputs are
+/// not finite.
+pub(crate) fn general_stencil_derivative(
+    point: &Array1<f64>,
+    bounds: Option<&PointBounds>,
+    order: DerivativeOrder,
+    controls: &DerivativeControls<'_>,
+    offsets: &Array1<f64>,
+    known: Array1<f64>,
+    evaluate: &mut RowEvaluator<'_>,
+) -> Result<Option<StencilDerivativeResult>> {
+    validate_domain(point.view(), bounds)?;
+    let width = known.len();
+    let options = StencilDifferentiationOptions {
+        relative_points: offsets.clone(),
+        step_size: StencilStepSize::Fixed(
+            controls
+                .step
+                .expand(point.len(), step_name(controls.use_relative_step_size))?,
+        ),
+        relative_step: controls.use_relative_step_size,
+        typical_x: Some(controls.typical_x.expand(point.len(), "typical_x")?),
+        lower_bound: bounds.map(|domain| domain.lower().to_owned()),
+        upper_bound: bounds.map(|domain| domain.upper().to_owned()),
+        retain_evaluation_trace: controls.retain_record,
+        base_value: Some(vec![known]),
+        ..Default::default()
+    };
+    let plan = StencilDifferentiationPlan::new(point.view().insert_axis(Axis(0)), order, &options)?;
+    let points = plan.evaluation_points();
+    let values = if points.nrows() == 0 {
+        Array2::zeros((0, width))
+    } else {
+        let Some(values) =
+            evaluate_in_chunks(points.view(), controls.evaluation_batch_size, evaluate)?
+        else {
+            return Ok(None);
+        };
+        values
+    };
+    plan.from_function_values(values.view()).map(Some)
+}
+
+/// Build the record of a nominal sweep: probes, outputs, requested offsets and steps, and conditioning.
+///
+/// Inputs: the design, its stencils, the controls, the stencil kind, the evaluated probe designs and
+/// their outputs (one row per probe, a known center adds no row), and the derivatives with shapes
+/// `(1, outputs, n)` and optionally `(1, 1, n, n)`. The requested offsets are `[0, 1]` for the
+/// forward stencil and `[-1, 0, 1]` otherwise. The reciprocal condition is the smallest estimate of
+/// `finite_differences_coefficients_with_diagnostics` (order 1, threshold 1e-12) over the applied
+/// nominal offsets of the free coordinates, or one without a free coordinate.
+#[allow(clippy::too_many_arguments)]
+fn nominal_record(
+    point: &Array1<f64>,
+    stencils: &[Stencil],
+    controls: &DerivativeControls<'_>,
+    kind: FirstDerivativeStencil,
+    evaluation_points: Array2<f64>,
+    function_values: Array2<f64>,
+    jacobian: Array3<f64>,
+    hessian: Option<Array4<f64>>,
+) -> Result<StencilDerivativeResult> {
+    let mut reciprocal_condition = 1.0_f64;
+    for stencil in stencils.iter().filter(|stencil| stencil.step != 0.0) {
+        let mut offsets: Vec<f64> = Vec::with_capacity(3);
+        for offset in stencil.nominal {
+            if !offsets.contains(&offset) {
+                offsets.push(offset);
+            }
+        }
+        let diagnostic = finite_differences_coefficients_with_diagnostics(
+            ArrayView1::from(offsets.as_slice()),
+            1,
+            1e-12,
+        )?;
+        reciprocal_condition = reciprocal_condition.min(diagnostic.reciprocal_condition);
+    }
+    let steps = controls.requested_steps(point)?;
+    Ok(StencilDerivativeResult {
+        jacobian,
+        hessian,
+        evaluations: evaluation_points.nrows(),
+        evaluation_points,
+        function_values,
+        relative_points: if kind == FirstDerivativeStencil::Forward {
+            Array1::from_vec(vec![0.0, 1.0])
+        } else {
+            Array1::from_vec(vec![-1.0, 0.0, 1.0])
+        },
+        step_sizes: steps.insert_axis(Axis(0)),
+        reciprocal_condition,
+        ill_conditioned: reciprocal_condition < 1e-12,
+        batch_metadata: Vec::new(),
+    })
 }
 
 impl Stencil {
@@ -226,7 +530,8 @@ impl Stencil {
 
 /// Prepare every bounded stencil before any objective evaluation.
 ///
-/// Coordinate i uses h = relative_step[i] * max(abs(x[i]), typical_x[i]).
+/// Coordinate i uses h = relative_step[i] * max(abs(x[i]), typical_x[i]) when
+/// `use_relative_step_size` is true, and the absolute step h = relative_step[i] otherwise.
 /// Central stencils use central probes inside the interval and the side with more room near a face.
 /// Forward stencils use x+h, or x-h when the upper face is closer than h and the lower face is not.
 /// When both faces are closer than h, they use the side with more room and shorten h to that room.
@@ -238,18 +543,20 @@ fn prepare_stencils(
     relative_step: &CoordinateControl,
     typical_x: &CoordinateControl,
     kind: FirstDerivativeStencil,
+    use_relative_step_size: bool,
 ) -> Result<Vec<Stencil>> {
     validate_domain(point, bounds)?;
-    let steps = relative_step.expand(point.len(), "relative_step")?;
+    let name = step_name(use_relative_step_size);
+    let steps = relative_step.expand(point.len(), name)?;
     let typical = typical_x.expand(point.len(), "typical_x")?;
     (0..point.len()).map(|i| {
         let x = point[i];
         let lower = bounds.map_or(f64::NEG_INFINITY, |b| b.lower()[i]) - x;
         let upper = bounds.map_or(f64::INFINITY, |b| b.upper()[i]) - x;
         if lower == upper {
-            return Ok(Stencil { probes: [x;3], first:[0.0;3], second:[0.0;3], step:0.0 });
+            return Ok(Stencil { nominal: [0.0;3], probes: [x;3], first:[0.0;3], second:[0.0;3], step:0.0 });
         }
-        let mut h = steps[i] * x.abs().max(typical[i]);
+        let mut h = if use_relative_step_size { steps[i] * x.abs().max(typical[i]) } else { steps[i] };
         let (nominal, first, second):([f64;3],[f64;3],[f64;3]) = match kind {
             FirstDerivativeStencil::Central => {
                 let (nominal, first) = if lower <= -h && upper >= h {
@@ -279,7 +586,7 @@ fn prepare_stencils(
         if !h.is_finite() || h <= 0.0 || probes.iter().any(|p| !p.is_finite()) || collapsed {
             let count = if kind == FirstDerivativeStencil::Central { "three" } else { "two" };
             return Err(DesignOptError::Numerical(format!(
-                "relative_step={} cannot place {count} distinct finite probes for design variable {i}", steps[i])));
+                "{name}={} cannot place {count} distinct finite probes for design variable {i}", steps[i])));
         }
         let spacing = if nominal.iter().any(|o| o.abs() == 2.0) {
             2.0_f64.next_up()-2.0
@@ -289,10 +596,10 @@ fn prepare_stencils(
             let tolerance = (1e-6*nominal[j].abs()).max(32.0*spacing);
             if !represented.is_finite() || (represented-nominal[j]).abs() > tolerance {
                 return Err(DesignOptError::Numerical(format!(
-                    "relative_step={} distorts a nominal probe for design variable {i}; choose a larger representable step", steps[i])));
+                    "{name}={} distorts a nominal probe for design variable {i}; choose a larger representable step", steps[i])));
             }
         }
-        Ok(Stencil { probes, first, second, step:h })
+        Ok(Stencil { nominal, probes, first, second, step:h })
     }).collect()
 }
 
@@ -305,6 +612,7 @@ fn prepare_stencils(
 /// or when no coordinate has a probe. Central probes give the center zero weight, so the sum then
 /// uses the probe values directly. A supplied center value is always subtracted from each probe.
 /// The formula is exact for quadratics. Smoothness controls truncation error; callback noise limits useful small steps.
+/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
 pub fn finite_difference_gradient(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -319,6 +627,7 @@ pub fn finite_difference_gradient(
         relative_step,
         typical_x,
         FirstDerivativeStencil::Central,
+        true,
     )?;
     let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
@@ -327,9 +636,18 @@ pub fn finite_difference_gradient(
     } else {
         0.0
     };
-    gradient_sweep(&mut calls, &point, value, bounds, &stencils)?.ok_or_else(|| {
-        DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
-    })
+    let controls = DerivativeControls::nominal(relative_step, typical_x);
+    gradient_sweep(
+        &mut calls,
+        &point,
+        value,
+        bounds,
+        &stencils,
+        &controls,
+        FirstDerivativeStencil::Central,
+    )?
+    .map(|gradient| gradient.value)
+    .ok_or_else(|| DesignOptError::Numerical("unexpected unlimited derivative budget stop".into()))
 }
 
 /// Report whether a first-derivative sum needs the center value.
@@ -351,6 +669,7 @@ fn center_is_weighted(point: &Array1<f64>, stencils: &[Stencil]) -> bool {
 /// Inputs follow finite_difference_gradient. Return a finite square matrix with zero fixed-coordinate rows/columns.
 /// Sum weighted differences before dividing twice by h. Mixed entries divide by the smaller step first.
 /// This avoids forming h squared, so narrow representable intervals remain usable.
+/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
 pub fn finite_difference_hessian(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -365,10 +684,12 @@ pub fn finite_difference_hessian(
         relative_step,
         typical_x,
         FirstDerivativeStencil::Central,
+        true,
     )?;
     let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
     let value = center_value(&mut calls, &point, value_at_point)?;
+    let controls = DerivativeControls::nominal(relative_step, typical_x);
     second_order_sweep(
         &mut calls,
         &point,
@@ -376,8 +697,9 @@ pub fn finite_difference_hessian(
         bounds,
         &stencils,
         HessianDifferences::ObjectiveFourProbe,
+        &controls,
     )?
-    .map(|(_, hessian)| hessian)
+    .map(|(_, hessian)| hessian.value)
     .ok_or_else(|| DesignOptError::Numerical("unexpected unlimited derivative budget stop".into()))
 }
 
@@ -385,6 +707,7 @@ pub fn finite_difference_hessian(
 ///
 /// Inputs follow finite_difference_gradient. The returned gradient uses the supplied second-order step.
 /// No additional objective call is needed beyond the Hessian sweep. Both outputs must remain finite.
+/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
 pub fn finite_difference_gradient_and_hessian(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -399,10 +722,12 @@ pub fn finite_difference_gradient_and_hessian(
         relative_step,
         typical_x,
         FirstDerivativeStencil::Central,
+        true,
     )?;
     let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
     let value = center_value(&mut calls, &point, value_at_point)?;
+    let controls = DerivativeControls::nominal(relative_step, typical_x);
     let (gradient, hessian) = second_order_sweep(
         &mut calls,
         &point,
@@ -410,7 +735,9 @@ pub fn finite_difference_gradient_and_hessian(
         bounds,
         &stencils,
         HessianDifferences::ObjectiveFourProbe,
+        &controls,
     )?
+    .map(|(gradient, hessian)| (gradient, hessian.value))
     .ok_or_else(|| {
         DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
     })?;
@@ -718,13 +1045,11 @@ pub(crate) fn calculate_hessian(
     point: &Array1<f64>,
     value: f64,
     bounds: &PointBounds,
-    relative_step: &CoordinateControl,
-    typical_x: &CoordinateControl,
+    controls: DerivativeControls<'_>,
     analytic: &mut Option<&mut dyn Hessian>,
-) -> Result<Option<Array2<f64>>> {
+) -> Result<Option<RecordedDerivative<Array2<f64>>>> {
     let controls = HessianControls {
-        relative_step,
-        typical_x,
+        derivative: controls,
         differences: HessianDifferences::ObjectiveFourProbe,
     };
     calculate_solver_hessian(
@@ -734,11 +1059,10 @@ pub(crate) fn calculate_hessian(
 
 /// Name the numerical Hessian controls of a Newton-type solver.
 pub(crate) struct HessianControls<'a> {
-    /// Positive relative step of the Hessian stencils.
-    pub(crate) relative_step: &'a CoordinateControl,
-    /// Positive coordinate scale used near zero.
-    pub(crate) typical_x: &'a CoordinateControl,
+    /// Step, step mode, optional general offsets, row cap, and record switch of the Hessian.
+    pub(crate) derivative: DerivativeControls<'a>,
     /// Difference formula used when no Hessian callback is supplied.
+    /// General offsets require `ObjectiveFourProbe`; the options validation checks this.
     pub(crate) differences: HessianDifferences,
 }
 
@@ -747,9 +1071,11 @@ pub(crate) struct HessianControls<'a> {
 /// Inputs are the counted objective, a finite bounded point, its finite scalar value, the gradient
 /// at that point when known, the bounds, the numerical controls, and the optional callbacks.
 /// A Hessian callback takes precedence. Without it, `GradientDifferences` differences the gradient
-/// callback around the supplied gradient. Otherwise an objective sweep with the selected mixed
-/// formula runs. Return a finite symmetric matrix, and count one completed Hessian.
-/// `GradientDifferences` without a gradient callback or a known gradient returns `InvalidInput`.
+/// callback around the supplied gradient. Otherwise general offsets run the core Hessian plan, or
+/// the nominal objective sweep with the selected mixed formula runs. Return a finite symmetric
+/// matrix, and count one completed Hessian. Only the objective sweeps keep a record, and only with
+/// `retain_record`. `GradientDifferences` without a gradient callback or a known gradient returns
+/// `InvalidInput`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn calculate_solver_hessian(
     objective: &mut CountedObjective<'_>,
@@ -760,7 +1086,8 @@ pub(crate) fn calculate_solver_hessian(
     controls: &HessianControls<'_>,
     analytic: &mut Option<&mut dyn Hessian>,
     gradient_callback: &mut Option<&mut dyn Gradient>,
-) -> Result<Option<Array2<f64>>> {
+) -> Result<Option<RecordedDerivative<Array2<f64>>>> {
+    let derivative = &controls.derivative;
     let result = if let Some(callback) = analytic.as_mut() {
         *objective.counts.analytic_hessian.get_or_insert(0) += 1;
         let mut scalar = CountedScalar::new(objective, point.len());
@@ -768,14 +1095,38 @@ pub(crate) fn calculate_solver_hessian(
         if scalar.exhausted() {
             return Ok(None);
         }
-        Some(validated_hessian(computed?, point.len())?)
+        Some(RecordedDerivative {
+            value: validated_hessian(computed?, point.len())?,
+            record: None,
+        })
+    } else if let Some(offsets) = derivative.relative_points {
+        general_objective_derivative(
+            objective,
+            point,
+            value,
+            bounds,
+            derivative,
+            offsets,
+            DerivativeOrder::Hessian,
+        )?
+        .map(|record| RecordedDerivative {
+            value: record
+                .hessian
+                .as_ref()
+                .expect("a Hessian plan returns second derivatives")
+                .index_axis(Axis(0), 0)
+                .index_axis(Axis(0), 0)
+                .to_owned(),
+            record: derivative.retain_record.then_some(record),
+        })
     } else {
         let stencils = prepare_stencils(
             point.view(),
             Some(bounds),
-            controls.relative_step,
-            controls.typical_x,
+            derivative.step,
+            derivative.typical_x,
             FirstDerivativeStencil::Central,
+            derivative.use_relative_step_size,
         )?;
         if controls.differences == HessianDifferences::GradientDifferences {
             let (Some(callback), Some(center)) = (gradient_callback.as_mut(), gradient) else {
@@ -784,6 +1135,10 @@ pub(crate) fn calculate_solver_hessian(
                 ));
             };
             gradient_difference_hessian(objective, point, center, bounds, &stencils, *callback)?
+                .map(|value| RecordedDerivative {
+                    value,
+                    record: None,
+                })
         } else {
             second_order_sweep(
                 objective,
@@ -792,6 +1147,7 @@ pub(crate) fn calculate_solver_hessian(
                 Some(bounds),
                 &stencils,
                 controls.differences,
+                derivative,
             )?
             .map(|(_, h)| h)
         }
@@ -802,32 +1158,89 @@ pub(crate) fn calculate_solver_hessian(
     Ok(result)
 }
 
+/// Differentiate the counted objective at one design with general offsets of the core plan.
+///
+/// Inputs: the counted objective, the finite design, its known finite value (the base value of the
+/// plan), the bounds, the controls, the offsets, and the order. Each chunk of rows is one counted
+/// objective batch. Output: the core result, with the trace only under `retain_record`, or None
+/// for a denied batch. The caller counts the completed derivative.
+pub(crate) fn general_objective_derivative(
+    objective: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    value: f64,
+    bounds: &PointBounds,
+    controls: &DerivativeControls<'_>,
+    offsets: &Array1<f64>,
+    order: DerivativeOrder,
+) -> Result<Option<StencilDerivativeResult>> {
+    general_stencil_derivative(
+        point,
+        Some(bounds),
+        order,
+        controls,
+        offsets,
+        Array1::from_elem(1, value),
+        &mut |points| {
+            Ok(objective
+                .evaluate_batch(points)?
+                .map(|values| values.insert_axis(Axis(1))))
+        },
+    )
+}
+
 /// Calculate a complete finite gradient. None indicates a denied objective probe.
 ///
-/// An analytic callback takes precedence. Otherwise the selected stencil differences the objective
-/// around the known center value. Count one completed gradient.
-#[allow(clippy::too_many_arguments)]
+/// An analytic callback takes precedence and keeps no record. Otherwise general offsets run the
+/// core plan, or the selected nominal stencil differences the objective around the known center
+/// value. Count one completed gradient.
 pub(crate) fn calculate_gradient(
     objective: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     value: f64,
     bounds: &PointBounds,
-    relative_step: &CoordinateControl,
-    typical_x: &CoordinateControl,
+    controls: &DerivativeControls<'_>,
     stencil: FirstDerivativeStencil,
     analytic: &mut Option<&mut dyn Gradient>,
-) -> Result<Option<Array1<f64>>> {
+) -> Result<Option<RecordedDerivative<Array1<f64>>>> {
     let result = if let Some(callback) = analytic.as_mut() {
-        evaluate_gradient_callback(objective, point.view(), *callback)?
+        evaluate_gradient_callback(objective, point.view(), *callback)?.map(|value| {
+            RecordedDerivative {
+                value,
+                record: None,
+            }
+        })
+    } else if let Some(offsets) = controls.relative_points {
+        general_objective_derivative(
+            objective,
+            point,
+            value,
+            bounds,
+            controls,
+            offsets,
+            DerivativeOrder::Jacobian,
+        )?
+        .map(|record| RecordedDerivative {
+            value: record.jacobian.iter().copied().collect(),
+            record: controls.retain_record.then_some(record),
+        })
     } else {
         let stencils = prepare_stencils(
             point.view(),
             Some(bounds),
-            relative_step,
-            typical_x,
+            controls.step,
+            controls.typical_x,
             stencil,
+            controls.use_relative_step_size,
         )?;
-        gradient_sweep(objective, point, value, Some(bounds), &stencils)?
+        gradient_sweep(
+            objective,
+            point,
+            value,
+            Some(bounds),
+            &stencils,
+            controls,
+            stencil,
+        )?
     };
     if result.is_some() {
         objective.counts.gradient += 1;
@@ -924,14 +1337,17 @@ pub(crate) struct AxialStage {
     center: f64,
     samples: Vec<[f64; 3]>,
     diagonal: Array2<f64>,
+    /// Evaluated axial probe designs and their values, kept only for a record.
+    probes: Option<(Array2<f64>, Array1<f64>)>,
     /// Central or one-sided gradient from the axial samples.
     pub(crate) gradient: Array1<f64>,
 }
 
-/// Evaluate the axial probes of a second-order sweep as one batch and count one gradient.
+/// Evaluate the axial probes of a second-order sweep and count one gradient.
 ///
-/// Inputs are a finite bounded point, its finite scalar value, and the Hessian stencil controls.
-/// Return the gradient with the stored samples, or None when the batch was denied.
+/// Inputs are a finite bounded point, its finite scalar value, and the nominal Hessian controls
+/// (step, step mode, row cap, and record switch; the offsets are None). Return the gradient with
+/// the stored samples, or None when a batch was denied.
 /// The gradient and diagonal use the same arithmetic as `finite_difference_gradient_and_hessian`.
 /// A nonfinite gradient entry returns `Numerical`.
 pub(crate) fn calculate_axial_stage(
@@ -939,18 +1355,26 @@ pub(crate) fn calculate_axial_stage(
     point: &Array1<f64>,
     value: f64,
     bounds: &PointBounds,
-    relative_step: &CoordinateControl,
-    typical_x: &CoordinateControl,
+    controls: &DerivativeControls<'_>,
 ) -> Result<Option<AxialStage>> {
     let stencils = prepare_stencils(
         point.view(),
         Some(bounds),
-        relative_step,
-        typical_x,
+        controls.step,
+        controls.typical_x,
         FirstDerivativeStencil::Central,
+        controls.use_relative_step_size,
     )?;
     let (probes, indices) = axial_probes(point, &stencils);
-    let Some(values) = evaluate_probes(objective, point, Some(bounds), &stencils, &probes)? else {
+    let Some((designs, values)) = evaluate_probes(
+        objective,
+        point,
+        Some(bounds),
+        &stencils,
+        &probes,
+        controls.evaluation_batch_size,
+    )?
+    else {
         return Ok(None);
     };
     let samples = axial_samples(value, &indices, values.view());
@@ -966,14 +1390,17 @@ pub(crate) fn calculate_axial_stage(
         center: value,
         samples,
         diagonal,
+        probes: controls.retain_record.then_some((designs, values)),
         gradient,
     }))
 }
 
-/// Evaluate the mixed probes of an axial stage as one batch and count one Hessian.
+/// Evaluate the mixed probes of an axial stage and count one Hessian.
 ///
-/// Inputs are the counted objective, the design of the stage, its bounds, the stage, and the
-/// mixed formula. Return the complete finite symmetric Hessian, or None when the batch was denied.
+/// Inputs are the counted objective, the design of the stage, its bounds, the stage, the mixed
+/// formula, and the controls of the stage. Return the complete finite symmetric Hessian, or None
+/// when a batch was denied. With a record, it holds the axial probes, then the mixed probes, the
+/// axial gradient, and the Hessian.
 /// The matrix equals the one that a single complete sweep with the same formula returns.
 /// `GradientDifferences` is not an objective formula and returns `InvalidInput`.
 pub(crate) fn complete_axial_hessian(
@@ -982,14 +1409,22 @@ pub(crate) fn complete_axial_hessian(
     bounds: &PointBounds,
     stage: AxialStage,
     differences: HessianDifferences,
-) -> Result<Option<Array2<f64>>> {
+    controls: &DerivativeControls<'_>,
+) -> Result<Option<RecordedDerivative<Array2<f64>>>> {
     if differences == HessianDifferences::GradientDifferences {
         return Err(DesignOptError::InvalidInput(
             "an axial stage completes only an objective Hessian formula".into(),
         ));
     }
     let probes = mixed_probes(point, &stage.stencils, differences);
-    let Some(values) = evaluate_probes(objective, point, Some(bounds), &stage.stencils, &probes)?
+    let Some((designs, values)) = evaluate_probes(
+        objective,
+        point,
+        Some(bounds),
+        &stage.stencils,
+        &probes,
+        controls.evaluation_batch_size,
+    )?
     else {
         return Ok(None);
     };
@@ -1005,7 +1440,61 @@ pub(crate) fn complete_axial_hessian(
     );
     finite_hessian(&hessian)?;
     objective.counts.hessian += 1;
-    Ok(Some(hessian))
+    let record = match stage.probes {
+        Some((axial_designs, axial_values)) => Some(hessian_record(
+            point,
+            &stage.stencils,
+            controls,
+            [axial_designs, designs],
+            [axial_values, values],
+            &stage.gradient,
+            &hessian,
+        )?),
+        None => None,
+    };
+    Ok(Some(RecordedDerivative {
+        value: hessian,
+        record,
+    }))
+}
+
+/// Build the record of a nominal Hessian sweep from its probe stages, in evaluation order.
+///
+/// Inputs: the design, its stencils, the controls, the probe designs and values of each stage,
+/// the axial gradient, and the Hessian. Output: a record with the gradient as `jacobian`
+/// (shape `(1, 1, n)`) and the Hessian as `hessian` (shape `(1, 1, n, n)`).
+fn hessian_record<const STAGES: usize>(
+    point: &Array1<f64>,
+    stencils: &[Stencil],
+    controls: &DerivativeControls<'_>,
+    designs: [Array2<f64>; STAGES],
+    values: [Array1<f64>; STAGES],
+    gradient: &Array1<f64>,
+    hessian: &Array2<f64>,
+) -> Result<StencilDerivativeResult> {
+    let design_views: Vec<_> = designs.iter().map(|design| design.view()).collect();
+    let value_views: Vec<_> = values.iter().map(|value| value.view()).collect();
+    let n = point.len();
+    nominal_record(
+        point,
+        stencils,
+        controls,
+        FirstDerivativeStencil::Central,
+        ndarray::concatenate(Axis(0), &design_views).expect("probe stages share their width"),
+        ndarray::concatenate(Axis(0), &value_views)
+            .expect("probe values are vectors")
+            .insert_axis(Axis(1)),
+        gradient
+            .clone()
+            .into_shape_with_order((1, 1, n))
+            .expect("one sample and one output"),
+        Some(
+            hessian
+                .clone()
+                .into_shape_with_order((1, 1, n, n))
+                .expect("one sample and one output"),
+        ),
+    )
 }
 
 /// Identify an axial probe or a mixed probe without copying its complete design.
@@ -1059,32 +1548,50 @@ fn first_derivative_probes(point: &Array1<f64>, stencils: &[Stencil]) -> Vec<Num
     probes
 }
 
-/// Admit all planned probe rows as one objective batch. An empty plan invokes nothing.
-/// Return one value per probe row, or None when the batch was denied.
+/// Admit the planned probe rows as one objective batch, or as chunks of at most `batch` rows.
+/// An empty plan invokes nothing.
+/// Return the probe designs and one value per probe row, or None when a batch was denied.
 fn evaluate_probes(
     calls: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     bounds: Option<&PointBounds>,
     stencils: &[Stencil],
     probes: &[NumericalProbe],
-) -> Result<Option<Array1<f64>>> {
+    batch: Option<usize>,
+) -> Result<Option<(Array2<f64>, Array1<f64>)>> {
+    let designs = probe_matrix(point, bounds, stencils, probes);
     if probes.is_empty() {
-        return Ok(Some(Array1::zeros(0)));
+        return Ok(Some((designs, Array1::zeros(0))));
     }
-    calls.evaluate_batch(probe_matrix(point, bounds, stencils, probes).view())
+    let values = evaluate_in_chunks(designs.view(), batch, &mut |rows| {
+        Ok(calls
+            .evaluate_batch(rows)?
+            .map(|values| values.insert_axis(Axis(1))))
+    })?;
+    Ok(values.map(|values| (designs, values.column(0).to_owned())))
 }
 
 /// Sum nominal first-derivative differences, then divide by the coordinate step.
-/// Admit the complete explicit probe batch before its first callback.
+/// Admit each probe batch before its first callback. With `retain_record`, also return the record.
 fn gradient_sweep(
     calls: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     center: f64,
     bounds: Option<&PointBounds>,
     stencils: &[Stencil],
-) -> Result<Option<Array1<f64>>> {
+    controls: &DerivativeControls<'_>,
+    kind: FirstDerivativeStencil,
+) -> Result<Option<RecordedDerivative<Array1<f64>>>> {
     let probes = first_derivative_probes(point, stencils);
-    let Some(values) = evaluate_probes(calls, point, bounds, stencils, &probes)? else {
+    let Some((designs, values)) = evaluate_probes(
+        calls,
+        point,
+        bounds,
+        stencils,
+        &probes,
+        controls.evaluation_batch_size,
+    )?
+    else {
         return Ok(None);
     };
     let mut gradient = Array1::<f64>::zeros(point.len());
@@ -1102,7 +1609,28 @@ fn gradient_sweep(
             )));
         }
     }
-    Ok(Some(gradient))
+    let record = if controls.retain_record {
+        let n = point.len();
+        Some(nominal_record(
+            point,
+            stencils,
+            controls,
+            kind,
+            designs,
+            values.insert_axis(Axis(1)),
+            gradient
+                .clone()
+                .into_shape_with_order((1, 1, n))
+                .expect("one sample and one output"),
+            None,
+        )?)
+    } else {
+        None
+    };
+    Ok(Some(RecordedDerivative {
+        value: gradient,
+        record,
+    }))
 }
 
 /// Reuse axial samples in tensor-product derivatives while admitting all explicit probes as one batch.
@@ -1120,11 +1648,20 @@ fn second_order_sweep(
     bounds: Option<&PointBounds>,
     stencils: &[Stencil],
     differences: HessianDifferences,
-) -> Result<Option<(Array1<f64>, Array2<f64>)>> {
+    controls: &DerivativeControls<'_>,
+) -> Result<Option<GradientAndHessian>> {
     let (mut probes, indices) = axial_probes(point, stencils);
     let axial_count = probes.len();
     probes.extend(mixed_probes(point, stencils, differences));
-    let Some(values) = evaluate_probes(calls, point, bounds, stencils, &probes)? else {
+    let Some((designs, values)) = evaluate_probes(
+        calls,
+        point,
+        bounds,
+        stencils,
+        &probes,
+        controls.evaluation_batch_size,
+    )?
+    else {
         return Ok(None);
     };
     let (axial_values, mixed_values) = values.view().split_at(ndarray::Axis(0), axial_count);
@@ -1140,7 +1677,26 @@ fn second_order_sweep(
         differences,
     );
     finite_hessian(&hessian)?;
-    Ok(Some((gradient, hessian)))
+    let record = if controls.retain_record {
+        Some(hessian_record(
+            point,
+            stencils,
+            controls,
+            [designs],
+            [values],
+            &gradient,
+            &hessian,
+        )?)
+    } else {
+        None
+    };
+    Ok(Some((
+        gradient,
+        RecordedDerivative {
+            value: hessian,
+            record,
+        },
+    )))
 }
 
 /// Plan the axial probes: every stencil sample of a free coordinate that is not the center.
@@ -1475,6 +2031,7 @@ where
 /// coordinate has a probe. The response width then comes from the center or from the probe rows.
 /// Return one response per row and one variable per column. Responses must remain finite and keep their width.
 /// Preflight all stencils, sum differences, then divide by h. Fixed coordinates produce zero columns.
+/// The step is always relative. For absolute steps or general stencils, use `designopt_core::differentiate_stencil`.
 pub fn finite_difference_jacobian(
     function: &mut dyn VectorFunction,
     point: ArrayView1<'_, f64>,
@@ -1487,28 +2044,68 @@ pub fn finite_difference_jacobian(
         function,
         point,
         bounds,
-        relative_step,
-        typical_x,
+        &DerivativeControls::nominal(relative_step, typical_x),
         value_at_point,
         FirstDerivativeStencil::Central,
     )
+    .map(|jacobian| jacobian.value)
 }
 
-/// Approximate a vector Jacobian with the selected first-derivative stencil.
+/// Approximate a vector Jacobian with the selected first-derivative stencil or general offsets.
 ///
-/// Inputs and output follow `finite_difference_jacobian`, plus the stencil choice.
+/// Inputs follow `finite_difference_jacobian`, with the solver controls and the stencil choice.
 /// Without a known center, central probes give the center zero weight, so the sum uses the probe
 /// responses directly. One-sided and forward stencils evaluate the center first.
+/// General offsets require the known center, which is the base value of the core plan.
+/// Probe rows go to `evaluate_batch` in one call, or in chunks of `evaluation_batch_size` rows.
+/// With `retain_record`, the output also holds the record of the evaluated probes.
 pub(crate) fn jacobian_sweep(
     function: &mut dyn VectorFunction,
     point: ArrayView1<'_, f64>,
     bounds: Option<&PointBounds>,
-    relative_step: &CoordinateControl,
-    typical_x: &CoordinateControl,
+    controls: &DerivativeControls<'_>,
     value_at_point: Option<ArrayView1<'_, f64>>,
     kind: FirstDerivativeStencil,
-) -> Result<Array2<f64>> {
-    let stencils = prepare_stencils(point, bounds, relative_step, typical_x, kind)?;
+) -> Result<RecordedDerivative<Array2<f64>>> {
+    if let Some(offsets) = controls.relative_points {
+        let Some(center) = value_at_point else {
+            return Err(DesignOptError::InvalidInput(
+                "general Jacobian stencils require the known center response".into(),
+            ));
+        };
+        if center.iter().any(|value| !value.is_finite()) {
+            return Err(DesignOptError::Evaluation(
+                "vector center must be finite".into(),
+            ));
+        }
+        let record = general_stencil_derivative(
+            &point.to_owned(),
+            bounds,
+            DerivativeOrder::Jacobian,
+            controls,
+            offsets,
+            center.to_owned(),
+            &mut |rows| function.evaluate_batch(rows).map(Some),
+        )?
+        .expect("vector functions report denial as an error");
+        let (_, outputs, n) = record.jacobian.dim();
+        return Ok(RecordedDerivative {
+            value: record
+                .jacobian
+                .clone()
+                .into_shape_with_order((outputs, n))
+                .expect("one sample"),
+            record: controls.retain_record.then_some(record),
+        });
+    }
+    let stencils = prepare_stencils(
+        point,
+        bounds,
+        controls.step,
+        controls.typical_x,
+        kind,
+        controls.use_relative_step_size,
+    )?;
     let center_point = point.to_owned();
     let center = match value_at_point {
         Some(v) => Some(v.to_owned()),
@@ -1525,17 +2122,22 @@ pub(crate) fn jacobian_sweep(
     }
     let point = center_point;
     let probes = first_derivative_probes(&point, &stencils);
+    let designs = probe_matrix(&point, bounds, &stencils, &probes);
     let values = if probes.is_empty() {
         None
     } else {
-        Some(function.evaluate_batch(probe_matrix(&point, bounds, &stencils, &probes).view())?)
+        evaluate_in_chunks(
+            designs.view(),
+            controls.evaluation_batch_size,
+            &mut |rows| function.evaluate_batch(rows).map(Some),
+        )?
     };
     let width = center.as_ref().map_or_else(
         || values.as_ref().map_or(0, |values| values.ncols()),
         |center| center.len(),
     );
     let mut matrix = Array2::<f64>::zeros((width, point.len()));
-    if let Some(values) = values {
+    if let Some(values) = &values {
         if values.dim() != (probes.len(), width) || values.iter().any(|value| !value.is_finite()) {
             return Err(DesignOptError::Evaluation(
                 "vector responses must keep their finite output width".into(),
@@ -1565,5 +2167,46 @@ pub(crate) fn jacobian_sweep(
             }
         }
     }
-    Ok(matrix)
+    let record = if controls.retain_record {
+        // The evaluated rows in call order: the center first when the sweep evaluated it.
+        let (rows, outputs) = match (&center, value_at_point) {
+            (Some(center), None) => {
+                let mut rows = Array2::zeros((designs.nrows() + 1, point.len()));
+                rows.row_mut(0).assign(&point);
+                rows.slice_axis_mut(Axis(0), Slice::from(1..))
+                    .assign(&designs);
+                let mut outputs = Array2::zeros((designs.nrows() + 1, width));
+                outputs.row_mut(0).assign(center);
+                if let Some(values) = &values {
+                    outputs
+                        .slice_axis_mut(Axis(0), Slice::from(1..))
+                        .assign(values);
+                }
+                (rows, outputs)
+            }
+            _ => (
+                designs,
+                values.clone().unwrap_or_else(|| Array2::zeros((0, width))),
+            ),
+        };
+        Some(nominal_record(
+            &point,
+            &stencils,
+            controls,
+            kind,
+            rows,
+            outputs,
+            matrix
+                .clone()
+                .into_shape_with_order((1, width, point.len()))
+                .expect("one sample"),
+            None,
+        )?)
+    } else {
+        None
+    };
+    Ok(RecordedDerivative {
+        value: matrix,
+        record,
+    })
 }

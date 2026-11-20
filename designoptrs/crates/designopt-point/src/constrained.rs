@@ -8,7 +8,10 @@
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 
-use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
+use designopt_core::{
+    DerivativeOrder, DesignBox, DesignOptError, Result, StencilDerivativeResult,
+    finite_differences_coefficients_with_diagnostics, sample_box,
+};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::SeedableRng;
@@ -17,7 +20,9 @@ use rand_chacha::ChaCha8Rng;
 use crate::PointBounds;
 use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::differentiation::{
-    BfgsUpdateRecord, CoordinateControl, Hessian, calculate_hessian, damped_bfgs_hessian_update,
+    BfgsUpdateRecord, CoordinateControl, DerivativeControls, Hessian, RecordedDerivative,
+    RowEvaluator, calculate_hessian, damped_bfgs_hessian_update, evaluate_in_chunks,
+    general_stencil_derivative, validate_evaluation_batch_size, validate_relative_points,
 };
 use crate::evaluation::{
     CountedObjective, CountedScalar, box_feasible, call_objective_rows, projected_gradient_norm,
@@ -1072,8 +1077,11 @@ impl StationarityOptions {
 /// The scheme applies to the derivative sweeps of SLP, SQP, and MMA iterations, to the analytic-merit
 /// gradients of penalty and augmented-Lagrangian inner solves, and to the barrier step adaptation.
 /// The final feasible-direction check, the augmented-Lagrangian stationarity test, and the start
-/// gradients of their thresholds always use central differences. The convergence evidence therefore
-/// keeps its accuracy. Analytic derivative providers do not use a stencil.
+/// gradients that these checks estimate themselves always use central differences. The convergence
+/// evidence therefore keeps its accuracy. SLP, SQP, and MMA keep their first-iteration objective
+/// gradient as the start gradient of the final check when the scheme is central; with general
+/// offsets (`ConstrainedOptions::gradient_relative_points`) that gradient comes from those offsets.
+/// Analytic derivative providers do not use a stencil.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DifferenceScheme {
     /// Use both available sides of each free coordinate: two probes, truncation error `O(h^2)`.
@@ -1102,12 +1110,58 @@ pub struct ConstrainedOptions {
     pub max_iterations: usize,
     /// Hard total objective-plus-constraint callback row cap, including numerical derivative probes.
     pub max_evaluations: Option<usize>,
-    /// Positive relative step for bound-aware numerical objective derivatives.
+    /// Positive step for bound-aware numerical objective derivatives.
+    ///
+    /// In the SLP, SQP, and MMA sweeps and the final check the step is relative,
+    /// `h_i = gradient_step * max(|x_i|, typical_x_i)`, or absolute when `use_relative_step_size`
+    /// is false. The penalty and augmented-Lagrangian inner gradients and the augmented-Lagrangian
+    /// stationarity test always use the relative step with a typical magnitude of one.
     pub gradient_step: f64,
-    /// Positive relative step for bound-aware numerical constraint Jacobians.
+    /// Positive step for bound-aware numerical constraint Jacobians, with the step mode of `gradient_step`.
     pub jacobian_step: f64,
     /// Stencil of the numerical first derivatives of the iterations. The default is central differences.
     pub difference_scheme: DifferenceScheme,
+    /// General stencil offsets of the SLP, SQP, and MMA objective gradients, or None (the default).
+    ///
+    /// At least two distinct finite integers; they require `DifferenceScheme::Central`. The core
+    /// plan fits them inside the bounds and replaces the base row with the known objective. A
+    /// general stencil needs all its nodes, so a nonfinite or rejected probe value makes the
+    /// derivative unavailable, without a one-sided fallback. The final check keeps the nominal
+    /// central stencil. Penalty and augmented-Lagrangian methods ignore this field.
+    /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the SLP, SQP, and MMA constraint Jacobians, or None (the default).
+    ///
+    /// The rules of `gradient_relative_points` apply. One sweep differentiates the stacked
+    /// inequality and equality residuals. An inequality row whose base value is negative infinity
+    /// stays inactive (a zero row) only when all its probe values are negative infinity; any other
+    /// nonfinite probe value of the sweep makes the Jacobian unavailable, without a one-sided fallback.
+    pub jacobian_relative_points: Option<Array1<f64>>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps. Default: 1.
+    ///
+    /// It applies to the SLP, SQP, and MMA sweeps and to the final check. The steps stay scalar.
+    /// With finite bounds, `use_relative_step_size = true`, and `typical_x_i >= max(|lower_i|, |upper_i|)`,
+    /// the physical step is the constant `step * typical_x_i` at every design inside the bounds.
+    pub typical_x: CoordinateControl,
+    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    ///
+    /// It applies to the SLP, SQP, and MMA sweeps, the SQP Hessian, and the final check. With
+    /// false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round away
+    /// at large coordinates, which makes the derivative unavailable.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted callback batch of a derivative sweep.
+    ///
+    /// None (the default) admits one complete sweep per channel. `Some(k)` admits and evaluates each
+    /// consecutive chunk of at most `k` rows separately, in the SLP, SQP, and MMA sweeps, the SQP
+    /// Hessian, and the final check. `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its
+    /// row limit spend the rows that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference records of the SLP, SQP, and MMA sweeps in the iteration records.
+    ///
+    /// False (the default) keeps `gradient_record`, `constraint_jacobian_record`, and `hessian_record`
+    /// None. Penalty and augmented-Lagrangian methods ignore this switch. Tradeoff: a record holds
+    /// about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do not change.
+    pub retain_derivative_records: bool,
     /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
     pub stationarity_tolerance: f64,
     /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
@@ -1135,6 +1189,12 @@ impl Default for ConstrainedOptions {
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             jacobian_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             difference_scheme: DifferenceScheme::Central,
+            gradient_relative_points: None,
+            jacobian_relative_points: None,
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_derivative_records: false,
             stationarity_tolerance: 1e-5,
             complementarity_tolerance: 1e-6,
             inner_solver: None,
@@ -1152,6 +1212,19 @@ impl ConstrainedOptions {
         nonnegative("objective_tolerance", self.objective_tolerance)?;
         positive("gradient_step", self.gradient_step)?;
         positive("jacobian_step", self.jacobian_step)?;
+        self.typical_x.validate("typical_x")?;
+        validate_evaluation_batch_size(self.evaluation_batch_size)?;
+        for (name, points) in [
+            ("gradient_relative_points", &self.gradient_relative_points),
+            ("jacobian_relative_points", &self.jacobian_relative_points),
+        ] {
+            validate_relative_points(points.as_ref(), name, 2)?;
+            if points.is_some() && self.difference_scheme == DifferenceScheme::OneSided {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{name} requires DifferenceScheme::Central"
+                )));
+            }
+        }
         nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
         nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
         if self.history_stride == 0 || self.history_limit == Some(0) {
@@ -1163,6 +1236,26 @@ impl ConstrainedOptions {
             solver.validate()?;
         }
         Ok(())
+    }
+
+    /// Return the controls of one SLP, SQP, MMA, or final-check sweep with these step options.
+    ///
+    /// Inputs: the scalar step of the derivative, its general offsets or None, and the record
+    /// switch. The step mode, `typical_x`, and the row cap come from these options.
+    fn sweep_controls<'a>(
+        &'a self,
+        step: &'a CoordinateControl,
+        relative_points: Option<&'a Array1<f64>>,
+        retain_record: bool,
+    ) -> DerivativeControls<'a> {
+        DerivativeControls {
+            step,
+            typical_x: &self.typical_x,
+            use_relative_step_size: self.use_relative_step_size,
+            relative_points,
+            evaluation_batch_size: self.evaluation_batch_size,
+            retain_record,
+        }
     }
 }
 
@@ -1393,6 +1486,21 @@ pub struct ConstrainedIteration {
     pub approximation_result: Option<Box<MmaSubproblemResult>>,
     /// Reciprocal poles, move bounds, and model coefficients when moving-asymptotes history is retained.
     pub moving_asymptotes: Option<MovingAsymptotesDiagnostics>,
+    /// Finite-difference record of the objective gradient of this SLP, SQP, or MMA iteration.
+    ///
+    /// `Some` only with `ConstrainedOptions::retain_derivative_records` and a numerical gradient.
+    /// None for penalty and augmented-Lagrangian records and for an analytic gradient.
+    pub gradient_record: Option<StencilDerivativeResult>,
+    /// Finite-difference record of the stacked constraint Jacobian of this SLP, SQP, or MMA iteration.
+    ///
+    /// Its columns are the inequality residuals, then the equality residuals. `Some` only with the
+    /// switch, a numerical Jacobian, and at least one residual.
+    pub constraint_jacobian_record: Option<StencilDerivativeResult>,
+    /// Finite-difference record of the numerical SQP Hessian of this iteration, with the switch.
+    ///
+    /// None for the other methods, for BFGS curvature, for a Hessian callback, and for an
+    /// iteration whose Hessian probe was rejected.
+    pub hessian_record: Option<StencilDerivativeResult>,
     /// Cumulative original-model callback work.
     pub counts: EvaluationCounts,
     /// Wall-clock seconds since the outer solver began.
@@ -2078,7 +2186,17 @@ fn inner_solve(
         let derivative = if base.rejected() {
             None
         } else {
-            constraint_derivative(calls, base, bounds, smallest_step, scheme, callbacks)?
+            let step = CoordinateControl::Scalar(smallest_step);
+            let one = CoordinateControl::Scalar(1.0);
+            constraint_derivative(
+                calls,
+                base,
+                bounds,
+                &DerivativeControls::nominal(&step, &one),
+                scheme,
+                callbacks,
+            )?
+            .map(|(jacobians, _)| jacobians)
         };
         if let Some(derivative) = derivative {
             let mut distance = f64::INFINITY;
@@ -2597,12 +2715,14 @@ fn feasible_direction_stationarity(
     {
         Some((_, derivatives)) => derivatives,
         None => {
-            let Some(derivatives) = model_derivatives(
+            let gradient_step = CoordinateControl::Scalar(options.gradient_step);
+            let jacobian_step = CoordinateControl::Scalar(options.jacobian_step);
+            let Some(derivatives) = model_derivatives_with(
                 calls,
                 value,
                 bounds,
-                options.gradient_step,
-                options.jacobian_step,
+                &options.sweep_controls(&gradient_step, None, false),
+                &options.sweep_controls(&jacobian_step, None, false),
                 DifferenceScheme::Central,
                 callbacks,
             )?
@@ -2699,7 +2819,8 @@ fn feasible_direction_stationarity(
 /// Return `max(1, projected start-gradient norm)`, the scale of the stationarity threshold.
 ///
 /// A supplied start gradient is used directly. Otherwise the gradient at `initial` is estimated
-/// with central differences or with the analytic provider. Return None for budget exhaustion.
+/// with the analytic provider, or with the nominal central stencil and the step mode, `typical_x`,
+/// and row cap of `options`. Return None for budget exhaustion.
 fn start_gradient_scale(
     calls: &mut ModelCalls<'_, '_>,
     initial: &ModelPoint,
@@ -2712,8 +2833,14 @@ fn start_gradient_scale(
     let gradient = if let Some(g) = initial_gradient {
         g
     } else {
-        let Some(g) =
-            objective_gradient_at(calls, initial, bounds, options.gradient_step, callbacks)?
+        let step = CoordinateControl::Scalar(options.gradient_step);
+        let Some(g) = objective_gradient_at(
+            calls,
+            initial,
+            bounds,
+            &options.sweep_controls(&step, None, false),
+            callbacks,
+        )?
         else {
             return Ok(None);
         };
@@ -2726,11 +2853,15 @@ fn start_gradient_scale(
 }
 
 /// Estimate only the objective gradient, reusing its known center and selected provider.
+///
+/// The numerical gradient uses the nominal central stencil with `controls` (step, step mode,
+/// `typical_x`, and row cap; the offsets and the record switch are unused here, and the callers
+/// pass None and false).
 fn objective_gradient_at(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
-    relative_step: f64,
+    controls: &DerivativeControls<'_>,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<Array1<f64>>> {
     if let Some(provider) = callbacks.gradient.as_deref_mut() {
@@ -2756,7 +2887,7 @@ fn objective_gradient_at(
         &value.point,
         &base,
         bounds,
-        relative_step,
+        controls,
         DifferenceScheme::Central,
         |points| {
             calls
@@ -2767,27 +2898,32 @@ fn objective_gradient_at(
     if result.is_some() {
         calls.counts.gradient += 1;
     }
-    Ok(result.map(|matrix| matrix.row(0).to_owned()))
+    Ok(result.map(|matrix| matrix.value.row(0).to_owned()))
 }
 
 /// Return the derivatives of the last iteration for the final check, when they use its stencil.
 ///
 /// Input: the common controls and the last `(design, derivatives)` pair of an SLP or SQP run.
-/// Output: the pair when the iterations use central differences, the stencil and steps of the
-/// final feasible-direction check; otherwise None, so the check sweeps its own derivatives.
+/// Output: the pair when the iterations use the nominal central stencil (central differences and
+/// no general offsets), which is the stencil of the final feasible-direction check with the same
+/// steps, step mode, and `typical_x`; otherwise None, so the check sweeps its own derivatives.
 fn known_derivatives<'a>(
     controls: &ConstrainedOptions,
     last: Option<&'a (Array1<f64>, ModelDerivatives)>,
 ) -> Option<(&'a Array1<f64>, &'a ModelDerivatives)> {
-    last.filter(|_| controls.difference_scheme == DifferenceScheme::Central)
-        .map(|(point, derivatives)| (point, derivatives))
+    last.filter(|_| {
+        controls.difference_scheme == DifferenceScheme::Central
+            && controls.gradient_relative_points.is_none()
+            && controls.jacobian_relative_points.is_none()
+    })
+    .map(|(point, derivatives)| (point, derivatives))
 }
 
 /// Qualify an objective-change stop with original feasibility and the feasible-direction LP.
 ///
 /// `known` holds the derivatives of the last iteration with the design where they were taken. SLP
-/// and SQP pass them when their iterations use the central stencil of the final check, so a run
-/// that ends on an unchanged design does not sweep the same derivatives again.
+/// and SQP pass them when their iterations use the nominal central stencil of the final check (no
+/// general offsets), so a run that ends on an unchanged design does not sweep the same derivatives again.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep accepted observations, derivative controls, multipliers, and the nominal stop decision visible during qualification."
@@ -3147,6 +3283,9 @@ pub fn penalty_barrier_with_callbacks(
                 && gap.is_none_or(|g| g <= options.duality_gap_tolerance);
             let inner_status = inner.status();
             let record = ConstrainedIteration {
+                gradient_record: None,
+                constraint_jacobian_record: None,
+                hessian_record: None,
                 iteration,
                 point: candidate.clone(),
                 objective_value: value.objective,
@@ -3355,11 +3494,14 @@ fn augmented_lagrangian_impl(
     if controls.max_iterations > 0
         && let Some(initial) = &initial
     {
+        // The augmented-Lagrangian threshold keeps the relative step with a typical magnitude of one.
+        let step = CoordinateControl::Scalar(controls.gradient_step);
+        let one = CoordinateControl::Scalar(1.0);
         if let Some(g) = objective_gradient_at(
             &mut calls,
             initial,
             bounds,
-            controls.gradient_step,
+            &DerivativeControls::nominal(&step, &one),
             callbacks,
         )? {
             threshold *= projected_gradient_norm(&initial.point, &g, bounds).max(1.0);
@@ -3443,6 +3585,9 @@ fn augmented_lagrangian_impl(
         let old = current.as_ref().expect("accepted endpoint").objective;
         let inner_status = inner.status();
         let record = ConstrainedIteration {
+            gradient_record: None,
+            constraint_jacobian_record: None,
+            hessian_record: None,
             iteration,
             point: candidate.clone(),
             objective_value: value.objective,
@@ -3899,9 +4044,16 @@ pub struct SequentialOptions {
     pub simplex_options: SimplexOptions,
     /// SQP uses damped BFGS when true, otherwise numerical or supplied Hessians.
     pub use_bfgs: bool,
-    /// Positive relative step of numerical SQP Hessians. Second differences have another best
-    /// step than first differences, so this control stays separate from the gradient step.
+    /// Positive step of numerical SQP Hessians. Second differences have another best step than
+    /// first differences, so this control stays separate from the gradient step. The step is
+    /// relative with `common.typical_x`, or absolute when `common.use_relative_step_size` is false.
     pub hessian_step: f64,
+    /// General stencil offsets of the numerical SQP Hessian, or None (the default) for the nominal stencil.
+    ///
+    /// At least three distinct finite integers. A nonfinite or rejected probe keeps the previous
+    /// curvature, as on the nominal path. BFGS curvature and a Hessian callback ignore this field,
+    /// as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset per Hessian.
+    pub hessian_relative_points: Option<Array1<f64>>,
     /// SQP curvature modification policy.
     pub curvature_policy: SqpCurvaturePolicy,
     /// Positive SQP eigenvalue floor before rounding adjustment.
@@ -3947,6 +4099,7 @@ impl Default for SequentialOptions {
             },
             use_bfgs: false,
             hessian_step: crate::differentiation::DEFAULT_HESSIAN_STEP,
+            hessian_relative_points: None,
             curvature_policy: SqpCurvaturePolicy::DiagonalShift,
             minimum_subproblem_curvature: 1e-8,
             normalize_direction: false,
@@ -3976,6 +4129,11 @@ impl SequentialOptions {
         ] {
             positive(name, value)?;
         }
+        validate_relative_points(
+            self.hessian_relative_points.as_ref(),
+            "hessian_relative_points",
+            3,
+        )?;
         if !self.move_limit_update.is_finite()
             || self.move_limit_update <= 0.0
             || self.move_limit_update >= 1.0
@@ -4035,13 +4193,18 @@ struct ModelDerivatives {
     objective: Array1<f64>,
     inequality: Array2<f64>,
     equality: Array2<f64>,
+    /// Finite-difference record of the objective gradient, when its controls keep one.
+    objective_record: Option<StencilDerivativeResult>,
+    /// Finite-difference record of the stacked constraint Jacobian, when its controls keep one.
+    constraint_record: Option<StencilDerivativeResult>,
 }
 
-/// Estimate all physical first derivatives in one sweep, without using the finite merit view.
-/// The objective uses `gradient_step`, and the residuals use `jacobian_step`. `scheme` selects the
-/// stencil of the numerical parts. A sweep adds one to `counts.gradient`.
+/// Estimate all physical first derivatives in one nominal sweep, without using the finite merit view.
 ///
-/// Return None for unavailable finite evidence or budget exhaustion. Negative infinite inequalities stay inactive.
+/// The objective uses `gradient_step`, and the residuals use `jacobian_step`, both relative with a
+/// typical magnitude of one, in one batch per channel and without records. `scheme` selects the
+/// stencil of the numerical parts. The penalty and augmented-Lagrangian derivatives use this form.
+/// Output and counts follow [`model_derivatives_with`].
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep the observation, both derivative steps, and the stencil explicit at each derivative sweep."
@@ -4055,41 +4218,79 @@ fn model_derivatives(
     scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<ModelDerivatives>> {
+    let one = CoordinateControl::Scalar(1.0);
+    let gradient_step = CoordinateControl::Scalar(gradient_step);
+    let jacobian_step = CoordinateControl::Scalar(jacobian_step);
+    model_derivatives_with(
+        calls,
+        value,
+        bounds,
+        &DerivativeControls::nominal(&gradient_step, &one),
+        &DerivativeControls::nominal(&jacobian_step, &one),
+        scheme,
+        callbacks,
+    )
+}
+
+/// Estimate all physical first derivatives in one sweep with explicit derivative controls.
+///
+/// The objective uses `objective_controls`, and the residuals use `constraint_controls`: step, step
+/// mode, `typical_x`, optional general offsets, row cap, and record switch. `scheme` selects the
+/// nominal stencil of the numerical parts. A sweep adds one to `counts.gradient`.
+///
+/// Return None for unavailable finite evidence or budget exhaustion. Negative infinite inequalities stay inactive.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the observation, both derivative controls, and the stencil explicit at each derivative sweep."
+)]
+fn model_derivatives_with(
+    calls: &mut ModelCalls<'_, '_>,
+    value: &ModelPoint,
+    bounds: &PointBounds,
+    objective_controls: &DerivativeControls<'_>,
+    constraint_controls: &DerivativeControls<'_>,
+    scheme: DifferenceScheme,
+    callbacks: &mut ConstrainedCallbacks<'_>,
+) -> Result<Option<ModelDerivatives>> {
     if value.rejected() {
         return Ok(None);
     }
     let Some(objective) =
-        objective_derivative(calls, value, bounds, gradient_step, scheme, callbacks)?
+        objective_derivative(calls, value, bounds, objective_controls, scheme, callbacks)?
     else {
         return Ok(None);
     };
-    let Some(jacobians) =
-        constraint_derivative(calls, value, bounds, jacobian_step, scheme, callbacks)?
+    let Some((jacobians, constraint_record)) =
+        constraint_derivative(calls, value, bounds, constraint_controls, scheme, callbacks)?
     else {
         return Ok(None);
     };
     calls.counts.gradient += 1;
     Ok(Some(ModelDerivatives {
-        objective,
+        objective: objective.value,
         inequality: jacobians.inequality,
         equality: jacobians.equality,
+        objective_record: objective.record,
+        constraint_record,
     }))
 }
 
 /// Estimate the physical objective gradient of a sweep, with zero entries for fixed coordinates.
 ///
-/// The analytic provider runs when it exists. Otherwise bounded differences with `gradient_step`
-/// and `scheme` probe the objective. Return None for budget exhaustion. This part of a sweep does
-/// not change `counts.gradient`; [`model_derivatives`] counts the complete sweep.
+/// The analytic provider runs when it exists and keeps no record. Otherwise bounded differences
+/// with `controls` and `scheme` probe the objective. Return None for budget exhaustion or
+/// unavailable evidence. This part of a sweep does not change `counts.gradient`;
+/// [`model_derivatives_with`] counts the complete sweep.
 fn objective_derivative(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
-    gradient_step: f64,
+    controls: &DerivativeControls<'_>,
     scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
-) -> Result<Option<Array1<f64>>> {
+) -> Result<Option<RecordedDerivative<Array1<f64>>>> {
     let n = value.point.len();
+    let mut record = None;
     let mut objective = if let Some(provider) = callbacks.gradient.as_deref_mut() {
         *calls.counts.analytic_gradient.get_or_insert(0) += 1;
         let Some(gradient) = scalar_callback(calls, bounds, ScalarContext::Objective, |scalar| {
@@ -4106,46 +4307,45 @@ fn objective_derivative(
         gradient
     } else {
         let base = Array1::from_vec(vec![value.objective]);
-        let Some(matrix) = numeric_rows(
-            &value.point,
-            &base,
-            bounds,
-            gradient_step,
-            scheme,
-            |points| {
-                calls
-                    .objective_batch(points)
-                    .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
-            },
-        )?
+        let Some(matrix) = numeric_rows(&value.point, &base, bounds, controls, scheme, |points| {
+            calls
+                .objective_batch(points)
+                .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
+        })?
         else {
             return Ok(None);
         };
-        matrix.row(0).to_owned()
+        record = matrix.record;
+        matrix.value.row(0).to_owned()
     };
     for j in 0..n {
         if bounds.lower()[j] == bounds.upper()[j] {
             objective[j] = 0.0;
         }
     }
-    Ok(Some(objective))
+    Ok(Some(RecordedDerivative {
+        value: objective,
+        record,
+    }))
 }
 
 /// Estimate the physical residual Jacobians of a sweep.
 ///
-/// The analytic provider runs when it exists. Otherwise bounded differences with `jacobian_step`
+/// The analytic provider runs when it exists. Otherwise bounded differences with `controls`
 /// and `scheme` probe the residual callback. Fixed-coordinate columns and the rows of inactive
-/// negative-infinite inequalities are zero. Return None for unavailable finite evidence or budget
-/// exhaustion. This part of a sweep does not change `counts.gradient`.
+/// negative-infinite inequalities are zero. Return the Jacobians with the optional record of the
+/// numerical sweep, or None for unavailable finite evidence or budget exhaustion. This part of a
+/// sweep does not change `counts.gradient`.
 fn constraint_derivative(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
-    jacobian_step: f64,
+    controls: &DerivativeControls<'_>,
     scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
-) -> Result<Option<ConstraintJacobians>> {
+) -> Result<Option<(ConstraintJacobians, Option<StencilDerivativeResult>)>> {
     let n = value.point.len();
+    let mut record = None;
     let (mi, me) = (
         value.residuals.inequality.len(),
         value.residuals.equality.len(),
@@ -4187,29 +4387,24 @@ fn constraint_derivative(
                 .chain(&value.residuals.equality)
                 .copied(),
         );
-        let Some(matrix) = numeric_rows(
-            &value.point,
-            &base,
-            bounds,
-            jacobian_step,
-            scheme,
-            |points| {
-                calls.constraint_batch(points).map(|values| {
-                    values.map(|rows| {
-                        Array2::from_shape_fn((rows.len(), mi + me), |(i, j)| {
-                            if j < mi {
-                                rows[i].inequality[j]
-                            } else {
-                                rows[i].equality[j - mi]
-                            }
-                        })
+        let Some(matrix) = numeric_rows(&value.point, &base, bounds, controls, scheme, |points| {
+            calls.constraint_batch(points).map(|values| {
+                values.map(|rows| {
+                    Array2::from_shape_fn((rows.len(), mi + me), |(i, j)| {
+                        if j < mi {
+                            rows[i].inequality[j]
+                        } else {
+                            rows[i].equality[j - mi]
+                        }
                     })
                 })
-            },
-        )?
+            })
+        })?
         else {
             return Ok(None);
         };
+        record = matrix.record;
+        let matrix = matrix.value;
         ConstraintJacobians {
             inequality: Array2::from_shape_fn((mi, n), |(i, j)| matrix[(i, j)]),
             equality: Array2::from_shape_fn((me, n), |(i, j)| matrix[(mi + i, j)]),
@@ -4226,7 +4421,7 @@ fn constraint_derivative(
             jacobians.inequality.row_mut(i).fill(0.0);
         }
     }
-    Ok(Some(jacobians))
+    Ok(Some((jacobians, record)))
 }
 
 /// Differentiate finite physical rows with bounded central or one-sided probes, reusing the base value.
@@ -4234,18 +4429,30 @@ fn constraint_derivative(
 /// `scheme` selects central probes on both available sides, or one probe per coordinate.
 /// A coordinate at a bound always uses its one available side, and a fixed coordinate has a zero row.
 /// Negative infinite base rows remain inactive only when their available probes remain inactive.
+/// The step of coordinate j is `step * max(|x_j|, typical_x_j)`, or `step` for absolute steps.
+/// General offsets of `controls` run the core plan instead (see [`general_numeric_rows`]).
+/// Probe rows go to `evaluate` in one call, or in chunks of `evaluation_batch_size` rows.
+/// With `retain_record`, the output also holds the record of the evaluated probes.
 fn numeric_rows(
     point: &Array1<f64>,
     base: &Array1<f64>,
     bounds: &PointBounds,
-    relative_step: f64,
+    controls: &DerivativeControls<'_>,
     scheme: DifferenceScheme,
     mut evaluate: impl FnMut(ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>>,
-) -> Result<Option<Array2<f64>>> {
+) -> Result<Option<RecordedDerivative<Array2<f64>>>> {
     let mut result = Array2::zeros((base.len(), point.len()));
     if base.is_empty() {
-        return Ok(Some(result));
+        return Ok(Some(RecordedDerivative {
+            value: result,
+            record: None,
+        }));
     }
+    if let Some(offsets) = controls.relative_points {
+        return general_numeric_rows(point, base, bounds, controls, offsets, &mut evaluate);
+    }
+    let steps = controls.step.expand(point.len(), "step")?;
+    let typical = controls.typical_x.expand(point.len(), "typical_x")?;
     let mut probes = Vec::new();
     let mut stencils = Vec::with_capacity(point.len());
     for j in 0..point.len() {
@@ -4254,7 +4461,11 @@ fn numeric_rows(
             stencils.push((None, None));
             continue;
         }
-        let step = relative_step * x.abs().max(1.0);
+        let step = if controls.use_relative_step_size {
+            steps[j] * x.abs().max(typical[j])
+        } else {
+            steps[j]
+        };
         if !step.is_finite() {
             return Ok(None);
         }
@@ -4278,11 +4489,30 @@ fn numeric_rows(
         }
         stencils.push((minus, plus));
     }
-    if probes.is_empty() {
-        return Ok(Some(result));
-    }
     let points = Array2::from_shape_fn((probes.len(), point.len()), |(i, j)| probes[i][j]);
-    let Some(values) = evaluate(points.view())? else {
+    if probes.is_empty() {
+        return Ok(Some(RecordedDerivative {
+            record: controls
+                .retain_record
+                .then(|| {
+                    constrained_record(
+                        point,
+                        bounds,
+                        controls,
+                        scheme,
+                        &stencils,
+                        points,
+                        Array2::zeros((0, base.len())),
+                        &result,
+                    )
+                })
+                .transpose()?,
+            value: result,
+        }));
+    }
+    let Some(values) =
+        evaluate_in_chunks(points.view(), controls.evaluation_batch_size, &mut evaluate)?
+    else {
         return Ok(None);
     };
     if values.dim() != (probes.len(), base.len()) {
@@ -4321,7 +4551,159 @@ fn numeric_rows(
             }
         }
     }
-    Ok(Some(result))
+    let record = if controls.retain_record {
+        Some(constrained_record(
+            point, bounds, controls, scheme, &stencils, points, values, &result,
+        )?)
+    } else {
+        None
+    };
+    Ok(Some(RecordedDerivative {
+        value: result,
+        record,
+    }))
+}
+
+/// The applied lower and upper probes of one coordinate, each as `(distance, probe row)`.
+type ProbeSides = (Option<(f64, usize)>, Option<(f64, usize)>);
+
+/// Build the record of a nominal constrained sweep from its applied probe sides.
+///
+/// Inputs: the design, the bounds, the controls, the scheme, the applied sides of each coordinate
+/// as `(distance, probe row)` pairs, the probe designs, their raw values (an inactive inequality
+/// keeps its negative-infinite values), and the derivative rows. The requested offsets are
+/// `[-1, 0, 1]` for the central scheme and `[0, 1]` for the one-sided scheme. The steps are the
+/// requested steps. The reciprocal condition is the smallest estimate over coordinates for the
+/// applied offsets in units of the requested step, `(-a/h, 0, b/h)`, `(0, b/h)`, or `(-a/h, 0)`.
+#[allow(clippy::too_many_arguments)]
+fn constrained_record(
+    point: &Array1<f64>,
+    bounds: &PointBounds,
+    controls: &DerivativeControls<'_>,
+    scheme: DifferenceScheme,
+    stencils: &[ProbeSides],
+    points: Array2<f64>,
+    values: Array2<f64>,
+    rows: &Array2<f64>,
+) -> Result<StencilDerivativeResult> {
+    let requested = controls.requested_steps(point)?;
+    let mut reciprocal_condition = 1.0_f64;
+    for (j, (minus, plus)) in stencils.iter().enumerate() {
+        if bounds.lower()[j] == bounds.upper()[j] || (minus.is_none() && plus.is_none()) {
+            continue;
+        }
+        let mut offsets = Vec::with_capacity(3);
+        if let Some((a, _)) = minus {
+            offsets.push(-a / requested[j]);
+        }
+        offsets.push(0.0);
+        if let Some((b, _)) = plus {
+            offsets.push(b / requested[j]);
+        }
+        let diagnostic = finite_differences_coefficients_with_diagnostics(
+            ArrayView1::from(offsets.as_slice()),
+            1,
+            1e-12,
+        )?;
+        reciprocal_condition = reciprocal_condition.min(diagnostic.reciprocal_condition);
+    }
+    let (outputs, n) = rows.dim();
+    Ok(StencilDerivativeResult {
+        jacobian: rows
+            .clone()
+            .into_shape_with_order((1, outputs, n))
+            .expect("one sample"),
+        hessian: None,
+        evaluations: points.nrows(),
+        evaluation_points: points,
+        function_values: values,
+        relative_points: if scheme == DifferenceScheme::OneSided {
+            Array1::from_vec(vec![0.0, 1.0])
+        } else {
+            Array1::from_vec(vec![-1.0, 0.0, 1.0])
+        },
+        step_sizes: requested.insert_axis(Axis(0)),
+        reciprocal_condition,
+        ill_conditioned: reciprocal_condition < 1e-12,
+        batch_metadata: Vec::new(),
+    })
+}
+
+/// Differentiate physical rows with general offsets of the core plan, without a one-sided fallback.
+///
+/// Inputs follow [`numeric_rows`], with the offsets. A general stencil needs all its nodes, so any
+/// nonfinite probe value of a row with a finite base value makes the derivative unavailable (None).
+/// An inequality row whose base value is negative infinity stays inactive when every probe value of
+/// that row is negative infinity: zeros replace that row in the known base row and in the evaluated
+/// values before the core assembly, and its derivative row stays zero. Otherwise it is unavailable.
+/// A step or a derivative that leaves the finite range (a `Numerical` error of the core plan) is
+/// also unavailable, as on the nominal path. A retained record keeps the raw negative-infinite
+/// values of an inactive row. Return None also for a denied batch.
+fn general_numeric_rows(
+    point: &Array1<f64>,
+    base: &Array1<f64>,
+    bounds: &PointBounds,
+    controls: &DerivativeControls<'_>,
+    offsets: &Array1<f64>,
+    evaluate: &mut RowEvaluator<'_>,
+) -> Result<Option<RecordedDerivative<Array2<f64>>>> {
+    let inactive: Vec<bool> = base.iter().map(|v| *v == f64::NEG_INFINITY).collect();
+    let known = Array1::from_iter(
+        base.iter()
+            .zip(&inactive)
+            .map(|(v, &skip)| if skip { 0.0 } else { *v }),
+    );
+    let mut checked = |rows: ArrayView2<'_, f64>| -> Result<Option<Array2<f64>>> {
+        let Some(mut values) = evaluate(rows)? else {
+            return Ok(None);
+        };
+        if values.dim() != (rows.nrows(), base.len()) {
+            return Err(DesignOptError::Evaluation(
+                "physical derivative batch has an invalid output shape".into(),
+            ));
+        }
+        for (i, &skip) in inactive.iter().enumerate() {
+            let mut column = values.column_mut(i);
+            if skip && column.iter().all(|v| *v == f64::NEG_INFINITY) {
+                column.fill(0.0);
+            } else if column.iter().any(|v| !v.is_finite()) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(values))
+    };
+    let result = general_stencil_derivative(
+        point,
+        Some(bounds),
+        DerivativeOrder::Jacobian,
+        controls,
+        offsets,
+        known,
+        &mut checked,
+    );
+    // A step or a derivative outside the finite range is unavailable, as on the nominal path.
+    let Some(mut record) = (match result {
+        Ok(record) => record,
+        Err(DesignOptError::Numerical(_)) => None,
+        Err(error) => return Err(error),
+    }) else {
+        return Ok(None);
+    };
+    let (_, outputs, n) = record.jacobian.dim();
+    let value = record
+        .jacobian
+        .clone()
+        .into_shape_with_order((outputs, n))
+        .expect("one sample");
+    for (i, &skip) in inactive.iter().enumerate() {
+        if skip && record.function_values.nrows() > 0 {
+            record.function_values.column_mut(i).fill(f64::NEG_INFINITY);
+        }
+    }
+    Ok(Some(RecordedDerivative {
+        value,
+        record: controls.retain_record.then_some(record),
+    }))
 }
 
 /// Combine physical derivatives with fixed multipliers to form the original Lagrangian gradient.
@@ -4621,12 +5003,22 @@ fn slp_impl(
             status = OptimizationStatus::NoFeasibleStep;
             break;
         }
-        let Some(derivative) = model_derivatives(
+        let gradient_step = CoordinateControl::Scalar(controls.gradient_step);
+        let jacobian_step = CoordinateControl::Scalar(controls.jacobian_step);
+        let Some(mut derivative) = model_derivatives_with(
             &mut calls,
             value,
             bounds,
-            controls.gradient_step,
-            controls.jacobian_step,
+            &controls.sweep_controls(
+                &gradient_step,
+                controls.gradient_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
+            &controls.sweep_controls(
+                &jacobian_step,
+                controls.jacobian_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
             controls.difference_scheme,
             callbacks,
         )?
@@ -4638,7 +5030,13 @@ fn slp_impl(
             };
             break;
         };
-        // The final check scales its threshold with this gradient, so only a central one is kept.
+        // The records of this sweep belong to this iteration's record.
+        let derivative_records = (
+            derivative.objective_record.take(),
+            derivative.constraint_record.take(),
+        );
+        // The final check scales its threshold with this gradient, so a one-sided one is not kept.
+        // General offsets require the central scheme, so their gradient is kept too.
         if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
@@ -4836,6 +5234,9 @@ fn slp_impl(
             step,
         };
         let record = ConstrainedIteration {
+            gradient_record: derivative_records.0,
+            constraint_jacobian_record: derivative_records.1,
+            hessian_record: None,
             iteration,
             point: next.point.clone(),
             objective_value: next.objective,
@@ -4964,8 +5365,8 @@ fn shift_curvature(matrix: &Array2<f64>, floor: f64) -> Result<(Array2<f64>, f64
 /// Obtain an objective or Lagrangian Hessian from the selected provider and counted probes.
 /// Result of one SQP curvature request.
 enum HessianOutcome {
-    /// The curvature matrix of the current iterate.
-    Matrix(Array2<f64>),
+    /// The curvature matrix of the current iterate, with the record of a numerical objective sweep.
+    Matrix(Array2<f64>, Option<Box<StencilDerivativeResult>>),
     /// The evaluation budget or an inner model call ended the request.
     Exhausted,
     /// A difference probe met a rejected design, so this iterate has no new curvature.
@@ -4978,9 +5379,10 @@ fn sqp_hessian(
     bounds: &PointBounds,
     lambda: &Array1<f64>,
     mu: &Array1<f64>,
-    hessian_step: f64,
+    controls: DerivativeControls<'_>,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<HessianOutcome> {
+    let mut record = None;
     let context = if callbacks.hessian_model == ConstrainedHessianModel::Lagrangian
         && lambda.iter().chain(mu).any(|v| *v != 0.0)
     {
@@ -5034,15 +5436,17 @@ fn sqp_hessian(
             &value.point,
             center,
             bounds,
-            &CoordinateControl::Scalar(hessian_step),
-            &CoordinateControl::Scalar(1.0),
+            controls,
             &mut None,
         )?;
         drop(counted);
         if probe_rejected {
             return Ok(HessianOutcome::ProbeRejected);
         }
-        matrix
+        matrix.map(|matrix| {
+            record = matrix.record;
+            matrix.value
+        })
     };
     let Some(matrix) = matrix else {
         return Ok(HessianOutcome::Exhausted);
@@ -5064,7 +5468,10 @@ fn sqp_hessian(
         ));
     }
     calls.counts.hessian += 1;
-    Ok(HessianOutcome::Matrix(0.5 * &matrix + 0.5 * &matrix.t()))
+    Ok(HessianOutcome::Matrix(
+        0.5 * &matrix + 0.5 * &matrix.t(),
+        record.map(Box::new),
+    ))
 }
 
 /// Compute row-wise exact-penalty merit, preserving physical rejection as infinity.
@@ -5299,12 +5706,22 @@ fn sqp_impl(
             status = OptimizationStatus::NoFeasibleStep;
             break;
         }
-        let Some(derivative) = model_derivatives(
+        let gradient_step = CoordinateControl::Scalar(controls.gradient_step);
+        let jacobian_step = CoordinateControl::Scalar(controls.jacobian_step);
+        let Some(mut derivative) = model_derivatives_with(
             &mut calls,
             value,
             bounds,
-            controls.gradient_step,
-            controls.jacobian_step,
+            &controls.sweep_controls(
+                &gradient_step,
+                controls.gradient_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
+            &controls.sweep_controls(
+                &jacobian_step,
+                controls.jacobian_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
             controls.difference_scheme,
             callbacks,
         )?
@@ -5316,11 +5733,19 @@ fn sqp_impl(
             };
             break;
         };
-        // The final check scales its threshold with this gradient, so only a central one is kept.
+        // The records of this sweep belong to this iteration's record.
+        let derivative_records = (
+            derivative.objective_record.take(),
+            derivative.constraint_record.take(),
+        );
+        // The final check scales its threshold with this gradient, so a one-sided one is not kept.
+        // General offsets require the central scheme, so their gradient is kept too.
         if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
         let mut bfgs = None;
+        // Only a numerical Hessian of this iteration has a record.
+        let mut hessian_record = None;
         if options.use_bfgs {
             if let Some((previous_point, previous_derivative)) = &previous {
                 let (old_g, new_g) =
@@ -5346,16 +5771,24 @@ fn sqp_impl(
         } else {
             // A rejected probe keeps the last curvature, initially the identity. This matrix
             // only shapes the step: the merit search and the final check stay independent of it.
+            let hessian_step = CoordinateControl::Scalar(options.hessian_step);
             match sqp_hessian(
                 &mut calls,
                 value,
                 bounds,
                 &lambda,
                 &mu,
-                options.hessian_step,
+                controls.sweep_controls(
+                    &hessian_step,
+                    options.hessian_relative_points.as_ref(),
+                    controls.retain_derivative_records,
+                ),
                 callbacks,
             )? {
-                HessianOutcome::Matrix(matrix) => hessian = matrix,
+                HessianOutcome::Matrix(matrix, record) => {
+                    hessian = matrix;
+                    hessian_record = record.map(|record| *record);
+                }
                 HessianOutcome::ProbeRejected => {}
                 HessianOutcome::Exhausted => {
                     status = OptimizationStatus::MaxEvaluations;
@@ -5641,6 +6074,9 @@ fn sqp_impl(
             equality_weights: ew.clone(),
         };
         let record = ConstrainedIteration {
+            gradient_record: derivative_records.0,
+            constraint_jacobian_record: derivative_records.1,
+            hessian_record,
             iteration,
             point: next.point.clone(),
             objective_value: next.objective,
@@ -6008,6 +6444,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 )
             });
             let record = ConstrainedIteration {
+                gradient_record: None,
+                constraint_jacobian_record: None,
+                hessian_record: None,
                 iteration,
                 point: point.clone(),
                 objective_value: value.objective,
@@ -6058,12 +6497,22 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             };
             break;
         }
-        let Some(derivative) = model_derivatives(
+        let gradient_step = CoordinateControl::Scalar(controls.gradient_step);
+        let jacobian_step = CoordinateControl::Scalar(controls.jacobian_step);
+        let Some(mut derivative) = model_derivatives_with(
             &mut calls,
             value,
             bounds,
-            controls.gradient_step,
-            controls.jacobian_step,
+            &controls.sweep_controls(
+                &gradient_step,
+                controls.gradient_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
+            &controls.sweep_controls(
+                &jacobian_step,
+                controls.jacobian_relative_points.as_ref(),
+                controls.retain_derivative_records,
+            ),
             controls.difference_scheme,
             callbacks,
         )?
@@ -6075,7 +6524,13 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             };
             break;
         };
-        // The final check scales its threshold with this gradient, so only a central one is kept.
+        // The records of this sweep belong to this iteration's record.
+        let derivative_records = (
+            derivative.objective_record.take(),
+            derivative.constraint_record.take(),
+        );
+        // The final check scales its threshold with this gradient, so a one-sided one is not kept.
+        // General offsets require the central scheme, so their gradient is kept too.
         if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
@@ -6266,6 +6721,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             (next.objective - value.objective).abs() <= controls.objective_tolerance && feasible
         };
         let record = ConstrainedIteration {
+            gradient_record: derivative_records.0,
+            constraint_jacobian_record: derivative_records.1,
+            hessian_record: None,
             iteration,
             point: candidate.clone(),
             objective_value: next.objective,

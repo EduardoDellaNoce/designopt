@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::line_search::LineSearchPhase;
-use designopt_core::{DesignOptError, Result};
+use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, ArrayView1};
 
 /// Describe why a solver stopped. The result type defines its convergence criterion.
@@ -351,6 +351,11 @@ pub struct LimitedMemoryBfgsIteration {
     pub objective_value: f64,
     /// Finite gradient at the starting design.
     pub gradient: Array1<f64>,
+    /// Finite-difference record of `gradient`, with `retain_derivative_records`.
+    ///
+    /// None without the switch and for an analytic gradient. The gradient at the start of an
+    /// iteration is computed at the end of the previous one, so its record belongs here.
+    pub gradient_record: Option<StencilDerivativeResult>,
     /// Final projected direction, after any memory restart.
     pub search_direction: Array1<f64>,
     /// Accepted multiplier, or zero on failure.
