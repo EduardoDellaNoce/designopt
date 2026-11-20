@@ -292,9 +292,9 @@ pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) ->
 /// Azimuth is the viewing angle around the vertical axis; elevation is the viewing angle above
 /// the horizontal plane. Both are in degrees, as in [`Camera3d`].
 ///
-/// Frame schedule: the turn has `n = round(duration Ãƒâ€” frames_per_second)` frames, rounded half to
+/// Frame schedule: the turn has `n = round(duration × frames_per_second)` frames, rounded half to
 /// even (the rule of Python `round`, so 2.5 gives 2 frames and 3.5 gives 4). Frame `k`, zero-based,
-/// views the scene from azimuth `start + 360 Ãƒâ€” k / n` at the constant elevation. The last frame
+/// views the scene from azimuth `start + 360 × k / n` at the constant elevation. The last frame
 /// stops one step before the start view, so a looping animation does not show the start view
 /// twice. DesignOptPy `save_gif_video_3d_azimuth_rotation` uses the same inputs, defaults, and
 /// schedule.
@@ -316,7 +316,7 @@ pub struct AzimuthRotationOptions {
     /// Animation length in seconds, finite and positive. Default 5.
     pub duration: f64,
     /// Frame rate in frames per second, finite and positive. Default 30.
-    /// Frames = round(duration Ãƒâ€” frames_per_second), ties to even.
+    /// Frames = round(duration × frames_per_second), ties to even.
     pub frames_per_second: f64,
 }
 
@@ -338,7 +338,7 @@ impl AzimuthRotationOptions {
     /// Check every field, their combination, and the frame count.
     ///
     /// Errors (`InvalidInput`), in this order: a duration or frame rate that is not finite and
-    /// positive; a product `duration Ãƒâ€” frames_per_second` that is not finite; a rounded frame
+    /// positive; a product `duration × frames_per_second` that is not finite; a rounded frame
     /// count below one or not below 2^53 (the range of exact integers in `f64`); a nonfinite
     /// `initial_azimuth`; an `elevation` that is not finite or outside [-90, 90]; a
     /// `camera_position` with a nonfinite coordinate or all coordinates zero; and a
@@ -347,7 +347,7 @@ impl AzimuthRotationOptions {
         self.frame_count().map(|_| ())
     }
 
-    /// Return the number of frames of the turn, `round(duration Ãƒâ€” frames_per_second)` with ties
+    /// Return the number of frames of the turn, `round(duration × frames_per_second)` with ties
     /// to even, after the checks of [`AzimuthRotationOptions::validate`].
     ///
     /// Output: a count in `[1, 2^53)`. Errors: the input errors of `validate`.
@@ -427,8 +427,8 @@ pub struct AzimuthRotationFrame {
 /// `rotation` (see [`AzimuthRotationOptions`] for the schedule); the figure `options`; and the
 /// zero-based `frame`, below `rotation.frame_count()`.
 /// Output: the frame index, its camera, and its SVG view, drawn as [`scene3d_svg`] draws one view.
-/// The camera azimuth is `start + 360 Ãƒâ€” frame / n`, wrapped into [0, 360) so the camera note reads
-/// "azimuth 0Ã‚Â°" instead of "azimuth 360Ã‚Â°"; a turn by 360 degrees gives the same view.
+/// The camera azimuth is `start + 360 × frame / n`, wrapped into [0, 360) so the camera note reads
+/// "azimuth 0°" instead of "azimuth 360°"; a turn by 360 degrees gives the same view.
 ///
 /// Constant scale and size: every frame of the turn uses one fixed projected window instead of
 /// the fitted extent of its own view. The window is the range `[-R, R]` on both screen axes, with
@@ -511,7 +511,7 @@ pub fn azimuth_rotation_frame(
 }
 
 /// Widest camera-note text of an azimuth in [0, 360): three significant digits and a three-digit
-/// exponent, such as 1.11Ãƒâ€”10Ã¢ÂÂ»Ã‚Â¹Ã¢ÂÂ°Ã¢ÂÂ°. Every other azimuth text of [`crate::frame::number`] is shorter.
+/// exponent, such as 1.11×10⁻¹⁰⁰. Every other azimuth text of [`crate::frame::number`] is shorter.
 const WIDEST_AZIMUTH: f64 = 1.11e-100;
 
 /// Draw a scene with extra legend entries, an optional color key, an optional escaped note that
@@ -776,7 +776,7 @@ pub(crate) fn render_scene(
             "plan view along the z axis".to_string()
         } else {
             format!(
-                "orthographic view, azimuth {}Ã‚Â°, elevation {}Ã‚Â°",
+                "orthographic view, azimuth {}°, elevation {}°",
                 crate::frame::number(azimuth),
                 crate::frame::number(camera.elevation)
             )
@@ -1334,7 +1334,7 @@ fn draw_box_axes(
                 })
                 .collect()
         };
-        // The 1-2-5 sequence plus 2.5 (0.25, 2.5, Ã¢â‚¬Â¦), which often fits a short axis.
+        // The 1-2-5 sequence plus 2.5 (0.25, 2.5, …), which often fits a short axis.
         let mut steps = crate::frame::nice_steps(finest / 2.0, coarsest * 2.0);
         steps.extend(
             steps
