@@ -21,11 +21,13 @@ import numpy as np
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_output_group
 from designoptpy.point.coefficients import (
+    _VALIDATION_ROWS,
     AffineCoefficients,
     CoefficientProbeOptions,
     QuadraticCoefficients,
     _evaluate_outputs,
     _model_values_match,
+    _require_row_budget,
     _validation_designs,
     extract_affine_coefficients,
     extract_quadratic_coefficients,
@@ -131,7 +133,9 @@ def optimization_linear_programming(
         Centered and scaled callback probes. They control coefficient recovery points
         independently of initial_design. If omitted, the function uses the supplied design
         bounds; finite intervals and fixed coordinates stay within the declared domain.
-        Batch size covers recovery and validation.
+        Batch size covers recovery and validation. Its ``max_evaluations`` caps each recovery
+        and validation operation; the final constraint check row is not capped, and any cap
+        that admits a recovery admits it.
 
     Returns
     -------
@@ -147,7 +151,9 @@ def optimization_linear_programming(
         ``options`` is not SimplexOptions or ``probe_options`` is not CoefficientProbeOptions.
     ValueError
         The design, bounds, callback outputs, or ``validation_tolerance`` are invalid, or
-        validation rejects the model.
+        validation rejects the model. A recovery needs more probe rows than
+        ``max_evaluations``, or ``validate_model`` is true and ``max_evaluations`` is below the
+        four validation rows. These two checks raise before any callback runs.
 
     Notes
     -----
@@ -178,6 +184,10 @@ def optimization_linear_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
+    if validate_model:
+        # Check the validation rows before any callback. The objective recovery comes first and
+        # needs at least as many rows as the constraint recovery, so it applies the cap next.
+        _require_row_budget(_VALIDATION_ROWS, probes, "validation")
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)
@@ -301,7 +311,9 @@ def optimization_quadratic_programming(
 
     probe_options : CoefficientProbeOptions | None
         Centered/scaled callback probes within the supplied design bounds.
-        Batch size covers recovery and validation.
+        Batch size covers recovery and validation. Its ``max_evaluations`` caps each recovery
+        and validation operation; the final constraint check row is not capped, and any cap
+        that admits a recovery admits it.
 
     Returns
     -------
@@ -320,7 +332,9 @@ def optimization_quadratic_programming(
         ``probe_options`` is not CoefficientProbeOptions.
     ValueError
         The design, bounds, callback outputs, or ``validation_tolerance`` are invalid, or
-        validation rejects the model.
+        validation rejects the model. A recovery needs more probe rows than
+        ``max_evaluations``, or ``validate_model`` is true and ``max_evaluations`` is below the
+        four validation rows. These two checks raise before any callback runs.
     """
 
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)
@@ -342,6 +356,10 @@ def optimization_quadratic_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
+    if validate_model:
+        # Check the validation rows before any callback. The objective recovery comes first and
+        # needs at least as many rows as the constraint recovery, so it applies the cap next.
+        _require_row_budget(_VALIDATION_ROWS, probes, "validation")
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)

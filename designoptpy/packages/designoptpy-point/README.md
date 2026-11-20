@@ -1074,6 +1074,18 @@ For output `j`, the quadratic model is `x.T @ quadratic[j] @ x + linear[j] @ x +
 The quadratic matrix is symmetric. Its two off-diagonal terms together define each cross term.
 With `m` movable variables, affine recovery evaluates `m + 1` probe rows and quadratic recovery evaluates `(m + 1)(m + 2)/2` rows.
 
+Row cap:
+
+- `CoefficientProbeOptions(max_evaluations=...)` caps the design rows of one operation. The default `None` sets no cap.
+- An operation is one recovery (its probe rows) or one program validation (its four validation designs).
+- The operation compares its planned rows with the cap after the geometry checks and before any callback runs. Rows above the cap raise `ValueError`, for example "coefficient recovery needs 6 probe rows, which exceeds max_evaluations (5)".
+- Rows count once per operation. Batching, output columns, and the callbacks of a sequence do not change the count. Fixed coordinates add no rows.
+- Zero rejects every operation with a callback, because the center row is always needed. An absent callback returns its empty model before the check.
+- With validation on, `extract_program_coefficients` and both callback wrappers raise "coefficient validation needs 4 rows, which exceeds max_evaluations (...)" for a cap below 4, before any callback runs.
+  The final constraint check of the callback wrappers evaluates one row outside this cap; any cap that admits a recovery admits that row.
+- A partial probe set cannot determine the interpolation equations, so the extraction refuses instead of returning an incomplete model.
+  To use fewer rows, fix coordinates with a zero scale or recover the affine model.
+
 `CoefficientProbeOptions(bounds=..., center=..., scale=...)` declares a physical callback domain.
 
 Probe domain:
@@ -1084,6 +1096,10 @@ Probe domain:
   A center on a bound of a movable coordinate raises `ValueError`, because a zero step would report a zero coefficient for a coordinate that can move.
 - A probe may leave a bound only by the rounding of the midpoint arithmetic, `4 * spacing(|center| + scale)`. The extraction clips it to the bound.
 - Without a domain, low-level extraction keeps origin and unit probes.
+- Each recovered model carries `geometry`, a `ProbeGeometry` record with the probe `center`, the half-steps `scale` (zero for a fixed coordinate), the zero-based `free_coordinates`, and the declared `bounds`.
+  Absent probe bounds appear as `-inf` and `+inf`. The geometry does not depend on `retain_probes`; an absent callback gives `geometry=None`.
+- `CoefficientProbeOptions(bounds=g.bounds, center=g.center, scale=g.scale)` reproduces the same probe rows, because an explicit center and scale take precedence and infinite bounds clip nothing.
+  A caller can use the geometry to place independent validation designs in the same domain.
 
 Probe spacing:
 
