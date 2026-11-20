@@ -42,7 +42,7 @@ use designopt_point::programming::{
     solve_linear_program,
 };
 use nalgebra::DMatrix;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -117,21 +117,36 @@ pub struct InwardHullFacets {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct FacetMembershipOptions {
     /// Finite nonnegative tolerance in projection units. None (default) selects the automatic tolerance:
-    /// `K * spacing(max(|q - p| . |n|, |n| . w, tiny))` per query and facet, with `K = max(10, d + 2)`.
+    /// `K * spacing(max(|q - p| . |n|, |n| . w, tiny))` per query and facet, with `K = max(10, d + 2)` and `w`
+    /// the range of `coordinate_range`, or of the facet reference points when that is None.
     pub tolerance: Option<f64>,
     /// One finite nonnegative outward plane shift per facet, in projection units. None (default) shifts no plane.
     /// [`find_convex_hull_facet_normal_inside`] returns offsets that keep every hull point inside.
     pub facet_offset: Option<Array1<f64>>,
+    /// One finite nonnegative range per coordinate, the width `w` of the automatic tolerance. None (default)
+    /// uses the range `max - min` of the facet reference points. A caller that knows the hull points passes
+    /// their range, so the allowance does not depend on which reference points the facets happen to use.
+    /// It applies only to the automatic tolerance: supplying it with an explicit `tolerance` is invalid input.
+    pub coordinate_range: Option<Array1<f64>>,
     /// Variant score of the deficit matrix. Default: disabled, and the score is the largest deficit of a row.
     /// `enabled` passes the deficits to the shared deficit scorer with `weights` (one per facet, or one scalar)
     /// and the built-in `policy.good` and `policy.bad` scorers. Labels do not change.
     pub scoring: RegionScoringOptions,
+    /// Positive maximum number of query rows in one deficit matrix. None (default) processes every row in one
+    /// batch. With `scoring.enabled`, consecutive row batches form their own deficit matrices, and the scorer
+    /// receives each batch separately, so a custom scorer must score each row from its own deficits. Without
+    /// scoring, labels and the largest deficit are folded per row and no deficit matrix is formed, so every
+    /// bound holds already. Labels and scores do not depend on the batch size.
+    pub membership_batch_size: Option<usize>,
 }
 
 impl FacetMembershipOptions {
-    /// Require a finite nonnegative tolerance and finite nonnegative offsets when supplied.
+    /// Check the options that do not depend on the facets.
     ///
-    /// The offset count is checked against the facet count by the membership function, which knows it.
+    /// Requires a finite nonnegative tolerance, finite nonnegative offsets, and a finite nonnegative coordinate
+    /// range when supplied; a coordinate range only without an explicit tolerance; and a positive batch size
+    /// when supplied. Every failure is `InvalidInput`. The offset count and the range length are checked against
+    /// the facet count and the coordinate count by the membership function, which knows them.
     pub fn validate(&self) -> RegionResult<()> {
         if self
             .tolerance
@@ -148,6 +163,26 @@ impl FacetMembershipOptions {
         }) {
             return Err(RegionError::InvalidInput(
                 "facet_offset must contain one nonnegative finite value per facet".into(),
+            ));
+        }
+        if let Some(range) = &self.coordinate_range {
+            if range.iter().any(|value| !value.is_finite() || *value < 0.0) {
+                return Err(RegionError::InvalidInput(
+                    "coordinate_range must contain one nonnegative finite value per coordinate"
+                        .into(),
+                ));
+            }
+            // A range with an explicit tolerance would be ignored, so it is rejected instead.
+            if self.tolerance.is_some() {
+                return Err(RegionError::InvalidInput(
+                    "coordinate_range applies only to the automatic tolerance; omit it with an explicit tolerance"
+                        .into(),
+                ));
+            }
+        }
+        if self.membership_batch_size == Some(0) {
+            return Err(RegionError::InvalidInput(
+                "membership_batch_size must be positive when supplied".into(),
             ));
         }
         Ok(())
@@ -661,26 +696,35 @@ impl FacetTerms<'_> {
 /// with the normal lengths. With `options.scoring.enabled`, the deficit matrix goes to the shared deficit scorer
 /// instead (default: inside rows score the negative weighted geometric mean of their facet margins, outside rows
 /// the Euclidean norm of their positive deficits); the labels do not change. Without scoring, the labels and the
-/// largest deficit are folded per row, so no `n_queries x n_facets` matrix is formed.
+/// largest deficit are folded per row, so no `n_queries x n_facets` matrix is formed. With scoring,
+/// `options.membership_batch_size` bounds the rows of one deficit matrix: consecutive row batches of at most this
+/// many rows each form their own matrix and go to the scorer separately.
 ///
 /// Theory of the automatic tolerance `K * spacing(max(|q - p| . |n|, |n| . w, tiny))`, with `K = max(10, d + 2)`
-/// and `w` the range `max - min` of the facet reference points per coordinate: a computed dot product of `d` terms
-/// with rounded differences has a forward error of at most `gamma_(d+1) * |q - p| . |n|`, with
-/// `gamma_k = k*u/(1 - k*u)` and the unit roundoff `u = eps/2`. `K * spacing(L)` exceeds this bound for every
-/// practical dimension, so a query exactly on a facet plane classifies inside. The term `|n| . w` covers the
-/// rounding of the facet data and keeps the allowance positive at the reference point. Each facet uses its own
-/// scale, so a wide coordinate does not relax a thin facet. Local differences make the tolerance independent of
-/// a common translation of all coordinates. Every deficit uses the fixed-order projection of its own row and
-/// facet, so it does not depend on the other rows of a call.
+/// and `w` the per-coordinate range of `options.coordinate_range`, or else the range `max - min` of the facet
+/// reference points: a computed dot product of `d` terms with rounded differences has a forward error of at most
+/// `gamma_(d+1) * |q - p| . |n|`, with `gamma_k = k*u/(1 - k*u)` and the unit roundoff `u = eps/2`.
+/// `K * spacing(L)` exceeds this bound for every practical dimension, so a query exactly on a facet plane
+/// classifies inside. The term `|n| . w` covers the rounding of the facet data and keeps the allowance positive at
+/// the reference point. A supplied hull range makes it independent of the reference points that the facets happen
+/// to use. Each facet uses its own scale, so a wide coordinate does not relax a thin facet. Local differences make
+/// the tolerance independent of a common translation of all coordinates.
+///
+/// Theory of batch independence: every deficit uses the fixed-order projection of its own row and facet, so it
+/// does not depend on the other rows of a call or of a batch. The built-in scorers score each row from its own
+/// deficits. Labels and scores are therefore the same for every batch size. A custom scorer of
+/// [`is_in_convex_hull_with_facet_normal_with_callbacks`] must also score each row from its own deficits.
 ///
 /// Numeric domain: finite float64 values of engineering scale. A projection, an automatic allowance, or a deficit
 /// that is not finite is `ArithmeticUnavailable`, never a label. Rows are checked in row order and, within a row,
 /// facets in facet order. An explicit tolerance needs no automatic allowance, so it also works where
 /// `|q - p| . |n|` or the reference range overflows. An empty query gives empty labels and scores; with scoring,
-/// the scorer receives a `(0, n_facets)` matrix.
+/// the scorer receives one `(0, n_facets)` matrix.
 /// Errors: `InvalidInput` for shapes, nonfinite values, zero facets, zero columns, a zero normal row, an invalid
-/// tolerance, or an offset vector without one finite nonnegative value per facet; the errors of the shared deficit
-/// scorer with scoring (invalid weights); and the `ArithmeticUnavailable` errors above.
+/// tolerance, an offset vector without one finite nonnegative value per facet, a coordinate range without one
+/// finite nonnegative value per coordinate or together with an explicit tolerance, or a batch size of zero; the
+/// errors of the shared deficit scorer with scoring (invalid weights); and the `ArithmeticUnavailable` errors
+/// above. With several batches, an earlier batch is scored before the deficits of a later batch are checked.
 pub fn is_in_convex_hull_with_facet_normal(
     facet_points: ArrayView2<'_, f64>,
     inward_normals: ArrayView2<'_, f64>,
@@ -703,7 +747,9 @@ pub fn is_in_convex_hull_with_facet_normal(
 /// `designopt_core::score_deficits_with_callbacks` with `options.scoring.weights` and `options.scoring.policy`.
 /// An absent callback uses the built-in scorer of the policy. A custom good scorer receives the inside rows with
 /// inactive entries as NaN; a custom bad scorer receives the outside rows with negative entries replaced by zero.
-/// Each scorer is called at most once per call, with all rows of its group. Labels do not change.
+/// Each scorer is called at most once per batch of `options.membership_batch_size` rows, with the rows of its
+/// group in that batch, and not for a batch without such rows. None gives one batch with every row, so each
+/// scorer is called at most once. A scorer must score each row from its own deficits. Labels do not change.
 /// Errors: those of [`is_in_convex_hull_with_facet_normal`]; `InvalidInput` when a callback is supplied while
 /// `options.scoring.enabled` is false, so no supplied input is ignored; and the errors of the callbacks.
 pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
@@ -751,6 +797,15 @@ pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
         Some(offsets) => offsets.clone(),
         None => Array1::zeros(n_facets),
     };
+    if options
+        .coordinate_range
+        .as_ref()
+        .is_some_and(|range| range.len() != dimension)
+    {
+        return Err(RegionError::InvalidInput(
+            "coordinate_range must contain one nonnegative finite value per coordinate".into(),
+        ));
+    }
     if (good.is_some() || bad.is_some()) && !options.scoring.enabled {
         return Err(RegionError::InvalidInput(
             "score callbacks require scoring.enabled".into(),
@@ -758,15 +813,19 @@ pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
     }
     let mut spans = Vec::new();
     if options.tolerance.is_none() {
-        // The range of the facet reference points; an overflow reaches the allowance check of each deficit.
-        let extent: Vec<f64> = facet_points
-            .columns()
-            .into_iter()
-            .map(|column| {
-                column.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                    - column.iter().copied().fold(f64::INFINITY, f64::min)
-            })
-            .collect();
+        // The supplied range, or else the range of the facet reference points; an overflow of the latter
+        // reaches the allowance check of each deficit.
+        let extent: Vec<f64> = match &options.coordinate_range {
+            Some(range) => range.to_vec(),
+            None => facet_points
+                .columns()
+                .into_iter()
+                .map(|column| {
+                    column.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                        - column.iter().copied().fold(f64::INFINITY, f64::min)
+                })
+                .collect(),
+        };
         spans = inward_normals
             .rows()
             .into_iter()
@@ -803,23 +862,47 @@ pub fn is_in_convex_hull_with_facet_normal_with_callbacks(
         }
         return Ok(RegionClassification { is_inside, score });
     }
-    let mut deficits = Array2::zeros((n_queries, n_facets));
-    for (row, query) in query_points.rows().into_iter().enumerate() {
-        for facet in 0..n_facets {
-            deficits[[row, facet]] = terms.deficit(query, row, facet)?;
+    // With scoring, each batch of consecutive rows forms its own deficit matrix and goes to the scorer.
+    let batch_rows = options
+        .membership_batch_size
+        .unwrap_or(n_queries)
+        .min(n_queries)
+        .max(1);
+    let (mut good, mut bad) = (good, bad);
+    let mut is_inside = Array1::from_elem(n_queries, false);
+    let mut score = Array1::zeros(n_queries);
+    // Zero query rows form one empty batch, so the scorer still receives one `(0, n_facets)` matrix.
+    for start in (0..n_queries.max(1)).step_by(batch_rows) {
+        let end = (start + batch_rows).min(n_queries);
+        let mut deficits = Array2::zeros((end - start, n_facets));
+        for row in start..end {
+            let query = query_points.row(row);
+            for facet in 0..n_facets {
+                // The global row number names a failing query in the error message.
+                deficits[[row - start, facet]] = terms.deficit(query, row, facet)?;
+            }
         }
+        let (labels, scores) = designopt_core::score_deficits_with_callbacks(
+            deficits.view(),
+            options
+                .scoring
+                .weights
+                .as_ref()
+                .map(|weights| weights.view()),
+            &options.scoring.policy,
+            // Lend each callback to this batch only, so the next batch can use it again.
+            good.as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+            bad.as_mut()
+                .map(|scorer| &mut **scorer as &mut dyn DeficitScore),
+        )?;
+        is_inside
+            .slice_axis_mut(Axis(0), Slice::from(start..end))
+            .assign(&labels);
+        score
+            .slice_axis_mut(Axis(0), Slice::from(start..end))
+            .assign(&scores);
     }
-    let (is_inside, score) = designopt_core::score_deficits_with_callbacks(
-        deficits.view(),
-        options
-            .scoring
-            .weights
-            .as_ref()
-            .map(|weights| weights.view()),
-        &options.scoring.policy,
-        good,
-        bad,
-    )?;
     Ok(RegionClassification { is_inside, score })
 }
 
