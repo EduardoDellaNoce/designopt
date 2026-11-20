@@ -86,13 +86,19 @@ fn other_options_names_are_exact_and_checked_before_values() {
     }
     // `[]`, `[ ]`, and a blank value keep the default. A row without a name is ignored.
     let unchanged = with_option(
-        &with_option(&workbook, "batch_size", CellValue::Text("[]".into())),
+        &with_option(
+            &workbook,
+            "maximum_evaluation_batch_size",
+            CellValue::Text("[]".into()),
+        ),
         "  ",
         CellValue::Text("ignored".into()),
     );
     assert_eq!(read(&unchanged).unwrap().batch_size, base.batch_size);
     assert_eq!(
-        option("batch_size", "[ ]").unwrap().batch_size,
+        option("maximum_evaluation_batch_size", "[ ]")
+            .unwrap()
+            .batch_size,
         base.batch_size
     );
     for name in [
@@ -101,7 +107,6 @@ fn other_options_names_are_exact_and_checked_before_values() {
         "Number Of Samples Per Plot",
         "samples_per_pair",
         "monitor ",
-        "plot_options_valid",
         "evaluator",
     ] {
         for value in [CellValue::Empty, CellValue::Number(3.0)] {
@@ -110,6 +115,52 @@ fn other_options_names_are_exact_and_checked_before_values() {
         }
     }
     assert!(read(&with_option(&workbook, "monitor", CellValue::Number(1.0))).is_err());
+}
+
+/// Every Other Options name of the DesignOptPy reader reads with a valid value: the evaluation batch size, the sampler
+/// options, the style, patch, and legend rows, and the physical limits. The native name `batch_size` fails, and a
+/// style key without a native element fails with its name and the native keys.
+/// Fixture: the shipped crash workbook (a model source without physical quantities) with one more row.
+/// Regression: a DesignOptPy workbook name is rejected by the native reader.
+#[test]
+fn shared_option_names_include_style_sampling_and_physical_limits() {
+    let workbook = crash_workbook();
+    let read_row = |name: &str, value: &str| {
+        read(&with_option(&workbook, name, CellValue::Text(value.into())))
+    };
+    for (name, value) in [
+        ("maximum_evaluation_batch_size", "7"),
+        ("sampling_options", "{}"),
+        ("plot_options_valid", "{'marker','o'}"),
+        ("plot_options_bad", "{'s',30}"),
+        ("plot_options_physically_infeasible", "{'edgecolors','k'}"),
+        ("plot_options_intervals", "{'linestyle','none'}"),
+        ("plot_options_box", "{'linewidth',2}"),
+        ("axis_labels_options", "{'fontsize',12}"),
+        ("legend_options", "{'fontsize',9}"),
+        ("draggable_lines_color", "#4477AA"),
+        ("draggable_line_options", "{'color','red'}"),
+        ("patch_relative_width", "0,05"),
+        ("patch_alpha", "0.2"),
+        ("patch_options", "{'facecolor','none'}"),
+        ("physical_lower", "-1"),
+        ("physical_upper", "0"),
+    ] {
+        if let Err(error) = read_row(name, value) {
+            panic!("{name} = {value}: {error}");
+        }
+    }
+    let config = read_row("maximum_evaluation_batch_size", "7").unwrap();
+    assert_eq!(config.batch_size, 7);
+    let error = read_row("batch_size", "7").unwrap_err();
+    assert!(error.to_string().contains("'batch_size'"), "{error}");
+    let error = read_row("plot_options_valid", "{'zorder',3}").unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "workbook option 'plot_options_valid' key 'zorder' has no native X-Ray implementation; the native keys are marker, s, facecolors, edgecolors, linewidths, alpha"
+        ),
+        "{error}"
+    );
 }
 
 /// Protects the writer names: a written workbook uses the reader's names and reads back to the same options.
@@ -154,6 +205,7 @@ fn written_other_options_use_the_reader_names() {
             "initial_view",
             "reuse_transposed_pair_samples",
             "optimization_options",
+            "maximum_evaluation_batch_size",
         ]
     );
     // Without the native JSON sheet, the Other Options rows alone carry these values.

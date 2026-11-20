@@ -1,11 +1,16 @@
-//! Protect the cell values of the shared X-Ray workbook sheets: number text, blank solution bounds, and colors.
+//! Protect the cell values of the shared X-Ray workbook sheets: number text, blank solution bounds, colors, style
+//! rows, physical limits, and the rows that the writer adds.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_io::workbook::{CellValue, WorkbookData};
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
-use designopt_xray::{DesignVariable, QuantityOfInterest, XRayConfig, XRayResourceLimits};
+use designopt_xray::{
+    DesignVariable, LegendStyleOptions, LineStyleCode, LineStyleOptions, MarkerCode,
+    MarkerStyleOptions, PaintColor, PatchStyleOptions, ProjectionSampling, QuantityOfInterest,
+    TextStyleOptions, XRayConfig, XRayDisplayOptions, XRayResourceLimits, XRaySampleData,
+};
 
 /// Write the shared sheets of a model configuration with variables `x` and `y` on [0.3, 0.9] and one quantity `q`.
 /// The `Native Configuration` sheet is removed, so the shared sheets alone give every value.
@@ -199,6 +204,222 @@ fn violation_color_text_follows_the_python_color_rules() {
             .collect();
         assert_eq!(result.unwrap().to_vec(), expected, "{text}");
     }
+}
+
+/// Return a copy of `workbook` with one more Other Options row.
+fn with_row(workbook: &WorkbookData, name: &str, value: &str) -> WorkbookData {
+    let mut workbook = workbook.clone();
+    workbook
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Other Options")
+        .unwrap()
+        .rows
+        .push(vec![
+            CellValue::Text(name.into()),
+            CellValue::Text(value.into()),
+        ]);
+    workbook
+}
+
+/// Style cells read their portable keys: marker codes, sizes, the paint `none`, Matplotlib line style spellings, and
+/// one-row RGB literals. A value outside its domain and a one-column RGB literal fail.
+/// Fixture: the shared sheets of `shared_workbook` with one more style row.
+/// Regression: a style value is accepted outside its domain, or a value that DesignOptPy cannot draw is accepted.
+#[test]
+fn style_cells_read_portable_keys_and_reject_others() {
+    let workbook = shared_workbook();
+    let display = |name: &str, value: &str| {
+        read(&with_row(&workbook, name, value)).map(|config| config.display)
+    };
+    let valid = display("plot_options_valid", "{'marker','D';'s',25}").unwrap();
+    assert_eq!(valid.plot_options_valid.marker, Some(MarkerCode::Diamond));
+    assert_eq!(valid.plot_options_valid.s, Some(25.0));
+    let bad = display("plot_options_bad", "{'facecolors','none'}").unwrap();
+    assert_eq!(bad.plot_options_bad.facecolors, Some(PaintColor::None));
+    let intervals = display("plot_options_intervals", "{'linestyle','dashed'}").unwrap();
+    assert_eq!(
+        intervals.plot_options_intervals.linestyle,
+        Some(LineStyleCode::Dashed)
+    );
+    assert!(display("plot_options_valid", "{'alpha',1.5}").is_err());
+    assert!(display("plot_options_valid", "{'marker','d'}").is_err());
+    assert!(display("draggable_line_options", "{'color',[1;0;0]}").is_err());
+    let line = display("draggable_line_options", "{'color',[1 0 0]}").unwrap();
+    assert_eq!(line.draggable_line_options.color, Some([255, 0, 0]));
+}
+
+/// Build a stored configuration with variables `x` and `y`, the quantity `q`, and the physical quantities `m1` and
+/// `m2` with the given limits, and write its workbook with the `Native Configuration` sheet.
+fn stored_workbook(lower: [f64; 2], upper: [f64; 2]) -> WorkbookData {
+    let variables = ["x", "y"]
+        .into_iter()
+        .map(|name| DesignVariable::new(name, 0.3, 0.9, 0.4, 0.8).unwrap())
+        .collect();
+    let quantities = vec![QuantityOfInterest::new("q", 0.0, 1.0).unwrap()];
+    let mut config = XRayConfig::new(variables, quantities, "unused").unwrap();
+    config.physical_quantities = ["m1", "m2"]
+        .into_iter()
+        .zip(lower.into_iter().zip(upper))
+        .map(|(name, (lower, upper))| QuantityOfInterest::new(name, lower, upper).unwrap())
+        .collect();
+    let points = ndarray::array![[0.5, 0.5], [0.6, 0.7]];
+    let performance = ndarray::array![[0.5], [0.2]];
+    let physical = ndarray::array![[-1.5, -1.5], [-0.5, -1.5]];
+    let data = XRaySampleData::new(
+        points.view(),
+        performance.view(),
+        Some(physical.view()),
+        vec!["x".into(), "y".into()],
+        vec!["q".into()],
+    )
+    .unwrap();
+    config.evaluator_id.clear();
+    config.evaluator_version.clear();
+    config.sample_data = Some(data);
+    configuration_workbook(&config).unwrap()
+}
+
+/// Return the limits of the physical quantities of a stored workbook.
+fn physical_limits(workbook: &WorkbookData) -> designopt_xray::Result<Vec<(f64, f64)>> {
+    configuration_from_workbook(workbook, "", "", &XRayResourceLimits::default()).map(|config| {
+        config
+            .physical_quantities
+            .iter()
+            .map(|quantity| (quantity.lower, quantity.upper))
+            .collect()
+    })
+}
+
+/// The `physical_lower` and `physical_upper` rows set the limits of the named physical quantities in order. A vector
+/// with another entry count fails. Without the rows, the limits are `(-inf, 0]`, also when the native sheet holds
+/// other limits.
+/// Fixture: a stored workbook with two physical columns, written with the limits `[-1 -2]` and `0`.
+/// Regression: a vector applies to the wrong quantity, or a missing row keeps a stale native value.
+#[test]
+fn physical_limit_rows_set_named_physical_quantities() {
+    let workbook = stored_workbook([-1.0, -2.0], [0.0, 0.0]);
+    assert_eq!(
+        physical_limits(&workbook).unwrap(),
+        [(-1.0, 0.0), (-2.0, 0.0)]
+    );
+    let three = with_option(
+        &workbook,
+        "physical_lower",
+        CellValue::Text("[-1 -2 -3]".into()),
+    );
+    let error = physical_limits(&three).unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "physical_lower has 3 entries; the configuration has 2 physical feasibility quantities"
+        ),
+        "{error}"
+    );
+    let column = with_option(
+        &workbook,
+        "physical_lower",
+        CellValue::Text("[-3;-4]".into()),
+    );
+    assert_eq!(
+        physical_limits(&column).unwrap(),
+        [(-3.0, 0.0), (-4.0, 0.0)]
+    );
+    let mut absent = workbook.clone();
+    absent
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Other Options")
+        .unwrap()
+        .rows
+        .retain(|row| {
+            row[0] != CellValue::Text("physical_lower".into())
+                && row[0] != CellValue::Text("physical_upper".into())
+        });
+    assert_eq!(
+        physical_limits(&absent).unwrap(),
+        [(f64::NEG_INFINITY, 0.0), (f64::NEG_INFINITY, 0.0)]
+    );
+}
+
+/// A configuration with display options, Latin hypercube sampler options, nondefault physical limits, and a batch
+/// size of 7 reads back unchanged from its workbook: the Other Options rows carry these values.
+/// Fixture: a model configuration with two variables, one quantity, and two physical quantities.
+/// Regression: the writer loses a shared option.
+#[test]
+fn written_workbooks_read_back_the_new_options() {
+    let variables = ["x", "y"]
+        .into_iter()
+        .map(|name| DesignVariable::new(name, 0.3, 0.9, 0.4, 0.8).unwrap())
+        .collect();
+    let quantities = vec![QuantityOfInterest::new("q", 0.0, 1.0).unwrap()];
+    let mut config = XRayConfig::new(variables, quantities, "model").unwrap();
+    config.physical_quantities = vec![
+        QuantityOfInterest::new("m1", -1.0, 2.0).unwrap(),
+        QuantityOfInterest::new("m2", f64::NEG_INFINITY, 3.5).unwrap(),
+    ];
+    config.batch_size = 7;
+    config.projection_sampling = ProjectionSampling {
+        id: "latin-hypercube".into(),
+        version: "1".into(),
+        options: serde_json::json!({"scramble": false}),
+    };
+    config.display = XRayDisplayOptions {
+        plot_options_valid: MarkerStyleOptions {
+            marker: Some(MarkerCode::FilledPlus),
+            s: Some(30.5),
+            facecolors: Some(PaintColor::Rgb([68, 119, 170])),
+            edgecolors: Some(PaintColor::None),
+            linewidths: Some(0.5),
+            alpha: Some(0.75),
+        },
+        plot_options_intervals: LineStyleOptions {
+            linestyle: Some(LineStyleCode::None),
+            ..Default::default()
+        },
+        plot_options_box: LineStyleOptions {
+            color: Some([10, 20, 30]),
+            linewidth: Some(2.0),
+            linestyle: Some(LineStyleCode::DashDot),
+            alpha: Some(0.5),
+        },
+        axis_labels_options: TextStyleOptions {
+            fontsize: Some(11.0),
+            color: Some([1, 2, 3]),
+        },
+        legend_options: LegendStyleOptions {
+            fontsize: Some(8.0),
+        },
+        draggable_lines_color: Some([200, 100, 0]),
+        patch_relative_width: Some(0.05),
+        patch_alpha: Some(0.2),
+        patch_options: PatchStyleOptions {
+            facecolor: Some(PaintColor::None),
+            edgecolor: Some(PaintColor::Rgb([0, 0, 0])),
+            linewidth: Some(1.0),
+        },
+        ..Default::default()
+    };
+    config.validate().unwrap();
+    let reread = read(&configuration_workbook(&config).unwrap()).unwrap();
+    assert_eq!(reread.display, config.display);
+    assert_eq!(reread.projection_sampling, config.projection_sampling);
+    assert_eq!(reread.physical_quantities, config.physical_quantities);
+    assert_eq!(reread.batch_size, 7);
+}
+
+/// A change of the display options keeps the numerical configuration, so retained projections stay current.
+/// Fixture: the model configuration of `shared_workbook`.
+/// Regression: a style edit makes evidence stale.
+#[test]
+fn display_options_keep_projection_evidence_current() {
+    let config = read(&shared_workbook()).unwrap();
+    let mut styled = config.clone();
+    styled.display.legend_options.fontsize = Some(14.0);
+    styled.display.patch_relative_width = Some(0.1);
+    assert_eq!(
+        styled.numerical_configuration().unwrap(),
+        config.numerical_configuration().unwrap()
+    );
 }
 
 /// The violation color `none` in any ASCII letter case fails with the message that DesignOptPy also gives.

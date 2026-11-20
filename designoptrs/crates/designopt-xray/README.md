@@ -731,17 +731,25 @@ digit separators such as `0.2_5` and non-ASCII digits, which Python accepts.
 The optional `Active` column of `Quantities of Interest` uses the Boolean rule of the Other Options below.
 A blank cell keeps the quantity active.
 
-Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
-That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `projection_sampling`,
-the physical quantity limits, the optimization fields without a workbook key (the performance scoring policy, the
-performance weights, and `retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
-A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
+Native workbooks add `Native Configuration` for additional native settings.
+That sheet gives only the native settings: `retain_raw_measures`, the sampler ID and version of `projection_sampling`,
+the physical quantity names of a model source, the optimization fields without a workbook key (the performance scoring
+policy, the performance weights, and `retain_history`), and `limits`. The shared Other Options take their values only
+from the `Other Options` sheet: also the evaluation batch size, the display options, the sampler options, and the
+physical quantity limits. A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet
+holds another value. So a workbook without `physical_lower` and `physical_upper` rows has the limits `(-inf, 0]`.
 The same rule applies to `requirement_space`, which only the `optimization_options` cell sets.
 `configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
 `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`. It then writes `optimization_options` when
-the configuration holds optimization options or a requirement space other than `Omega2`, and `physical_feasibility_columns`
-last for stored data.
-It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
+the configuration holds optimization options or a requirement space other than `Omega2`, and then
+`maximum_evaluation_batch_size`. Then come `sampling_options` when the sampler holds options, each display option that is
+set (a style row holds only its set keys), and `physical_lower` and `physical_upper` when physical quantities exist.
+`physical_feasibility_columns` comes last for stored data. Every written name is a DesignOptPy name, and every row reads
+back to the same value. A physical limit is one number when every physical quantity has the same value of that limit,
+as for the defaults, and a one-row matrix such as `[-1 -2]` otherwise; an infinite limit is the text `-inf`.
+A `sampling_options` value without a spreadsheet literal that reads back to the same JSON value fails, naming its key:
+an object, an empty array, an array with a non-number, a whole float such as `2.0` (it reads back as the integer 2),
+or an integer above 2^53.
 The caller always supplies the compiled evaluator ID and version explicitly.
 
 The `Description` column of `Other Options` holds the option name. Names compare exactly: case-sensitive and without trimming.
@@ -759,12 +767,29 @@ Then each option checks its value with the DesignOptPy rule:
 | `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean: a Boolean cell, the number 0 or 1, or the text `true` or `false` in any ASCII letter case, also quoted. |
 | `physical_feasibility_columns` | `physical_quantities` | One name, or a one-row or one-column cell of names. Needs the `Stored Samples` sheet. |
 | `optimization_options` | `optimization_options` | Name-value cell with box batch-table column names, over the source defaults. |
-| `batch_size` | `batch_size` | Positive integer. Native only. |
+| `maximum_evaluation_batch_size` | `batch_size` | Positive integer: the most rows of one model call. Default 10000. |
+| `sampling_options` | `projection_sampling.options` | Name-value cell, converted to a JSON object (see below). The sampler then checks it: the uniform sampler accepts no options. |
+| `plot_options_valid` | `display.plot_options_valid` | Style cell with the marker keys `marker`, `s`, `facecolors`, `edgecolors`, `linewidths`, `alpha`. |
+| `plot_options_bad` | `display.plot_options_bad` | Style cell with the marker keys. |
+| `plot_options_physically_infeasible` | `display.plot_options_physically_infeasible` | Style cell with the marker keys. |
+| `plot_options_intervals` | `display.plot_options_intervals` | Style cell with the line keys `color`, `linewidth`, `linestyle`, `alpha`. |
+| `plot_options_box` | `display.plot_options_box` | Style cell with the line keys. |
+| `axis_labels_options` | `display.axis_labels_options` | Style cell with the text keys `fontsize`, `color`. |
+| `legend_options` | `display.legend_options` | Style cell with the legend key `fontsize`. |
+| `draggable_lines_color` | `display.draggable_lines_color` | One color (see below), not `none`. |
+| `draggable_line_options` | `display.draggable_line_options` | Style cell with the line keys. |
+| `patch_relative_width` | `display.patch_relative_width` | Finite positive real number. |
+| `patch_alpha` | `display.patch_alpha` | Real number in [0, 1]. |
+| `patch_options` | `display.patch_options` | Style cell with the patch keys `facecolor`, `edgecolor`, `linewidth`. |
+| `physical_lower` | lower limit of each `physical_quantities` record | Real scalar, or a one-row or one-column numeric matrix without NaN, such as `[-1 -2]`. |
+| `physical_upper` | upper limit of each `physical_quantities` record | As `physical_lower`. |
 | `retain_raw_measures` | `retain_raw_measures` | Boolean. Native only. |
 
-The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and `batch_size`) use the
-decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one number token after each comma
-becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a whole number.
+The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and
+`maximum_evaluation_batch_size`) and the real options (`patch_relative_width`, `patch_alpha`, `physical_lower`, and
+`physical_upper`) use the decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one
+number token after each comma becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a
+whole number. A text that starts with `[` stays a matrix, in which a comma separates entries.
 Text with unbalanced quotes, such as `'worst"`, is not a quoted text, so it fails.
 
 `physical_feasibility_columns` holds one text value, such as `'mass'` or `mass`, or a cell with one row, such as
@@ -792,13 +817,48 @@ for stored observations, as fixed values that the cell can replace, for example 
 A configuration without optimization options but with another requirement space gets a cell with its effective options,
 so the options read back as `Some` with the same values.
 
-The first eight names are shared with the DesignOptPy workbook reader, with the same value rules.
-Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.
-The plot, patch, sampling, and physical-limit options of DesignOptPy are such names.
+`physical_lower` and `physical_upper` apply after the physical quantities are known: the `physical_feasibility_columns`
+of a stored source, or the physical quantity records of the `Native Configuration` sheet. One entry sets that limit of
+every physical quantity, and a scalar without physical quantities has no effect. Otherwise the row needs one entry per
+physical quantity, in their order; another count fails, for example
+`physical_lower has 2 entries; the configuration has 1 physical feasibility quantity`. The quantity check then rejects
+a lower limit above its upper limit, a lower limit of `+inf`, and an upper limit of `-inf`. DesignOptPy accepts the
+two restrictive infinities; this reader does not.
+
+`sampling_options` is a name-value cell in the two forms of `optimization_options`. Each value becomes JSON with the
+rules of the DesignOptPy batch reader: a finite whole number with magnitude at most 2^53 is a JSON integer, another
+finite number a JSON float, text a string, and a Boolean a Boolean. A numeric matrix with one row or one column is an
+array of its converted entries, a matrix with several rows and columns an array of row arrays, and `[]` is `null`.
+A one-row cell is an array of its converted entries, and a cell with several rows an array of row arrays.
+A nonfinite number fails, because strict JSON has no form for it. DesignOptPy passes the options to a Python sampler as
+Python objects instead, so there a whole number of any size stays an `int`, a matrix stays an array, and an infinity
+stays a float.
+
+The style rows hold name-value cells in the same two forms, such as `{'marker','D';'s',25}`. `{}` gives the native
+style. DesignOptPy passes these keys to Matplotlib unchanged. The native window is not Matplotlib, so this reader reads
+only the portable keys of each group and fails for any other key, naming it:
+`workbook option 'plot_options_valid' key 'zorder' has no native X-Ray implementation; the native keys are marker, s, facecolors, edgecolors, linewidths, alpha`.
+A rejected key is truthful: the window cannot honor it. The key rules are:
+
+- `marker`: one of the codes `o`, `s`, `^`, `v`, `D`, `x`, `+`, `X`, and `P`, in exact letter case, so `d` and `.` fail.
+- `s` (marker area in square points) and `fontsize` (points): finite positive numbers.
+- `linewidths` and `linewidth` (points): finite nonnegative numbers. `alpha`: a number in [0, 1].
+- `linestyle`: `-`, `--`, `-.`, `:`, or `none`, or the Matplotlib spellings `solid`, `dashed`, `dashdot`, `dotted`,
+  `None`, `''`, and `' '`. `none` hides the lines.
+- `color`, `facecolors`, `edgecolors`, `facecolor`, and `edgecolor`: color text with the violation color rules, or a
+  one-row numeric literal of three entries in [0, 1], such as `[1 0 0]`. The paint keys `facecolors`, `edgecolors`,
+  `facecolor`, and `edgecolor` also accept `none` in any ASCII letter case: no paint. A one-column literal such as
+  `[1;0;0]` fails, because DesignOptPy passes that three-by-one matrix to Matplotlib, which rejects it.
+
+The first 24 names are shared with the DesignOptPy workbook reader, with the same value rules except the portable-key
+rule above. `retain_raw_measures` is native only.
+Any other name fails, even with a blank value, because the reader cannot honor it; `batch_size` is such a name.
+A repeated name fails too.
 A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
-For `batch_size` and `retain_raw_measures`, the default is the value of the `Native Configuration` sheet when it exists.
+Only for `retain_raw_measures` is the default the value of the `Native Configuration` sheet when it exists.
 `read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
-The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
+The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import
+Python literals, and it reads only the portable keys of the plotting options.
 It reads cached formula results and never calculates workbook formulas.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
 

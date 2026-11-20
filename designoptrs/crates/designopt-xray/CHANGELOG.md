@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Workbook style, sampling, and physical-limit options (breaking)
+
+- Add `XRayConfig::display` (`XRayDisplayOptions`, default: every key `None`, the native style) with the records
+  `MarkerStyleOptions`, `LineStyleOptions`, `TextStyleOptions`, `LegendStyleOptions`, and `PatchStyleOptions`, and
+  the value types `PaintColor`, `MarkerCode`, and `LineStyleCode`. The codes are the Matplotlib codes in the JSON
+  record and in `as_str`. `XRayConfig::validate` checks the numeric domains. The display options are not numerical
+  inputs: `numerical_configuration` resets them, so a style edit keeps projections current.
+- The X-Ray workbook reader accepts every Other Options name of DesignOptPy: `maximum_evaluation_batch_size`,
+  `sampling_options`, `plot_options_valid`, `plot_options_bad`, `plot_options_physically_infeasible`,
+  `plot_options_intervals`, `plot_options_box`, `axis_labels_options`, `legend_options`, `draggable_lines_color`,
+  `draggable_line_options`, `patch_relative_width`, `patch_alpha`, `patch_options`, `physical_lower`, and
+  `physical_upper`. A style row reads only the portable keys of its group and fails for any other key, naming it,
+  because the native window is not Matplotlib. `sampling_options` becomes the JSON options of the sampler; a whole
+  number above 2^53 stays a JSON float and a nonfinite number fails, where DesignOptPy keeps Python objects.
+  `physical_lower` and `physical_upper` read a scalar or a one-row or one-column vector, one entry per physical quantity.
+- **Breaking:** the Other Options name `batch_size` is now `maximum_evaluation_batch_size`, the DesignOptPy name; the
+  field `XRayConfig::batch_size` keeps its name. `batch_size` is an unknown name and fails.
+- **Breaking:** the batch size, the sampler options, and the physical quantity limits now come only from the Other
+  Options rows; a blank or absent row gives the default (10000, `{}`, and `(-inf, 0]`), as for the other shared options.
+  A workbook written by an earlier `configuration_workbook` with nondefault physical limits, sampler options, or batch
+  size therefore reads the defaults until it is written again. The `Native Configuration` sheet still gives the sampler
+  ID and version.
+- `configuration_workbook` writes `maximum_evaluation_batch_size` after `optimization_options`, then `sampling_options`
+  when the sampler holds options, each set display option, and `physical_lower` and `physical_upper` when physical
+  quantities exist, before `physical_feasibility_columns`. A sampler option without a spreadsheet literal that reads
+  back to the same JSON value fails, naming its key.
+- Result signal: a workbook that sets none of the new rows reads the same configuration as before, except the three
+  native-sheet values of the breaking item above.
+
 ### Workbook violation colors read the Matplotlib color forms
 
 - The `Color of points where violated` text of an X-Ray workbook now follows the color rules of DesignOptPy: hexadecimal

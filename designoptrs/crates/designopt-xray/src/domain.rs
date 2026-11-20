@@ -5,7 +5,8 @@
 
 use crate::inputs::InputSource;
 use crate::{
-    ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result, XRayError,
+    ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result,
+    XRayDisplayOptions, XRayError,
 };
 use designopt_core::DesignBox;
 use designopt_sso::{BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses};
@@ -314,6 +315,11 @@ pub struct XRayConfig {
     #[serde(default)]
     pub optimization_options: Option<BoxSsoOptions>,
     pub limits: XRayResourceLimits,
+    /// Display options of the native window, from the shared style rows of the workbook. They change no sample,
+    /// label, or result, so they are not numerical inputs. The default keeps the native style.
+    /// Saved records without this field read back with the default.
+    #[serde(default)]
+    pub display: XRayDisplayOptions,
 }
 
 impl XRayConfig {
@@ -324,7 +330,10 @@ impl XRayConfig {
 
     /// Reset the fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
     /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
-    /// `reuse_samples_of_equivalent_pairs`, and `requirement_space`, which the `optimization_options` cell sets.
+    /// `reuse_samples_of_equivalent_pairs`, `requirement_space` (which the `optimization_options` cell sets),
+    /// `batch_size` (`maximum_evaluation_batch_size`), `display` (the style rows), the options of
+    /// `projection_sampling` (`sampling_options`; the sampler ID and version stay), and the limits of every
+    /// physical quantity, to `-inf` and `0` (`physical_lower` and `physical_upper`).
     /// The workbook reader calls it after it reads the native sheet, so a blank or absent shared value gives the
     /// default, as in DesignOptPy, and the native sheet supplies no hidden value.
     pub(crate) fn reset_shared_workbook_options(&mut self) {
@@ -335,6 +344,13 @@ impl XRayConfig {
         self.projection_view = ProjectionView::default();
         self.reuse_samples_of_equivalent_pairs = default_true();
         self.requirement_space = RequirementSpace::default();
+        self.batch_size = Self::DEFAULT_BATCH_SIZE;
+        self.display = XRayDisplayOptions::default();
+        self.projection_sampling.options = serde_json::json!({});
+        for quantity in &mut self.physical_quantities {
+            quantity.lower = f64::NEG_INFINITY;
+            quantity.upper = 0.0;
+        }
     }
 
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
@@ -379,6 +395,7 @@ impl XRayConfig {
             retain_raw_measures: true,
             optimization_options: None,
             limits: XRayResourceLimits::default(),
+            display: XRayDisplayOptions::default(),
         };
         result.validate()?;
         Ok(result)
@@ -412,6 +429,7 @@ impl XRayConfig {
             valid_name(&self.evaluator_version)?;
         }
         self.projection_sampling.validate()?;
+        self.display.validate()?;
         if self.monitor == 0 || self.maximum_number_of_plots_per_row == 0 {
             return Err(XRayError::InvalidInput(
                 "monitor must be one-based and projection columns must be positive".into(),
@@ -662,7 +680,8 @@ impl XRayConfig {
     }
 
     /// Serialize only result-affecting configuration, including sampler and optimization options.
-    /// Display names, descriptions, units, colors, violation text, monitor, and grid layout do not change numerical evidence.
+    /// Display names, descriptions, units, colors, violation text, monitor, grid layout, and the display options of
+    /// the window do not change numerical evidence.
     /// The projection view enters only through the pairs it selects, so a normal view whose pairs
     /// equal the matrix pairs has the same identity as the matrix view. Sample reuse enters only
     /// when some pairs are equivalent, because only then does it change the draws.
@@ -709,6 +728,7 @@ impl XRayConfig {
         numerical.maximum_number_of_plots_per_row = default_plot_columns();
         numerical.limits = XRayResourceLimits::default();
         numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
+        numerical.display = XRayDisplayOptions::default();
         for variable in &mut numerical.variables {
             variable.display_name.clear();
             variable.description.clear();
@@ -738,6 +758,7 @@ impl XRayConfig {
         let mut displayed = self.clone();
         displayed.monitor = current.monitor;
         displayed.maximum_number_of_plots_per_row = current.maximum_number_of_plots_per_row;
+        displayed.display = current.display.clone();
         for variable in &mut displayed.variables {
             if let Some(source) = current
                 .variables
