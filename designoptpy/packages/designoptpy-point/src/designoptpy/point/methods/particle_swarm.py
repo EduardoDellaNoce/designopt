@@ -104,6 +104,7 @@ from designoptpy.point.methods.population import (
     _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
+    _objective_threshold_reached,
     _population_has_converged,
     _population_result,
     _ranks_before,
@@ -334,8 +335,9 @@ def particle_swarm(
     PopulationOptimizationResult
         Global-best design/objective, initial and final swarm states,
         termination status, evaluation counts, and particle-best history. ``status`` follows the
-        result signals of :mod:`designoptpy.point.methods.population`: CONVERGED, the only
-        success, requires the convergence test and a feasible returned design. When
+        result signals of :mod:`designoptpy.point.methods.population`: CONVERGED requires the
+        convergence test and a feasible returned design; OBJECTIVE_THRESHOLD
+        (``objective_threshold``) gives success with a feasible returned design. When
         ``problem.evaluation_budget`` denies a position batch, the run stops with status
         MAX_EVALUATIONS and keeps the last evaluated swarm; the denied update has no record. A
         denied initial population returns the first planned row with a NaN objective.
@@ -378,9 +380,9 @@ def particle_swarm(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, violation = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, violation, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
@@ -389,6 +391,7 @@ def particle_swarm(
     personal_best = population.copy()
     personal_values = values.copy()
     personal_excess = excess.copy()
+    personal_violation = violation.copy()
     best_index = _best_index(personal_values, personal_excess)
     best_point, best_objective_value = (
         personal_best[best_index].copy(),
@@ -402,6 +405,12 @@ def particle_swarm(
         objective_skipped=options.skip_infeasible_objectives and personal_excess[best_index] > 0.0,
     )
     generations = options.max_iterations if fixed_status is None else 0
+    threshold_at_start = fixed_status is None and _objective_threshold_reached(
+        best_objective_value, float(personal_violation[best_index]), options
+    )
+    if threshold_at_start:
+        # A feasible initial best member already reaches the threshold: no generation runs.
+        generations = 0
     # Initial velocities inside the velocity limits: uniform by default, or the supplied
     # sampler. They are drawn only when an update follows.
     velocities = np.zeros(population.shape)
@@ -430,6 +439,8 @@ def particle_swarm(
                 )
     history: list[ParticleSwarmIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
+    if threshold_at_start:
+        status = OptimizationStatus.OBJECTIVE_THRESHOLD
     lower, upper = problem.bounds.lower, problem.bounds.upper
     for iteration in range(1, generations + 1):
         previous_personal_best = personal_best.copy()
@@ -467,9 +478,11 @@ def particle_swarm(
         origins: IntArray | None = None
         try:
             if store is None:
-                values, excess = _values_and_excess(evaluator, moved, options)
+                values, excess, violation = _values_and_excess(evaluator, moved, options)
             else:
-                values, excess, is_reused, origins = store.evaluate(evaluator, moved, iteration)
+                values, excess, violation, is_reused, origins = store.evaluate(
+                    evaluator, moved, iteration
+                )
         except EvaluationBudgetExceededError:
             status = OptimizationStatus.MAX_EVALUATIONS
             break
@@ -478,6 +491,7 @@ def particle_swarm(
         personal_best[improved] = population[improved]
         personal_values[improved] = values[improved]
         personal_excess[improved] = excess[improved]
+        personal_violation[improved] = violation[improved]
         best_index = _best_index(personal_values, personal_excess)
         best_point, best_objective_value = (
             personal_best[best_index].copy(),
@@ -505,6 +519,11 @@ def particle_swarm(
         _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
+            break
+        if _objective_threshold_reached(
+            best_objective_value, float(personal_violation[best_index]), options
+        ):
+            status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
         if _population_has_converged(
             values,

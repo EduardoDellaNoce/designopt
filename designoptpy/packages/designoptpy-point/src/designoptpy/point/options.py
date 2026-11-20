@@ -637,6 +637,20 @@ class PopulationOptions(ImmutableArrayRecord):
         ``feasible=None``. Contract: a row-independent objective callback. In the mapped
         workflows the objective and the constraints share one cached model response, so the
         option adds model rows there; keep it off. The random stream does not change.
+    objective_threshold : float
+        Objective target of differential evolution, particle swarm, and the genetic algorithm;
+        default ``-inf`` (disabled). A real number or ``+inf``; NaN raises ValueError. The run
+        stops with status OBJECTIVE_THRESHOLD when the best member (the incumbent of the run) is
+        feasible and its merit is finite and at most this value. Feasible means zero
+        tolerance-adjusted constraint excess, ``violation(None) == 0``, in both selection modes:
+        under ``"scalar-merit"`` the selection ignores the excess, but the test still requires a
+        feasible member. The merit is the evaluator scalar of ``evaluation``, so the threshold has
+        the units of that scalar. ``+inf`` accepts the first feasible best member with a finite
+        merit. The test runs after the initial population (unless the domain is fixed; then
+        ``n_iterations`` is 0) and after each completed generation, after ``stop_callback`` and
+        before the convergence test. The final check of the accounting boundary decides
+        ``feasible`` and ``success``; a failed check keeps the status. The mapped workflows
+        recheck the threshold against the fresh final observation in noisy mode.
     """
 
     history_limit: int | None = None
@@ -650,6 +664,7 @@ class PopulationOptions(ImmutableArrayRecord):
     constraint_selection: ConstraintSelection = "feasible-first"
     reuse_evaluated_designs: bool = False
     skip_infeasible_objectives: bool = False
+    objective_threshold: float = -np.inf
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -675,6 +690,8 @@ class PopulationOptions(ImmutableArrayRecord):
         validate_integer(self.population_size, "population_size", minimum=1)
         if self.population_tolerance < 0.0 or not np.isfinite(self.population_tolerance):
             raise ValueError("population_tolerance must be finite and nonnegative.")
+        if np.isnan(self.objective_threshold):
+            raise ValueError("objective_threshold must not be NaN.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
         _validate_constraint_selection(self.constraint_selection, self.evaluation)

@@ -558,3 +558,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   return the decomposition of a batch as arrays with one row per design; `batch.record(i)` equals record `i` of `evaluate`.
   `evaluate_batch` makes the callback calls and counts of `evaluate`. A zero-row batch keeps the widths of the callback outputs.
   Values, counts, and statuses of every solver do not change.
+- `DifferentialEvolutionOptions`, `ParticleSwarmOptions`, and `GeneticAlgorithmOptions` have the new option `objective_threshold`
+  (default `-inf`, disabled; inherited from `PopulationOptions`; NaN raises `ValueError`). The run stops with the status
+  `OBJECTIVE_THRESHOLD` when the best member is feasible (zero tolerance-adjusted excess, also under `"scalar-merit"`) and its finite
+  merit is at most the threshold. The test runs after the initial population, unless the box is fixed, and after each completed
+  generation, after `stop_callback` and before the convergence test. `success` is True for `OBJECTIVE_THRESHOLD` when the final check
+  confirms feasibility; a noisy constraint callback that fails the check gives `feasible` and `success` False and keeps the status.
+  Before, these methods had no objective target, and `CONVERGED` was their only success. `+inf` accepts the first feasible best
+  member, so a run without constraints stops after the initial population. The default keeps every run unchanged.

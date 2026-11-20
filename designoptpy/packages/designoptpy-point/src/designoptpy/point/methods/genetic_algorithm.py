@@ -114,6 +114,7 @@ from designoptpy.point.methods.population import (
     _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
+    _objective_threshold_reached,
     _population_has_converged,
     _population_result,
     _ranks_before,
@@ -613,8 +614,9 @@ def genetic_algorithm(
         Best design and objective, initial and final populations, and their objectives.
         The result includes termination status, evaluation counts, and retained generation
         records. ``status`` follows the result signals of
-        :mod:`designoptpy.point.methods.population`: CONVERGED, the only success, requires the
-        convergence test and a feasible returned design. When no member has a finite objective,
+        :mod:`designoptpy.point.methods.population`: CONVERGED requires the convergence test
+        and a feasible returned design; OBJECTIVE_THRESHOLD (``objective_threshold``) gives
+        success with a feasible returned design. When no member has a finite objective,
         the run stops with status
         NO_FINITE_CANDIDATE. The result keeps the incumbent, which is finite when an earlier
         generation found a finite value. When
@@ -660,9 +662,9 @@ def genetic_algorithm(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess = _values_and_excess(evaluator, population, options)
+            values, excess, violation = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _ = store.evaluate(evaluator, population, 0)
+            values, excess, violation, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
@@ -673,6 +675,8 @@ def genetic_algorithm(
     best_point = population[best_index].copy()
     best_objective_value = float(values[best_index])
     best_excess = float(excess[best_index])
+    # The tolerance-adjusted excess of the incumbent, kept with best_point for the threshold test.
+    best_violation = float(violation[best_index])
     initial_point = best_point.copy()
     initial_objective_value = best_objective_value
     history: list[GeneticIteration] = []
@@ -684,6 +688,11 @@ def genetic_algorithm(
     )
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     generations = options.max_iterations if fixed_status is None else 0
+    if fixed_status is None and _objective_threshold_reached(
+        best_objective_value, best_violation, options
+    ):
+        # A feasible initial best member already reaches the threshold: no generation runs.
+        status, generations = OptimizationStatus.OBJECTIVE_THRESHOLD, 0
     for iteration in range(1, generations + 1):
         # A fully rejected population cannot supply finite selection weights. The status names
         # this stop reason; the incumbent can still hold a finite value of an earlier generation.
@@ -783,6 +792,7 @@ def genetic_algorithm(
         # Evaluate only new crossover or mutation rows (deterministic-objective assumption).
         candidate_values = values.copy()
         candidate_excess = excess.copy()
+        candidate_violation = violation.copy()
         # Store diagnostics: an unchanged row requests no observation.
         is_reused = np.zeros(options.population_size, dtype=bool)
         origins = np.full((options.population_size, 2), -1, dtype=np.int64)
@@ -799,19 +809,23 @@ def genetic_algorithm(
             is_evaluated = changed & ~is_known
             candidate_values[is_reused] = values[known_row[is_reused]]
             candidate_excess[is_reused] = excess[known_row[is_reused]]
+            candidate_violation[is_reused] = violation[known_row[is_reused]]
         else:
             # Wider rule: the store serves every new row that repeats a design of the run.
             is_evaluated = changed
         if np.any(is_evaluated):
             try:
                 if store is None:
-                    candidate_values[is_evaluated], candidate_excess[is_evaluated] = (
-                        _values_and_excess(evaluator, mutated[is_evaluated], options)
-                    )
+                    (
+                        candidate_values[is_evaluated],
+                        candidate_excess[is_evaluated],
+                        candidate_violation[is_evaluated],
+                    ) = _values_and_excess(evaluator, mutated[is_evaluated], options)
                 else:
                     (
                         candidate_values[is_evaluated],
                         candidate_excess[is_evaluated],
+                        candidate_violation[is_evaluated],
                         is_reused[is_evaluated],
                         origins[is_evaluated],
                     ) = store.evaluate(
@@ -837,6 +851,7 @@ def genetic_algorithm(
         population[use_new] = mutated[use_new]
         values[use_new] = candidate_values[use_new]
         excess[use_new] = candidate_excess[use_new]
+        violation[use_new] = candidate_violation[use_new]
         ages[use_new] = proposed_ages[use_new]
         generation_best = _best_index(values, excess)
         if _ranks_before(
@@ -844,6 +859,7 @@ def genetic_algorithm(
         ):
             best_objective_value = float(values[generation_best])
             best_excess = float(excess[generation_best])
+            best_violation = float(violation[generation_best])
             best_point = population[generation_best].copy()
         history.append(
             GeneticIteration(
@@ -871,6 +887,9 @@ def genetic_algorithm(
         _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
+            break
+        if _objective_threshold_reached(best_objective_value, best_violation, options):
+            status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
         if _population_has_converged(
             values,

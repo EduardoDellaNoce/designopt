@@ -2175,7 +2175,8 @@ def _objective_threshold(result: OptimizationResult, options: SolverOptions | No
     result : OptimizationResult
         Solver result; a Bayesian result stores its effective ``objective_threshold``.
     options : SolverOptions | None
-        Solver options; sampling options store ``objective_threshold``.
+        Solver options; the options of sampling, differential evolution, particle swarm, and
+        the genetic algorithm store ``objective_threshold``.
 
     Returns
     -------

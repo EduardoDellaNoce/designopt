@@ -564,10 +564,15 @@ Exact-design reuse (`reuse_evaluated_designs`, default False):
 Result signals of the four population methods:
 
 - `status` names only the reason why the run stopped. `feasible` reports whether the returned design satisfies the constraints.
-- `CONVERGED`, the only success, requires both the convergence test and a feasible returned design.
+- `CONVERGED` requires both the convergence test and a feasible returned design.
   A passed test at an infeasible design gives `INFEASIBLE`.
+- Differential evolution, particle swarm, and the genetic algorithm also succeed with `OBJECTIVE_THRESHOLD`:
+  `objective_threshold` (default `-inf`, disabled) stops the run when the best member is feasible (zero tolerance-adjusted excess, also under `"scalar-merit"`) and its finite merit is at most the threshold.
+  The test runs after the initial population (unless the box is fixed; then `n_iterations` is 0) and after each completed generation, after `stop_callback` and before the convergence test. `+inf` accepts the first feasible best member.
+  `success` requires that the final check confirms feasibility. When a noisy constraint callback makes that check fail, `feasible` and `success` are False and the status stays `OBJECTIVE_THRESHOLD`, because the accounting boundary replaces only a converged status.
+  CMA-ES has no threshold option.
 - An infeasible design at the iteration limit keeps `MAX_ITERATIONS`, with `feasible=False`.
-- A `stop_callback` request gives `STOPPED`. The callback runs before the convergence test of the same generation.
+- A `stop_callback` request gives `STOPPED`. The callback runs before the threshold and convergence tests of the same generation.
 - Objective agreement among the members can pass the default test. It proves neither a global minimum nor first-order stationarity.
 - The module docstring of [`methods/population.py`](src/designoptpy/point/methods/population.py) lists every status. The `covariance_matrix_adaptation` docstring lists its statuses, including `NUMERICAL_ERROR`.
 
@@ -792,6 +797,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
+| Population methods (DE, PSO, GA) | `PopulationOptions(...)`; `constraint_selection` (`"feasible-first"`), `objective_threshold` (`-inf`, disabled; a feasible best member at or below it stops the run with `OBJECTIVE_THRESHOLD`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -1608,6 +1614,7 @@ All of these also require final feasibility.
 Under `constraint_selection="feasible-first"`, the population tests also require a population without an infeasible member.
 An iteration or evaluation budget stop is never a success.
 Sampling reports `success` only for `OBJECTIVE_THRESHOLD`. Pareto search reports it for the archive-stall `CONVERGED` and for a reached hypervolume target (`OBJECTIVE_THRESHOLD`), each with a nonempty checked archive.
+Differential evolution, particle swarm, and the genetic algorithm report it for `CONVERGED` and for a reached `objective_threshold` (`OBJECTIVE_THRESHOLD`), each with a feasible returned design. A failed final check keeps `OBJECTIVE_THRESHOLD` with `success=False`, because `INFEASIBLE` replaces only a converged status.
 After a budget stop, `feasible` tells whether the returned design or archive is usable.
 Bayesian `success` and `converged` require a feasible design that meets `objective_threshold`.
 `useful_completion` separately marks a finite feasible incumbent after threshold, iteration-limit, or no-new-design termination.
