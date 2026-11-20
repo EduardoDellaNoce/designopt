@@ -208,7 +208,9 @@ where
     F: for<'a, 'b> FnMut(ArrayView2<'a, f64>, &'b [f64]) -> designopt_core::Result<MeasureResponse>,
 {
     /// Evaluate finite design rows, convert each measure to a normalized signed deficit, and retain raw channels.
-    /// Limit-based scales are independent of batch contents, so changing batch size does not change normalization.
+    /// The conversion uses `XRayConfig::performance_deficit_options` and `physical_deficit_options`.
+    /// Limit-based scales are independent of batch contents, and so are configured factors and weights, so changing
+    /// batch size does not change normalization.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -217,8 +219,16 @@ where
         validate_sample_input(samples, config)?;
         let params: Vec<f64> = config.parameters.iter().map(|x| x.value).collect();
         let response = (self.evaluator)(samples, &params)?;
-        let performance = convert(response.performance.view(), &config.quantities)?;
-        let physical = convert(response.physical.view(), &config.physical_quantities)?;
+        let performance = convert(
+            response.performance.view(),
+            &config.quantities,
+            &config.performance_deficit_options,
+        )?;
+        let physical = convert(
+            response.physical.view(),
+            &config.physical_quantities,
+            &config.physical_deficit_options,
+        )?;
         Ok(XRayEvaluation {
             evaluation: DesignEvaluation::new(performance, physical)?,
             performance_measure: Some(response.performance),
@@ -239,12 +249,14 @@ fn validate_sample_input(samples: ArrayView2<'_, f64>, config: &XRayConfig) -> R
     Ok(())
 }
 
-/// Convert declared raw-measure columns with fixed limit-based scales and unit weights.
-/// A measure of positive infinity always gives a deficit of positive infinity, also in a column without an active
-/// upper limit. This marks a model-rejected or stored rejected row, as DesignOptPy does.
+/// Convert declared raw-measure columns with the limits of `quantities` and the factors and weights of `options`.
+/// A `None` factor selects the automatic limit-based scale; the policy writes it as NaN. A measure of positive
+/// infinity always gives a deficit of positive infinity, also in a column without an active upper limit. This marks
+/// a model-rejected or stored rejected row, as DesignOptPy does. Scales never come from the measures of the batch.
 pub(crate) fn convert(
     measure: ArrayView2<'_, f64>,
     quantities: &[crate::QuantityOfInterest],
+    options: &crate::MeasureDeficitOptions,
 ) -> Result<Array2<f64>> {
     if measure.ncols() != quantities.len() {
         return Err(XRayError::InvalidInput(
@@ -254,8 +266,17 @@ pub(crate) fn convert(
     let policy = DeficitConversionPolicy {
         lower_limit: Some(Array1::from_iter(quantities.iter().map(|x| x.lower))),
         upper_limit: Some(Array1::from_iter(quantities.iter().map(|x| x.upper))),
+        normalization_factor: Some(Array1::from_iter(
+            options
+                .normalization_factor
+                .iter()
+                .map(|factor| factor.unwrap_or(f64::NAN)),
+        )),
+        weight: Some(Array1::from(options.weight.clone())),
+        weight_lower_limit: options.weight_lower_limit.clone().map(Array1::from),
+        weight_upper_limit: options.weight_upper_limit.clone().map(Array1::from),
         reject_positive_infinity: true,
-        ..Default::default()
+        normalize_with_measure: false,
     };
     Ok(measure_to_deficit(measure, &policy)?.0)
 }

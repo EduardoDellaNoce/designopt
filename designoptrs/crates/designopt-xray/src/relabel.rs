@@ -189,14 +189,17 @@ pub fn relabel_projections(
         let PanelRows::Sampled(old_arrays) = &old.rows else {
             return Err(invalid("stored projections need no relabel"));
         };
+        // A relabel admits no change of the conversion options (see `fixed_inputs`), so the options of the
+        // current configuration are those of the retained deficits.
         let deficits = |convert_group: bool,
                         retained: &Arc<ndarray::Array2<f64>>,
                         measure: &Option<Arc<ndarray::Array2<f64>>>,
-                        quantities: &[crate::QuantityOfInterest]|
+                        quantities: &[crate::QuantityOfInterest],
+                        options: &crate::MeasureDeficitOptions|
          -> Result<Arc<ndarray::Array2<f64>>> {
             match measure {
                 Some(measure) if convert_group => {
-                    Ok(Arc::new(convert(measure.view(), quantities)?))
+                    Ok(Arc::new(convert(measure.view(), quantities, options)?))
                 }
                 _ => Ok(Arc::clone(retained)),
             }
@@ -206,12 +209,14 @@ pub fn relabel_projections(
             &old_arrays.performance_deficit,
             &old_arrays.performance_measure,
             &config.quantities,
+            &config.performance_deficit_options,
         )?;
         let physical_deficit = deficits(
             convert_physical,
             &old_arrays.physical_deficit,
             &old_arrays.physical_measure,
             &config.physical_quantities,
+            &config.physical_deficit_options,
         )?;
         let labels = label_panel(&performance_deficit, &physical_deficit, config, &mut rng)?;
         projections.push(Projection {
@@ -316,7 +321,7 @@ fn parse_numerical(text: &str) -> Result<XRayConfig> {
 fn fixed_inputs(config: &XRayConfig, scope: RelabelScope) -> Result<String> {
     let mut fixed = config.clone();
     fixed.requirement_space = RequirementSpace::default();
-    fixed.marker_criterion = MarkerCriterion::default();
+    fixed.marker_criterion = Some(MarkerCriterion::Worst);
     fixed.optimization_options = None;
     for quantity in fixed
         .quantities

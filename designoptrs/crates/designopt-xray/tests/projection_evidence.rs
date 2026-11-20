@@ -185,3 +185,44 @@ fn native_optimization_commits_candidate_and_preserves_truthful_termination() {
     assert_eq!(session.domain.config().solution_box().unwrap(), expected);
     assert!(session.optimization_current());
 }
+
+/// The common bad class (`marker_criterion` `None`) computes exactly as `Some(Worst)`: with the same seed, every row
+/// has the same labels and violated requirement. A switch of the committed configuration from `Some(Worst)` to
+/// `None` keeps the projections current, because only the display of the bad classes changes.
+/// Fixture: the demo configuration with 32 samples per pair and seed 5.
+/// Regression: the common-color display changes the computed classes, or makes evidence stale.
+#[test]
+fn common_marker_criterion_computes_worst_and_keeps_evidence_current() {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 32;
+    assert_eq!(
+        config.marker_criterion,
+        Some(designopt_xray::MarkerCriterion::Worst)
+    );
+    let mut common = config.clone();
+    common.marker_criterion = None;
+    let compute = |config: XRayConfig| {
+        let domain = XRayDomain::new(config).unwrap();
+        let mut model = MeasuresEvaluator {
+            evaluator: demo::measures,
+        };
+        let result =
+            compute_projections(&domain, &mut model, 5, &JobControl::new(30.0).unwrap()).unwrap();
+        (domain, result)
+    };
+    let (domain, worst) = compute(config);
+    let (_, none) = compute(common.clone());
+    let mut bad_rows = 0;
+    for (a, b) in worst.projections.iter().zip(&none.projections) {
+        assert_eq!(a.len(), b.len());
+        for row in 0..a.len() {
+            assert_eq!(a.row_labels(row), b.row_labels(row));
+            bad_rows += usize::from(a.row_labels(row).violated_requirement.is_some());
+        }
+    }
+    assert!(bad_rows > 0, "the fixture needs bad samples");
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(worst).unwrap();
+    session.domain.replace_config(common).unwrap();
+    assert!(session.projections_current());
+}

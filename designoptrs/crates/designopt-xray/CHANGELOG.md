@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Raw-measure conversion options and a common bad-design class (breaking)
+
+- Add `MeasureDeficitOptions` (`normalization_factor`, `weight`, `weight_lower_limit`, `weight_upper_limit`; default
+  automatic scales and unit weights) and `XRayConfig::performance_deficit_options` and `physical_deficit_options`, the
+  DesignOptPy options of the same names. `MeasuresEvaluator`, the stored conversion, and the limit relabel apply them;
+  a custom evaluator that returns deficits ignores them. `XRayConfig::validate` rejects empty vectors, vectors with
+  neither one entry nor one per quantity, nonpositive or nonfinite factors, and nonpositive or nonfinite weights,
+  naming the field. The options are numerical inputs. Saved records without them read back with the defaults.
+  The reference vector `G047-stored-deficit-options.json` checks the stored conversion against DesignOptPy.
+- **Breaking:** `XRayConfig::marker_criterion` is now `Option<MarkerCriterion>`. `None` computes exactly as
+  `Some(Worst)` and keeps evidence current when it replaces `Some(Worst)`; the native window then draws every bad
+  sample in one class "Bad design" with `designopt_plotting::style::BAD_COLOR` and a diamond, and the SVG export draws
+  the violated layer in that color. The JSON form of `None` is `null`. `configuration_workbook` leaves the
+  `marker_colors_criterion` row out for `None`, so the workbook reads back as `worst`.
+- Result signal: none. The defaults keep every deficit, label, marker, and seeded result.
+
 ### Workbook style, sampling, and physical-limit options (breaking)
 
 - Add `XRayConfig::display` (`XRayDisplayOptions`, default: every key `None`, the native style) with the records

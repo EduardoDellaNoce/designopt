@@ -211,9 +211,28 @@ Negative infinity disables an ordinary requirement.
 Every physical deficit remains mandatory. Positive-infinity rejection remains decisive.
 Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit fields were removed.
 
+`MeasuresEvaluator`, stored observations, and the limit relabel convert raw measures to deficits with the limits of
+each quantity and the options `performance_deficit_options` and `physical_deficit_options` (`MeasureDeficitOptions`,
+the DesignOptPy record). For each active side, the directional deficit is `d = (lower - m) / scale` or
+`d = (m - upper) / scale`; a side weight `w` gives `d / w` when `d <= 0` and `w * d` when `d > 0`, and the larger side
+is the deficit. `normalization_factor` fixes the scale; a `None` entry (NaN in DesignOptPy) selects the automatic scale:
+the first positive finite candidate of the limit span, the absolute upper limit, and the absolute lower limit,
+otherwise 1. `weight` applies to both sides, and `weight_lower_limit` and `weight_upper_limit` replace it on their
+side. Each vector holds one entry or one entry per quantity of its group; factors and weights must be finite and
+positive, and `XRayConfig::validate` names the field of an invalid entry. The defaults (automatic scales, unit
+weights) keep the earlier deficits. Every scale comes from the configuration, never from a batch, so a design has the
+same deficit for every batch size. The options are numerical inputs: a change makes projections stale, and a relabel
+does not cover it. A custom `XRayEvaluator` that returns deficits owns its conversion and ignores both options.
+
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
 `MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+`marker_criterion` `None` computes exactly as `Some(Worst)`, and the window then merges every violated-requirement class
+into one class "Bad design" with the shared bad color (`designopt_plotting::style::BAD_COLOR`) and the diamond marker;
+the marker-rule sentence of the legend and the class tables is left out. A switch between `None` and `Some(Worst)` keeps
+evidence current. The SVG export draws that layer in the same bad color; as every `BAD_COLOR` layer of the SVG
+figures, it shows crosses, while the window draws diamonds. The workbook cannot hold `None`: `configuration_workbook`
+leaves the `marker_colors_criterion` row out, so the workbook reads back as `worst`.
 GUI and SVG categories use green for valid designs, gray for physical infeasibility, and amber for model rejection.
 In the GUI, valid designs are dots, physically infeasible rows are rings, and rejected rows are crosses.
 Each violated requirement has its own open marker: cross, plus, triangle, square, or diamond, in this order, and then again. The shape repeats the information of the color, so the plots stay readable without color.
@@ -569,7 +588,7 @@ Below its legend, the enlarged view lists **All projections** with their counts;
 The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
 Good or valid designs are filled dots, physically infeasible designs are rings, and rejected evaluations are crosses in their own color.
 Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
-A bad sample with several violated performance requirements shows one performance marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`.
+A bad sample with several violated performance requirements shows one performance marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`. With `marker_criterion` `None`, every bad sample shows one common class, "Bad design", a diamond in the shared bad color.
 A physically infeasible sample shows its ring and, when it also violates a performance requirement or is rejected, that marker too. Such a sample counts in two classes, so class shares can add up to more than 100 %; the class tables then say so. Each deficit is divided by the scale of its requirement, so quantities with different units compare.
 The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, other variables, counts, markers, evidence, and classes.
 When the explanation does not fit, the legend keeps a short form: which samples a plot shows, the evidence caution, the marker rule, and the class gestures. **How to read these plots** opens the full explanation.

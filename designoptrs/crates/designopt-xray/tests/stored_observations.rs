@@ -720,3 +720,113 @@ fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
     );
     assert_eq!(count("#f5af37"), 1, "rejected layer");
 }
+
+/// Read a reference vector of this crate as JSON.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Decode one number of a plan file: a JSON number or the tag `{"state": "nonfinite", "value": ...}`.
+fn tagged_number(value: &serde_json::Value) -> f64 {
+    match value["value"].as_str() {
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        Some("nan") => f64::NAN,
+        _ => value.as_f64().unwrap(),
+    }
+}
+
+/// Decode a matrix of tagged numbers, one JSON array per row.
+fn tagged_matrix(value: &serde_json::Value) -> Array2<f64> {
+    let rows: Vec<Vec<f64>> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_array().unwrap().iter().map(tagged_number).collect())
+        .collect();
+    Array2::from_shape_fn((rows.len(), rows[0].len()), |(r, c)| rows[r][c])
+}
+
+/// Decode a vector of tagged numbers.
+fn tagged_vector(value: &serde_json::Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(tagged_number)
+        .collect()
+}
+
+/// The stored conversion with configured normalization factors and weights gives the DesignOptPy deficits of
+/// `G047-stored-deficit-options.json`: a fixed factor and an automatic scale, side-specific upper and lower weights,
+/// rows inside, on a limit, beyond each side, and with a `+inf` measure.
+/// Fixture: the domain of the vector, two performance quantities (one upper-only) and one physical quantity.
+/// Tolerance: relative 1e-12, absolute 1e-15 near zero; signed infinities compare exactly.
+/// Regression: configured factors or weights are ignored or applied with another formula.
+#[test]
+fn stored_conversion_applies_factors_and_weights_like_python() {
+    let vector = reference_vector("G047-stored-deficit-options.json");
+    let variables = vector["variable_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| DesignVariable::new(name.as_str().unwrap(), 0.0, 1.0, 0.25, 0.75).unwrap())
+        .collect();
+    let lower = tagged_vector(&vector["quantity_lower"]);
+    let upper = tagged_vector(&vector["quantity_upper"]);
+    let quantities = vector["quantity_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            QuantityOfInterest::new(name.as_str().unwrap(), lower[k], upper[k]).unwrap()
+        })
+        .collect();
+    let mut config = XRayConfig::new(variables, quantities, "unused").unwrap();
+    config.physical_quantities = vec![
+        QuantityOfInterest::new(
+            "physical",
+            tagged_vector(&vector["physical_lower"])[0],
+            tagged_vector(&vector["physical_upper"])[0],
+        )
+        .unwrap(),
+    ];
+    config.performance_deficit_options =
+        serde_json::from_value(vector["performance_deficit_options"].clone()).unwrap();
+    config.physical_deficit_options =
+        serde_json::from_value(vector["physical_deficit_options"].clone()).unwrap();
+    let data = XRaySampleData::new(
+        tagged_matrix(&vector["design_samples"]).view(),
+        tagged_matrix(&vector["performance_measures"]).view(),
+        Some(tagged_matrix(&vector["physical_measures"]).view()),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let domain = XRayDomain::from_samples(config, data).unwrap();
+    let evaluation = stored_evaluation(&domain).unwrap().evaluation;
+    for (actual, key) in [
+        (evaluation.performance_deficit(), "performance_deficit"),
+        (
+            evaluation.physical_feasibility_deficit(),
+            "physical_deficit",
+        ),
+    ] {
+        let expected = tagged_matrix(&vector["expected"][key]);
+        assert_eq!(actual.dim(), expected.dim(), "{key}");
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            if e.is_infinite() {
+                assert_eq!(a, e, "{key}");
+            } else {
+                assert!(
+                    (a - e).abs() <= 1e-15 + 1e-12 * e.abs(),
+                    "{key}: {a} != {e}"
+                );
+            }
+        }
+    }
+}

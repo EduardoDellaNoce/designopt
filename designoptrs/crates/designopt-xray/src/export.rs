@@ -90,6 +90,8 @@ impl SampleLayer {
 
     /// Return the color if `index` belongs to this layer, otherwise `None`.
     /// A rejected row has no violated marker, because rejection is not a finite requirement violation.
+    /// With the common bad class (`marker_criterion` `None`), every violated row has the shared bad color
+    /// `designopt_plotting::style::BAD_COLOR`, which the SVG export draws as a cross.
     pub(crate) fn color(
         self,
         projection: &Projection,
@@ -101,10 +103,14 @@ impl SampleLayer {
         let infeasible = !labels.is_physically_feasible;
         match self {
             Self::Infeasible => infeasible.then_some(INFEASIBLE_COLOR),
-            Self::Violated => labels
-                .violated_requirement
-                .filter(|_| !rejected)
-                .map(|q| config.quantities[q].violation_color),
+            Self::Violated => {
+                labels.violated_requirement.filter(|_| !rejected).map(|q| {
+                    match config.marker_criterion {
+                        Some(_) => config.quantities[q].violation_color,
+                        None => designopt_plotting::style::BAD_COLOR,
+                    }
+                })
+            }
             Self::Rejected => rejected.then_some(REJECTED_COLOR),
             Self::Valid => {
                 (labels.is_good_performance && !infeasible && !rejected).then_some(VALID_COLOR)

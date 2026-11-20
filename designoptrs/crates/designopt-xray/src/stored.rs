@@ -602,7 +602,8 @@ fn select_rows(matrix: ArrayView2<'_, f64>, rows: &[usize]) -> Array2<f64> {
     })
 }
 
-/// Convert direct stored measures using the current declared inclusive limits and unit conversion weights.
+/// Convert direct stored measures using the current declared inclusive limits and the conversion options
+/// (`performance_deficit_options`, `physical_deficit_options`).
 /// Return aligned deficits and raw measures. Positive infinity retains explicit response rejection. No model runs.
 pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
     let config = domain.config();
@@ -620,7 +621,7 @@ pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
     })
 }
 
-/// Convert the stored measures of `data` to deficits with the limits and weights of `config`.
+/// Convert the stored measures of `data` to deficits with the limits, factors, and weights of `config`.
 /// Input: observations that passed `XRaySampleData::validate_for_config` for `config`.
 /// Output: one deficit row per stored row. The raw measures are borrowed, not copied.
 /// Positive infinity keeps an explicit response rejection.
@@ -629,10 +630,15 @@ pub(crate) fn stored_deficits(
     config: &XRayConfig,
 ) -> Result<DesignEvaluation> {
     Ok(DesignEvaluation::new(
-        convert(data.columns.performance_measures.view(), &config.quantities)?,
+        convert(
+            data.columns.performance_measures.view(),
+            &config.quantities,
+            &config.performance_deficit_options,
+        )?,
         convert(
             data.columns.physical_measures.view(),
             &config.physical_quantities,
+            &config.physical_deficit_options,
         )?,
     )?)
 }
@@ -892,7 +898,7 @@ pub(crate) fn evaluate_stored_rows(
             }
             marked_requirement(
                 effective.performance_deficit().row(row),
-                config.marker_criterion,
+                config.marker_criterion.unwrap_or_default(),
                 &mut rng,
             )
         })

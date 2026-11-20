@@ -549,11 +549,11 @@ fn apply_other_option(
             config.batch_size = positive_integer(&real_scalar(cell, literal))?
         }
         "marker_colors_criterion" => {
-            config.marker_criterion = match option_word(&literal)?.as_str() {
+            config.marker_criterion = Some(match option_word(&literal)?.as_str() {
                 "worst" => MarkerCriterion::Worst,
                 "random" => MarkerCriterion::Random,
                 _ => return Err(invalid("the value must be worst or random")),
-            };
+            });
         }
         "initial_view" => {
             // Text that is empty after trimming gives the default view, as in DesignOptPy.
@@ -1418,26 +1418,29 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                 text("number_samples_per_plot"),
                 number(config.samples_per_pair as f64),
             ],
-            vec![
-                text("marker_colors_criterion"),
-                text(match config.marker_criterion {
-                    MarkerCriterion::Worst => "worst",
-                    MarkerCriterion::Random => "random",
-                }),
-            ],
-            vec![
-                text("initial_view"),
-                text(match config.projection_view {
-                    ProjectionView::Normal => "normal",
-                    ProjectionView::Matrix => "matrix",
-                }),
-            ],
-            vec![
-                text("reuse_transposed_pair_samples"),
-                CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
-            ],
         ],
     };
+    // The common bad class (`None`) has no workbook value, so its row is left out and the workbook reads `worst`.
+    if let Some(criterion) = config.marker_criterion {
+        options.rows.push(vec![
+            text("marker_colors_criterion"),
+            text(match criterion {
+                MarkerCriterion::Worst => "worst",
+                MarkerCriterion::Random => "random",
+            }),
+        ]);
+    }
+    options.rows.push(vec![
+        text("initial_view"),
+        text(match config.projection_view {
+            ProjectionView::Normal => "normal",
+            ProjectionView::Matrix => "matrix",
+        }),
+    ]);
+    options.rows.push(vec![
+        text("reuse_transposed_pair_samples"),
+        CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
+    ]);
     // The row gives the portable optimization fields. The native sheet keeps the others.
     // The row is the only workbook source of the requirement space, so a configuration without options but with
     // another requirement space writes its effective options. They read back with the same effect.
@@ -1481,6 +1484,8 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         optimization_options: config.optimization_options.clone(),
         limits: config.limits.clone(),
         display: config.display.clone(),
+        performance_deficit_options: config.performance_deficit_options.clone(),
+        physical_deficit_options: config.physical_deficit_options.clone(),
     };
     let native = Sheet {
         name: "Native Configuration".into(),

@@ -197,7 +197,7 @@ fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
         assert_eq!(parallel_counts, serial_counts);
     }
 
-    config.marker_criterion = MarkerCriterion::Random;
+    config.marker_criterion = Some(MarkerCriterion::Random);
     let random = XRayDomain::new(config).unwrap();
     assert!(run(&random, 1, Fixture::Measures).0.is_ok());
     let (error, counts) = run(&random, 3, Fixture::Measures);

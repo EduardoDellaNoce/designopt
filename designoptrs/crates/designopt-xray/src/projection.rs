@@ -840,7 +840,7 @@ pub fn compute_projections_in_parallel(
     let config = domain.config();
     config.validate()?;
     let mut plan = config.plan_workload()?;
-    if config.marker_criterion == MarkerCriterion::Random {
+    if config.marker_criterion == Some(MarkerCriterion::Random) {
         return Err(XRayError::InvalidInput(
             "more than one projection worker needs the worst marker criterion; the random criterion draws its markers from the sample stream between pairs".into(),
         ));
@@ -1532,7 +1532,7 @@ fn effective_labels(
             }
             marked_requirement(
                 effective.performance_deficit().row(r),
-                config.marker_criterion,
+                config.marker_criterion.unwrap_or_default(),
                 rng,
             )
         })

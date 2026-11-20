@@ -819,6 +819,10 @@ struct ClassLooks {
     rejected: MarkerLook,
     /// One look per performance quantity: its shape and violation color.
     violated: Vec<MarkerLook>,
+    /// The common bad class of the marker criterion `None`: a diamond in the shared bad color.
+    bad: MarkerLook,
+    /// Whether every bad sample shows the common bad class (marker criterion `None`).
+    common_bad: bool,
     /// Whether the valid class keeps its native dots, which the cached meshes draw as atlas discs.
     native_valid: bool,
 }
@@ -845,6 +849,12 @@ impl ClassLooks {
                     MarkerLook::styled(violation_marker(index), rgb(q.violation_color), bad)
                 })
                 .collect(),
+            bad: MarkerLook::styled(
+                Marker::Diamond,
+                rgb(designopt_plotting::style::BAD_COLOR),
+                bad,
+            ),
+            common_bad: config.marker_criterion.is_none(),
             native_valid: display.plot_options_valid == crate::MarkerStyleOptions::default(),
         }
     }
@@ -918,6 +928,8 @@ enum SampleClass {
     Rejected,
     /// Violation of the performance quantity with this index.
     Violated(usize),
+    /// Every bad sample, in one common class, when the marker criterion is `None`.
+    Bad,
     /// Not a class: the legend line that explains the plots on hover.
     Explanation,
 }
@@ -946,6 +958,8 @@ struct LegendCache {
     texts: Vec<(String, String)>,
     /// The display options of the window, which set the marker looks of the entries.
     display: crate::XRayDisplayOptions,
+    /// Whether the entries merge every bad sample into the common bad class.
+    common_bad: bool,
     entries: Vec<LegendEntry>,
     /// Samples drawn as good or valid designs, per projection.
     valid_counts: Vec<usize>,
@@ -1067,14 +1081,15 @@ fn class_table(
 }
 
 /// Return the index of `class` in the per-class counts of the legend cache: good or valid
-/// designs, physically infeasible designs, rejected evaluations, and then one index per
-/// requirement. The explanation row has no samples, so it has no index.
+/// designs, physically infeasible designs, rejected evaluations, the common bad class, and then one
+/// index per requirement. The explanation row has no samples, so it has no index.
 fn class_slot(class: SampleClass) -> Option<usize> {
     match class {
         SampleClass::Valid => Some(0),
         SampleClass::Infeasible => Some(1),
         SampleClass::Rejected => Some(2),
-        SampleClass::Violated(q) => Some(3 + q),
+        SampleClass::Bad => Some(3),
+        SampleClass::Violated(q) => Some(4 + q),
         SampleClass::Explanation => None,
     }
 }
@@ -1084,6 +1099,8 @@ fn class_slot(class: SampleClass) -> Option<usize> {
 struct Appearance {
     colors: Vec<[u8; 3]>,
     display: crate::XRayDisplayOptions,
+    /// Whether every bad sample shows the common bad class (marker criterion `None`).
+    common_bad: bool,
 }
 
 /// The inputs that decide the pixels of one cached projection, except its screen position.
@@ -4388,15 +4405,13 @@ impl XRayApp {
         {
             section_heading(ui, "Classes in this projection");
             let total = projection.len();
-            let rule = marker_rule(config.marker_criterion, stored);
+            let rule = marker_sentence(config.marker_criterion, stored);
             group(ui, |ui| {
                 hint(
                     ui,
                     &format!(
-                        "The plotted class of each of the {total} {}. {}{} {CLASS_EMPHASIS}",
+                        "The plotted class of each of the {total} {}.{rule} {CLASS_EMPHASIS}",
                         if stored { "rows" } else { "samples" },
-                        rule[..1].to_uppercase(),
-                        &rule[1..]
                     ),
                 );
                 let mut result = (None, None);
@@ -5954,6 +5969,7 @@ impl XRayApp {
                 SampleClass::Valid => capitalized(self.valid_word()),
                 SampleClass::Infeasible => "Physically infeasible".to_owned(),
                 SampleClass::Rejected => "Rejected".to_owned(),
+                SampleClass::Bad => "Bad design".to_owned(),
                 SampleClass::Violated(q) => live.quantities.get(*q).map_or_else(String::new, |q| {
                     shown_name(&q.display_name, &q.name).to_owned()
                 }),
@@ -6777,6 +6793,7 @@ impl XRayApp {
         let appearance = Appearance {
             colors: colors.clone(),
             display: display.display.clone(),
+            common_bad: display.marker_criterion.is_none(),
         };
         let geometry_matches = live.variables.len() == result.configuration.variables.len()
             && live
@@ -6807,6 +6824,7 @@ impl XRayApp {
                 || legend.colors != colors
                 || legend.texts != texts
                 || legend.display != display.display
+                || legend.common_bad != display.marker_criterion.is_none()
         }) {
             let (entries, valid_counts, class_counts) =
                 legend_entries(result, &display, rejected_label);
@@ -6815,6 +6833,7 @@ impl XRayApp {
                 colors: colors.clone(),
                 texts,
                 display: display.display.clone(),
+                common_bad: display.marker_criterion.is_none(),
                 entries,
                 valid_counts,
                 class_counts,
@@ -7599,14 +7618,12 @@ impl XRayApp {
                         append_label(&mut heading, y, 15.0, TEXT_COLOR);
                         append_text(&mut heading, ": plotted classes", 15.0, TEXT_COLOR);
                         ui.label(heading);
-                        let rule = marker_rule(display.marker_criterion, stored);
+                        let rule = marker_sentence(display.marker_criterion, stored);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!(
-                                    "{total} {} in this projection. {}{}",
+                                    "{total} {} in this projection.{rule}",
                                     if stored { "rows" } else { "samples" },
-                                    rule[..1].to_uppercase(),
-                                    &rule[1..]
                                 ))
                                 .color(WEAK_TEXT_COLOR),
                             )
@@ -9200,10 +9217,19 @@ fn panel_mesh(
                         let Some(q) = p.row_labels(r).violated_requirement else {
                             continue;
                         };
-                        if hidden.contains(&SampleClass::Violated(q)) {
+                        let class = if looks.common_bad {
+                            SampleClass::Bad
+                        } else {
+                            SampleClass::Violated(q)
+                        };
+                        if hidden.contains(&class) {
                             continue;
                         }
-                        (violation_marker(q), looks.violated[q])
+                        if looks.common_bad {
+                            (Marker::Diamond, looks.bad)
+                        } else {
+                            (violation_marker(q), looks.violated[q])
+                        }
                     }
                 };
                 let center = Pos2::new(
@@ -9650,6 +9676,7 @@ fn exponent_layout(exponent: i32, size: f32, color: Color32) -> LayoutJob {
 /// good or valid samples in each projection.
 /// A projection can lack a class that another projection shows, so the entries cover all projections.
 /// A class without samples has no entry. The order is valid, infeasible, rejected, then requirements.
+/// With the marker criterion `None`, one common class "Bad design" replaces the requirement classes.
 fn legend_entries(
     result: &ProjectionResult,
     config: &XRayConfig,
@@ -9659,11 +9686,13 @@ fn legend_entries(
     let mut infeasible = false;
     let mut rejected = false;
     let mut violated = vec![false; config.quantities.len()];
+    let common_bad = config.marker_criterion.is_none();
+    let mut bad = false;
     let mut valid_counts = Vec::with_capacity(result.projections.len());
     let mut class_counts = Vec::with_capacity(result.projections.len());
     for p in &result.projections {
         let mut count = 0;
-        let mut counts = vec![0; 3 + config.quantities.len()];
+        let mut counts = vec![0; 4 + config.quantities.len()];
         for r in 0..p.len() {
             if SampleLayer::Valid.color(p, r, config).is_some() {
                 valid = true;
@@ -9681,8 +9710,13 @@ fn legend_entries(
             if SampleLayer::Violated.color(p, r, config).is_some()
                 && let Some(q) = p.row_labels(r).violated_requirement
             {
-                violated[q] = true;
-                counts[3 + q] += 1;
+                if common_bad {
+                    bad = true;
+                    counts[3] += 1;
+                } else {
+                    violated[q] = true;
+                    counts[4 + q] += 1;
+                }
             }
         }
         valid_counts.push(count);
@@ -9721,6 +9755,15 @@ fn legend_entries(
             label: rejected_label.into(),
             color: rgb(REJECTED_COLOR),
             look: looks.rejected,
+        });
+    }
+    if bad {
+        entries.push(LegendEntry {
+            class: SampleClass::Bad,
+            name: String::new(),
+            label: "Bad design".into(),
+            color: rgb(designopt_plotting::style::BAD_COLOR),
+            look: looks.bad,
         });
     }
     for (index, (q, shown)) in config.quantities.iter().zip(violated).enumerate() {
@@ -10127,9 +10170,11 @@ fn legend_note(state: &LegendState<'_>) -> String {
     } else {
         ("sampled inside the box of the shown samples.", "samples")
     };
+    // The common bad class shows no requirement marker, so its note has no marker line.
+    let markers = marker_rule(state.marker_criterion, state.stored)
+        .map_or_else(String::new, |rule| format!("Markers: {rule}\n"));
     format!(
-        "Axes: the design space.\nOther variables: {others}\nCounts: the bar icon of a plot opens the count of each class over the whole plot.\nMarkers: {rule}\nEvidence: {word} do not certify every design in the box.\nClasses: {first}{rest} A click on a row hides or shows its samples.",
-        rule = marker_rule(state.marker_criterion, state.stored),
+        "Axes: the design space.\nOther variables: {others}\nCounts: the bar icon of a plot opens the count of each class over the whole plot.\n{markers}Evidence: {word} do not certify every design in the box.\nClasses: {first}{rest} A click on a row hides or shows its samples.",
         // The topic lines continue after their colon in lower case.
         first = CLASS_EMPHASIS[..1].to_lowercase(),
         rest = &CLASS_EMPHASIS[1..],
@@ -10139,10 +10184,11 @@ fn legend_note(state: &LegendState<'_>) -> String {
 /// Return the one sentence that states which marker a bad sample with several violated
 /// requirements shows. The legend and the class table use it, so the rule has one wording.
 /// Each deficit is normalized by the scale of its requirement, so deficits of quantities with
-/// different units can be compared.
-fn marker_rule(criterion: crate::MarkerCriterion, stored: bool) -> String {
+/// different units can be compared. The common bad class (`None`) shows no requirement marker, so it has no
+/// sentence.
+fn marker_rule(criterion: Option<crate::MarkerCriterion>, stored: bool) -> Option<String> {
     let one = if stored { "row" } else { "sample" };
-    match criterion {
+    Some(match criterion? {
         crate::MarkerCriterion::Worst => {
             format!(
                 "a bad {one} shows only its worst performance violation (largest normalized deficit)."
@@ -10151,7 +10197,15 @@ fn marker_rule(criterion: crate::MarkerCriterion, stored: bool) -> String {
         crate::MarkerCriterion::Random => {
             format!("a bad {one} shows one of its performance violations, chosen at random.")
         }
-    }
+    })
+}
+
+/// Return the marker rule of `marker_rule` as a sentence that starts with a capital letter and a space before
+/// it, or empty text for the common bad class.
+fn marker_sentence(criterion: Option<crate::MarkerCriterion>, stored: bool) -> String {
+    marker_rule(criterion, stored).map_or_else(String::new, |rule| {
+        format!(" {}{}", rule[..1].to_uppercase(), &rule[1..])
+    })
 }
 
 /// Append `note` to `job`, one topic per line, with each label before its colon in a darker color.
@@ -10184,8 +10238,8 @@ struct LegendState<'a> {
     hidden: &'a [SampleClass],
     /// Factor on the legend text, the same as on the plot text.
     text: f32,
-    /// How a bad sample with several violated requirements chooses its one marker.
-    marker_criterion: crate::MarkerCriterion,
+    /// How a bad sample with several violated requirements chooses its one marker. `None`: one common class.
+    marker_criterion: Option<crate::MarkerCriterion>,
     /// The legend fills a wide, low band below the plots, so its parts stand side by side.
     band: bool,
     /// The `fontsize` of `legend_options` in points, which replaces the native size of the class rows.
@@ -10492,13 +10546,14 @@ fn draw_legend(
     // The marker rule and the class gestures also stay visible, in short form.
     let one = if state.stored { "row" } else { "sample" };
     let rule = match state.marker_criterion {
-        crate::MarkerCriterion::Worst => format!("A bad {one} shows its worst violation."),
-        crate::MarkerCriterion::Random => {
-            format!("A bad {one} shows one violation, chosen at random.")
+        Some(crate::MarkerCriterion::Worst) => format!(" A bad {one} shows its worst violation."),
+        Some(crate::MarkerCriterion::Random) => {
+            format!(" A bad {one} shows one violation, chosen at random.")
         }
+        None => String::new(),
     };
     let caution = format!(
-        "{caution} The bar icon of a plot counts its classes. {rule} Point at a class to emphasize it; click it to hide it."
+        "{caution} The bar icon of a plot counts its classes.{rule} Point at a class to emphasize it; click it to hide it."
     );
     let mut caution_job = LayoutJob::default();
     append_text(&mut caution_job, &caution, 13.0 * t, Color32::from_gray(55));
