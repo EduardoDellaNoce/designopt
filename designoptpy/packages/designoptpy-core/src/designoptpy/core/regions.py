@@ -4,14 +4,17 @@
 """Select samples by distance, estimate label boundaries, and search along bounded rays.
 
 The functions use fixed metric parameters from one reference population, so block size does
-not change distance comparisons. Nearest opposite-class samples approximate boundaries. A
-predicate is a function returning true or false for region membership. Line searches find two
-steps with different membership states, then narrow the interval between them.
+not change distance comparisons. A metric is either a SciPy distance name or a caller-defined
+distance function (:class:`DistanceFunction`, also called a custom metric). Nearest
+opposite-class samples approximate boundaries. A predicate is a function returning true or
+false for region membership. Line searches find two steps with different membership states,
+then narrow the interval between them.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol, overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -38,11 +41,55 @@ class DistanceMetricError(ValueError):
     """
 
 
+class DistanceFunction(Protocol):
+    """Define a callable interface that returns the distances between two blocks of point rows.
+
+    A distance function, also called a custom metric, replaces a SciPy distance name in
+    :func:`closest_points_with_different_labels`, :func:`boundary_samples`,
+    :func:`select_max_distance`, :func:`sort_min_distance`, and
+    :func:`prepare_distance_metric`. A callable is a function or object that Python can call
+    with parentheses. Objects satisfy this interface without inheriting from a common class.
+    This capability-based interface uses structural typing, expressed through a Python protocol.
+
+    Contract:
+
+    - The inputs are two float64 matrices ``(n_first, d)`` and ``(n_second, d)`` in the
+      coordinates of the operation, after any normalization of the selector. They are
+      read-only views; the function must not modify them.
+    - The function returns ``(n_first, n_second)`` finite nonnegative distances. Entry
+      ``(i, j)`` is the distance from row ``i`` of ``first`` to row ``j`` of ``second``.
+    - Each entry must depend only on its own two rows. The selectors pass blocks of rows, and
+      the block size is not part of the contract. A row-independent function therefore gives
+      the same selections for every block size.
+
+    Bind extra settings of a distance function with a closure or ``functools.partial``. The
+    selectors check every returned distance: a wrong shape raises ``ValueError``, and NaN,
+    infinity, or a negative entry raises :class:`DistanceMetricError`.
+    """
+
+    def __call__(self, first: FloatArray, second: FloatArray, /) -> ArrayLike:
+        """Return the distance from every row of ``first`` to every row of ``second``.
+
+        Parameters
+        ----------
+        first : numpy.ndarray
+            Read-only float64 matrix of shape ``(n_first, d)``, one point per row.
+        second : numpy.ndarray
+            Read-only float64 matrix of shape ``(n_second, d)``, one point per row.
+
+        Returns
+        -------
+        array_like
+            Real finite nonnegative distances of shape ``(n_first, n_second)``.
+        """
+        ...
+
+
 def closest_points_with_different_labels(
     samples: ArrayLike,
     labels: ArrayLike,
     *,
-    metric: str = "euclidean",
+    metric: str | DistanceFunction = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
 ) -> BoolArray:
@@ -57,12 +104,15 @@ def closest_points_with_different_labels(
         Finite points stored with one sample per row.
     labels : array_like of bool
         One binary class label per row.
-    metric : str, default="euclidean"
-        Distance metric understood by :func:`scipy.spatial.distance.cdist`.
+    metric : str or DistanceFunction, default="euclidean"
+        Distance metric understood by :func:`scipy.spatial.distance.cdist`, or a
+        :class:`DistanceFunction`. The function receives blocks of the negative and positive
+        rows in the given coordinates; each entry must depend only on its own two rows.
     distance_options : mapping, optional
         Additional metric-specific keyword arguments. Only ``"seuclidean"`` uses the variance
         ``V`` and only ``"mahalanobis"`` uses the inverse covariance ``VI``; other metrics
-        ignore them, as described for :func:`prepare_distance_metric`.
+        ignore them, as described for :func:`prepare_distance_metric`. A distance function
+        accepts only ``V`` and ``VI``, which it ignores.
     maximum_pairwise_distances : int | None, default=1000000
         Positive maximum count of distance values stored in one block. ``None`` stores the
         complete matrix of opposite-class distances in one block.
@@ -79,17 +129,19 @@ def closest_points_with_different_labels(
         If samples are not finite or labels are not one Boolean per row. Also if
         ``maximum_pairwise_distances`` is not a positive integer or None. Also if the metric
         settings are invalid, singular, or ill-conditioned, as for
-        :func:`prepare_distance_metric`.
+        :func:`prepare_distance_metric`. Also if a distance function returns another shape
+        than its block.
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
-        If a distance is undefined or not representable.
+        If a distance is undefined, negative, or not representable.
 
     Notes
     -----
     The block size changes memory use, not the result. Each block uses the same fixed metric
     parameters, and running minima keep the nearest point found so far. A tie keeps the
-    point with the lower index.
+    point with the lower index. A distance function receives the same blocks as a named
+    metric, so it must be row-independent.
     """
 
     points = as_samples(samples)
@@ -159,7 +211,13 @@ def closest_points_with_different_labels(
 def boundary_samples(
     samples: ArrayLike,
     labels: ArrayLike,
-    metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
+    metrics: Sequence[str | DistanceFunction] = (
+        "euclidean",
+        "seuclidean",
+        "cityblock",
+        "chebyshev",
+        "mahalanobis",
+    ),
     *,
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
@@ -175,13 +233,14 @@ def boundary_samples(
         Finite points stored with one sample per row.
     labels : array_like of bool
         One class label per row.
-    metrics : sequence of str
-        Distance metrics combined into the estimate.
+    metrics : sequence of str or DistanceFunction
+        Distance metrics combined into the estimate: SciPy distance names, distance functions
+        (:class:`DistanceFunction`), or both.
     distance_options : mapping, optional
         One shared list of metric keyword arguments. The variance vector ``V`` goes only to
         ``"seuclidean"``, and the inverse covariance ``VI`` goes only to ``"mahalanobis"``.
-        Every other key goes to every metric. ``None`` estimates ``V`` and ``VI`` from the
-        pooled samples.
+        Every other key goes to every named metric, so a list with a distance function accepts
+        only ``V`` and ``VI``. ``None`` estimates ``V`` and ``VI`` from the pooled samples.
     maximum_pairwise_distances : int | None, default=1000000
         Positive maximum count of distance values stored in one metric block. ``None``
         stores each complete distance matrix in one block.
@@ -202,13 +261,13 @@ def boundary_samples(
     TypeError
         If ``distance_options`` is not a mapping or None.
     DistanceMetricError
-        If a distance is undefined or not representable.
+        If a distance is undefined, negative, or not representable.
 
     Notes
     -----
     Each statistic belongs to one metric. :func:`prepare_distance_metric` forwards it only to
     that metric, so one explicit option list stays valid with the default list of several
-    metrics.
+    metrics. A distance function adds its own selection to the union, as a named metric does.
     """
 
     points = as_samples(samples)
@@ -230,7 +289,7 @@ def boundary_samples(
 def _distances(
     first: FloatArray,
     second: FloatArray,
-    metric: str,
+    metric: str | DistanceFunction,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
     """Calculate finite distances using validated, fixed metric parameters.
@@ -239,10 +298,11 @@ def _distances(
     ----------
     first, second : numpy.ndarray
         Coordinate matrices with one sample per row with matching widths.
-    metric : str
-        Effective SciPy metric selected for the operation.
+    metric : str or DistanceFunction
+        Effective SciPy metric selected for the operation, or a distance function.
     options : mapping or None
-        Operation-fixed keyword parameters from :func:`prepare_distance_metric`.
+        Operation-fixed keyword parameters from :func:`prepare_distance_metric`. A distance
+        function receives none.
 
     Returns
     -------
@@ -252,9 +312,30 @@ def _distances(
 
     Raises
     ------
+    ValueError
+        If a distance function returns complex values or a shape other than
+        ``(n_first, n_second)``.
     DistanceMetricError
         If the implementation yields NaN, infinity, or a negative distance.
+
+    Notes
+    -----
+    A distance function receives read-only views of the two blocks, so it cannot change the
+    coordinates of the operation by accident.
     """
+    if not isinstance(metric, str):
+        first_view = first.view()
+        first_view.setflags(write=False)
+        second_view = second.view()
+        second_view.setflags(write=False)
+        result = as_float_array(metric(first_view, second_view), name="distance function result")
+        if result.shape != (first.shape[0], second.shape[0]):
+            raise ValueError("distance function must return an array of shape (n_first, n_second)")
+        if np.any(~np.isfinite(result)) or np.any(result < 0.0):
+            raise DistanceMetricError(
+                "distance function produced undefined or unrepresentable distances"
+            )
+        return result
     # SciPy loads on the first distance, so importing this module stays light.
     from scipy.spatial.distance import cdist
 
@@ -273,11 +354,61 @@ def _distances(
     return distances
 
 
+@overload
 def prepare_distance_metric(
     samples: ArrayLike,
     metric: str,
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[str, dict[str, object]]:
+    """Prepare the parameters of a named metric for this typed result form.
+
+    Parameters
+    ----------
+    samples : array_like
+        Finite coordinates of every row of the operation.
+    metric : str
+        SciPy distance metric name.
+    distance_options : mapping, optional
+        Authoritative metric options.
+
+    Returns
+    -------
+    tuple[str, dict[str, object]]
+        The effective metric name and its fixed options. The implementation documents both.
+    """
+    ...
+
+
+@overload
+def prepare_distance_metric(
+    samples: ArrayLike,
+    metric: DistanceFunction,
+    distance_options: Mapping[str, object] | None = None,
+) -> tuple[DistanceFunction, dict[str, object]]:
+    """Prepare a distance function for this typed result form.
+
+    Parameters
+    ----------
+    samples : array_like
+        Finite coordinates of every row of the operation.
+    metric : DistanceFunction
+        Caller-defined distance function.
+    distance_options : mapping, optional
+        ``None`` or a mapping with only ``V`` and ``VI``, which the function ignores.
+
+    Returns
+    -------
+    tuple[DistanceFunction, dict[str, object]]
+        The same distance function and an empty option dictionary.
+    """
+    ...
+
+
+def prepare_distance_metric(
+    samples: ArrayLike,
+    metric: str | DistanceFunction,
+    distance_options: Mapping[str, object] | None = None,
+) -> tuple[str | DistanceFunction, dict[str, object]]:
     """Prepare distance parameters from one pooled reference population.
 
     The function estimates variances or covariance once, so later blocks use the same metric.
@@ -297,27 +428,32 @@ def prepare_distance_metric(
         operation. Apply any coordinate normalization before preparing this metric, then use
         the same coordinates and returned parameters for every distance block or traversal
         step.
-    metric : str
-        SciPy distance metric name.
+    metric : str or DistanceFunction
+        SciPy distance metric name, or a :class:`DistanceFunction`.
     distance_options : mapping, optional
         Authoritative metric options. Standardized Euclidean accepts a finite positive
         variance vector V; Mahalanobis accepts a finite, symmetric, positive-definite,
         well-conditioned inverse covariance VI. Only ``"seuclidean"`` uses ``V`` and only
-        ``"mahalanobis"`` uses ``VI``; other metrics ignore them without validation.
+        ``"mahalanobis"`` uses ``VI``; other metrics ignore them without validation. A
+        distance function accepts only ``V`` and ``VI``, which it ignores like every other
+        metric that does not use them.
 
     Returns
     -------
-    metric : str
+    metric : str or DistanceFunction
         Effective metric in lower case. The misspelling ``"chebychev"`` becomes
-        ``"chebyshev"``.
+        ``"chebyshev"``. A distance function is returned unchanged.
     options : dict
         Fixed options suitable for scipy.spatial.distance.cdist. They contain ``V`` only for
-        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``.
+        ``"seuclidean"`` and ``VI`` only for ``"mahalanobis"``. A distance function gets an
+        empty dictionary.
 
     Raises
     ------
     ValueError
-        If ``metric`` is not nonempty text or the samples are not finite. Also if a supplied
+        If ``metric`` is neither nonempty text nor callable, or the samples are not finite.
+        Also if a distance function comes with an option other than ``V`` and ``VI``; bind
+        its settings with a closure instead. Also if a supplied
         ``V`` has the wrong shape or a variance that is not positive and finite. Also if a
         supplied ``VI`` has the wrong shape or fails the matrix test in the Notes. Also if a
         pooled variance is not positive and finite, or a pooled covariance fails the matrix
@@ -354,11 +490,19 @@ def prepare_distance_metric(
     keyword of another metric.
     """
 
-    if not isinstance(metric, str) or not metric:
-        raise ValueError("metric must be a nonempty SciPy distance name")
+    if not (isinstance(metric, str) and metric) and not callable(metric):
+        raise ValueError("metric must be a nonempty SciPy distance name or a distance function")
     if distance_options is not None and not isinstance(distance_options, Mapping):
         raise TypeError("distance_options must be a mapping or None")
     reference_population = as_samples(samples)
+    if not isinstance(metric, str):
+        # V and VI belong to their own named metrics, which a distance function is not.
+        if set(distance_options or {}) - {"V", "VI"}:
+            raise ValueError(
+                "distance_options other than V and VI apply only to named metrics; bind the "
+                "settings of a distance function with a closure"
+            )
+        return metric, {}
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(distance_options or {})
     # Each statistic belongs to one metric. Other metrics ignore it.
@@ -457,7 +601,7 @@ def select_max_distance(
     n_select: int | None = None,
     *,
     normalize_dimensions: bool = True,
-    metric: str = "euclidean",
+    metric: str | DistanceFunction = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> IntArray:
     """Select query rows one at a time, each farthest from the references and earlier choices.
@@ -482,11 +626,14 @@ def select_max_distance(
         origin-sensitive metrics such as cosine and can create a zero vector for which
         cosine is undefined; disable normalization when the original origin is meaningful.
     metric, distance_options : optional
-        SciPy distance name and keyword arguments. When standardized Euclidean or
-        Mahalanobis parameters are omitted, the function computes them once from the pooled
-        reference rows and all query rows. It holds them fixed throughout selection, which
-        chooses the farthest available row at each step. A singular pooled estimate raises. Only
-        ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``.
+        SciPy distance name or :class:`DistanceFunction`, and keyword arguments. When
+        standardized Euclidean or Mahalanobis parameters are omitted, the function computes
+        them once from the pooled reference rows and all query rows. It holds them fixed
+        throughout selection, which chooses the farthest available row at each step. A singular
+        pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
+        uses ``VI``. A distance function receives the coordinates after the optional
+        normalization: blocks of query rows against the references, then the query rows against
+        each selected row. Each entry must depend only on its own two rows.
 
     Returns
     -------
@@ -499,9 +646,10 @@ def select_max_distance(
     ------
     ValueError
         If the widths differ, ``n_select`` is not an integer in ``[0, n_query]``, a point is
-        not finite, or the metric settings are invalid.
+        not finite, or the metric settings are invalid. Also if a distance function returns
+        another shape than its block.
     DistanceMetricError
-        If an implementation distance is undefined or unrepresentable.
+        If an implementation distance is undefined, negative, or unrepresentable.
 
     Notes
     -----
@@ -558,7 +706,7 @@ def sort_min_distance(
     n_initial_points: int | None = None,
     *,
     normalize_dimensions: bool = True,
-    metric: str = "euclidean",
+    metric: str | DistanceFunction = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[IntArray, FloatArray]:
     """Order samples along a nearest-neighbor path with the smallest longest segment.
@@ -583,8 +731,10 @@ def sort_min_distance(
         geometry and can create a zero vector; disable it when the original origin is
         meaningful.
     metric, distance_options : optional
-        SciPy distance name and keyword arguments. A singular pooled estimate raises. Only
-        ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``.
+        SciPy distance name or :class:`DistanceFunction`, and keyword arguments. A singular
+        pooled estimate raises. Only ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"``
+        uses ``VI``. A distance function receives all rows twice, as one ``(n, n)`` call in
+        the coordinates after the optional normalization.
 
     Returns
     -------
@@ -597,9 +747,10 @@ def sort_min_distance(
     ------
     ValueError
         If ``n_initial_points`` is not an integer, a point is not finite, or the metric
-        settings are invalid.
+        settings are invalid. Also if a distance function returns another shape than
+        ``(n, n)``.
     DistanceMetricError
-        If any implementation distance is undefined or unrepresentable.
+        If any implementation distance is undefined, negative, or unrepresentable.
 
     Notes
     -----
@@ -992,7 +1143,7 @@ def _batched_first_search(
 def _nearest_distances(
     query: FloatArray,
     reference: FloatArray,
-    metric: str,
+    metric: str | DistanceFunction,
     options: Mapping[str, object] | None,
 ) -> FloatArray:
     """Calculate nearest distances in bounded blocks using the same fixed metric parameters.
@@ -1001,8 +1152,9 @@ def _nearest_distances(
     ----------
     query, reference : numpy.ndarray
         Finite coordinate matrices with equal widths. References must have at least one row.
-    metric : str
-        Effective SciPy distance metric from :func:`prepare_distance_metric`.
+    metric : str or DistanceFunction
+        Effective SciPy distance metric or distance function from
+        :func:`prepare_distance_metric`.
     options : mapping or None
         Fixed metric parameters for every block.
 

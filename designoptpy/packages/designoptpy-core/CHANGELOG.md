@@ -111,6 +111,15 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   identity". A deficit that is not finite now also raises; only `-inf` can occur, from a large offset and tolerance, and
   before, such a row was labeled inside with the score `-inf`. Reason: a zero normal defines no half-space, and an
   overflowing deficit is an arithmetic failure, not a label.
+- Distance functions (custom metrics) in the region selectors. `closest_points_with_different_labels`,
+  `select_max_distance`, `sort_min_distance`, and `prepare_distance_metric` accept a callable `metric(first, second)`
+  that returns the `(n_first, n_second)` distances of two read-only row blocks; `boundary_samples` accepts such callables
+  in `metrics`. The new protocol `designoptpy.core.regions.DistanceFunction` states the contract: each entry depends only
+  on its own two rows, because the block size is not part of the contract. Before, `metric` had to be a SciPy distance
+  name, and a callable raised `ValueError`. A result of another shape raises `ValueError`, and NaN, infinity, or a negative
+  entry raises `DistanceMetricError`. With a distance function, `distance_options` may hold only `V` and `VI`, which it
+  ignores; another key raises `ValueError`. Named metrics and their results do not change. A distance function also covers
+  metrics without a SciPy name, such as a rank correlation distance. Hit-and-run thinning keeps metric names.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.

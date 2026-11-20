@@ -418,6 +418,22 @@ Parameter forwarding:
 - `boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
 - `designoptpy.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
+Distance functions:
+
+- A distance function, also called a custom metric, is a callable `metric(first, second)` that follows the protocol `designoptpy.core.regions.DistanceFunction`.
+  It receives two read-only float64 blocks `(n_first, d)` and `(n_second, d)` and returns their `(n_first, n_second)` finite nonnegative distances.
+- `closest_points_with_different_labels`, `select_max_distance`, `sort_min_distance`, and `prepare_distance_metric` accept one as `metric`.
+  `boundary_samples` accepts distance functions in `metrics`, alone or beside metric names, and returns the union of the selections.
+- The selection rules do not change: nearest opposite-label rows with ties to the lower index, farthest-point picks, and the greedy path with the smallest longest segment.
+- The function receives the coordinates after the optional normalization of `select_max_distance` and `sort_min_distance`.
+- The selectors pass blocks of rows, and the block size is not part of the contract.
+  Each entry must therefore depend only on its own two rows. A row-independent function gives the same selections for every block size.
+- Bind extra settings with a closure or `functools.partial`. With a distance function, `distance_options` may hold only `V` and `VI`, which it ignores; any other key raises `ValueError`.
+- A result of another shape raises `ValueError`. NaN, infinity, or a negative distance raises `DistanceMetricError`.
+- A distance function covers metrics that have no SciPy name, such as a rank correlation distance.
+  It also gives a metric its own meaning where the SciPy name differs, for example a `jaccard` distance over real values instead of the Boolean SciPy `"jaccard"`.
+- Hit-and-run thinning (`HitAndRunOptions.thinning_distance_metric`) keeps metric names and pooled statistics; it accepts no distance function.
+
 Distance rankings:
 
 - Successful distance rankings use finite nonnegative distances.
