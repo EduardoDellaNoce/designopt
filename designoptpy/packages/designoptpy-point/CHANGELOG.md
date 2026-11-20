@@ -589,4 +589,4 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   only the refinement phase is tightened. The returned design is judged with one counted query of the original constraints, so
   `feasible` keeps its meaning. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
   meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
-  a design on the original boundary, and each tightened phase costs one more constraint query.
+  a design on the original boundary, and the original-constraint check of each tightened phase can cost one more counted query.
