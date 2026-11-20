@@ -10,7 +10,7 @@ values restore views after animation or export.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
 from types import MappingProxyType
@@ -792,7 +792,6 @@ def save_gif_video_3d_azimuth_rotation(
     camera_position: Sequence[float] | None = None,
     duration: float = 5.0,
     frames_per_second: float = 30.0,
-    maximum_frame_count: int = 10_000,
     elevation: float | None = None,
     save_gif: bool = True,
     gif_options: Mapping[str, object] | Sequence[object] | None = None,
@@ -802,35 +801,54 @@ def save_gif_video_3d_azimuth_rotation(
 ) -> Path | tuple[Path, ...]:
     """Save one full azimuth rotation of a 3-D axes as an animated image, a video, or both.
 
-    The animated image uses the Graphics Interchange Format (GIF). The function captures
-    successive camera views within the frame limit and restores the caller's view after
-    success or failure.
+    The function turns the camera once around the vertical axis at a constant elevation and
+    saves the views as an animated Graphics Interchange Format (GIF) file, a video, or both.
+    Azimuth is the viewing angle around the vertical axis. Elevation is the viewing angle
+    above the horizontal plane. The caller's view is restored after success or failure.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure containing a 3-D axes.
     filename : path_like
-        Base output filename.
+        Base output filename. ``.gif`` and the video suffix replace its suffix. Missing
+        parent folders are created.
     axes : Axes3D, optional
-        Rotated axes; the first 3-D axes in ``figure`` is used when omitted.
-    initial_azimuth, elevation : float, optional
-        Starting camera angles in degrees.
+        Rotated axes; the first 3-D axes in ``figure`` is used when omitted. It must belong
+        to ``figure``.
+    initial_azimuth : float, optional
+        Finite azimuth of the first frame in degrees. ``None`` uses the current azimuth.
     camera_position : sequence of float, optional
-        Nonzero Cartesian camera vector overriding both angles.
-    duration, frames_per_second : float
-        Positive animation duration and frame rate.
-    maximum_frame_count : int, default=10000
-        Memory limit applied after rounding ``duration * frames_per_second``. GIF export
-        stores every captured frame in memory before Pillow writes the animation.
-    save_gif, save_video : bool
+        Three finite camera coordinates that are not all zero. Its direction sets both
+        angles: the azimuth ``atan2(y, x)`` and the elevation ``atan2(z, hypot(x, y))``, in
+        degrees. It cannot be combined with ``initial_azimuth`` or ``elevation``.
+    duration : float, default=5.0
+        Positive, finite animation length in seconds.
+    frames_per_second : float, default=30.0
+        Positive, finite frame rate.
+    elevation : float, optional
+        Finite constant elevation in degrees. ``None`` uses the current elevation.
+    save_gif, save_video : bool, default=True
         Select at least one output type.
-    gif_options, video_writer_options : mapping or name/value sequence
-        Pillow GIF writer keywords and FFmpeg writer controls. The names are exact.
+    gif_options : mapping or name/value sequence, optional
+        GIF settings, used when ``save_gif`` is true. The accepted keys are:
+
+        - ``"loop"``: integer from 0 to 65535, default 0. It is the count of the looping
+          extension; 0 repeats forever, and viewers usually play the animation ``loop + 1``
+          times.
+        - ``"duration"``: frame delay in milliseconds, finite, positive, and at most 655350
+          (65535 hundredths of a second). Default ``round(1000 / frames_per_second)``.
+        - ``"comment"``: text or bytes, written once in the file header. An empty comment
+          writes no comment block.
+
+        Any other key raises ``ValueError``.
     video_writer_profile : str, default="Motion JPEG 2000"
         Compatibility profile determining extension and default codec. Motion JPEG 2000
         retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
         with the ``mjp2`` format brand. Explicit extra_args can override these encoder options.
+    video_writer_options : mapping or name/value sequence, optional
+        FFmpeg writer controls, used when ``save_video`` is true: ``codec``, ``bitrate``
+        (integer, default -1), ``metadata``, ``extra_args``, and ``dpi``. The names are exact.
 
     Returns
     -------
@@ -842,7 +860,8 @@ def save_gif_video_3d_azimuth_rotation(
     TypeError
         If output switches or writer options have unsupported types.
     ValueError
-        If timing, axes, camera, writer settings, or destinations are invalid.
+        If timing, axes, camera, writer settings, or destinations are invalid, or if
+        ``camera_position`` is combined with ``initial_azimuth`` or ``elevation``.
     RuntimeError
         If video was requested but FFmpeg is unavailable.
 
@@ -853,14 +872,24 @@ def save_gif_video_3d_azimuth_rotation(
     preserve prior output bytes and remove newly created outputs, using
     :func:`designoptpy.core.io.outputs.staged_output_files`.
 
-    The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
+    The frame count is ``round(duration * frames_per_second)``. Python ``round`` rounds half to
+    even, so ``0.25 * 10 = 2.5`` gives 2 frames. Frame ``k`` uses azimuth
     ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before
     the start view, and a looping animation does not repeat a frame. The view keeps the
-    original roll and vertical axis.
+    original roll and vertical axis. The 3-D view is orthographic, so only the direction of
+    ``camera_position`` matters, and that direction replaces both angles. An angle given
+    together with it would have no effect, so the combination is an input error.
 
-    The GIF options are the keywords of the Pillow GIF writer. ``loop`` is the number of
-    repeats, and its default 0 loops forever. ``duration`` is the frame delay in milliseconds;
-    its default is ``round(1000 / frames_per_second)``. Other options pass to Pillow unchanged.
+    The GIF writer writes each frame before it captures the next one. Memory therefore does
+    not grow with the frame count, and the frame count has no limit; a long animation takes a
+    long capture time and makes a large file. Every frame is stored whole, with its own
+    palette of at most 256 colors. Identical consecutive views stay separate frames, so the
+    file always holds ``frame_count`` frames with the requested delay. The file stores the
+    delay in whole hundredths of a second, truncated: 33 ms becomes 30 ms, and a delay under
+    10 ms becomes 0, which viewers replace with their own default.
+
+    Tradeoff: the GIF file is larger than a file that stores each frame as a cropped
+    difference to the previous frame, because each frame is stored whole with its own palette.
     """
 
     if not save_gif and not save_video:
@@ -872,21 +901,20 @@ def save_gif_video_3d_azimuth_rotation(
         or not np.isfinite(frames_per_second)
         or duration <= 0
         or frames_per_second <= 0
-        or isinstance(maximum_frame_count, bool)
-        or not isinstance(maximum_frame_count, int)
-        or maximum_frame_count < 1
     ):
-        raise ValueError("duration, frame rate, and maximum frame count must be positive")
+        raise ValueError("duration and frame rate must be positive and finite")
     requested_frames = duration * frames_per_second
     if not np.isfinite(requested_frames):
         raise ValueError("frame count must be finite")
     frame_count = round(requested_frames)
-    if not 1 <= frame_count <= maximum_frame_count:
-        raise ValueError("rounded frame count must be between one and maximum_frame_count")
+    if frame_count < 1:
+        raise ValueError("rounded frame count must be at least one")
     for value, name in ((initial_azimuth, "initial_azimuth"), (elevation, "elevation")):
         if value is not None and not np.isfinite(value):
             raise ValueError(f"{name} must be finite or None")
-    pillow_options = _option_mapping(gif_options, "gif_options")
+    if camera_position is not None and (initial_azimuth is not None or elevation is not None):
+        raise ValueError("camera_position cannot be combined with initial_azimuth or elevation")
+    gif_settings = _option_mapping(gif_options, "gif_options")
     video_options = _option_mapping(video_writer_options, "video_writer_options")
     selected = axes
     if selected is None:
@@ -942,16 +970,7 @@ def save_gif_video_3d_azimuth_rotation(
     if save_video and not writers.is_available("ffmpeg"):
         raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")
     if save_gif:
-        loop_value = pillow_options.pop("loop", 0)
-        if isinstance(loop_value, bool) or not isinstance(loop_value, (int, np.integer)):
-            raise TypeError("GIF loop count must be an integer")
-        if loop_value < 0:
-            raise ValueError("GIF loop count must be nonnegative")
-        delay = pillow_options.pop("duration", round(1000 / frames_per_second))
-        if not isinstance(delay, (int, float, np.integer, np.floating)):
-            raise TypeError("GIF frame delay must be numeric")
-        if not np.isfinite(delay) or delay <= 0:
-            raise ValueError("GIF delay must be positive and finite")
+        gif_loop, gif_delay, gif_comment = _gif_settings(gif_settings, frames_per_second)
     if save_video:
         profiles = {
             "mpeg-4": (".mp4", "h264"),
@@ -992,25 +1011,46 @@ def save_gif_video_3d_azimuth_rotation(
         )
         if enabled
     )
-    frames: list[Image.Image] = []
+
+    def capture(frame: int) -> Image.Image:
+        """Draw the view of one animation frame and return it as an indexed image.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based frame index, passed to ``update``.
+
+        Returns
+        -------
+        PIL.Image.Image
+            New palette ("P" mode) image of the drawn canvas with an adaptive palette of at
+            most 256 colors. The caller closes it.
+
+        Notes
+        -----
+        An indexed image stores, for each pixel, a number into a color table (a palette)
+        instead of three color channels. GIF frames must be indexed images. The temporary
+        red, green, blue, and alpha (RGBA) copy of the canvas is closed before the function
+        returns, so only the indexed frame stays alive.
+        """
+        from PIL import Image
+
+        update(frame)
+        figure.canvas.draw()
+        canvas = cast(Any, figure.canvas)
+        with Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()) as rgba:
+            return rgba.convert("P", palette=Image.Palette.ADAPTIVE)
+
     try:
         with staged_output_files(created) as staged:
             if save_gif:
-                from PIL import Image
-
-                for frame in range(frame_count):
-                    update(frame)
-                    figure.canvas.draw()
-                    canvas = cast(Any, figure.canvas)
-                    with Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()) as image:
-                        frames.append(image.convert("P", palette=Image.Palette.ADAPTIVE))
-                frames[0].save(
+                _write_gif_frames(
                     staged[0],
-                    save_all=True,
-                    append_images=frames[1:],
-                    duration=delay,
-                    loop=int(cast(Any, loop_value)),
-                    **cast(dict[str, Any], pillow_options),
+                    frame_count,
+                    capture,
+                    loop=gif_loop,
+                    delay=gif_delay,
+                    comment=gif_comment,
                 )
             if save_video:
                 writer = FFMpegWriter(
@@ -1023,12 +1063,149 @@ def save_gif_video_3d_azimuth_rotation(
                 animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
                 animation.save(staged[-1], writer=writer, dpi=dpi)
     finally:
-        for frame_image in frames:
-            frame_image.close()
         selected.view_init(
             original_elevation, original_azimuth, roll=original_roll, vertical_axis=vertical_axis
         )
     return created[0] if len(created) == 1 else created
+
+
+# The looping extension stores its count in 16 bits, and a frame stores its delay in 16 bits
+# of hundredths of a second (65535 hundredths = 655350 milliseconds).
+_GIF_OPTION_NAMES: Final[frozenset[str]] = frozenset({"loop", "duration", "comment"})
+_GIF_MAXIMUM_LOOP_COUNT: Final = 65_535
+_GIF_MAXIMUM_DELAY_MILLISECONDS: Final = 655_350
+
+
+def _gif_settings(
+    options: Mapping[str, object], frames_per_second: float
+) -> tuple[int, float, str | bytes | None]:
+    """Check the GIF options of a rotation export and resolve their defaults.
+
+    Parameters
+    ----------
+    options : mapping
+        GIF options by name. The accepted names are ``"loop"``, ``"duration"``, and
+        ``"comment"``.
+    frames_per_second : float
+        Positive, finite frame rate; it gives the default delay
+        ``round(1000 / frames_per_second)`` milliseconds.
+
+    Returns
+    -------
+    loop : int
+        Count of the looping extension from 0 to 65535; default 0, which repeats forever.
+    delay : float
+        Resolved frame delay in milliseconds, in (0, 655350].
+    comment : str, bytes, or None
+        Comment for the file header, or ``None`` when none is given.
+
+    Raises
+    ------
+    ValueError
+        If an option name is not accepted, the loop count is outside [0, 65535], or the
+        resolved delay is not finite, positive, and at most 655350 milliseconds. The
+        delay check also applies to the default delay of a slow frame rate.
+    TypeError
+        If the loop count is not an integer, the delay is not a number, or the comment is
+        neither text nor bytes. A Boolean is neither an integer nor a number here.
+
+    Notes
+    -----
+    The writer streams the frames, so options of a whole-animation writer, such as palette
+    optimization or frame disposal, would have no effect. They are rejected instead of
+    ignored.
+    """
+    unsupported = set(options) - _GIF_OPTION_NAMES
+    if unsupported:
+        raise ValueError(f"unsupported gif_options: {sorted(unsupported)}")
+    loop = options.get("loop", 0)
+    if isinstance(loop, bool) or not isinstance(loop, (int, np.integer)):
+        raise TypeError("GIF loop count must be an integer")
+    if not 0 <= loop <= _GIF_MAXIMUM_LOOP_COUNT:
+        raise ValueError(f"GIF loop count must be between 0 and {_GIF_MAXIMUM_LOOP_COUNT}")
+    delay = options.get("duration", round(1000 / frames_per_second))
+    if isinstance(delay, bool) or not isinstance(delay, (int, float, np.integer, np.floating)):
+        raise TypeError("GIF frame delay must be numeric")
+    if not np.isfinite(delay) or not 0 < delay <= _GIF_MAXIMUM_DELAY_MILLISECONDS:
+        raise ValueError(
+            "GIF delay must be positive, finite, and at most "
+            f"{_GIF_MAXIMUM_DELAY_MILLISECONDS} milliseconds"
+        )
+    comment = options.get("comment")
+    if comment is not None and not isinstance(comment, (str, bytes)):
+        raise TypeError("GIF comment must be text or bytes")
+    return int(loop), float(delay), comment
+
+
+def _write_gif_frames(
+    destination: Path,
+    frame_count: int,
+    capture: Callable[[int], Image.Image],
+    *,
+    loop: int,
+    delay: float,
+    comment: str | bytes | None,
+) -> None:
+    """Write an animated GIF file one frame at a time.
+
+    The function asks ``capture`` for frame ``k`` only after it has written and closed frame
+    ``k - 1``, so at most one captured frame is alive at any time.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        File to create or replace.
+    frame_count : int
+        Positive number of frames.
+    capture : callable
+        ``capture(k)`` returns frame ``k`` (zero-based) as a new palette ("P" mode) image
+        with its own palette of at most 256 colors. Every frame has the size of the first
+        frame. The function closes each frame after it writes it.
+    loop : int
+        Count of the looping extension, from 0 to 65535; 0 repeats forever.
+    delay : float
+        Positive delay of every frame in milliseconds. The file stores
+        ``int(delay / 10)`` hundredths of a second.
+    comment : str, bytes, or None
+        Comment written once in the header. ``None`` or an empty comment writes none.
+
+    Returns
+    -------
+    None
+        The function writes ``destination``.
+
+    Notes
+    -----
+    A GIF file is a sequence of blocks. The header holds the logical screen size and a global
+    color table, here the palette of the first frame. The looping extension follows: the
+    "NETSCAPE2.0" application extension, whose count 0 means repeat forever. An optional
+    comment extension comes next. Each frame then adds three blocks: a graphic control
+    extension with its delay in hundredths of a second, an image descriptor with a local
+    color table (the frame's own palette), and the palette indices of its pixels, compressed
+    with the Lempel-Ziv-Welch (LZW) method. A one-byte trailer ``;`` ends the file. Each frame
+    is one complete group of blocks, so a writer can append frames one at a time. This is
+    called streaming.
+
+    Pillow's module-level GIF helpers ``getheader`` and ``getdata`` build the blocks. The
+    function never passes ``optimize`` to them: an optimized palette is remapped, and it
+    would then no longer match the frame data.
+    """
+    from PIL import GifImagePlugin
+
+    header_info: dict[str, object] = {"loop": loop}
+    if comment is not None:
+        header_info["comment"] = comment
+    with destination.open("wb") as stream:
+        for index in range(frame_count):
+            with capture(index) as frame:
+                if index == 0:
+                    header, _ = GifImagePlugin.getheader(frame, info=header_info)
+                    stream.write(b"".join(header))
+                blocks = GifImagePlugin.getdata(
+                    frame, (0, 0), duration=delay, include_color_table=True
+                )
+                stream.write(b"".join(blocks))
+        stream.write(b";")
 
 
 def _option_mapping(

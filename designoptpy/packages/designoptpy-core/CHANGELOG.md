@@ -16,9 +16,18 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - **Breaking:** `ConsoleLogging.warn` and `ConsoleLogging.error` no longer accept a colon-delimited diagnostic identifier
   before the message, and `ConsoleLoggingError` no longer has the attribute that held that identifier. The first argument is always
   the format string, so a message such as `"time: %s"` is never read as an identifier.
-- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. The names are the exact
-  Pillow GIF keywords: `loop` (an integer; 0 loops forever) and `duration` (milliseconds). The aliases `LoopCount` and
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. It accepts
+  the keys `loop` (an integer from 0 to 65535; 0 loops forever), `duration` (milliseconds), and `comment`. The aliases `LoopCount` and
   `DelayTime`, the letter-case folding, and the infinite loop count are removed.
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` writes each GIF frame as soon as it is captured. `maximum_frame_count`
+  is removed: the frame count has no limit, and memory use does not grow with it. `gif_options` accepts only `loop`,
+  `duration`, and `comment`; other Pillow keywords such as `optimize` raise `ValueError`, because a streamed writer cannot apply
+  them. `camera_position` together with `initial_azimuth` or `elevation` raises `ValueError`, because the angles had no effect.
+  Every requested frame is stored: before, identical consecutive views were merged into one frame with the summed delay.
+  A `loop` above 65535 or a resolved delay above 655350 milliseconds (the 16-bit limits of the GIF format) raises `ValueError`
+  before any frame is captured; before, Pillow raised `struct.error` while it wrote the file.
+  Tradeoff: GIF files are larger, because each frame is stored whole with its own palette instead of as a cropped difference
+  to the previous frame.
 - **Breaking:** number tokens of the spreadsheet literal grammar use only ASCII digits and ASCII letter case, as in DesignOptRs.
   A token with other Unicode digits, such as `١٠٠`, is now text. Before, it was the number 100.
   The words `true`, `false`, `inf`, `infinity`, and `nan` also match in ASCII letter case only. Before, `inf` spelled with the
