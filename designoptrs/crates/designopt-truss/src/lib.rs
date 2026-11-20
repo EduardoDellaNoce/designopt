@@ -2,6 +2,8 @@
 //!
 //! Coordinates, forces, and material properties use consistent engineering units.
 //! Each design occupies one array row in the parametric models.
+//! The topology catalogues provide named truss geometries with the starts, design spaces, and
+//! settings of the truss teaching studies.
 
 #![doc = include_str!("../README.md")]
 
@@ -10,6 +12,8 @@
 
 mod analysis;
 mod models;
+mod topologies;
 
 pub use analysis::*;
 pub use models::*;
+pub use topologies::*;

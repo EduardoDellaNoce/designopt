@@ -3,6 +3,7 @@
 `designopt-truss` solves pin-jointed trusses in any positive spatial dimension.
 It returns nodal displacements, support reactions, and tension-positive axial force, strain, and stress.
 It also evaluates tube properties and movable-node designs with one design per array row.
+Its topology catalogues provide named truss geometries for teaching studies.
 
 All numerical arrays use `ndarray` 0.17 and `f64`.
 Use consistent engineering units throughout a model.
@@ -214,6 +215,56 @@ assert!(sections.geometry_deficit[2] > 0.0);
 A valid section whose area or second moment of area is not positive and finite returns `TrussError::Numerical`.
 For example, `r = 1e155` and `t = 1e-155` give the finite area `2*pi` and an overflowing second moment of area.
 An infinite second moment of area would give a compressed bar zero buckling demand, so it is never returned.
+
+## Topology catalogues
+
+A truss topology is the layout of a truss: node positions, connectivity, supports, and loads.
+A movable coordinate is a node coordinate that a design chooses. The base positions hold NaN there.
+"Planar" topologies have two coordinates per node and "spatial" topologies three.
+The number before `-bar` counts the bars. The number before `-coordinate` counts the movable coordinates.
+Three infallible functions return new records of fixed teaching data:
+
+| Function | Names | Record |
+| --- | --- | --- |
+| `truss_topology` | `TrussTopologyName::ALL`: `2-bar-planar`, `4-bar-planar`, `2-coordinate-planar`, `6-bar-planar`, `18-bar-planar`, `38-bar-planar`, `12-bar-spatial`, `21-bar-spatial`, `39-bar-spatial`, `crane-jib` | `TrussTopology`: base definition, `initial_design`, `design_space`, `figure_size_multiplier`, `camera_position` |
+| `bar_property_truss_study` | `BarPropertyTrussStudyName::ALL`: the eight library entries without `2-coordinate-planar` and `crane-jib` | `BarPropertyTrussStudy`: fixed-node definition, `maximum_iterations_per_phase`, `growth_rate`, `trimming_passes` |
+| `movable_node_truss_study` | `MovableNodeTrussStudyName::ALL`: `2-coordinate-planar`, `4-coordinate-planar`, `16-coordinate-planar`, `36-coordinate-planar`, `9-coordinate-spatial`, `18-coordinate-spatial`, `36-coordinate-spatial` | `MovableNodeTrussStudy`: definition, bar properties, `TrussUnits`, start, two design spaces, and study settings |
+
+Each name enum has `name()` and `from_name()` with one stable spelling and no aliases.
+An unknown name is an input error whose message lists the valid names.
+The library and the bar-property studies use metres and newtons with a 60 kN load. The crane jib carries 12 kN at its tip.
+The movable-node studies read the library coordinates as millimetres and use `mm`, `N`, `kg`, `MPa`, `kg/mm^3`, `mm^2`, and `mm^4`.
+The bar-property `4-bar-planar` entry places node 1 at (1, 0), not at the library start (1, 0.5).
+`36-coordinate-spatial` divides every coordinate of `39-bar-spatial` by 5 and carries 50 N.
+Supports are zero prescribed displacements from `prescribed_displacements_from_mask`.
+
+The movable coordinates are node-major: every coordinate of the first movable node, then the next node.
+`initial_design`, the design spaces, and the columns of `evaluate_movable_node_truss` use this order.
+Every entry is rigid at its start, and every start lies inside its design spaces.
+The values are teaching benchmarks, not optimized designs.
+
+```rust
+use designopt_truss::{
+    MovableNodeProperties, TrussTopologyName, evaluate_movable_node_truss, truss_topology,
+};
+use ndarray::Axis;
+
+let topology = truss_topology(TrussTopologyName::TwelveBarSpatial);
+assert_eq!(topology.initial_design.len(), 9);
+let designs = topology.initial_design.clone().insert_axis(Axis(0));
+let properties = MovableNodeProperties::new(1e-4, 210e9);
+let result = evaluate_movable_node_truss(designs.view(), &topology.definition, &properties)?;
+assert_eq!(result.physical_feasibility[[0, 0]], f64::NEG_INFINITY);
+# Ok::<(), designopt_truss::TrussError>(())
+```
+
+The study settings are plain values, because this crate does not depend on `designopt-sso`.
+`trimming_passes` holds the SSO spelling (`single` or `reduced`). Convert it with `designopt_sso::TrimmingPasses::from_name`.
+Pass `maximum_iterations_per_phase` to both SSO phase limits.
+The combined displacement-and-mass study uses the displacement design space and growth rate.
+`camera_position` is a viewpoint in data coordinates for spatial figures. `figure_size_multiplier` scales a requested figure size.
+With `d = camera_position - target` and `target` the center of the plotted nodes, the azimuth is `atan2(d_y, d_x)`
+and the elevation is `atan2(d_z, hypot(d_x, d_y))`. These angles give the viewpoint exactly only with equal axis scaling.
 
 ## Failure types and numerical limits
 
