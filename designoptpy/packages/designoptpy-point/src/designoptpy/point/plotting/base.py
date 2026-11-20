@@ -5,8 +5,9 @@
 
 ``PlotOptions`` controls figure styling and saving. ``ProgressStyleOptions`` holds Matplotlib
 keyword mappings for each kind of plotted evidence. ``PlotResult`` returns a figure and its axes.
-The helpers evaluate objective and constraint backgrounds, derive finite display limits, and draw
-recorded histories. Display limits never change the optimization bounds.
+``objective_landscape`` evaluates a background once as a ``LandscapeGrid`` that several views can
+draw. The helpers evaluate objective and constraint backgrounds, derive finite display limits, and
+draw recorded histories. Display limits never change the optimization bounds.
 
 A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
 Axes define a plot's coordinate system inside a figure.
@@ -16,7 +17,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import wraps
@@ -42,7 +43,7 @@ from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -775,33 +776,492 @@ def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object
     return result.problem.objective
 
 
+DEFAULT_MAX_LANDSCAPE_EVALUATIONS = 1_000_000
+"""Default largest number of landscape grid points of one view, summed over its grids.
+
+The cap equals the default node limit of the DesignOptRs fields (``FieldLimits::max_nodes``).
+"""
+
+LANDSCAPE_UNAVAILABLE_GID = "objective-unavailable"
+"""Identifier of the hatched area over grid points whose objective value is unavailable."""
+
+
+def _check_landscape_values(values: np.ndarray) -> None:
+    """Apply the value rules of an objective landscape.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Real landscape values of any shape, with at least one value.
+
+    Returns
+    -------
+    None
+        The function returns when every value is finite or ``+inf`` and at least one value is
+        finite.
+
+    Raises
+    ------
+    ValueError
+        A value is NaN or ``-inf``, or no value is finite.
+
+    Notes
+    -----
+    ``+inf`` marks an unavailable value, for example a design that the model rejects
+    (the DesignOptPy convention for responses). A plot masks it. NaN is malformed data, and
+    ``-inf`` has no meaning as an objective value of a design, so both raise. A landscape
+    without a finite value has nothing to draw.
+    """
+    if np.any(np.isnan(values)) or np.any(np.isneginf(values)):
+        raise ValueError(
+            "objective landscape values must not be NaN or negative infinity; "
+            "positive infinity marks an unavailable value."
+        )
+    if not np.any(np.isfinite(values)):
+        raise ValueError("objective landscape has no finite value.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class LandscapeGrid(ImmutableArrayRecord):
+    """Prepared scalar landscape on a grid of two design coordinates.
+
+    A landscape is the plotted scalar (the saved merit, else the problem objective) on a
+    slice of the design space: two coordinates vary on a grid, and the other coordinates stay
+    at fixed values. :func:`objective_landscape` evaluates one. A view that takes
+    ``landscape_grid=`` draws a prepared grid without any objective call, so several views of
+    one result can share one evaluation (grid reuse, also called caching).
+
+    Attributes
+    ----------
+    first : int
+        Zero-based design coordinate along x (the grid columns), nonnegative.
+    second : int
+        Zero-based design coordinate along y (the grid rows), nonnegative, not ``first``.
+    x : FloatArray
+        Nodes of coordinate ``first``, shape (n_columns,), finite, nondecreasing, at least two
+        nodes. Clipping to a bound can repeat a node.
+    y : FloatArray
+        Nodes of coordinate ``second``, shape (n_rows,), with the rules of ``x``.
+    values : FloatArray | None
+        Scalar values with shape (n_rows, n_columns): ``values[row, column]`` is the value at
+        ``(x[column], y[row])``. ``+inf`` marks an unavailable value (masking: the plots leave
+        it out and hatch its area). NaN and ``-inf`` are not allowed, and at least one value
+        must be finite. None (the default) gives a grid of coordinates only, for views that
+        draw constraint boundaries only.
+
+    Notes
+    -----
+    The views that take ``landscape_grid`` draw coordinate 0 across and coordinate 1 up, so
+    they require ``(first, second) == (0, 1)``. A panel with the swapped orientation uses the
+    transposed grid, not a second evaluation. The record copies its arrays into read-only
+    storage, so a later change of the caller arrays does not change the landscape.
+    """
+
+    first: int
+    second: int
+    x: FloatArray
+    y: FloatArray
+    values: FloatArray | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the coordinates, the nodes, and the values of a prepared landscape.
+
+        No explicit inputs. The initialized fields are documented on :class:`LandscapeGrid`.
+
+        Returns
+        -------
+        None
+            The method stores ``first`` and ``second`` as built-in integers and the arrays as
+            read-only float64 copies, in place.
+
+        Raises
+        ------
+        TypeError
+            ``first`` or ``second`` is not an integer (a Boolean is not one).
+        ValueError
+            ``first`` and ``second`` are negative or equal, a node vector is not
+            one-dimensional, finite, and nondecreasing with at least two nodes, ``values`` has
+            another shape than ``(y.size, x.size)`` or holds complex numbers, or the values
+            break the rules of :func:`_check_landscape_values`.
+        """
+        for value in (self.first, self.second):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+                raise TypeError("landscape first and second must be integers.")
+        first, second = int(self.first), int(self.second)
+        if first < 0 or second < 0 or first == second:
+            raise ValueError("landscape first and second must be distinct nonnegative integers.")
+        nodes: list[FloatArray] = []
+        for name, source in (("x", self.x), ("y", self.y)):
+            array = as_float_array(source, name=f"landscape {name}")
+            if (
+                array.ndim != 1
+                or array.size < 2
+                or not np.all(np.isfinite(array))
+                or np.any(np.diff(array) < 0.0)
+            ):
+                raise ValueError(
+                    "landscape coordinates must be finite and nondecreasing with at least two "
+                    "nodes each."
+                )
+            nodes.append(array)
+        object.__setattr__(self, "first", first)
+        object.__setattr__(self, "second", second)
+        object.__setattr__(self, "x", nodes[0])
+        object.__setattr__(self, "y", nodes[1])
+        if self.values is not None:
+            values = as_float_array(self.values, name="landscape values")
+            if values.shape != (nodes[1].size, nodes[0].size):
+                raise ValueError("landscape values must have shape (y.size, x.size).")
+            _check_landscape_values(values)
+            object.__setattr__(self, "values", values)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True)
+class _LandscapeKeywords:
+    """Keyword names that the landscape messages of one public function use.
+
+    Attributes
+    ----------
+    resolution : str
+        Name of the grid-resolution keyword.
+    coarser : str
+        Advice that makes the computed grid smaller, such as ``"lower contour_resolution"``.
+    max_evaluations : str
+        Name of the cap keyword.
+    batch_size : str
+        Name of the batch keyword.
+    """
+
+    resolution: str
+    coarser: str
+    max_evaluations: str
+    batch_size: str
+
+
+_PLOT_LANDSCAPE_KEYWORDS = _LandscapeKeywords(
+    "contour_resolution",
+    "lower contour_resolution",
+    "max_landscape_evaluations",
+    "landscape_batch_size",
+)
+"""Landscape keyword names of the plot functions."""
+
+_FUNCTION_LANDSCAPE_KEYWORDS = _LandscapeKeywords(
+    "resolution", "lower resolution", "max_evaluations", "batch_size"
+)
+"""Landscape keyword names of :func:`objective_landscape`."""
+
+
+@dataclass(frozen=True, slots=True)
+class _LandscapeSettings:
+    """Checked landscape controls of one call.
+
+    Attributes
+    ----------
+    resolution : int
+        Grid positions per coordinate as given; :func:`_landscape_resolution` checks it when a
+        grid is computed, so a view without a computed grid keeps accepting any value.
+    max_evaluations : int | None
+        Largest number of grid points of the call, summed over its grids; None removes the cap.
+    batch_size : int | None
+        Largest number of design rows per callback call; None evaluates each grid in one call.
+    grid : LandscapeGrid | None
+        Prepared landscape that replaces the grid evaluation, or None.
+    keywords : _LandscapeKeywords
+        Keyword names of the called function, for the messages.
+    """
+
+    resolution: int
+    max_evaluations: int | None
+    batch_size: int | None
+    grid: LandscapeGrid | None
+    keywords: _LandscapeKeywords = _PLOT_LANDSCAPE_KEYWORDS
+
+
+def _landscape_settings(
+    resolution: int,
+    max_evaluations: int | None,
+    batch_size: int | None,
+    grid: LandscapeGrid | None = None,
+    *,
+    keywords: _LandscapeKeywords = _PLOT_LANDSCAPE_KEYWORDS,
+) -> _LandscapeSettings:
+    """Check the landscape keywords of one call before any drawing or callback.
+
+    Parameters
+    ----------
+    resolution : int
+        Grid positions per coordinate; checked later, when a grid is computed.
+    max_evaluations : int | None
+        Nonnegative cap on the summed grid points, or None for no cap.
+    batch_size : int | None
+        Positive number of rows per callback call, or None for one call per grid.
+    grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)``, or None.
+    keywords : _LandscapeKeywords
+        Keyword names that the messages use.
+
+    Returns
+    -------
+    _LandscapeSettings
+        The checked controls, with built-in integers.
+
+    Raises
+    ------
+    TypeError
+        The cap or the batch size is not an integer or None (a Boolean is not an integer), or
+        ``grid`` is not a :class:`LandscapeGrid`.
+    ValueError
+        The cap is negative, the batch size is below one, or the grid does not describe
+        coordinates ``(0, 1)``.
+    """
+    checked: list[int | None] = []
+    for value, minimum, requirement in (
+        (max_evaluations, 0, f"{keywords.max_evaluations} must be a nonnegative integer or None."),
+        (batch_size, 1, f"{keywords.batch_size} must be a positive integer or None."),
+    ):
+        if value is None:
+            checked.append(None)
+            continue
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+            raise TypeError(requirement)
+        if value < minimum:
+            raise ValueError(requirement)
+        checked.append(int(value))
+    if grid is not None:
+        if not isinstance(grid, LandscapeGrid):
+            raise TypeError("landscape_grid must be a LandscapeGrid or None.")
+        if (grid.first, grid.second) != (0, 1):
+            raise ValueError("landscape_grid must describe coordinates (0, 1) of this plot.")
+    return _LandscapeSettings(resolution, checked[0], checked[1], grid, keywords)
+
+
+def _landscape_resolution(settings: _LandscapeSettings) -> int:
+    """Check and return the resolution of a computed landscape grid.
+
+    Parameters
+    ----------
+    settings : _LandscapeSettings
+        Controls of the call.
+
+    Returns
+    -------
+    int
+        Grid positions per coordinate, at least two.
+
+    Raises
+    ------
+    TypeError
+        The resolution is not an integer.
+    ValueError
+        The resolution is below two.
+    """
+    resolution = settings.resolution
+    name = settings.keywords.resolution
+    if isinstance(resolution, (bool, np.bool_)) or not isinstance(resolution, (int, np.integer)):
+        raise TypeError(f"{name} must be an integer.")
+    if resolution < 2:
+        raise ValueError(f"{name} must be at least two.")
+    return int(resolution)
+
+
+def _check_landscape_budget(settings: _LandscapeSettings, grid_count: int) -> int:
+    """Check the grid points of a call against its cap before the first callback.
+
+    Parameters
+    ----------
+    settings : _LandscapeSettings
+        Controls of the call.
+    grid_count : int
+        Number of distinct grids that the call computes, nonnegative. A prepared grid replaces
+        all of them and counts once.
+
+    Returns
+    -------
+    int
+        Needed grid points: ``grid_count * resolution**2`` for computed grids,
+        ``x.size * y.size`` for a prepared grid, and 0 without a grid.
+
+    Raises
+    ------
+    TypeError, ValueError
+        The resolution of a computed grid is invalid (:func:`_landscape_resolution`).
+    ValueError
+        The needed points exceed ``max_evaluations``. The message names the keywords that
+        make the grid smaller: the resolution, fewer pairs when the call computes several
+        grids, a smaller prepared grid, or a higher cap.
+
+    Notes
+    -----
+    The cap rejects runaway callback work before any call, so a typing mistake such as a
+    resolution of 10000 fails at once. A prepared grid needs no objective call, but a view can
+    still evaluate constraint boundaries on its points, so the cap applies to it too.
+    """
+    keywords = settings.keywords
+    if grid_count == 0:
+        return 0
+    if settings.grid is not None:
+        needed = settings.grid.x.size * settings.grid.y.size
+        advice = ["pass a landscape_grid with fewer points"]
+    else:
+        needed = grid_count * _landscape_resolution(settings) ** 2
+        advice = [keywords.coarser, *(["show fewer pairs"] if grid_count > 1 else [])]
+    limit = settings.max_evaluations
+    if limit is not None and needed > limit:
+        advice.append("raise the limit")
+        joined = (
+            " or ".join(advice)
+            if len(advice) == 2
+            else f"{', '.join(advice[:-1])}, or {advice[-1]}"
+        )
+        raise ValueError(
+            f"objective landscape needs {needed} grid points, more than "
+            f"{keywords.max_evaluations} ({limit}); {joined}."
+        )
+    return needed
+
+
+def _landscape_batches(row_count: int, batch_size: int | None) -> list[slice]:
+    """Split the rows of a landscape grid into consecutive callback batches.
+
+    Parameters
+    ----------
+    row_count : int
+        Number of grid rows (designs), nonnegative.
+    batch_size : int | None
+        Largest number of rows per batch, positive, or None for one batch.
+
+    Returns
+    -------
+    list[slice]
+        Consecutive row ranges in row order: ``[0, b)``, ``[b, 2b)``, and so on; the last one
+        can be shorter. Concatenated batch values equal the values of one call.
+    """
+    if batch_size is None or batch_size >= row_count:
+        return [slice(0, row_count)]
+    return [
+        slice(start, min(start + batch_size, row_count))
+        for start in range(0, row_count, batch_size)
+    ]
+
+
+def _batch_values(raw: object, row_count: int) -> np.ndarray:
+    """Convert the scalar values that one callback call returns for a batch of grid rows.
+
+    Parameters
+    ----------
+    raw : object
+        Callback output, real numbers of any shape with one value per row.
+    row_count : int
+        Rows of the batch.
+
+    Returns
+    -------
+    np.ndarray
+        Float64 values, shape (row_count,); NaN and infinity pass through.
+
+    Raises
+    ------
+    ValueError
+        The output holds complex values or another number of values than ``row_count``.
+    """
+    values = as_float_array(raw, name="objective").reshape(-1)
+    if values.size != row_count:
+        raise ValueError("objective must return one scalar per landscape point.")
+    return values
+
+
+def _stack_constraint_values(parts: Sequence[ConstraintValues]) -> ConstraintValues:
+    """Join the constraint values of consecutive grid batches into one record.
+
+    Parameters
+    ----------
+    parts : Sequence[ConstraintValues]
+        Nonempty constraint values of consecutive batches, in row order, from one problem.
+
+    Returns
+    -------
+    ConstraintValues
+        The only part unchanged, or the stacked rows with the per-column tolerances of the
+        first part (every batch has the tolerances of the same constraint sources).
+    """
+    if len(parts) == 1:
+        return parts[0]
+    return ConstraintValues(
+        inequality=np.vstack([part.inequality for part in parts]),
+        equality=np.vstack([part.equality for part in parts]),
+        inequality_tolerance=parts[0].inequality_tolerance,
+        equality_tolerance=parts[0].equality_tolerance,
+    )
+
+
+def _oriented_grid(grid: LandscapeGrid, first: int, second: int) -> LandscapeGrid:
+    """Return a prepared landscape with ``first`` across and ``second`` up.
+
+    Parameters
+    ----------
+    grid : LandscapeGrid
+        Prepared landscape of the same two coordinates, in either order.
+    first, second : int
+        Coordinates of the panel along x and y.
+
+    Returns
+    -------
+    LandscapeGrid
+        ``grid`` itself, or its transpose (``x`` and ``y`` swapped, ``values.T``) for the
+        swapped orientation, without any evaluation.
+
+    Raises
+    ------
+    ValueError
+        The grid describes other coordinates.
+    """
+    if (grid.first, grid.second) == (first, second):
+        return grid
+    if (grid.first, grid.second) != (second, first):
+        raise ValueError("landscape_grid must describe coordinates (0, 1) of this plot.")
+    return LandscapeGrid(
+        first=first,
+        second=second,
+        x=grid.y,
+        y=grid.x,
+        values=None if grid.values is None else grid.values.T,
+    )
+
+
 def _objective_grid(
     result: OptimizationResult,
     first: int,
     second: int,
     *,
-    resolution: int,
+    landscape: _LandscapeSettings,
     use_design_space_limits: bool,
     evaluate_objective: bool = True,
     include_constraints: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, ConstraintValues | None]:
-    """Evaluate a scalar objective, and optionally the constraints, on a two-dimensional grid.
+    """Evaluate a scalar landscape, and optionally the constraints, on a two-dimensional grid.
 
     The function varies the two selected coordinates and holds all others at the initial design.
-    It uses ``resolution`` positions per coordinate; at least two are required.
-    It clips grid coordinates to the actual bounds, even when display limits include padding.
-    It requires one finite scalar per grid point. If evaluation is disabled, it returns a
-    zero-valued grid. It prefers the saved merit callback; otherwise it evaluates the problem
-    objective.
-    Merit values combine objectives into one scalar and apply the saved constraint penalty policy.
-    These later callback evaluations do not alter completed solver counts.
+    A computed grid uses ``landscape.resolution`` positions per coordinate; at least two are
+    required. It clips grid coordinates to the actual bounds, even when display limits include
+    padding. A prepared ``landscape.grid`` replaces the nodes and the values, so the function
+    calls no objective; a swapped orientation uses its transpose. If objective evaluation is
+    disabled, it returns a zero-valued grid. It prefers the saved merit callback; otherwise it
+    evaluates the problem objective. Merit values combine objectives into one scalar and apply
+    the saved constraint penalty policy. These later callback evaluations do not alter
+    completed solver counts.
+
+    Every callback runs on consecutive row batches of at most ``landscape.batch_size`` rows,
+    in row order; the values do not depend on the batch size. The caller checks the grid
+    budget first (:func:`_check_landscape_budget`).
 
     With ``include_constraints``, the function also returns the constraint values of the grid
     rows, for constraint boundaries. The merit already evaluates every constraint source of the
     problem on the grid, so the function returns the values of that same batch. The constraint
     callbacks then run once per grid row instead of twice. Without a merit (no saved
-    ``evaluation_options``, or ``evaluate_objective`` False), the function evaluates the
-    constraints once on the grid after the objective.
+    ``evaluation_options``, ``evaluate_objective`` False, or a prepared grid), the function
+    evaluates the constraints once on the grid after the objective.
 
     The grid is a fixed coordinate slice. A projected path instead represents full recorded designs.
     When omitted coordinates change, a path point's recorded scalar can differ from its background
@@ -813,21 +1273,23 @@ def _objective_grid(
         Result that supplies the problem, the initial design, and the plotted scalar.
     first, second : int
         Design coordinates on the x and y axes.
-    resolution : int
-        Number of grid positions per coordinate, at least two.
+    landscape : _LandscapeSettings
+        Checked resolution, batch size, and prepared grid of the call.
     use_design_space_limits : bool
-        True spans the display limits from the bounds; False spans the recorded history.
+        True spans a computed grid over the display limits from the bounds; False over the
+        recorded history. A prepared grid ignores it.
     evaluate_objective : bool
-        False skips the objective callbacks and returns zeros.
+        False skips the objective callbacks and the prepared values and returns zeros.
     include_constraints : bool
         True also returns the values of every constraint source of the problem on the grid.
 
     Returns
     -------
     x_grid, y_grid : np.ndarray
-        Coordinate grids inside the bounds, shape (resolution, resolution).
+        Coordinate grids, shape (n_rows, n_columns); computed grids lie inside the bounds.
     values : np.ndarray
-        Finite scalar values on the grid, shape (resolution, resolution).
+        Raw scalar values on the grid, shape (n_rows, n_columns): finite, or ``+inf`` for an
+        unavailable value.
     constraints : ConstraintValues | None
         Constraint values with one row per grid point in NumPy row order of ``x_grid``, or None
         when ``include_constraints`` is False.
@@ -835,46 +1297,172 @@ def _objective_grid(
     Raises
     ------
     TypeError
-        ``resolution`` is not an integer.
+        The resolution of a computed grid is not an integer.
     ValueError
-        ``resolution`` is below two, or the scalar is not one finite value per grid point.
+        The resolution is below two, a callback returns another number of values than its batch
+        rows, the values break the landscape value rules (NaN, ``-inf``, or no finite value),
+        or the objective is needed but the prepared grid has no values.
     """
-    if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
-        raise TypeError("contour_resolution must be an integer.")
-    if resolution < 2:
-        raise ValueError("contour_resolution must be at least two.")
-    x_limits = _design_limits(result, first, use_design_space_limits=use_design_space_limits)
-    y_limits = _design_limits(result, second, use_design_space_limits=use_design_space_limits)
-    x_values = np.clip(
-        np.linspace(*x_limits, int(resolution)),
-        result.problem.bounds.lower[first],
-        result.problem.bounds.upper[first],
-    )
-    y_values = np.clip(
-        np.linspace(*y_limits, int(resolution)),
-        result.problem.bounds.lower[second],
-        result.problem.bounds.upper[second],
-    )
+    prepared = None if landscape.grid is None else _oriented_grid(landscape.grid, first, second)
+    if prepared is not None:
+        if evaluate_objective and prepared.values is None:
+            raise ValueError(
+                "landscape_grid has no objective values; this view draws an objective background."
+            )
+        x_values, y_values = prepared.x, prepared.y
+    else:
+        resolution = _landscape_resolution(landscape)
+        x_limits = _design_limits(result, first, use_design_space_limits=use_design_space_limits)
+        y_limits = _design_limits(result, second, use_design_space_limits=use_design_space_limits)
+        x_values = np.clip(
+            np.linspace(*x_limits, resolution),
+            result.problem.bounds.lower[first],
+            result.problem.bounds.upper[first],
+        )
+        y_values = np.clip(
+            np.linspace(*y_limits, resolution),
+            result.problem.bounds.lower[second],
+            result.problem.bounds.upper[second],
+        )
     x_grid, y_grid = np.meshgrid(x_values, y_values)
     grid = np.repeat(result.initial_point.reshape(1, -1), x_grid.size, axis=0)
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
+    batches = _landscape_batches(grid.shape[0], landscape.batch_size)
     constraints: ConstraintValues | None = None
     if not evaluate_objective:
         values = np.zeros(grid.shape[0])
+    elif prepared is not None:
+        assert prepared.values is not None
+        values = np.array(prepared.values, dtype=np.float64).reshape(-1)
     elif include_constraints and result.evaluation_options is not None:
         # The merit batch observes the constraints too, so the boundaries reuse that observation.
-        merit, constraints = ObjectiveEvaluator(
-            result.problem, result.evaluation_options
-        ).values_and_constraints(grid)
-        values = as_float_array(merit, name="objective").reshape(-1)
+        evaluator = ObjectiveEvaluator(result.problem, result.evaluation_options)
+        merits: list[np.ndarray] = []
+        observed: list[ConstraintValues] = []
+        for batch in batches:
+            merit, batch_constraints = evaluator.values_and_constraints(grid[batch])
+            merits.append(_batch_values(merit, batch.stop - batch.start))
+            observed.append(batch_constraints)
+        values = np.concatenate(merits)
+        constraints = _stack_constraint_values(observed)
     else:
-        values = as_float_array(_plot_objective(result)(grid), name="objective").reshape(-1)
-    if values.size != grid.shape[0] or not np.all(np.isfinite(values)):
-        raise ValueError("objective must return one finite scalar per contour point.")
+        objective = _plot_objective(result)
+        values = np.concatenate(
+            [_batch_values(objective(grid[batch]), batch.stop - batch.start) for batch in batches]
+        )
+    if evaluate_objective:
+        _check_landscape_values(values)
     if include_constraints and constraints is None:
-        constraints = result.problem.evaluate_constraints(grid)
+        constraints = _stack_constraint_values(
+            [result.problem.evaluate_constraints(grid[batch]) for batch in batches]
+        )
     return x_grid, y_grid, values.reshape(x_grid.shape), constraints
+
+
+def objective_landscape(
+    result: OptimizationResult,
+    first: int = 0,
+    second: int = 1,
+    *,
+    resolution: int = 100,
+    use_design_space_limits: bool = True,
+    max_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    batch_size: int | None = None,
+) -> LandscapeGrid:
+    """Evaluate the plotted scalar of a result on a grid of two design coordinates.
+
+    The function varies coordinates ``first`` (across) and ``second`` (up) on a grid of
+    ``resolution`` nodes each and holds every other coordinate at ``result.initial_point``.
+    It returns the nodes and the raw values as a :class:`LandscapeGrid`, which the views take
+    as ``landscape_grid=`` to draw the same landscape without any further objective call.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result that supplies the problem, the initial design, and the plotted scalar: the
+        saved merit (``result.merit_function``) when ``result.evaluation_options`` exists,
+        else the problem objective.
+    first, second : int
+        Distinct zero-based design coordinates below the problem dimension, along x and y.
+        The views that take a prepared grid require ``(0, 1)``, the defaults.
+    resolution : int
+        Grid nodes per coordinate, at least two. Default 100.
+    use_design_space_limits : bool
+        True (the default) spans the nodes over the finite bounds (an infinite bound takes the
+        recorded history extreme on its side, padded by five percent of the history range);
+        False spans the recorded history. A constant span widens by
+        ``0.05 * max(1, |value|)`` on each side. The nodes are then clipped to the bounds, so a
+        clipped node can repeat.
+    max_evaluations : int | None
+        Largest number of grid points, ``resolution**2``, nonnegative; checked before any
+        objective call. Default 1,000,000 (``DEFAULT_MAX_LANDSCAPE_EVALUATIONS``). None removes
+        the cap.
+    batch_size : int | None
+        Largest number of design rows per objective call, positive. Rows are evaluated in
+        consecutive blocks in row order; the values do not depend on the batch size.
+        None (the default) evaluates the grid in one call.
+
+    Returns
+    -------
+    LandscapeGrid
+        ``x`` with the nodes of ``first``, ``y`` with the nodes of ``second``, and
+        ``values[row, column]`` at ``(x[column], y[row])``. ``+inf`` values stay in the raw
+        values; the plots mask them.
+
+    Raises
+    ------
+    TypeError
+        ``first``, ``second``, ``resolution``, ``max_evaluations``, or ``batch_size`` has the
+        wrong type (a Boolean is not an integer).
+    ValueError
+        The coordinates are equal or outside the dimension, ``resolution`` is below two,
+        ``max_evaluations`` is negative or below ``resolution**2``, ``batch_size`` is below
+        one, the objective returns another number of values than rows, a value is NaN or
+        ``-inf``, or no value is finite.
+
+    Notes
+    -----
+    Each grid point is one design row, so the cost is ``resolution**2`` objective
+    evaluations. They call the user callbacks again outside the completed solver counts and
+    the evaluation budget. A callback batch limit bounds the memory of one call, for example
+    for a simulation that takes few designs at a time.
+
+    Masking: ``+inf`` marks an unavailable value, for example a design that the model rejects.
+    The views leave such points out of the levels, the field, and the colorbar, and hatch
+    their area in grey with the legend entry "objective unavailable". White is the low end of
+    the field colors, so an unmasked blank area would read as low values.
+
+    Examples
+    --------
+    One evaluation serves several views::
+
+        grid = objective_landscape(result)
+        plot_point_optimization_results(result, landscape_grid=grid)
+        plot_point_gradient_progress(result, landscape_grid=grid)
+    """
+    dimension = result.problem.bounds.dimension
+    for value in (first, second):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+            raise TypeError("first and second must be integers.")
+    if not (0 <= first < dimension and 0 <= second < dimension) or first == second:
+        raise ValueError(
+            "first and second must be distinct zero-based coordinates below the problem dimension."
+        )
+    settings = _landscape_settings(
+        resolution, max_evaluations, batch_size, keywords=_FUNCTION_LANDSCAPE_KEYWORDS
+    )
+    _check_landscape_budget(settings, 1)
+    x_grid, y_grid, values, _ = _objective_grid(
+        result,
+        int(first),
+        int(second),
+        landscape=settings,
+        use_design_space_limits=use_design_space_limits,
+    )
+    return LandscapeGrid(
+        first=int(first), second=int(second), x=x_grid[0], y=y_grid[:, 0], values=values
+    )
 
 
 def _plot_contour(
@@ -1150,7 +1738,8 @@ def _plot_objective_contour(
     axis : Axes
         Two-dimensional axes receiving the background.
     x_grid, y_grid, values : np.ndarray
-        Coordinate grids and finite field values of equal shape.
+        Coordinate grids and field values of equal shape. Values are finite or ``+inf``
+        (unavailable), with at least one finite value (:func:`_check_landscape_values`).
     levels : int | Sequence[float]
         Number of levels, resolved at value quantiles by :func:`_contour_levels`, or explicit
         increasing level values.
@@ -1175,13 +1764,40 @@ def _plot_objective_contour(
     the lowest and highest sample to the levels, so every grid cell is filled. Each band
     between two levels takes the next shade, independent of the value step, so quantile
     levels give an even shading from the lowest to the highest band.
+
+    Unavailable values (``+inf``) are masked: the levels, the band limits, and the colorbar use
+    the finite values only, and the field and the lines leave out the cells next to an
+    unavailable point. A light grey cross hatch (identifier
+    :data:`LANDSCAPE_UNAVAILABLE_GID`, label ``"objective unavailable"``) covers the
+    unavailable points. White is the low end of the field, so an unmasked blank area would read
+    as low values. :func:`_unavailable_symbols` gives the legend symbol of the hatch.
     """
     overrides = {} if options is None else dict(options)
     # Caller levels in the contour options replace the requested levels.
     requested = cast(int | Sequence[float], overrides.pop("levels", levels))
     resolved = _contour_levels(values, requested)
     filled: QuadContourSet | None = None
-    low, high = float(np.min(values)), float(np.max(values))
+    unavailable = np.isposinf(values)
+    finite = values[np.isfinite(values)]
+    # The field and the lines leave the unavailable points out (masking).
+    values = np.ma.masked_invalid(values) if np.any(unavailable) else values
+    low, high = float(np.min(finite)), float(np.max(finite))
+    if np.any(unavailable):
+        area = axis.contourf(
+            x_grid,
+            y_grid,
+            unavailable.astype(np.float64),
+            levels=[0.5, 1.5],
+            colors="none",
+            hatches=["xx"],
+            zorder=0.25,
+        )
+        area.set_edgecolor(to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA))
+        if hasattr(area, "set_hatchcolor"):
+            area.set_hatchcolor(to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA))
+        area.set_linewidth(0.0)
+        area.set_label("objective unavailable")
+        area.set_gid(LANDSCAPE_UNAVAILABLE_GID)
     if high > low:
         fill_levels: int | np.ndarray = (
             resolved
@@ -1215,6 +1831,40 @@ def _plot_objective_contour(
         axis, x_grid, y_grid, values, levels=resolved, **_artist_options(defaults, overrides)
     )
     return filled, lines
+
+
+UNAVAILABLE_HATCH_ALPHA = 0.5
+"""Opacity of the grey cross hatch over unavailable objective values."""
+
+
+def _unavailable_symbols(axes: Iterable[Axes]) -> list[Artist]:
+    """Return the legend symbol of unavailable objective values when any axes shows them.
+
+    Parameters
+    ----------
+    axes : Iterable[Axes]
+        Panels of one view; their objective backgrounds are drawn already.
+
+    Returns
+    -------
+    list[Artist]
+        One proxy patch with the grey cross hatch and the label ``"objective unavailable"``
+        when a panel has a hatch of :data:`LANDSCAPE_UNAVAILABLE_GID`; an empty list otherwise.
+        A view adds it to the legend that names its background, once for all panels.
+    """
+    if not any(
+        collection.get_gid() == LANDSCAPE_UNAVAILABLE_GID
+        for axis in axes
+        for collection in axis.collections
+    ):
+        return []
+    color = to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA)
+    symbol = Patch(
+        facecolor="none", edgecolor=color, linewidth=0.5, hatch="xx", label="objective unavailable"
+    )
+    if hasattr(symbol, "set_hatchcolor"):
+        symbol.set_hatchcolor(color)
+    return [symbol]
 
 
 def _field_colorbar(

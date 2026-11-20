@@ -25,7 +25,6 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designoptpy.core.arrays import as_float_array
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
 from designoptpy.point.differentiation import finite_difference_gradient
 from designoptpy.point.problem import Bounds, ConstraintValues
@@ -33,13 +32,18 @@ from designoptpy.point.results import MultiobjectiveOptimizationResult, Optimiza
 
 from .base import (
     _MARKERS,
+    DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
     ORDER_COLORMAP,
     HistoryRenderer,
+    LandscapeGrid,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _batch_values,
+    _check_landscape_budget,
+    _check_landscape_values,
     _close_new_figures_on_error,
     _constraint_grids,
     _design_limits,
@@ -52,6 +56,9 @@ from .base import (
     _finite_limits,
     _history_renderer,
     _iteration_axis,
+    _landscape_batches,
+    _landscape_settings,
+    _LandscapeKeywords,
     _legend_above,
     _mark_infeasible_history,
     _number,
@@ -65,11 +72,20 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _target_axes,
+    _unavailable_symbols,
     _variable_names,
 )
 
 SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8EDF2", "#3F5368"])
 """Single-hue slate map of a three-dimensional objective surface: light is low, dark is high."""
+
+_CONTOUR_LANDSCAPE_KEYWORDS = _LandscapeKeywords(
+    "grid_relative_step_size",
+    "raise grid_relative_step_size",
+    "max_landscape_evaluations",
+    "landscape_batch_size",
+)
+"""Landscape keyword names of the standalone contour, whose grid size follows its step."""
 
 
 @_close_new_figures_on_error
@@ -105,7 +121,10 @@ def plot_results(
     The plot uses retained iteration numbers for the design and objective histories. The
     objective panel adds a dotted line at the final value; a positive objective history that
     spans more than two decades uses a logarithmic axis. For a two-variable result, the optional
-    third panel evaluates a 100-by-100 objective grid. It draws 12 contour levels at value
+    third panel evaluates a 100-by-100 objective grid (within the default cap
+    ``DEFAULT_MAX_LANDSCAPE_EVALUATIONS``). Unavailable (``+inf``) values are left out and
+    hatched in grey ("objective unavailable"); NaN, ``-inf``, or a grid without a finite value
+    raises ``ValueError``. It draws 12 contour levels at value
     quantiles over a light field, shades the region where an inequality constraint is
     violated, draws each constraint's zero contour, and overlays the recorded path from its
     start (open circle) to its final design (diamond). Backgrounds prefer the saved
@@ -137,11 +156,13 @@ def plot_results(
         _legend_above(axes[1])
         if panel_count == 3:
             axis = axes[2]
+            landscape = _landscape_settings(100, DEFAULT_MAX_LANDSCAPE_EVALUATIONS, None)
+            _check_landscape_budget(landscape, 1)
             x_grid, y_grid, values, grid_constraints = _objective_grid(
                 result,
                 0,
                 1,
-                resolution=100,
+                landscape=landscape,
                 use_design_space_limits=True,
                 include_constraints=result.problem.has_constraints,
             )
@@ -164,7 +185,7 @@ def plot_results(
             _set_design_axis_limits(axis, result, 0, 1)
             _legend_above(
                 axis,
-                [*path_artists, *symbols],
+                [*path_artists, *symbols, *_unavailable_symbols((axis,))],
                 title=f"background: {_scalar_name(result)}",
                 heading=False,
             )
@@ -185,6 +206,9 @@ def plot_point_optimization_results(
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
+    landscape_grid: LandscapeGrid | None = None,
     use_design_space_as_axis_limits: bool = True,
     line_type: HistoryRenderer = "line",
     subplot_structure: Literal["horizontal", "vertical", "grid"] = "grid",
@@ -220,11 +244,27 @@ def plot_point_optimization_results(
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two.
+        Number of grid samples per plotted design dimension, at least two. The landscape costs
+        ``contour_resolution**2`` callback rows. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
         Evaluate contours over finite problem bounds instead of history limits.
         Missing bounds use the recorded trajectory with five percent padding;
-        constant trajectories receive a small finite fallback span.
+        constant trajectories receive a small finite fallback span. A ``landscape_grid``
+        replaces it.
+    max_landscape_evaluations : int | None
+        Largest number of landscape grid points, nonnegative, checked before any callback:
+        ``contour_resolution**2``, or the points of ``landscape_grid``. Default 1,000,000;
+        None removes the cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per callback call (objective, merit, and constraint
+        callbacks, also ``constraint_function``), positive. Rows are evaluated in consecutive
+        blocks; the values do not depend on the block size. None (the default) evaluates the
+        grid in one call.
+    landscape_grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`, drawn
+        instead of evaluating the objective. The contour and the surface need its ``values``.
+        Constraint boundaries are still evaluated on its points. None (the default) evaluates
+        the grid.
     use_design_space_as_axis_limits : bool
         Use finite problem bounds to set axis limits, substituting finite
         trajectory extents for missing bounds without changing the problem.
@@ -283,11 +323,30 @@ def plot_point_optimization_results(
     or with a zero scale, the arrow has zero length.
     Equal spans preserve the gradient direction in design units. Unequal spans can change it. The
     arrow is a schematic direction cue; its displacement is not a recorded solver step.
+    The arrow evaluates finite differences of the plotted scalar also with a ``landscape_grid``;
+    ``gradient_arrow_scale=0`` or ``show_contour=False`` avoids these calls.
+
+    Unavailable landscape values (``+inf``) are masked: levels, field, and colorbar use the
+    finite values, a grey cross hatch with the legend entry "objective unavailable" covers the
+    unavailable points, and the surface has holes there.
+
+    Raises
+    ------
+    TypeError
+        A landscape keyword has the wrong type.
+    ValueError
+        An option is outside its domain, the landscape needs more points than
+        ``max_landscape_evaluations``, ``landscape_grid`` describes other coordinates than
+        ``(0, 1)`` or lacks the values that the contour or the surface needs, or a landscape
+        value is NaN or ``-inf`` or no value is finite.
     """
 
     dimension = result.problem.bounds.dimension
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
+    landscape = _landscape_settings(
+        contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
+    )
     has_constraints = show_constraints and (
         constraint_function is not None or result.problem.has_constraints
     )
@@ -334,13 +393,15 @@ def plot_point_optimization_results(
                 normalized[:, coordinate] = (history[:, coordinate] - lower) / (upper - lower)
     contour_data: tuple[np.ndarray, np.ndarray, np.ndarray, ConstraintValues | None] | None = None
     if dimension == 2 and (show_contour or show_surface or has_constraints):
+        # The grid size is checked before the first callback.
+        _check_landscape_budget(landscape, 1)
         # Without an explicit constraint function, the boundaries use the constraint values that
         # the merit batch of the grid observes.
         contour_data = _objective_grid(
             result,
             0,
             1,
-            resolution=contour_resolution,
+            landscape=landscape,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour or show_surface,
             include_constraints=has_constraints and constraint_function is None,
@@ -450,9 +511,15 @@ def plot_point_optimization_results(
                     else:
                         assert constraint_function is not None
                         grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-                        inequality_grid, equality_grid = _constraint_grids(
-                            grid_points, constraint_function
-                        )
+                        # The caller callback runs on the same row batches as the objective.
+                        parts = [
+                            _constraint_grids(grid_points[batch], constraint_function)
+                            for batch in _landscape_batches(
+                                grid_points.shape[0], landscape.batch_size
+                            )
+                        ]
+                        inequality_grid = np.vstack([part[0] for part in parts])
+                        equality_grid = np.vstack([part[1] for part in parts])
                     symbols = _draw_constraint_slice(
                         axis,
                         x_grid,
@@ -525,7 +592,7 @@ def plot_point_optimization_results(
                 )
                 _legend_above(
                     axis,
-                    [*path_artists, *arrow_symbols, *symbols],
+                    [*path_artists, *arrow_symbols, *symbols, *_unavailable_symbols((axis,))],
                     title=f"background: {scalar}" if show_contour else None,
                     max_columns=2,
                     heading=False,
@@ -539,7 +606,8 @@ def plot_point_optimization_results(
                 axis.plot_surface(
                     x_grid,
                     y_grid,
-                    objective_grid,
+                    # Unavailable values become NaN in a display copy, so the surface has holes.
+                    np.where(np.isposinf(objective_grid), np.nan, objective_grid),
                     **_artist_options(
                         {
                             "edgecolor": "none",
@@ -621,11 +689,14 @@ def _objective_gradient(
 
 @_close_new_figures_on_error
 def plot_point_optimization_contour_2d(
-    objective: Callable[[np.ndarray], object],
+    objective: Callable[[np.ndarray], object] | None,
     bounds: object,
     *,
     ax: Axes | None = None,
     grid_relative_step_size: float = 0.005,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
+    landscape_grid: LandscapeGrid | None = None,
     contour_levels: int | Sequence[float] = 10,
     design_variable_names: tuple[str, str] | None = None,
     contour_options: Mapping[str, Any] | None = None,
@@ -640,10 +711,12 @@ def plot_point_optimization_contour_2d(
 
     Parameters
     ----------
-    objective : Callable[[np.ndarray], object]
-        Objective callback evaluated at points with one sample per row.
+    objective : Callable[[np.ndarray], object] | None
+        Objective callback evaluated at points with one sample per row; it returns one real
+        value per row, finite or ``+inf`` (unavailable). None is allowed only with
+        ``landscape_grid``.
     bounds : object
-        Two-dimensional :class:`Bounds` defining the evaluation grid.
+        Two-dimensional :class:`Bounds` defining the evaluation grid and the axis limits.
     ax : Axes | None
         Axes that receive the contours, keeping their existing artists and the caller's font.
         ``None`` creates a new figure with one axes in the package style.
@@ -652,6 +725,19 @@ def plot_point_optimization_contour_2d(
         Grid spacing as a fraction of each bound width, in ``(0, 1]``. The default 0.005 gives
         201 by 201 objective evaluations; a narrow curved valley needs this density for smooth
         level-set tips. A larger value costs fewer evaluations and draws coarser contours.
+        The grid has ``count**2`` points with ``count = max(2, ceil(1 / step) + 1)``.
+        A ``landscape_grid`` replaces it.
+    max_landscape_evaluations : int | None
+        Largest number of grid points, nonnegative, checked before any objective call:
+        ``count**2``, or the points of ``landscape_grid``. Default 1,000,000; None removes the
+        cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per objective call, positive. Rows are evaluated in
+        consecutive blocks; the values do not depend on the block size. None (the default)
+        evaluates the grid in one call.
+    landscape_grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)`` with values, drawn instead of evaluating
+        ``objective``, which is then not called. None (the default) evaluates the grid.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
@@ -688,6 +774,22 @@ def plot_point_optimization_contour_2d(
     requested, it sets bound-based limits and equal aspect, and adds a colorbar. It applies
     ``plot_options`` to the selected axes and figure; line options also affect existing lines
     there. If saving occurs with ``close_after_saving=True``, it closes the figure after saving.
+
+    Unavailable values (``+inf``) are masked: levels, field, and colorbar use the finite
+    values, and a grey cross hatch labeled "objective unavailable" covers the unavailable
+    points. A figure that the function creates gets a legend with that entry; on caller axes,
+    ``ax.legend()`` lists it.
+
+    Raises
+    ------
+    TypeError
+        A landscape keyword has the wrong type.
+    ValueError
+        ``objective`` is None without ``landscape_grid``, an option is outside its domain, the
+        grid needs more points than ``max_landscape_evaluations``, ``landscape_grid``
+        describes other coordinates than ``(0, 1)`` or has no values, the objective returns
+        another number of values than grid points, or a value is NaN or ``-inf`` or no value
+        is finite.
     """
 
     from designoptpy.point.problem import Bounds
@@ -702,23 +804,48 @@ def plot_point_optimization_contour_2d(
     if len(names) != 2:
         raise ValueError("design_variable_names must contain two labels.")
     count = max(2, int(np.ceil(1.0 / grid_relative_step_size)) + 1)
-    x_values = np.linspace(bounds.lower[0], bounds.upper[0], count)
-    y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
-    x_grid, y_grid = np.meshgrid(x_values, y_values)
-    points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-    values = as_float_array(objective(points), name="objective").reshape(-1)
-    if values.size != points.shape[0] or not np.all(np.isfinite(values)):
-        raise ValueError("objective must return one finite scalar per grid point.")
+    landscape = _landscape_settings(
+        count,
+        max_landscape_evaluations,
+        landscape_batch_size,
+        landscape_grid,
+        keywords=_CONTOUR_LANDSCAPE_KEYWORDS,
+    )
+    if landscape.grid is None and objective is None:
+        raise ValueError("objective is required without landscape_grid.")
+    _check_landscape_budget(landscape, 1)
+    if landscape.grid is not None:
+        if landscape.grid.values is None:
+            raise ValueError(
+                "landscape_grid has no objective values; this view draws an objective background."
+            )
+        x_grid, y_grid = np.meshgrid(landscape.grid.x, landscape.grid.y)
+        values = np.asarray(landscape.grid.values, dtype=np.float64)
+    else:
+        assert objective is not None
+        x_values = np.linspace(bounds.lower[0], bounds.upper[0], count)
+        y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
+        x_grid, y_grid = np.meshgrid(x_values, y_values)
+        points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+        values = np.concatenate(
+            [
+                _batch_values(objective(points[batch]), batch.stop - batch.start)
+                for batch in _landscape_batches(points.shape[0], landscape.batch_size)
+            ]
+        ).reshape(x_grid.shape)
+        _check_landscape_values(values)
     with _figure_context(ax is None):
         figure, axis = _target_axes(ax)
         filled, lines = _plot_objective_contour(
             axis,
             x_grid,
             y_grid,
-            values.reshape(x_grid.shape),
+            values,
             levels=contour_levels,
             options=contour_options,
         )
+        if ax is None and (symbols := _unavailable_symbols((axis,))):
+            _legend_above(axis, symbols, heading=False)
         axis.set_xlabel(names[0], fontsize=axis_font_size)
         axis.set_ylabel(names[1], fontsize=axis_font_size)
         if use_design_space_as_axis_limits:

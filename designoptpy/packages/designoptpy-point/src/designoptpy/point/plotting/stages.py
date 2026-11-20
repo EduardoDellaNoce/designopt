@@ -55,7 +55,9 @@ from .base import (
     PopulationStage,
     ProgressStyleOptions,
     _artist_options,
+    _check_landscape_budget,
     _figure_legend_above,
+    _LandscapeSettings,
     _legend_above,
     _mark_counted,
     _objective_grid,
@@ -65,6 +67,7 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _set_marker_offsets,
+    _unavailable_symbols,
 )
 
 type FrameUpdate = Callable[[int], tuple[Artist, ...]]
@@ -1547,7 +1550,7 @@ def _stage_panels(
     styles: ProgressStyleOptions,
     *,
     show_contour: bool,
-    contour_resolution: int,
+    landscape: _LandscapeSettings,
     include_legend: bool,
     use_design_space_as_axis_limits: bool,
     show_grid: bool | str,
@@ -1588,8 +1591,8 @@ def _stage_panels(
         Marker, line, arrow, and contour styles.
     show_contour : bool
         True draws objective contours. Contours apply only to two-variable problems.
-    contour_resolution : int
-        Number of contour grid positions per coordinate, at least two.
+    landscape : _LandscapeSettings
+        Checked contour resolution, cap, batch size, and prepared grid of the contours.
     include_legend : bool
         True adds a legend.
     use_design_space_as_axis_limits : bool
@@ -1616,7 +1619,8 @@ def _stage_panels(
     ValueError
         A grid size is given for a stage other than particle swarm, the grid is too small,
         a one-column particle-swarm grid has more than two columns, a selected pair is not two
-        distinct valid coordinates, or ``column`` is neither ``"full"`` nor ``"single"``.
+        distinct valid coordinates, ``column`` is neither ``"full"`` nor ``"single"``, or the
+        contours need more grid points than the landscape cap.
     """
     layout = column_layout(column)
     full_width = _is_full_width(layout)
@@ -1684,7 +1688,7 @@ def _stage_panels(
         number_rows=number_rows,
         number_columns=number_columns,
         show_contour=show_contour,
-        contour_resolution=contour_resolution,
+        landscape=landscape,
         show_grid=show_grid,
         use_design_space_as_axis_limits=use_design_space_as_axis_limits,
         styles=styles,
@@ -1800,7 +1804,7 @@ def _create_stage_axes(
     number_rows: int,
     number_columns: int,
     show_contour: bool,
-    contour_resolution: int,
+    landscape: _LandscapeSettings,
     show_grid: bool | str,
     use_design_space_as_axis_limits: bool,
     styles: ProgressStyleOptions,
@@ -1811,7 +1815,9 @@ def _create_stage_axes(
     """Create, label, and optionally contour every panel of a stage figure.
 
     The function allocates the requested grid and hides cells that have no coordinate pair.
-    It reuses contour evaluations for repeated pairs in a two-variable problem.
+    It reuses contour evaluations for repeated pairs in a two-variable problem: one grid per
+    distinct pair, whose summed points it checks against the landscape cap before the first
+    callback. A prepared grid serves every pair, transposed for the swapped pair.
     It applies coordinate labels and bounds or observed population limits to each active axes.
 
     Parameters
@@ -1829,8 +1835,8 @@ def _create_stage_axes(
         Positive grid size.
     show_contour : bool
         True draws objective contours. Contours apply only to two-variable problems.
-    contour_resolution : int
-        Number of contour grid positions per coordinate, at least two.
+    landscape : _LandscapeSettings
+        Checked contour resolution, cap, batch size, and prepared grid of the contours.
     show_grid : bool | str
         Grid switch, or ``"minor"`` for major and minor grid lines.
     use_design_space_as_axis_limits : bool
@@ -1907,6 +1913,10 @@ def _create_stage_axes(
     axes_array = container.subplots(number_rows, number_columns, squeeze=False)
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     contour_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    contoured = show_contour and result.problem.bounds.dimension == 2
+    if contoured:
+        # One grid per distinct pair; their summed size is checked before the first callback.
+        _check_landscape_budget(landscape, len({pair for pair in axis_pairs if pair is not None}))
     observed: np.ndarray | None = None
     if not use_design_space_as_axis_limits:
         # Data limits come from every observed population; the stack is the same for each panel.
@@ -1928,13 +1938,13 @@ def _create_stage_axes(
         first, second = pair
         if index < len(panel_titles) and not include_legend:
             axis.set_title(panel_titles[index], loc="left")
-        if show_contour and result.problem.bounds.dimension == 2:
+        if contoured:
             if pair not in contour_cache:
                 contour_cache[pair] = _objective_grid(
                     result,
                     first,
                     second,
-                    resolution=contour_resolution,
+                    landscape=landscape,
                     use_design_space_limits=True,
                 )[:3]
             x_grid, y_grid, objective_grid = contour_cache[pair]
@@ -2432,6 +2442,10 @@ def _differential_evolution_stage_update(
                         else _role_symbol(selection_axis, role, 3.2 * size, lines_scale)
                     )
                     labels.append(text)
+            # The first stage legend names unavailable objective values of the background.
+            for symbol in _unavailable_symbols((selection_axis,)):
+                entries[0][0].append(symbol)
+                entries[0][1].append(str(symbol.get_label()))
             # At one column, two legends stand side by side; long entries break into lines.
             entries = [
                 (handles, _entry_labels(labels, layout, counted=counted))
@@ -2808,6 +2822,10 @@ def _genetic_algorithm_stage_update(
                         else _role_symbol(selection_axis, role, 3.2 * size, lines_scale)
                     )
                     labels.append(text)
+            # The first stage legend names unavailable objective values of the background.
+            for symbol in _unavailable_symbols((selection_axis,)):
+                entries[0][0].append(symbol)
+                entries[0][1].append(str(symbol.get_label()))
             # At one column, two legends stand side by side; long entries break into lines.
             entries = [
                 (handles, _entry_labels(labels, layout, counted=counted))
@@ -3171,6 +3189,8 @@ def _particle_swarm_stage_update(
             # The legend lists the swarm before its attraction targets.
             # A line stands in for the velocity arrows. Every panel shows the same five
             # roles, so one legend spans the top of the figure.
+            # The shared legend names unavailable objective values of the background.
+            unavailable = _unavailable_symbols((axis,))
             velocity_legend = Line2D(
                 [],
                 [],
@@ -3198,6 +3218,7 @@ def _particle_swarm_stage_update(
                         color=HIGHLIGHT_COLOR,
                     ),
                     _highlight_symbol(_DASHED, 0.9 * lines_scale),
+                    *unavailable,
                 ],
                 _entry_labels(
                     [
@@ -3210,6 +3231,7 @@ def _particle_swarm_stage_update(
                         "highlighted particle next",
                         "its step, now to next",
                         "its pulls to the bests",
+                        *(str(symbol.get_label()) for symbol in unavailable),
                     ],
                     layout,
                 ),

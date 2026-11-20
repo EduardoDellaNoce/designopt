@@ -43,13 +43,16 @@ from designoptpy.point.results import GradientIteration, OptimizationResult
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
+    DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
     LANDMARK_COUNT,
     ORDER_COLORMAP,
+    LandscapeGrid,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _check_landscape_budget,
     _close_new_figures_on_error,
     _design_limits,
     _figure_context,
@@ -57,6 +60,7 @@ from .base import (
     _finish_owned_figure,
     _finite_limits,
     _iteration_axis,
+    _landscape_settings,
     _legend_above,
     _log_if_wide,
     _mark_end_of_run_entries,
@@ -70,6 +74,7 @@ from .base import (
     _set_grid,
     _set_marker_offsets,
     _target_axes,
+    _unavailable_symbols,
     _variable_names,
 )
 
@@ -469,6 +474,9 @@ def plot_point_gradient_progress(
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
+    landscape_grid: LandscapeGrid | None = None,
     use_design_space_as_axis_limits: bool = True,
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
@@ -498,9 +506,23 @@ def plot_point_gradient_progress(
         Positive number of contour levels, or the level values in increasing order, as
         Matplotlib ``contour`` accepts them.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two.
+        Number of grid samples per plotted design dimension, at least two. The landscape costs
+        ``contour_resolution**2`` callback rows. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Evaluate contours over problem bounds instead of history limits. A ``landscape_grid``
+        replaces it.
+    max_landscape_evaluations : int | None
+        Largest number of landscape grid points, nonnegative, checked before any objective
+        call: ``contour_resolution**2``, or the points of ``landscape_grid``. Default
+        1,000,000; None removes the cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per objective call, positive. Rows are evaluated in
+        consecutive blocks; the values do not depend on the block size. None (the default)
+        evaluates the grid in one call.
+    landscape_grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)`` with values from
+        :func:`objective_landscape`, drawn instead of evaluating the objective (two variables
+        only). None (the default) evaluates the grid.
     use_design_space_as_axis_limits : bool
         Use problem bounds instead of observed data to set axis limits.
         Observed limits pad the recorded path by 0.05 design units on each side.
@@ -541,9 +563,16 @@ def plot_point_gradient_progress(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
+    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
+    ``ValueError``. A landscape larger than ``max_landscape_evaluations`` raises
+    ``ValueError`` before any objective call.
     The method name labels the figure; it does not start a solver.
     """
 
+    landscape = _landscape_settings(
+        contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
+    )
     gradient_steps = _gradient_iterations(result)
     if not gradient_steps:
         raise ValueError("result has no gradient iterations.")
@@ -603,11 +632,12 @@ def plot_point_gradient_progress(
         progress_axis = figure.add_subplot(122, projection=projection)
         axes = (iteration_axis, progress_axis)
         if show_contour and dimension == 2:
+            _check_landscape_budget(landscape, 1)
             x_grid, y_grid, objective_grid, _ = _objective_grid(
                 result,
                 0,
                 1,
-                resolution=contour_resolution,
+                landscape=landscape,
                 use_design_space_limits=contour_use_design_space_limits,
             )
             for axis in axes:
@@ -824,6 +854,7 @@ def plot_point_gradient_progress(
                 accepted_points,
                 progress_final,
                 *([] if local_window is None else [local_window]),
+                *_unavailable_symbols((progress_axis,)),
             ],
             title="whole design space" if show_contour else None,
             heading=False,

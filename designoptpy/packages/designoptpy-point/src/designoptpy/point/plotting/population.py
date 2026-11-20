@@ -33,18 +33,23 @@ from .animation import (
     plot_create_gif_video_slider,
 )
 from .base import (
+    DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
+    LandscapeGrid,
     PlotOptions,
     PlotResult,
     PopulationStage,
     ProgressStyleOptions,
     _artist_options,
+    _check_landscape_budget,
     _close_new_figures_on_error,
     _figure_context,
     _finalize_plot,
     _finish_owned_figure,
     _finite_limits,
     _iteration_axis,
+    _landscape_settings,
+    _LandscapeSettings,
     _legend_above,
     _log_if_wide,
     _objective_grid,
@@ -54,6 +59,7 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _sync_legend_entries,
+    _unavailable_symbols,
     _variable_names,
 )
 from .stages import (
@@ -70,7 +76,11 @@ from .stages import (
 )
 
 MAX_MATRIX_VARIABLES = 6
-"""Largest number of design variables in the generic population scatterplot matrix."""
+"""Default number of design variables in the generic population scatterplot matrix (the matrix cap).
+
+The generic view shows the first ``MAX_MATRIX_VARIABLES`` variables unless ``selected_variables``
+of :func:`plot_population_progress` chooses others, without an upper limit.
+"""
 
 
 @_close_new_figures_on_error
@@ -341,6 +351,9 @@ def plot_population_progress(
     animation_options: AnimationOptions | None = None,
     show_contour: bool = True,
     contour_resolution: int = 100,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
+    landscape_grid: LandscapeGrid | None = None,
     include_legend: bool = True,
     variable_names: tuple[str, ...] | None = None,
     use_design_space_as_axis_limits: bool = True,
@@ -348,6 +361,7 @@ def plot_population_progress(
     number_of_rows: int | None = None,
     number_of_columns: int | None = None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
+    selected_variables: Sequence[int] | None = None,
     column: FigureColumn = "full",
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
@@ -363,7 +377,7 @@ def plot_population_progress(
 
         - ``"none"`` shows the current and next population: one panel for two variables,
           otherwise every unordered coordinate pair once, in the lower triangle of a
-          scatterplot matrix of the first six variables.
+          scatterplot matrix of the first six variables, or of ``selected_variables``.
         - ``"differential_evolution"`` shows mutation selection, donor vectors,
           recombination, and survivor selection for each unordered pair.
           It requires ``DifferentialEvolutionIteration`` records.
@@ -380,7 +394,22 @@ def plot_population_progress(
     show_contour : bool
         Whether to draw the objective contour background. Contours need two variables.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two.
+        Number of grid samples per plotted design dimension, at least two. Each evaluated
+        grid costs ``contour_resolution**2`` objective rows. A ``landscape_grid`` replaces it.
+    max_landscape_evaluations : int | None
+        Largest number of landscape grid points, nonnegative, checked before any objective
+        call: ``contour_resolution**2`` for each distinct coordinate pair with a contour (a
+        stage figure with ``selected_pairs=[(0, 1), (1, 0)]`` evaluates two grids), or the
+        points of ``landscape_grid``. Default 1,000,000; None removes the cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per objective call, positive. Rows are evaluated in
+        consecutive blocks; the values do not depend on the block size. None (the default)
+        evaluates each grid in one call.
+    landscape_grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)`` with values from
+        :func:`objective_landscape`, drawn instead of evaluating the objective (two variables
+        only). A panel with variable 1 across uses its transpose. None (the default)
+        evaluates the grids.
     include_legend : bool
         Whether to add a legend to every panel.
     variable_names : tuple[str, ...] | None
@@ -402,6 +431,13 @@ def plot_population_progress(
         genetic-algorithm stages a two-by-two grid of large panels (stage order: left to right,
         then top to bottom), a layout for reports and teaching. The generic view
         (``stage="none"``) rejects it.
+    selected_variables : Sequence[int] | None
+        Zero-based variable indices that the generic view (``stage="none"``) shows, in this
+        order, instead of the first six: at least two distinct integers below the problem
+        dimension, with no upper limit on their count. ``k`` variables give
+        ``k(k - 1) / 2`` panels; two give one panel with the first across. The figure title
+        notes ``", k of n variables"`` when the selection leaves variables out. The generic
+        view takes ``column="full"`` only. None (the default) shows the first six variables.
     column : {"full", "single"}
         Print width of an algorithm-stage figure. ``"full"`` (the default) sizes the figure
         for its panel grid, with 12-point text. ``"single"`` draws it 3.4 inches wide, the
@@ -440,9 +476,12 @@ def plot_population_progress(
     counted from zero) plots variable ``j + 1`` across and variable ``i + 2`` up, so each column
     shares one variable across and each row one variable up. Only the left column and the
     bottom row show axis labels. The upper triangle would repeat each panel with swapped axes,
-    so it stays empty. Above six variables, the matrix shows the first six and the figure title
-    says so. Open grey circles are the current population and blue filled
-    circles the next population; large populations take smaller markers.
+    so it stays empty. Above the cap of six variables, the matrix shows the first six
+    variables unless ``selected_variables`` chooses others, and the figure title says so. A
+    selection ``(s_0, ..., s_{k-1})`` of zero-based indices puts coordinate ``s_j`` across and
+    ``s_i`` up in the panel of row ``i - 1`` and column ``j`` (``j < i``). Open grey circles are
+    the current population and blue filled circles the next population; large populations take
+    smaller markers.
 
     Differential evolution: saved donor indices and vectors show mutation. Binomial crossover
     takes each trial coordinate from the donor or from the target. The recombination panel
@@ -466,23 +505,41 @@ def plot_population_progress(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
+    "objective unavailable".
 
     Raises
     ------
+    TypeError
+        ``selected_variables`` holds a value that is not an integer (a Boolean is not one), or a
+        landscape keyword has the wrong type.
     ValueError
         ``column`` is neither ``"full"`` nor ``"single"``, or ``"single"`` is requested for
-        the generic view or the fallback without generation records. Other invalid options
-        raise as documented with each option.
+        the generic view or the fallback without generation records. ``selected_variables``
+        has fewer than two entries, repeats an index, or holds an index outside the problem
+        dimension; it is given with an algorithm stage, or for the fallback without
+        generation records (one variable or no records), which would ignore it. The contours
+        need more grid points than ``max_landscape_evaluations``; ``landscape_grid``
+        describes other coordinates than ``(0, 1)`` or has no values; a landscape value is
+        NaN or ``-inf``, or no value is finite. Other invalid options raise as documented with
+        each option.
     """
 
     layout = column_layout(column)
     single_column_rejected = "column='single' applies to the algorithm-stage figures only."
     if result.problem.bounds.dimension < 2 and animate:
         raise ValueError("animated population progress requires at least two variables.")
+    landscape = _landscape_settings(
+        contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
+    )
+    selection = _selected_variables(selected_variables, result.problem.bounds.dimension)
     frames = _population_iterations(result)
     if result.problem.bounds.dimension < 2 or not frames:
         if column != "full":
             raise ValueError(single_column_rejected)
+        if selection is not None:
+            # The fallback figure shows no matrix, so a selection would be ignored.
+            raise ValueError("selected_variables requires retained generation records.")
         return _finalize_plot(
             plot_population(result, style_options=style_options),
             plot_options,
@@ -501,13 +558,14 @@ def plot_population_progress(
             names,
             styles,
             show_contour=show_contour,
-            contour_resolution=contour_resolution,
+            landscape=landscape,
             include_legend=include_legend,
             use_design_space_as_axis_limits=use_design_space_as_axis_limits,
             show_grid=show_grid,
             number_of_rows=number_of_rows,
             number_of_columns=number_of_columns,
             selected_pairs=selected_pairs,
+            selected_variables=selection,
             column=column,
         )
         if animate:
@@ -756,13 +814,14 @@ def _progress_figure(
     styles: ProgressStyleOptions,
     *,
     show_contour: bool,
-    contour_resolution: int,
+    landscape: _LandscapeSettings,
     include_legend: bool,
     use_design_space_as_axis_limits: bool,
     show_grid: bool | str,
     number_of_rows: int | None,
     number_of_columns: int | None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
+    selected_variables: tuple[int, ...] | None = None,
     column: FigureColumn = "full",
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate, str]:
     """Create the generic or algorithm-stage population figure and its frame callback.
@@ -781,8 +840,8 @@ def _progress_figure(
         Marker, line, arrow, and contour styles.
     show_contour : bool
         True draws objective contours behind two-variable panels.
-    contour_resolution : int
-        Number of contour grid positions per coordinate, at least two.
+    landscape : _LandscapeSettings
+        Checked contour resolution, cap, batch size, and prepared grid of the contours.
     include_legend : bool
         True adds legends.
     use_design_space_as_axis_limits : bool
@@ -793,6 +852,9 @@ def _progress_figure(
         Particle-swarm panel grid.
     selected_pairs : Sequence[tuple[int, int]] | None
         Coordinate pairs of an algorithm-stage figure, or None for the first pairs.
+    selected_variables : tuple[int, ...] | None
+        Checked variables of the generic matrix (:func:`_selected_variables`), or None for the
+        first :data:`MAX_MATRIX_VARIABLES` variables.
     column : {"full", "single"}
         Print width of an algorithm-stage figure; the generic view supports ``"full"`` only.
         Call the function inside ``_figure_context(True, column)``.
@@ -801,6 +863,12 @@ def _progress_figure(
     -------
     tuple[Figure, tuple[Axes, ...], FrameUpdate, str]
         Figure, panel axes, frame callback, and the default file name.
+
+    Raises
+    ------
+    ValueError
+        ``selected_pairs`` or ``column="single"`` is given for the generic view, or
+        ``selected_variables`` for an algorithm stage.
     """
     if resolved_stage == "none":
         if selected_pairs is not None:
@@ -813,13 +881,19 @@ def _progress_figure(
             names,
             styles,
             show_contour=show_contour,
-            contour_resolution=contour_resolution,
+            landscape=landscape,
             include_legend=include_legend,
             use_design_space_as_axis_limits=use_design_space_as_axis_limits,
             show_grid=show_grid,
+            selected_variables=selected_variables,
         )
         default_filename = "population_progress.png"
     else:
+        if selected_variables is not None:
+            raise ValueError(
+                "selected_variables applies to the generic population view only; "
+                "use selected_pairs for an algorithm stage."
+            )
         figure, axes, update = _stage_panels(
             result,
             frames,
@@ -827,7 +901,7 @@ def _progress_figure(
             names,
             styles,
             show_contour=show_contour,
-            contour_resolution=contour_resolution,
+            landscape=landscape,
             include_legend=include_legend,
             use_design_space_as_axis_limits=use_design_space_as_axis_limits,
             show_grid=show_grid,
@@ -841,6 +915,103 @@ def _progress_figure(
     return figure, axes, update, default_filename
 
 
+def _selected_variables(
+    selected_variables: Sequence[int] | None, dimension: int
+) -> tuple[int, ...] | None:
+    """Check the variable selection of the generic population matrix.
+
+    Parameters
+    ----------
+    selected_variables : Sequence[int] | None
+        Caller selection of zero-based variable indices, or None.
+    dimension : int
+        Problem dimension.
+
+    Returns
+    -------
+    tuple[int, ...] | None
+        The selection as built-in integers in the given order, or None.
+
+    Raises
+    ------
+    TypeError
+        An entry is not a Python or NumPy integer (a Boolean is not one), or the selection is
+        not iterable.
+    ValueError
+        The selection has fewer than two entries, repeats an index, or holds an index outside
+        ``[0, dimension)``.
+    """
+    if selected_variables is None:
+        return None
+    message = "selected_variables must contain integers."
+    try:
+        entries = tuple(selected_variables)
+    except TypeError:
+        raise TypeError(message) from None
+    if any(
+        isinstance(entry, (bool, np.bool_)) or not isinstance(entry, (int, np.integer))
+        for entry in entries
+    ):
+        raise TypeError(message)
+    chosen = tuple(int(entry) for entry in entries)
+    if (
+        len(chosen) < 2
+        or len(set(chosen)) != len(chosen)
+        or any(not 0 <= entry < dimension for entry in chosen)
+    ):
+        raise ValueError(
+            "selected_variables must contain at least two distinct zero-based variable indices "
+            "below the problem dimension."
+        )
+    return chosen
+
+
+def _population_matrix(
+    dimension: int, selected_variables: Sequence[int] | None
+) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...], str]:
+    """Return the panels of the generic current/next population matrix.
+
+    Parameters
+    ----------
+    dimension : int
+        Problem dimension, at least two.
+    selected_variables : Sequence[int] | None
+        Checked variables to show, in order (:func:`_selected_variables`), or None for the
+        first :data:`MAX_MATRIX_VARIABLES` variables (the matrix cap).
+
+    Returns
+    -------
+    pairs : tuple[tuple[int, int], ...]
+        Zero-based ``(across, up)`` variable pairs, one per panel, in panel order.
+    cells : tuple[tuple[int, int], ...]
+        Zero-based ``(row, column)`` matrix cell of each panel. ``k`` shown variables
+        ``s_0, ..., s_{k-1}`` give the lower triangle of a ``(k - 1) x (k - 1)`` matrix: cell
+        ``(i - 1, j)`` with ``1 <= i < k`` and ``0 <= j < i`` plots ``s_j`` across and ``s_i``
+        up, in row-major order. Two variables give the one cell ``(0, 0)``.
+    note : str
+        Title note: ``""`` when every variable is shown (in any order),
+        ``", first {k} of {n} variables"`` for the capped default, and
+        ``", {k} of {n} variables"`` for a selection of ``k < n`` variables.
+
+    Notes
+    -----
+    Each unordered pair shows once: the swapped panel would repeat the same designs. Each
+    matrix column then shares one variable across and each row one variable up, so the outer
+    row and column can carry the labels of all panels.
+    """
+    if selected_variables is None:
+        variables = tuple(range(min(dimension, MAX_MATRIX_VARIABLES)))
+        note = f", first {len(variables)} of {dimension} variables"
+    else:
+        variables = tuple(selected_variables)
+        note = f", {len(variables)} of {dimension} variables"
+    if len(variables) == dimension:
+        note = ""
+    cells = tuple((row - 1, column) for row in range(1, len(variables)) for column in range(row))
+    pairs = tuple((variables[column], variables[row + 1]) for row, column in cells)
+    return pairs, cells, note
+
+
 def _current_next_panels(
     result: PopulationOptimizationResult,
     frames: Sequence[PopulationIteration],
@@ -848,19 +1019,19 @@ def _current_next_panels(
     styles: ProgressStyleOptions,
     *,
     show_contour: bool,
-    contour_resolution: int,
+    landscape: _LandscapeSettings,
     include_legend: bool,
     use_design_space_as_axis_limits: bool,
     show_grid: bool | str,
+    selected_variables: tuple[int, ...] | None = None,
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
     """Create current and next population panels for every unordered coordinate pair.
 
-    Two variables give one panel, the first variable across. Otherwise the panels form the
-    lower triangle of a scatterplot matrix of the first :data:`MAX_MATRIX_VARIABLES` variables:
-    the cell in row ``i`` and column ``j`` (``j <= i``) plots coordinate ``j`` across and
-    coordinate ``i + 1`` up. Every panel keeps its axis labels, but only the left column and
-    the bottom row show them. The returned callback shows one generation's starting and
-    resulting populations.
+    Two shown variables give one panel, the first across. Otherwise the panels form the lower
+    triangle of a scatterplot matrix of the shown variables (:func:`_population_matrix`): the
+    first :data:`MAX_MATRIX_VARIABLES` variables, or ``selected_variables`` in their order.
+    Every panel keeps its axis labels, but only the left column and the bottom row show them.
+    The returned callback shows one generation's starting and resulting populations.
 
     Parameters
     ----------
@@ -873,15 +1044,18 @@ def _current_next_panels(
     styles : ProgressStyleOptions
         Population marker and contour styles.
     show_contour : bool
-        True draws objective contours. Contours apply only to two-variable problems.
-    contour_resolution : int
-        Number of contour grid positions per coordinate, at least two.
+        True draws objective contours. Contours apply only to two-variable problems (the
+        problem dimension decides, not the shown count).
+    landscape : _LandscapeSettings
+        Checked contour resolution, cap, batch size, and prepared grid of the contour.
     include_legend : bool
         True adds a legend.
     use_design_space_as_axis_limits : bool
         True uses the bounds as axis limits; False uses the observed populations.
     show_grid : bool | str
         Grid switch, or ``"minor"`` for major and minor grid lines.
+    selected_variables : tuple[int, ...] | None
+        Checked variables to show, or None for the first variables.
 
     Returns
     -------
@@ -890,57 +1064,51 @@ def _current_next_panels(
         callback.
     """
     full_dimension = result.problem.bounds.dimension
-    dimension = min(full_dimension, MAX_MATRIX_VARIABLES)
-    shown = (
-        "" if dimension == full_dimension else f", first {dimension} of {full_dimension} variables"
-    )
-    # Each pair (row, column) plots variable ``column`` across and variable ``row`` up, with
-    # column < row: the swapped panel would repeat the same designs.
-    pairs = tuple((row, column) for row in range(1, dimension) for column in range(row))
-    if dimension == 2:
+    pairs, cells, shown = _population_matrix(full_dimension, selected_variables)
+    matrix_size = cells[-1][0] + 1
+    if matrix_size == 1:
         figure, axis = plt.subplots(figsize=(5.6, 5.0))
         axes = (axis,)
     else:
         cell = 2.6
-        cells = dimension - 1
         figure, axes_array = plt.subplots(
-            cells,
-            cells,
-            figsize=(cell * cells + 0.6, cell * cells + 1.0),
+            matrix_size,
+            matrix_size,
+            figsize=(cell * matrix_size + 0.6, cell * matrix_size + 1.0),
             squeeze=False,
         )
         grid = np.asarray(axes_array, dtype=object)
-        for row in range(cells):
-            for column in range(row + 1, cells):
+        for row in range(matrix_size):
+            for column in range(row + 1, matrix_size):
                 grid[row, column].set_axis_off()
-        axes = tuple(grid[row - 1, column] for row, column in pairs)
+        axes = tuple(grid[row, column] for row, column in cells)
     size = _marker_area(result)
     # The record type names the method; a generic population record keeps the generic name.
     method = _STAGE_NAMES.get(str(_resolve_population_stage("auto", frames)), "Population")
     current_artists: list[PathCollection] = []
     next_artists: list[PathCollection] = []
-    contour_grids: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-    if show_contour and dimension == 2:
+    if show_contour and full_dimension == 2:
+        # A two-variable problem has one panel. Its grid follows the panel orientation, so a
+        # selection (1, 0) evaluates variable 1 across (or transposes a prepared grid).
+        across, up = pairs[0]
+        _check_landscape_budget(landscape, 1)
         x_grid, y_grid, objective_grid, _ = _objective_grid(
-            result, 0, 1, resolution=contour_resolution, use_design_space_limits=True
+            result, across, up, landscape=landscape, use_design_space_limits=True
         )
-        contour_grids[(1, 0)] = (x_grid, y_grid, objective_grid)
+        _plot_objective_contour(
+            axes[0],
+            x_grid,
+            y_grid,
+            objective_grid,
+            levels=6,
+            options=styles.contour,
+            light=True,
+        )
     observed: np.ndarray | None = None
     if not use_design_space_as_axis_limits:
         # Data limits come from every observed population; the stack is the same for each panel.
         observed = np.vstack((result.initial_population, *(item.population for item in frames)))
-    for axis, (row, column) in zip(axes, pairs, strict=True):
-        if (row, column) in contour_grids:
-            x_grid, y_grid, objective_grid = contour_grids[(row, column)]
-            _plot_objective_contour(
-                axis,
-                x_grid,
-                y_grid,
-                objective_grid,
-                levels=6,
-                options=styles.contour,
-                light=True,
-            )
+    for axis, (across, up), (row, column) in zip(axes, pairs, cells, strict=True):
         current_artists.append(
             axis.scatter(
                 [],
@@ -960,25 +1128,29 @@ def _current_next_panels(
                 ),
             )
         )
-        axis.set_xlabel(names[column])
-        axis.set_ylabel(names[row])
-        if dimension > 2:
+        axis.set_xlabel(names[across])
+        axis.set_ylabel(names[up])
+        if matrix_size > 1:
             # Inner panels share the labels and tick labels of the outer row and column: each
             # column plots one variable across and each row one variable up, with equal limits.
-            bottom = row == dimension - 1
+            bottom = row == matrix_size - 1
             left = column == 0
             axis.xaxis.label.set_visible(bottom)
             axis.yaxis.label.set_visible(left)
             axis.tick_params(labelbottom=bottom, labelleft=left)
         if use_design_space_as_axis_limits:
-            _set_design_axis_limits(axis, result, column, row)
+            _set_design_axis_limits(axis, result, across, up)
         else:
             assert observed is not None
-            axis.update_datalim(observed[:, [column, row]])
+            axis.update_datalim(observed[:, [across, up]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
     if include_legend:
-        _legend_above(axes[0], [current_artists[0], next_artists[0]], max_columns=1)
+        _legend_above(
+            axes[0],
+            [current_artists[0], next_artists[0], *_unavailable_symbols(axes[:1])],
+            max_columns=1,
+        )
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -1002,11 +1174,11 @@ def _current_next_panels(
         current = _population_start(result, frames, frame)
         following = frames[frame].population
         updated: list[Artist] = []
-        for current_artist, next_artist, (row, column) in zip(
+        for current_artist, next_artist, (across, up) in zip(
             current_artists, next_artists, pairs, strict=True
         ):
-            current_artist.set_offsets(current[:, [column, row]])
-            next_artist.set_offsets(following[:, [column, row]])
+            current_artist.set_offsets(current[:, [across, up]])
+            next_artist.set_offsets(following[:, [across, up]])
             updated.extend((current_artist, next_artist))
         figure.suptitle(
             f"{method}, iteration {frames[frame].iteration}, "
