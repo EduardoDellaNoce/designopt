@@ -268,7 +268,7 @@ Both workflows accept the growth, purity, iteration, and evaluation columns:
 `consolidation_purity`, `maximum_iterations`, `maximum_exploration_iterations`, `maximum_consolidation_iterations`,
 `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`,
 `fixed_exploration_iterations`, `fixed_consolidation_iterations`, `trimming_passes`, `maximum_trimming_passes`,
-`trimming_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
+`trimming_order`, `leanness_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
 `save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`, `save_is_useful`, and `save_evaluation_metadata`.
 `growth_adaptation` takes the exact, case-sensitive text `linear`, `volume`, or `volume-conservative`.
 DesignOptPy maps these names to `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, and
@@ -347,6 +347,9 @@ These two columns accept false or blank. True is an error that names the column.
 Enumerated values compare exactly. `requirement_space` is `Omega0`, `Omega1`, `Omega2`, or `Omega3`.
 `apply_leanness` is `always`, `end-only`, or `never`. `trimming_passes` is `single`, `reduced`, or `full`.
 `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`.
+`leanness_order` is `score-ascending` (default), `score-descending`, or `random`. It sets `leanness_order` of box options
+and `trimming.leanness_order` of component options. Leanness takes one order, so `score-ascending-then-descending` fails
+with `leanness_order must give one order: score-ascending, score-descending, or random`.
 Component sample and padding schedules accept scalar counts or row/column count vectors.
 Their last entry repeats under the component workflow's normal schedule rules.
 A name-value cell accepts one row of alternating names and values, `{'maximum_batches',5,'maximum_refill_batch_size',100}`,

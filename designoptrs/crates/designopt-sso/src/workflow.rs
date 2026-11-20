@@ -97,21 +97,17 @@ pub fn label_evaluation_with_callbacks(
     })
 }
 
-/// Build the one leanness visit order. The built-in order uses ascending scores.
-/// A custom ordering must return one order, because leanness accepts one. An empty selection returns no visits.
+/// Build the one leanness visit order with the mode `BoxSsoOptions::leanness_order`.
+/// A `random` mode draws from the run generator. A custom ordering takes precedence and must return one order,
+/// because leanness accepts one. An empty selection returns no visits.
 fn leanness_order(
     exclude: ArrayView1<'_, bool>,
     scores: ArrayView1<'_, f64>,
+    mode: TrimmingOrderMode,
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
 ) -> Result<Vec<usize>> {
-    let orders = trimming_order_with(
-        exclude,
-        scores,
-        TrimmingOrderMode::ScoreAscending,
-        rng,
-        ordering,
-    )?;
+    let orders = trimming_order_with(exclude, scores, mode, rng, ordering)?;
     if orders.len() > 1 {
         return Err(DesignOptError::InvalidInput(
             "a leanness ordering must return one order".into(),
@@ -514,6 +510,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                         let order = leanness_order(
                             excluded.view(),
                             labels.score.view(),
+                            options.leanness_order,
                             rng,
                             callbacks
                                 .leanness_ordering
@@ -645,6 +642,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                         let order = leanness_order(
                             lean_exclude.view(),
                             labels.score.view(),
+                            options.leanness_order,
                             rng,
                             callbacks
                                 .leanness_ordering
@@ -822,6 +820,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         let order = leanness_order(
             excluded.view(),
             labels.score.view(),
+            options.leanness_order,
             rng,
             callbacks
                 .leanness_ordering

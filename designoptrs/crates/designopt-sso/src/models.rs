@@ -638,6 +638,16 @@ pub struct BoxSsoOptions {
     pub save_geometry_change: bool,
     /// Rejected-sample ordering strategy.
     pub trimming_order: TrimmingOrderMode,
+    /// Removal order of leanness, independent of `trimming_order`. Default `ScoreAscending` (lowest score first).
+    ///
+    /// Iteration leanness and final leanness visit the rows that are not useful in this order. `ScoreDescending`
+    /// visits the highest score first, and `Random` draws a permutation from the run generator, so every later draw
+    /// of the run changes. Sorts are stable: equal scores keep their row order. Leanness takes one order, so
+    /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
+    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values. Saved records without this field read
+    /// back with the default.
+    #[serde(default = "default_leanness_order")]
+    pub leanness_order: TrimmingOrderMode,
     /// Interpolation, pass policy, and optional cap.
     pub trimming: TrimOptions,
     /// Unsupported-edge removal policy.
@@ -697,6 +707,7 @@ impl Default for BoxSsoOptions {
             fixed_consolidation_iterations: true,
             save_geometry_change: false,
             trimming_order: TrimmingOrderMode::ScoreAscendingThenDescending,
+            leanness_order: default_leanness_order(),
             trimming: TrimOptions::default(),
             apply_leanness: LeannessPolicy::Always,
             retain_history: true,
@@ -716,6 +727,28 @@ pub(crate) const fn default_minimum_growth_exponent() -> f64 {
     1.0
 }
 
+/// Return the default leanness order `ScoreAscending`. The enum default is the two-order mode, which leanness
+/// rejects, so Serde uses this function for saved box option records that do not hold the field.
+pub(crate) const fn default_leanness_order() -> TrimmingOrderMode {
+    TrimmingOrderMode::ScoreAscending
+}
+
+/// Check that a leanness order gives one order.
+///
+/// Input: any order mode. Output: `Ok(())` for `ScoreAscending`, `ScoreDescending`, and `Random`. Leanness takes one
+/// removal order, so `ScoreAscendingThenDescending` gives the input error
+/// `leanness_order must give one order: score-ascending, score-descending, or random`.
+pub(crate) fn validate_leanness_order(mode: TrimmingOrderMode) -> Result<()> {
+    if mode == TrimmingOrderMode::ScoreAscendingThenDescending {
+        Err(DesignOptError::InvalidInput(
+            "leanness_order must give one order: score-ascending, score-descending, or random"
+                .into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Check the minimum growth exponent of the volume growth policies.
 ///
 /// Input: any value. Output: `Ok(())` for a finite positive value. Otherwise an input error with the
@@ -733,10 +766,11 @@ pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
 
 impl BoxSsoOptions {
     /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
-    /// ordered fraction bounds, and a finite positive minimum growth exponent.
+    /// ordered fraction bounds, a finite positive minimum growth exponent, and a leanness order with one order.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
         validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
+        validate_leanness_order(self.leanness_order)?;
         if self
             .performance_weights
             .iter()

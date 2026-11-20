@@ -118,6 +118,13 @@
   when the quotient is not finite. Box metrics then hold NaN, and component metrics `None`. So the first ratio of every
   series is undefined. Before, a positive value after a zero predecessor (the first iteration) gave `+inf` (component:
   `Some(inf)`), which reads as a measured, unbounded growth. Reason: DesignOptPy uses the same rule.
+- Add `BoxSsoOptions::leanness_order` and `ComponentTrimmingOptions::leanness_order` (`TrimmingOrderMode`, default
+  `ScoreAscending`, no change), and the batch column `leanness_order` of box and component tables. Iteration and final
+  leanness visit the rows that are not useful in this order. `ScoreDescending` visits high scores first, and `Random`
+  draws a permutation from the run generator, so the later draws of the run change. `validate()` and
+  `make_components_lean_with_ordering` reject `ScoreAscendingThenDescending` with
+  `leanness_order must give one order: score-ascending, score-descending, or random`. A `leanness_ordering` callback
+  still takes precedence. Saved box option records without the field read back with the default.
 
 ### Progress records
 

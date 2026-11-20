@@ -225,6 +225,14 @@ pub struct ComponentTrimmingOptions {
     pub passes: TrimmingPasses,
     /// Exclusion ordering. Both independently examines ascending and descending scores.
     pub order: TrimmingOrderMode,
+    /// Removal order of leanness, independent of `order`. Default `ScoreAscending` (lowest score first).
+    ///
+    /// Iteration leanness and final leanness visit the evaluated rows that are not useful in this order.
+    /// `ScoreDescending` visits the highest score first, and `Random` draws a permutation from the run generator, so
+    /// every later draw of the run changes. Sorts are stable. Leanness takes one order, so
+    /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
+    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values.
+    pub leanness_order: TrimmingOrderMode,
     /// Optional cap on complete order/anchor passes. None runs the configured search. A stopped search reports `search_complete=false`.
     pub maximum_passes: Option<usize>,
     /// Planar proposal settings used by boxes, hulls, and half-space regions.
@@ -266,12 +274,13 @@ pub struct ComponentTrimmingOptions {
 
 impl Default for ComponentTrimmingOptions {
     /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, all corner orientations,
-    /// per-removal leanness updates (the DesignOptPy default), and one worker.
+    /// ascending-score leanness, per-removal leanness updates (the DesignOptPy default), and one worker.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
             passes: TrimmingPasses::Reduced,
             order: TrimmingOrderMode::ScoreAscendingThenDescending,
+            leanness_order: crate::models::default_leanness_order(),
             maximum_passes: None,
             planar: PlanarTrimmingOptions::default(),
             corner: CornerTrimmingOptions::default(),
@@ -944,9 +953,11 @@ struct LeannessTrial {
     applied: Option<Region>,
 }
 
-/// Remove unsupported evaluated evidence with a checked custom low-to-high exclusion order.
-/// The callback must return one complete local permutation, because leanness takes one order. Empty selections request no removals.
-/// The default order does not consume the supplied generator. All containment and protected-row contracts remain unchanged.
+/// Remove unsupported evaluated evidence with a checked custom exclusion order, or with `options.leanness_order`.
+/// The callback takes precedence and must return one complete local permutation, because leanness takes one order.
+/// Empty selections request no removals. The `random` leanness order draws from the supplied generator;
+/// `make_components_lean` then draws from its fixed seed-0 generator. The score orders draw nothing.
+/// `ScoreAscendingThenDescending` is an input error. All containment and protected-row contracts remain unchanged.
 pub fn make_components_lean_with_ordering(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -959,6 +970,7 @@ pub fn make_components_lean_with_ordering(
     validate_trim_data(data, layout.dimension)?;
     options.planar.validate().map_err(region_error)?;
     options.corner.validate().map_err(region_error)?;
+    crate::models::validate_leanness_order(options.leanness_order)?;
     let start = Instant::now();
     let rows = data.samples.nrows();
     // A region without a first envelope keeps its box: the rows attach as evidence, and no refit happens.
@@ -1008,7 +1020,7 @@ pub fn make_components_lean_with_ordering(
     let orders = trimming_order_with(
         remove.view(),
         data.score.view(),
-        TrimmingOrderMode::ScoreAscending,
+        options.leanness_order,
         rng,
         ordering,
     )?;
@@ -1997,9 +2009,10 @@ impl ComponentSsoOptions {
     }
 
     /// Validate finite positive performance weights, positive sample/batch sizes, finite ordered growth
-    /// bounds, purity fractions, and a finite positive minimum growth exponent.
+    /// bounds, purity fractions, a finite positive minimum growth exponent, and a leanness order with one order.
     pub fn validate(&self) -> Result<()> {
         crate::models::validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
+        crate::models::validate_leanness_order(self.trimming.leanness_order)?;
         if self
             .performance_weights
             .iter()

@@ -9,6 +9,12 @@
   executed sample schedules, and the clipped initial growth rate. Before, it held the requested options, although the
   key claimed the effective ones. Reason: DesignOptPy writes the effective options under the same key.
 
+### The optimization options cell writes the leanness order
+
+- The `optimization_options` cell of an X-Ray workbook now writes `leanness_order`, the new box option of
+  `designopt-sso`. Before, the cell had no such name, so a workbook lost a nondefault leanness order in the shared cell.
+  The reader accepts the name through the box batch-table column.
+
 ### Archived stage times keep unavailable stages missing (result signal)
 
 - Result signal: the `<prefix>_generate_seconds`, `_evaluate_seconds`, `_label_seconds`, and `_trim_seconds` values of a

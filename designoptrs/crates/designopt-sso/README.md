@@ -55,7 +55,10 @@ Box and component runs therefore take no physical scoring policy, no physical we
 Compensation scoring ranks physical rows, so `CompensationScoring` and `LabelScorers` keep them.
 An optional `ordering` callback returns complete local permutations of selected exclusions.
 The workflow checks each permutation before trimming.
-An independent `leanness_ordering` callback returns one permutation for leanness. Without it, leanness uses ascending scores.
+The option `leanness_order` (`BoxSsoOptions::leanness_order`, `ComponentTrimmingOptions::leanness_order`) selects the
+leanness order: `ScoreAscending` (default), `ScoreDescending`, or `Random`, which draws from the run generator. Leanness
+takes one order, so `ScoreAscendingThenDescending` is an input error. An independent `leanness_ordering` callback
+returns one permutation for leanness and takes precedence over the option.
 Progress receives every completed iteration, including when `retain_history` is false.
 A progress callback returns true to request a normal `Stopped` result.
 The seeded entry point records the ChaCha8 algorithm and initial seed.

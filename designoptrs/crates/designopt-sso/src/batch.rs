@@ -561,6 +561,7 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
 const BOX_COLUMNS: &[(&str, TableColumn)] = &[
     ("trimming_slack", TableColumn::Field("trimming.slack")),
     ("trimming_order", TableColumn::Field("trimming_order")),
+    ("leanness_order", TableColumn::Field("leanness_order")),
     (
         "save_evaluated_samples",
         TableColumn::Field("save_evaluated_samples"),
@@ -592,6 +593,10 @@ const BOX_COLUMNS: &[(&str, TableColumn)] = &[
 /// The padding columns map to the padding schedules. The scalar `maximum_padding` field has no column.
 const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
     ("trimming_order", TableColumn::Field("trimming.order")),
+    (
+        "leanness_order",
+        TableColumn::Field("trimming.leanness_order"),
+    ),
     (
         "minimum_padding",
         TableColumn::Field("minimum_padding_schedule"),
@@ -1220,6 +1225,7 @@ fn apply_component_batch_option(
         sampling.batch_size,
         trimming.passes,
         trimming.order,
+        trimming.leanness_order,
         trimming.maximum_passes,
         trimming.retain_diagnostics,
         trimming.defer_leanness_updates,

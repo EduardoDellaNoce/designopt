@@ -750,6 +750,7 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
             word(options.growth_adaptation.as_str()),
         ),
         ("growth_rate", number(options.growth_rate)),
+        ("leanness_order", word(options.leanness_order.as_str())),
         (
             "maximum_consolidation_evaluations",
             cap(options.maximum_consolidation_evaluations)?,
