@@ -243,6 +243,12 @@ A larger count improves search resolution and increases work and memory. No coun
 Each scheduled sampler owns its own count, exploration factor, and callbacks.
 The trainer carries no evolving acquisition state or acquisition updater.
 
+`TopDownModelType::default_selector` gives the preset selectors of the top-down schedule.
+The `gaussian` selector runs the optimal-acquisition samplers with 10 trial starts and `exploration_factor: None`.
+That is 0.5 for limit requests and pure uncertainty for exploration requests.
+The `point-prediction` selector runs the random-pool samplers. Without an explicit count, each request draws the pool of the rule above.
+An installed preset selector uses its own count and factor. The strategy's `candidate_count` and `exploration_factor` do not apply to it.
+
 Optimized limit sampling defaults to exploration factor `0.5`.
 The general Gaussian margin function still defaults to zero.
 Optimized exploration keeps closed optimizer constraints, then checks the final region separately.

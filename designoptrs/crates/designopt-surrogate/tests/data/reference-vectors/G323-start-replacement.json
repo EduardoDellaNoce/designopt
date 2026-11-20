@@ -1,0 +1,13 @@
+{
+  "description": "Start replacement masks and trial pools of the optimal-acquisition samplers. Each case gives the trial starts and the optimizer endpoints in trial order, the evaluation ledger (a 0 x dimension matrix when empty), and the repetition control. A trial is replaced when its endpoint is in the ledger or repeats an earlier endpoint of the same call, and its start is neither in the ledger nor a repeat of an earlier start. The pool holds the novel trial designs after the replacement, in trial order. Generated from DesignOptPy _optimized_trial_designs; comparison is exact.",
+  "dimension": 1,
+  "cases": [
+    {"name": "repeated-endpoint-empty-ledger", "starts": [[0.25], [0.75]], "endpoints": [[0.9], [0.9]], "ledger": [], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [false, true], "pool": [[0.9], [0.75]]}},
+    {"name": "repeats-allowed", "starts": [[0.25], [0.75]], "endpoints": [[0.9], [0.9]], "ledger": [], "allow_repeated_evaluations": true, "expected": {"used_start_fallback": [false, false], "pool": [[0.9], [0.9]]}},
+    {"name": "repeated-start-and-endpoint", "starts": [[0.25], [0.25]], "endpoints": [[0.9], [0.9]], "ledger": [], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [false, false], "pool": [[0.9]]}},
+    {"name": "known-endpoints", "starts": [[0.25], [0.75]], "endpoints": [[0.9], [0.9]], "ledger": [[0.9]], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [true, true], "pool": [[0.25], [0.75]]}},
+    {"name": "replacement-repeated-by-a-later-endpoint", "starts": [[0.25], [0.75], [0.5]], "endpoints": [[0.9], [0.9], [0.75]], "ledger": [], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [false, true, false], "pool": [[0.9], [0.75]]}},
+    {"name": "start-equal-to-an-earlier-endpoint", "starts": [[0.25], [0.9]], "endpoints": [[0.9], [0.9]], "ledger": [], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [false, true], "pool": [[0.9]]}},
+    {"name": "repeated-start-with-a-known-endpoint", "starts": [[0.25], [0.25]], "endpoints": [[0.5], [0.9]], "ledger": [[0.9]], "allow_repeated_evaluations": false, "expected": {"used_start_fallback": [false, false], "pool": [[0.5]]}}
+  ]
+}

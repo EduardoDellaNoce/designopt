@@ -325,7 +325,7 @@ Unknown convergence remains `None`. `SamplingNonconvergence::Error` rejects expl
 All callback and configuration errors propagate under either nonconvergence policy.
 Callbacks can capture typed settings without thread-safety bounds. Captured callback code and external state are not serialized or rolled back.
 
-A known refinement falls back to its novel original start, whose gain is then recomputed.
+A refinement that repeats a ledger design or an earlier refinement of the same call falls back to its start when that start is neither in the ledger nor a repeat of an earlier start. Its gain is then recomputed.
 Novelty filtering follows this recovery. Original optimizer trial reports remain unchanged in the diagnostics.
 Exploration ranks only feasible eligible results if any exist. Otherwise it selects the largest eligible gain and labels the fallback.
 Diagnostics count actual model calls and rows through gain, constraint, final regional classification, and recovered-start scoring.
@@ -465,6 +465,41 @@ Coordinate-only collaborators keep unknown convergence and work as `None`.
 `train_mapping_workflow` retains optional full response channels and typed metadata.
 Aggregates remain unavailable if historical batches lack a requested channel.
 Available zero-column channels remain distinct from missing channels.
+
+`TopDownModelType` selects a matched default model and regional selector for `ScheduledTopDownStrategy`.
+Its names are `"gaussian"` (the default) and `"point-prediction"`, the DesignOptPy `train_top_down_mapping(model_type=...)` values.
+`from_name` accepts only these exact names: no other letter case, no underscores, and no short forms.
+
+| Model type | `default_model()` | Limit requests of `default_selector()` | Exploration requests of `default_selector()` |
+| --- | --- | --- | --- |
+| `gaussian` | `GaussianProcessSurrogate::default()` | `sample_limit_optimal_acquisition`: 10 starts, exploration factor 0.5 | `sample_exploration_optimal_acquisition`: 10 starts, pure uncertainty |
+| `point-prediction` | `NeuralNetworkSurrogate::cascade_forward(None)` | `sample_limit_random`: random pool, maximin selection | `sample_exploration_random`: random pool, maximin selection |
+
+The Gaussian process predicts a deviation, which the optimal acquisition weights.
+The network predicts only a mean, so its samplers rank random pools by predicted means and by distance to the training designs.
+The caller installs the preset, so each defining choice stays visible:
+
+```rust
+use designopt_surrogate::*;
+
+let model_type = TopDownModelType::PointPrediction;
+let mut limit = model_type.default_selector();
+let mut exploration = model_type.default_selector();
+let mut strategy = ScheduledTopDownStrategy::new(ResponseLimits::broadcast(0.2, 0.6, 1)?);
+strategy.limit_selector = Some(&mut limit);
+strategy.exploration_selector = Some(&mut exploration);
+// This closure is the model factory of `train_learning_workflow`.
+let factory = || -> Result<TopDownModel> { Ok(model_type.default_model()) };
+assert!(matches!(factory()?, TopDownModel::PointPrediction(_)));
+# Ok::<(), DesignOptError>(())
+```
+
+An installed selector owns its sampler settings. The strategy fields `candidate_count`, `exploration_factor`,
+`retain_candidates`, and `share_round_pool` then do not apply. `TopDownSelector::regional_pool(Some(n))` sets the pool size.
+`TopDownSelector` returns the complete sampler diagnostics as `LearningSamplingEvidence`.
+`TopDownModel` forwards every model method to its variant. It is `Clone`, so a cloning snapshot provider gives full models.
+The native optimizers and random generators differ from SciPy and NumPy, so seeded runs propose other designs than DesignOptPy.
+A preset is a starting choice. It does not certify the accuracy of the trained model.
 
 ## Classification and scope
 

@@ -1,6 +1,7 @@
 //! Per-output top-down request scheduling with combined limits, individual limits, and exterior exploration.
 //!
 //! Every request shares the same pre-round model and ledger. The workflow runner applies joint novelty and budgets afterwards.
+//! [`crate::TopDownModelType`] gives a matched default model and a regional selector for both selector slots.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
