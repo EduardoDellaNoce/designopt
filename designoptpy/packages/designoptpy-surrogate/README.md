@@ -667,11 +667,27 @@ This keeps huge and tiny finite directions on the same bounded search ray.
 The six regional samplers return a `CandidateSelection`: zero or one selected design and the evidence of its selection.
 Exploration samplers report `is_in_requested_region` and `used_region_fallback`. A fallback design lies outside the requested region.
 The optimal-acquisition samplers report the acquisition value of the selected design and an `optimizer_result` that combines every trial optimization.
+They also report `trial_results`, one `AcquisitionOptimizationResult` per trial (one local optimization from one start) in trial order, and `used_start_fallback`, one Boolean per trial.
+A trial record describes the optimizer endpoint before any start replacement; a coordinate-only optimizer gives a record with `converged=None` and no counts.
 Random and line-search samplers rank by distance and report `acquisition=None`.
 The random samplers also report `proposed_candidates`, the drawn pool size, and `novel_candidates`, the pool rows left after the novelty filter (all drawn rows when repeats are allowed); the other samplers leave both `None`.
 Limit samplers request no response region, so they report membership and fallback as `None`, which means not reported.
 A custom sampler can return a bare design matrix. Its evidence fields are then `None`.
 `TopDownIteration.acquisition` stores NaN, not zero, for an evaluated design without an acquisition value.
+
+Start replacement, when repeats are not allowed:
+
+1. A row is novel when it is not in the evaluation ledger and no earlier row of the same matrix equals it, coordinate by coordinate.
+   The samplers test the endpoints and the starts this way, each on its original rows.
+2. The start of a trial replaces its endpoint when the endpoint is not novel and the start is novel.
+   So an endpoint that is in the ledger, or that repeats an earlier endpoint of the same call, falls back to a start that is neither in the ledger nor a repeat of an earlier start.
+   The acquisition value of each replacing start is computed again.
+3. The samplers then keep the novel trial designs and rank only these.
+
+`used_start_fallback` is the mask of step 2. With repeats allowed it is all `False`. With an empty ledger, a repeated endpoint can still be replaced.
+A start is not compared with the endpoints of other trials: when a replacing start equals a kept earlier endpoint, its entry stays `True` and step 3 removes that row.
+A start that repeats an earlier start never replaces its endpoint.
+The rule keeps the pool close to the trial count: a refinement that repeats a known design would cost a second expensive evaluation, and one that repeats an earlier refinement adds no candidate, while its start is a valid design with a cheap acquisition value.
 
 Exploration routes share one region-membership rule for a predicted response `y`.
 Two limits request the closed interval `lower <= y <= upper`, so the boundary belongs to the acceptable interval.

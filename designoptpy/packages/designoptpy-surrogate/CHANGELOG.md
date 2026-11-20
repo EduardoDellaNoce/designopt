@@ -444,3 +444,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   the pool size. The other samplers and the built-in strategies leave both None (not reported). The top-down round
   records keep the selections, so the counts appear in `TopDownIteration.candidate_selections`. The same fields of
   DesignOptRs `RegionalSamplingDiagnostics` have the same meaning.
+- `CandidateSelection.trial_results` and `used_start_fallback` (new, default None): `sample_limit_optimal_acquisition`
+  and `sample_exploration_optimal_acquisition` report one `AcquisitionOptimizationResult` per trial, in trial order,
+  and the start replacement mask, on every returned selection, also on an empty one. Before, the samplers kept only
+  the combined `optimizer_result`, so the convergence, status, and query rows of each trial were lost, and a start that
+  replaced its endpoint was not visible. A trial record describes the optimizer endpoint before the replacement; a
+  coordinate-only optimizer gives `converged=None` and no counts. The mask is the existing replacement rule, now
+  documented: with repeats off, the start of a trial replaces its endpoint when the endpoint is in the ledger or
+  repeats an earlier endpoint of the same call, and the start is neither in the ledger nor a repeat of an earlier
+  start. Designs, acquisition values, and the combined record do not change. DesignOptRs
+  `OptimalSamplingDiagnostics` has the same two fields and uses the same rule.
