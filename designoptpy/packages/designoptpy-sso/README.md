@@ -1788,6 +1788,13 @@ Matplotlib checks the keys when it draws, so an unknown key raises then. It also
 - `"random"` draws the requirement from the sampling generator.
 - `None` computes with `"worst"`, and the application draws every bad sample in one color.
 
+`maximum_evaluation_batch_size` (default 10,000) bounds the rows of one evaluator call of a model projection.
+The keyword of the same name of `evaluate_projections` and `compute_projections` replaces it for one call; `None`, the default, uses the domain value.
+It is a positive integer: a Boolean raises `TypeError`, `2.0` becomes 2, and `2.5` or 0 raises `ValueError`.
+It is a work setting, not a computation input. The deficits of a row-independent evaluator do not depend on it, so a change keeps every retained result current.
+The result records the effective value in `evaluation_options`, so a change makes the next computation draw every pair again also with `reuse_unchanged_projections`.
+Tradeoff: fewer, larger calls need more memory per call.
+
 Each accepted change of a computation input increments the domain revision.
 A display-only quantity edit, such as a color or a violation text, keeps the revision.
 A domain identity and its revision bind each result to its inputs.
@@ -1829,7 +1836,7 @@ DesignOptRs writes this column, so an inactive quantity of a DesignOptRs workboo
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Each `Description` cell of Other Options holds the exact name of one option. The names are:
 
-- `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`;
+- `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, `reuse_transposed_pair_samples`, and `maximum_evaluation_batch_size`;
 - `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler;
 - the plot option groups above, `draggable_lines_color`, `patch_relative_width`, `patch_alpha`, `physical_lower`, and `physical_upper`;
 - `physical_feasibility_columns`, described below.
@@ -1839,7 +1846,7 @@ A repeated name raises `ValueError`. A row whose name is empty or holds only whi
 `evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
 Values use bounded literal parsing, which executes nothing. A blank value or `[]` sets nothing: the option keeps the value of the supplied `domain_configuration`, or the field default for a new domain.
 The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers. An Excel error cell in `Value` fails.
-The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
+The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `maximum_evaluation_batch_size`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
 A comma is always a decimal separator, so `1,000` is 1. Text that starts with `[` stays a literal matrix, in which a comma separates entries.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
 `optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.

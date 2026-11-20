@@ -876,6 +876,39 @@ def test_other_options_numbers_accept_a_decimal_comma(tmp_path: Path) -> None:
         parse_xray_workbook(fractional)
 
 
+def test_workbook_sets_the_evaluation_batch_size(tmp_path: Path) -> None:
+    """The Other Options row ``maximum_evaluation_batch_size`` sets the domain batch size.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The row value ``2,0`` reads a decimal comma, as the other real-scalar options do, so it is
+    the count 2. The shorter name ``batch_size`` is not a domain field, so the reader rejects it
+    as an unknown name.
+
+    Regression: the shared workbook name of the evaluation batch size is rejected.
+    """
+    path = tmp_path / "batch.xlsx"
+    _write_xray_workbook(path)
+    _append_option(path, "maximum_evaluation_batch_size", "2,0")
+    domain, _ = parse_xray_workbook(path)
+    assert domain.maximum_evaluation_batch_size == 2
+    short = tmp_path / "short.xlsx"
+    _write_xray_workbook(short)
+    _append_option(short, "batch_size", 2)
+    with pytest.raises(ValueError, match="batch_size"):
+        parse_xray_workbook(short)
+
+
 @pytest.mark.parametrize(
     ("parameter", "upper", "expected"),
     [

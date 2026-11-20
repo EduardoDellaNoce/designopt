@@ -112,6 +112,7 @@ _VALIDATED_OPTIONS = (
     "reuse_transposed_pair_samples",
     "reuse_unchanged_projections",
     "batch_across_pairs",
+    "maximum_evaluation_batch_size",
 )
 # Views that an application can show first: one projection per selected pair, or the matrix
 # of every ordered pair.
@@ -200,7 +201,7 @@ class XRayDomain:
     batch_across_pairs : bool
         False, the default, samples, evaluates, and labels one model pair at a time, so each
         evaluated pair needs at least one evaluator call. True draws the samples of every
-        evaluated pair first, in pair order, evaluates them in batches of
+        evaluated pair first, in pair order, evaluates them in batches of the domain's
         ``maximum_evaluation_batch_size`` rows that span pairs, splits the rows by pair,
         and then labels each pair by itself. The evaluator calls drop to
         ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
@@ -216,6 +217,20 @@ class XRayDomain:
         an input: a change of this option leaves every retained result current. A model
         result records the option in ``evaluation_options``, and
         ``reuse_unchanged_projections`` copies only the pairs of a run with the same value.
+    maximum_evaluation_batch_size : int, default=10000
+        Largest number of rows of one evaluator call of a model projection. A projection
+        evaluates its samples in batches of at most this many rows. An explicit
+        ``maximum_evaluation_batch_size`` of :meth:`XRaySession.evaluate_projections` or
+        :meth:`XRaySession.compute_projections` replaces it for that call. The value is a
+        positive integer: a Boolean raises ``TypeError``, a whole-number real such as ``2.0``
+        becomes ``2``, and a fractional or nonfinite real or a value below 1 raises
+        ``ValueError``. Stored sessions check the value and run no evaluator batch. A work
+        setting, not a computation input: the deficits of a row-independent evaluator do not
+        depend on the batch size, so a change leaves every retained result current. A model
+        result records the effective value in ``evaluation_options``, and
+        ``reuse_unchanged_projections`` copies only the pairs of a run with equal evaluation
+        options, so after a change the next computation draws every pair again. Tradeoff:
+        fewer, larger calls need more memory per call.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
@@ -319,6 +334,7 @@ class XRayDomain:
     reuse_transposed_pair_samples: bool = True
     reuse_unchanged_projections: bool = False
     batch_across_pairs: bool = False
+    maximum_evaluation_batch_size: int = 10_000
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -1145,7 +1161,7 @@ class XRayDomain:
             if array.ndim > 1 or np.any(np.isnan(array)):
                 raise ValueError(f"{name} must be a real scalar or vector without NaN")
             return float(array) if array.ndim == 0 else snapshot_value(array)
-        if name in {"monitor", "maximum_number_of_plots_per_row"}:
+        if name in {"monitor", "maximum_number_of_plots_per_row", "maximum_evaluation_batch_size"}:
             return _positive_integer(value, name)
         if name == "number_samples_per_plot":
             if value is None or (isinstance(value, str) and not value):

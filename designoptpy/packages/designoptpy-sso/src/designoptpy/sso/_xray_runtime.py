@@ -807,7 +807,7 @@ class XRaySession:
         self,
         *,
         number_samples: int | None = None,
-        maximum_evaluation_batch_size: int = 10_000,
+        maximum_evaluation_batch_size: int | None = None,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
@@ -823,8 +823,10 @@ class XRaySession:
         number_samples : int | None
             Samples per pair. ``None`` uses the domain setting and then 3,000.
             Stored sessions require None and use every eligible stored row.
-        maximum_evaluation_batch_size : int, default=10000
-            Positive maximum number of rows of one evaluator call.
+        maximum_evaluation_batch_size : int | None, default=None
+            Positive maximum number of rows of one evaluator call. ``None`` uses the
+            domain's ``maximum_evaluation_batch_size`` (default 10,000). An integer replaces
+            the domain value for this call only.
         requirement_space : RequirementSpace
             Rule that combines performance and physical feasibility labels.
         rng : numpy.random.Generator | int | None
@@ -870,7 +872,7 @@ class XRaySession:
         self,
         *,
         number_samples: int | None = None,
-        maximum_evaluation_batch_size: int = 10_000,
+        maximum_evaluation_batch_size: int | None = None,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
@@ -884,8 +886,11 @@ class XRaySession:
         number_samples : int | None
             Samples per pair. ``None`` uses the domain setting and then 3,000.
             Stored sessions require None and use every eligible stored row.
-        maximum_evaluation_batch_size : int, default=10000
-            Maximum rows of one evaluator call.
+        maximum_evaluation_batch_size : int | None, default=None
+            Positive maximum number of rows of one evaluator call. ``None`` uses the
+            domain's ``maximum_evaluation_batch_size`` (default 10,000). An integer replaces
+            the domain value for this call only. ``evaluation_options`` of a model result
+            records the effective value. Stored sessions check the value and run no batch.
         requirement_space : RequirementSpace
             Rule that combines performance and physical feasibility labels.
         rng : numpy.random.Generator | int | None
@@ -972,6 +977,9 @@ class XRaySession:
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
+        if maximum_evaluation_batch_size is None:
+            # The snapshot holds a validated positive integer.
+            maximum_evaluation_batch_size = domain.maximum_evaluation_batch_size
         if domain.sample_data is not None:
             return self._compute_stored_projections(
                 domain,

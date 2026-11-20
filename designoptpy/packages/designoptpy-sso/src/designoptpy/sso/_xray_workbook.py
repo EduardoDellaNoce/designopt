@@ -72,6 +72,7 @@ _REAL_SCALAR_OPTIONS = frozenset(
         "number_samples_per_plot",
         "monitor",
         "maximum_number_of_plots_per_row",
+        "maximum_evaluation_batch_size",
         "patch_relative_width",
         "patch_alpha",
         "physical_lower",
@@ -89,6 +90,7 @@ _FILE_OPTIONS = frozenset(
         "marker_colors_criterion",
         "initial_view",
         "reuse_transposed_pair_samples",
+        "maximum_evaluation_batch_size",
         "optimization_options",
         "sampling_options",
         "plot_options_valid",
@@ -290,8 +292,8 @@ def parse_xray_workbook(
         ``physical_feasibility_columns`` or one of the ``XRayDomain`` fields
         ``number_samples_per_plot``, ``monitor``, ``maximum_number_of_plots_per_row``,
         ``marker_colors_criterion``, ``initial_view``, ``reuse_transposed_pair_samples``,
-        ``optimization_options``, ``sampling_options``, ``plot_options_valid``,
-        ``plot_options_bad``, ``plot_options_physically_infeasible``,
+        ``maximum_evaluation_batch_size``, ``optimization_options``, ``sampling_options``,
+        ``plot_options_valid``, ``plot_options_bad``, ``plot_options_physically_infeasible``,
         ``plot_options_intervals``, ``plot_options_box``, ``axis_labels_options``,
         ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
         ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
@@ -305,9 +307,10 @@ def parse_xray_workbook(
         An Excel error cell in ``Value`` raises ``ValueError``.
 
         The text value of a real-scalar option (``number_samples_per_plot``, ``monitor``,
-        ``maximum_number_of_plots_per_row``, ``patch_relative_width``, ``patch_alpha``, and a
-        scalar ``physical_lower`` or ``physical_upper``) reads a decimal comma, as the
-        numeric sheets do: ``2,0`` is 2 and ``0,5`` is 0.5. A comma is always a decimal
+        ``maximum_number_of_plots_per_row``, ``maximum_evaluation_batch_size``,
+        ``patch_relative_width``, ``patch_alpha``, and a scalar ``physical_lower`` or
+        ``physical_upper``) reads a decimal comma, as the numeric sheets do: ``2,0`` is 2
+        and ``0,5`` is 0.5. A comma is always a decimal
         separator, so ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in
         which a comma separates entries.
 

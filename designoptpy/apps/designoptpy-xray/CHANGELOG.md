@@ -214,6 +214,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add the Update Options choice "Evaluate all projections in shared batches", which sets
   `XRayDomain.batch_across_pairs` (default off): Update Plot then evaluates the samples of all projections in batches that
   span projections, so a model with a notable cost per call gets fewer calls.
+- Update Plot and the initial projections use the domain option `XRayDomain.maximum_evaluation_batch_size` (default
+  10,000; a workbook sets it with the Other Options row of the same name) as the largest number of rows of one model
+  call. Before, the window always used 10,000 rows. The window code is unchanged: it calls the session without the
+  keyword, and the session now resolves it from the domain.
 - The **Save** button and the S key now write the files on the background worker. Before, the window wrote every file
   before it processed the next event. Now the window renders the figure, and an export job encodes the PNG images and
   writes `results.csv` and `data.npz` from the rendered pixels and a copy of the session. The controls stay locked and

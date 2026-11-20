@@ -2893,3 +2893,58 @@ def test_transposed_pair_reuses_the_samples_of_its_pair() -> None:
     separate = session.compute_projections(rng=np.random.default_rng(3), pairs=pairs)
     assert sum(rows) == separate.work_plan.evaluation_count == 4
     assert separate.work_plan.reused_pair_count == 0
+
+
+def test_domain_batch_size_bounds_evaluator_calls_unless_the_call_overrides_it() -> None:
+    """The domain batch size splits one pair of 10 samples into 3 calls; the keyword overrides it.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``maximum_evaluation_batch_size=4`` on the domain, 10 rows need ``ceil(10 / 4) = 3``
+    evaluator calls of 4, 4, and 2 rows. The keyword ``maximum_evaluation_batch_size=10`` of the
+    call replaces the domain value, so the same 10 rows need one call. ``evaluation_options``
+    records the effective value of each call.
+
+    Regression: the domain setting is ignored, and every projection uses 10,000 rows per call.
+    """
+    calls: list[int] = []
+
+    def measure(samples: FloatArray) -> FloatArray:
+        """Record the rows of one call and return a satisfied measure.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Design rows of one evaluator call, shape ``(n, 2)``.
+
+        Returns
+        -------
+        ndarray of float
+            Zero measure of shape ``(n, 1)``.
+        """
+        calls.append(len(samples))
+        return np.zeros((len(samples), 1))
+
+    domain = XRayDomain(
+        measure,
+        _unit_variables(),
+        (QuantityOfInterest("q", upper=1.0),),
+        desired_pairs=((0, 1),),
+        number_samples_per_plot=10,
+        maximum_evaluation_batch_size=4,
+    )
+    session = XRaySession(domain)
+    result = session.compute_projections(rng=0)
+    assert calls == [4, 4, 2]
+    assert result.evaluation_options["maximum_evaluation_batch_size"] == 4
+    calls.clear()
+    result = session.compute_projections(rng=0, maximum_evaluation_batch_size=10)
+    assert calls == [10]
+    assert result.evaluation_options["maximum_evaluation_batch_size"] == 10
