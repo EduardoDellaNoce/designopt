@@ -1912,6 +1912,7 @@ Omitted evidence and constraint plots:
 - [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
+  It also defines the objective-change stop rule `objective_change_within_tolerance`, which the package root exports and the local, constrained, and population criteria share.
   Plotting uses its own package.
 
 `benchmarks.BenchmarkDefinition` keeps each experiment's regime, output labels, and units with its formula.
