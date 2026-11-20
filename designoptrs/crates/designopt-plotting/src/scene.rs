@@ -284,12 +284,246 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Intersecting triangles can have imperfect occlusion.
 /// No perspective, hidden-surface proof, or inferred numerical feasibility is claimed.
 pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
-    render_scene(scene, camera, options, Vec::new(), None, "", None)
+    render_scene(scene, camera, options, Vec::new(), None, "", None, false)
 }
+
+/// One full turn of the camera around the vertical z axis at a constant elevation.
+///
+/// Azimuth is the viewing angle around the vertical axis; elevation is the viewing angle above
+/// the horizontal plane. Both are in degrees, as in [`Camera3d`].
+///
+/// Frame schedule: the turn has `n = round(duration Ãƒâ€” frames_per_second)` frames, rounded half to
+/// even (the rule of Python `round`, so 2.5 gives 2 frames and 3.5 gives 4). Frame `k`, zero-based,
+/// views the scene from azimuth `start + 360 Ãƒâ€” k / n` at the constant elevation. The last frame
+/// stops one step before the start view, so a looping animation does not show the start view
+/// twice. DesignOptPy `save_gif_video_3d_azimuth_rotation` uses the same inputs, defaults, and
+/// schedule.
+///
+/// Start view: `camera_position` sets both angles. Without it, `initial_azimuth` and `elevation`
+/// replace the angles of the camera that [`azimuth_rotation_frame`] receives; `None` keeps them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AzimuthRotationOptions {
+    /// Azimuth of the first frame in degrees, finite. `None`: the azimuth of the supplied camera.
+    pub initial_azimuth: Option<f64>,
+    /// Constant elevation in degrees, finite and within [-90, 90]. `None`: the elevation of the
+    /// supplied camera.
+    pub elevation: Option<f64>,
+    /// Viewing direction `[x, y, z]` from the center of the scene: finite, not all zero. It sets
+    /// the azimuth `atan2(y, x)` and the elevation `atan2(z, hypot(x, y))`, in degrees. The view
+    /// is orthographic, so only the direction counts, not the distance. It cannot be combined with
+    /// `initial_azimuth` or `elevation`, which would then have no effect.
+    pub camera_position: Option<[f64; 3]>,
+    /// Animation length in seconds, finite and positive. Default 5.
+    pub duration: f64,
+    /// Frame rate in frames per second, finite and positive. Default 30.
+    /// Frames = round(duration Ãƒâ€” frames_per_second), ties to even.
+    pub frames_per_second: f64,
+}
+
+impl Default for AzimuthRotationOptions {
+    /// A 5-second turn at 30 frames per second (150 frames) that starts at the supplied camera,
+    /// the DesignOptPy defaults.
+    fn default() -> Self {
+        Self {
+            initial_azimuth: None,
+            elevation: None,
+            camera_position: None,
+            duration: 5.0,
+            frames_per_second: 30.0,
+        }
+    }
+}
+
+impl AzimuthRotationOptions {
+    /// Check every field, their combination, and the frame count.
+    ///
+    /// Errors (`InvalidInput`), in this order: a duration or frame rate that is not finite and
+    /// positive; a product `duration Ãƒâ€” frames_per_second` that is not finite; a rounded frame
+    /// count below one or not below 2^53 (the range of exact integers in `f64`); a nonfinite
+    /// `initial_azimuth`; an `elevation` that is not finite or outside [-90, 90]; a
+    /// `camera_position` with a nonfinite coordinate or all coordinates zero; and a
+    /// `camera_position` together with `initial_azimuth` or `elevation`.
+    pub fn validate(&self) -> Result<()> {
+        self.frame_count().map(|_| ())
+    }
+
+    /// Return the number of frames of the turn, `round(duration Ãƒâ€” frames_per_second)` with ties
+    /// to even, after the checks of [`AzimuthRotationOptions::validate`].
+    ///
+    /// Output: a count in `[1, 2^53)`. Errors: the input errors of `validate`.
+    pub fn frame_count(&self) -> Result<usize> {
+        if !(self.duration.is_finite() && self.duration > 0.0) {
+            return Err(invalid("duration must be finite and positive"));
+        }
+        if !(self.frames_per_second.is_finite() && self.frames_per_second > 0.0) {
+            return Err(invalid("frames_per_second must be finite and positive"));
+        }
+        let requested = self.duration * self.frames_per_second;
+        if !requested.is_finite() {
+            return Err(invalid("frame count must be finite"));
+        }
+        // Python `round` rounds half to even; `f64::round` would give 3 frames for 2.5.
+        let rounded = requested.round_ties_even();
+        if rounded < 1.0 {
+            return Err(invalid("rounded frame count must be at least one"));
+        }
+        // 2^53 is the first integer above which `f64` skips integers, so smaller counts and
+        // their frame indices convert exactly.
+        if rounded >= 9_007_199_254_740_992.0 {
+            return Err(invalid("rounded frame count must be below 2^53"));
+        }
+        let count = usize::try_from(rounded as u64)
+            .map_err(|_| invalid("rounded frame count exceeds the index range of this platform"))?;
+        if self
+            .initial_azimuth
+            .is_some_and(|azimuth| !azimuth.is_finite())
+        {
+            return Err(invalid("initial_azimuth must be finite"));
+        }
+        if self
+            .elevation
+            .is_some_and(|elevation| !valid_elevation(elevation))
+        {
+            return Err(invalid("elevation must be finite and within [-90, 90]"));
+        }
+        if let Some(position) = self.camera_position {
+            if !position.iter().all(|v| v.is_finite()) || position.iter().all(|&v| v == 0.0) {
+                return Err(invalid(
+                    "camera_position must contain three finite coordinates that are not all zero",
+                ));
+            }
+            if self.initial_azimuth.is_some() || self.elevation.is_some() {
+                return Err(invalid(
+                    "camera_position cannot be combined with initial_azimuth or elevation",
+                ));
+            }
+        }
+        Ok(count)
+    }
+}
+
+/// Return whether an elevation is finite and within [-90, 90] degrees, the domain of the renderer.
+fn valid_elevation(elevation: f64) -> bool {
+    elevation.is_finite() && elevation.abs() <= 90.0
+}
+
+/// One rendered view of an azimuth turn.
+#[derive(Clone, Debug)]
+pub struct AzimuthRotationFrame {
+    /// Zero-based frame index.
+    pub index: usize,
+    /// Camera of this frame: the azimuth of the schedule wrapped into [0, 360), the elevation of
+    /// the turn, and the other fields of the supplied camera.
+    pub camera: Camera3d,
+    /// The rendered SVG view with its plotted and skipped counts.
+    pub plot: SvgPlot,
+}
+
+/// Render frame `frame` of one full azimuth turn of a scene, with the scale and size that every
+/// frame of the turn shares.
+///
+/// Inputs: the `scene`; the supplied `camera`, whose angles start the turn unless `rotation`
+/// replaces them and whose `normalize_axes` and `axis_labels` every frame keeps; the turn
+/// `rotation` (see [`AzimuthRotationOptions`] for the schedule); the figure `options`; and the
+/// zero-based `frame`, below `rotation.frame_count()`.
+/// Output: the frame index, its camera, and its SVG view, drawn as [`scene3d_svg`] draws one view.
+/// The camera azimuth is `start + 360 Ãƒâ€” frame / n`, wrapped into [0, 360) so the camera note reads
+/// "azimuth 0Ã‚Â°" instead of "azimuth 360Ã‚Â°"; a turn by 360 degrees gives the same view.
+///
+/// Constant scale and size: every frame of the turn uses one fixed projected window instead of
+/// the fitted extent of its own view. The window is the range `[-R, R]` on both screen axes, with
+/// the room for the box tick labels that `scene3d_svg` adds. `R` is the radius of the sphere
+/// through the corners of the data bounding box (its circumscribed sphere), in the coordinates
+/// that the renderer projects. The camera note wraps as if its azimuth had its widest text. So
+/// every frame of one turn has the same root width and height, as a GIF or a frame slider needs.
+/// Explicit `options.x_limits` and `options.y_limits` replace the window in every frame. An empty
+/// scene gives frames with the empty-scene axes of the renderer.
+///
+/// A whole turn is a loop over `0..rotation.frame_count()?`, or a frame writer that calls
+/// `|k| Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &options, k)?.plot)` once per frame.
+/// The function keeps nothing between calls: memory does not depend on the frame count, and the
+/// borrowed scene and camera stay unchanged.
+///
+/// Errors (`InvalidInput`), all before rendering, in this order: the errors of
+/// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; a start azimuth
+/// that is not finite or a start elevation outside [-90, 90] taken from `camera`
+/// ("elevation must be finite and within [-90, 90]"); and `frame` at or beyond the frame count
+/// ("frame {frame} is outside the {n} frames of this rotation"). The scene errors of
+/// [`scene3d_svg`] follow.
+///
+/// Theory: an orthographic projection maps 3D points along parallel viewing rays onto the screen
+/// plane, so it never lengthens a distance. The renderer centers the data box at the origin, so
+/// every point of the box lies within `R` of the center in every view direction, and the window
+/// `[-R, R]` holds the whole scene in every frame of the turn.
+pub fn azimuth_rotation_frame(
+    scene: &Scene3d,
+    camera: &Camera3d,
+    rotation: &AzimuthRotationOptions,
+    options: &PlotOptions,
+    frame: usize,
+) -> Result<AzimuthRotationFrame> {
+    let count = rotation.frame_count()?;
+    options.validate()?;
+    let (start, elevation) = match rotation.camera_position {
+        Some([x, y, z]) => (y.atan2(x).to_degrees(), z.atan2(x.hypot(y)).to_degrees()),
+        None => (
+            rotation.initial_azimuth.unwrap_or(camera.azimuth),
+            rotation.elevation.unwrap_or(camera.elevation),
+        ),
+    };
+    if !start.is_finite() {
+        return Err(invalid(
+            "camera angles must be finite and elevation within [-90,90]",
+        ));
+    }
+    if !valid_elevation(elevation) {
+        return Err(invalid("elevation must be finite and within [-90, 90]"));
+    }
+    if frame >= count {
+        return Err(invalid(&format!(
+            "frame {frame} is outside the {count} frames of this rotation"
+        )));
+    }
+    // `360 * frame` is exact, then one correctly rounded division, as in DesignOptPy, so the
+    // angles agree to the last bit before wrapping. `rem_euclid` can return exactly 360 for a
+    // tiny negative sum; that is the start view, 0.
+    let turned = (start + 360.0 * frame as f64 / count as f64).rem_euclid(360.0);
+    let frame_camera = Camera3d {
+        azimuth: if turned == 360.0 { 0.0 } else { turned },
+        elevation,
+        ..camera.clone()
+    };
+    let plot = render_scene(
+        scene,
+        &frame_camera,
+        options,
+        Vec::new(),
+        None,
+        "",
+        None,
+        true,
+    )?;
+    Ok(AzimuthRotationFrame {
+        index: frame,
+        camera: frame_camera,
+        plot,
+    })
+}
+
+/// Widest camera-note text of an azimuth in [0, 360): three significant digits and a three-digit
+/// exponent, such as 1.11Ãƒâ€”10Ã¢ÂÂ»Ã‚Â¹Ã¢ÂÂ°Ã¢ÂÂ°. Every other azimuth text of [`crate::frame::number`] is shorter.
+const WIDEST_AZIMUTH: f64 = 1.11e-100;
 
 /// Draw a scene with extra legend entries, an optional color key, an optional escaped note that
 /// follows the camera note, and an optional count note that replaces the note of the scene
-/// primitives. See [`scene3d_svg`] for the drawing rules.
+/// primitives. `turn_frame` draws one frame of an azimuth turn: the fixed window `[-R, R]` of
+/// [`azimuth_rotation_frame`] replaces the fitted extent of the view, and the camera note wraps as
+/// if its azimuth had its widest text, so every frame of the turn has one size. See
+/// [`scene3d_svg`] for the drawing rules.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The scene, its camera and options, and the additions of each caller are distinct inputs of one renderer."
+)]
 pub(crate) fn render_scene(
     scene: &Scene3d,
     camera: &Camera3d,
@@ -298,6 +532,7 @@ pub(crate) fn render_scene(
     colorbar: Option<Colorbar>,
     extra_note: &str,
     count_note: Option<String>,
+    turn_frame: bool,
 ) -> Result<SvgPlot> {
     options.validate()?;
     if !camera.azimuth.is_finite() || !camera.elevation.is_finite() || camera.elevation.abs() > 90.0
@@ -466,14 +701,39 @@ pub(crate) fn render_scene(
         .chain(corners.iter().copied())
         .map(project)
         .collect();
+    // A turn frame fits the sphere through the box corners instead of this view: in the projected
+    // coordinates the box is centered at the origin, so its corners lie at the distance `radius`
+    // from the center in every view, and no projected point leaves `[-radius, radius]`.
+    let fitted = |coordinate: usize| {
+        if turn_frame {
+            let radius = axes
+                .iter()
+                .map(|a| {
+                    let half = if camera.normalize_axes {
+                        if a.low == a.high { 0.0 } else { 0.5 }
+                    } else {
+                        (a.high / scale - a.low / scale) / 2.0
+                    };
+                    half * half
+                })
+                .sum::<f64>()
+                .sqrt();
+            Axis {
+                low: -radius,
+                high: radius,
+            }
+        } else {
+            extent(projected.iter().map(|p| p[coordinate]))
+        }
+    };
     let mut x = options
         .x_limits
         .map(|(low, high)| Axis { low, high })
-        .unwrap_or_else(|| extent(projected.iter().map(|p| p[0])));
+        .unwrap_or_else(|| fitted(0));
     let mut y = options
         .y_limits
         .map(|(low, high)| Axis { low, high })
-        .unwrap_or_else(|| extent(projected.iter().map(|p| p[1])));
+        .unwrap_or_else(|| fitted(1));
     let span = (x.high - x.low).max(y.high - y.low);
     // Room for the tick labels and axis names of the box. Labels sit below the box and beside
     // it, so the bottom and the sides get about 58 pixels and the top 16 pixels.
@@ -511,27 +771,32 @@ pub(crate) fn render_scene(
         };
     }
     // A view straight down or up the z axis is a plan view; its angles add nothing for a reader.
-    let view = if camera.elevation.abs() == 90.0 {
-        "plan view along the z axis".to_string()
-    } else {
-        format!(
-            "orthographic view, azimuth {}°, elevation {}°",
-            crate::frame::number(camera.azimuth),
-            crate::frame::number(camera.elevation)
-        )
-    };
-    let mut note = format!(
-        "{view}; {}",
-        if camera.normalize_axes {
-            "each axis normalized separately"
+    let camera_note = |azimuth: f64| {
+        let view = if camera.elevation.abs() == 90.0 {
+            "plan view along the z axis".to_string()
         } else {
-            "relative physical lengths kept"
+            format!(
+                "orthographic view, azimuth {}Ã‚Â°, elevation {}Ã‚Â°",
+                crate::frame::number(azimuth),
+                crate::frame::number(camera.elevation)
+            )
+        };
+        let mut note = format!(
+            "{view}; {}",
+            if camera.normalize_axes {
+                "each axis normalized separately"
+            } else {
+                "relative physical lengths kept"
+            }
+        );
+        if !extra_note.is_empty() {
+            note.push_str("; ");
+            note.push_str(extra_note);
         }
-    );
-    if !extra_note.is_empty() {
-        note.push_str("; ");
-        note.push_str(extra_note);
-    }
+        note
+    };
+    let note = camera_note(camera.azimuth);
+    let note_wrap_text = turn_frame.then(|| camera_note(WIDEST_AZIMUTH));
     // One screen scale in both directions preserves angles and the projected shape.
     // Point keys copy the drawn point size (the median radius of the finite points); scene
     // points are opaque.
@@ -550,6 +815,7 @@ pub(crate) fn render_scene(
         equal_aspect: true,
         axes: false,
         note,
+        note_wrap_text,
         pad: false,
         colorbar_max_height: Some(320.0),
         left_margin: Some(24.0),
@@ -1068,7 +1334,7 @@ fn draw_box_axes(
                 })
                 .collect()
         };
-        // The 1-2-5 sequence plus 2.5 (0.25, 2.5, …), which often fits a short axis.
+        // The 1-2-5 sequence plus 2.5 (0.25, 2.5, Ã¢â‚¬Â¦), which often fits a short axis.
         let mut steps = crate::frame::nice_steps(finest / 2.0, coarsest * 2.0);
         steps.extend(
             steps

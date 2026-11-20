@@ -190,6 +190,7 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
+| `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
@@ -366,6 +367,49 @@ point count are required. Other input is an error.
   triangle per facet (opacity 0.15) and no lines, so points inside the hull stay visible.
   Render it with `scene3d_svg`.
 
+`azimuth_rotation_frame(scene, camera, rotation, options, k)` renders frame `k` of one full turn of the
+camera around the vertical z axis at a constant elevation, for an animation of a 3D scene.
+`AzimuthRotationOptions` holds `initial_azimuth`, `elevation`, `camera_position`, `duration` (default 5 s),
+and `frames_per_second` (default 30), the inputs of DesignOptPy `save_gif_video_3d_azimuth_rotation`.
+The turn has `frame_count() = round(duration × frames_per_second)` frames, rounded half to even, so
+2.5 gives 2 frames and 3.5 gives 4. Frame `k` views the scene from azimuth `start + 360 × k / n`, wrapped
+into [0, 360), so the last frame stops one step before the start view and a loop shows no frame twice.
+`camera_position` sets both start angles from a viewing direction; it cannot be combined with
+`initial_azimuth` or `elevation`. Otherwise these replace the angles of `camera`, and `None` keeps them.
+Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
+orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
+one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
+on the frame count. The run-folder index lists the frames as separate files.
+
+```rust,no_run
+use designopt_plotting::output::{create_run_folder, write_gallery_index};
+use designopt_plotting::{
+    AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+    azimuth_rotation_frame,
+};
+
+let scene = Scene3d {
+    lines: vec![Line3d {
+        points: [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]],
+        color: designopt_plotting::style::BLUE,
+        width: 1.8,
+        pattern: LinePattern::Solid,
+    }],
+    ..Scene3d::default()
+};
+let camera = Camera3d::default();
+let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+let folder = create_run_folder("RESULTS", "rotation_study")?;
+std::fs::create_dir_all(folder.join("rotation"))
+    .map_err(|error| designopt_core::DesignOptError::Io(error.to_string()))?;
+for k in 0..rotation.frame_count()? {
+    let frame = azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), k)?;
+    frame.plot.write(folder.join("rotation").join(format!("frame_{k:04}.svg")))?;
+}
+write_gallery_index(&folder, "Rotation study")?;
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Structural diagnostic diagrams
 
 `TrussData` borrows finite 2D/3D nodes, member indices, optional positive areas, responses, and displacements.
@@ -385,7 +429,7 @@ The complete generated primitive count must still fit `max_points`.
 Numerical evidence, sampling, and solver-state retention belong to their numerical workflows.
 This crate draws supplied records and surfaces without reconstructing missing solver states.
 It does not emulate Matplotlib figure/artist objects, GUI callbacks, or rendered GIF rotation.
-For a rotating view, callers can export native SVG frames with successive camera angles.
+`azimuth_rotation_frame` renders one full azimuth turn frame by frame.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 
 ## Numerical interpretation

@@ -50,8 +50,9 @@ pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use scene::{
-    Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
-    Triangle3d, isosurface_scene, scene3d_svg,
+    AzimuthRotationFrame, AzimuthRotationOptions, Camera3d, Label3d, Line3d, LinePattern, Point3d,
+    Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d, azimuth_rotation_frame, isosurface_scene,
+    scene3d_svg,
 };
 use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};

@@ -267,6 +267,10 @@ pub(crate) struct Decor {
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
     /// wraps at its "; " separators.
     pub(crate) note: String,
+    /// Escaped text that decides where the method note wraps, in place of the note itself. It
+    /// must have as many "; " parts as the note; otherwise the note decides. A rotation frame
+    /// passes its note with the widest azimuth text, so every frame of a turn wraps alike.
+    pub(crate) note_wrap_text: Option<String>,
     /// Upper bound of the data-area height in pixels; the figure becomes shorter. For views
     /// whose vertical extent carries little information, such as a few interval rows.
     pub(crate) max_data_height: Option<f64>,
@@ -298,6 +302,7 @@ impl Default for Decor {
             legend_marker: None,
             tick_count: None,
             note: String::new(),
+            note_wrap_text: None,
             max_data_height: None,
             left_margin: None,
             items: "items",
@@ -383,22 +388,36 @@ impl Canvas {
             top += 4.0;
         }
         // The method note wraps at its "; " separators into lines that fit the figure width; the
-        // line break replaces the separator.
+        // line break replaces the separator. The widths come from `note_wrap_text` when given.
         let mut note_lines: Vec<(f64, String)> = Vec::new();
         if !decor.note.is_empty() {
+            let parts: Vec<&str> = decor.note.split("; ").collect();
+            let measured: Vec<&str> = decor
+                .note_wrap_text
+                .as_deref()
+                .map(|text| text.split("; ").collect::<Vec<_>>())
+                .filter(|measured| measured.len() == parts.len())
+                .unwrap_or_else(|| parts.clone());
             let mut line = String::new();
-            for part in decor.note.split("; ") {
-                let joined = if line.is_empty() {
-                    part.to_string()
+            let mut line_measure = String::new();
+            for (part, measure) in parts.iter().zip(&measured) {
+                let (joined, joined_measure) = if line.is_empty() {
+                    (part.to_string(), measure.to_string())
                 } else {
-                    format!("{line}; {part}")
+                    (
+                        format!("{line}; {part}"),
+                        format!("{line_measure}; {measure}"),
+                    )
                 };
-                if !line.is_empty() && text_width(&joined, NOTE_SIZE) > figure_width - 24.0 {
+                if !line.is_empty() && text_width(&joined_measure, NOTE_SIZE) > figure_width - 24.0
+                {
                     top += NOTE_SIZE + 4.0;
                     note_lines.push((top, line));
                     line = part.to_string();
+                    line_measure = measure.to_string();
                 } else {
                     line = joined;
+                    line_measure = joined_measure;
                 }
             }
             top += NOTE_SIZE + 4.0;
