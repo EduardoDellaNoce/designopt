@@ -1354,6 +1354,59 @@ def test_top_down_initializer_requires_requested_rows(count: int) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("model_type", "error"),
+    [
+        ("Gaussian", ValueError),
+        ("GAUSSIAN", ValueError),
+        ("point", ValueError),
+        ("pointprediction", ValueError),
+        ("point_prediction", ValueError),
+        ("Point-Prediction", ValueError),
+        (1, TypeError),
+    ],
+)
+def test_top_down_mapping_accepts_only_the_exact_model_type_names(
+    model_type: str | int,
+    error: type[Exception],
+) -> None:
+    """Every spelling other than ``"gaussian"`` and ``"point-prediction"`` fails before work.
+
+    Parameters
+    ----------
+    model_type : str | int
+        Case value: a letter-case variant, a short form, an underscore form, or an integer.
+    error : type[Exception]
+        Expected exception: ``ValueError`` for a string, ``TypeError`` for another type.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The name check runs after the control checks and before the initial sampling, so a
+    wrong name calls neither the initial sampler nor the mapping. The exact names keep
+    their coverage in the other mapping tests.
+
+    Regression: Prevent an alias from being accepted again, so that a name that DesignOptRs
+    rejects runs in DesignOptPy.
+    """
+    mapping = RecordingMapping()
+    with pytest.raises(error, match="model_type"):
+        train_top_down_mapping(
+            mapping,
+            [0.0],
+            [1.0],
+            upper_limits=0.5,
+            model_type=model_type,  # type: ignore[arg-type]
+            iterations=1,
+            initial_sampling_function=forbidden,
+        )
+    assert mapping.calls == []
+
+
 @pytest.mark.parametrize("value", [True, 1.5, -1])
 def test_top_down_iterations_are_rejected_before_initial_sampling(
     value: bool | float | int,

@@ -454,3 +454,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   repeats an earlier endpoint of the same call, and the start is neither in the ledger nor a repeat of an earlier
   start. Designs, acquisition values, and the combined record do not change. DesignOptRs
   `OptimalSamplingDiagnostics` has the same two fields and uses the same rule.
+- **Breaking:** `train_top_down_mapping` accepts only the exact `model_type` names `"gaussian"` and
+  `"point-prediction"`, the names that DesignOptRs uses. Before, it also accepted letter-case variants, underscores,
+  `"point"`, and `"pointprediction"`. No alias keeps them. A non-string value now raises `TypeError` (before:
+  `AttributeError`). The check still runs before the initial sampling, so a wrong name costs no mapping call. The new
+  type alias `designoptpy.surrogate.top_down.TopDownModelType` names the two values, and
+  `TopDownActiveLearningResult.model_type` uses it.

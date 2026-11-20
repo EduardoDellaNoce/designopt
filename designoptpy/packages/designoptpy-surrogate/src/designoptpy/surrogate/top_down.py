@@ -103,6 +103,9 @@ type AcquisitionFunction = Callable[[FloatArray], FloatArray]
 type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 type ConfigurableModelFactory = Callable[..., SurrogateModel]
 type ConfigurableRegionalSamplingFunction = Callable[..., CandidateSelection | FloatArray]
+# The exact names of the two model families of train_top_down_mapping; DesignOptRs uses
+# the same names.
+type TopDownModelType = Literal["gaussian", "point-prediction"]
 
 _MAX_PAIRWISE_DISTANCE_VALUES = 1_000_000
 
@@ -1653,7 +1656,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     initial_physical_feasibility: FloatArray | None = None
     initial_response_metadata: object = None
     measure_choice: str | int | None = None
-    model_type: str | None = None
+    model_type: TopDownModelType | None = None
     logging_level: int | str | None = None
     snapshot_policy: ActiveLearningSnapshotPolicy = field(
         default_factory=ActiveLearningSnapshotPolicy
@@ -2282,7 +2285,7 @@ def train_top_down_mapping(
     lower_limits: ArrayLike | None = None,
     upper_limits: ArrayLike | None = None,
     *,
-    model_type: str = "gaussian",
+    model_type: TopDownModelType = "gaussian",
     point_candidate_count: int | None = None,
     initial_model: SurrogateModel | None = None,
     model_factory: ConfigurableModelFactory | None = None,
@@ -2355,6 +2358,7 @@ def train_top_down_mapping(
         Gaussian uses ``GaussianProcessSurrogate`` and optimized acquisition samplers.
         Point prediction uses ``CascadeForwardSurrogate`` and random maximin samplers.
         See Notes for the named routes and their settings.
+        Exact names only. Letter case, underscores, and short forms are not accepted.
     initial_model : SurrogateModel, optional
         Existing fitted model; suppresses initial bottom-up sampling.
     model_factory : ConfigurableModelFactory, optional
@@ -2460,9 +2464,10 @@ def train_top_down_mapping(
     ------
     ValueError
         If initialization, controls or collaborator outputs violate the input and result rules.
+        If ``model_type`` is a string other than ``"gaussian"`` or ``"point-prediction"``.
     TypeError
         If merged sampling options repeat a workflow keyword, or a control has the wrong
-        type.
+        type. If ``model_type`` is not a string.
 
     Notes
     -----
@@ -2539,15 +2544,16 @@ def train_top_down_mapping(
         or point_candidate_count < 1
     ):
         raise ValueError("point_candidate_count must be a positive integer or None")
-    normalized_model_type = model_type.casefold().replace("_", "-")
+    # Exact names only, so a name that DesignOptRs rejects also fails here.
+    if not isinstance(model_type, str):
+        raise TypeError("model_type must be a string")
     default_limit: ConfigurableRegionalSamplingFunction
     default_exploration: ConfigurableRegionalSamplingFunction
-    if normalized_model_type == "gaussian":
+    if model_type == "gaussian":
         default_factory: ConfigurableModelFactory = GaussianProcessSurrogate
         default_limit = sample_limit_optimal_acquisition
         default_exploration = sample_exploration_optimal_acquisition
-    elif normalized_model_type in {"point", "point-prediction", "pointprediction"}:
-        normalized_model_type = "point-prediction"
+    elif model_type == "point-prediction":
         default_factory = CascadeForwardSurrogate
         default_limit = sample_limit_random
         default_exploration = sample_exploration_random
@@ -2736,7 +2742,7 @@ def train_top_down_mapping(
         initial_rng_state=initial_rng_state,
         route_options={
             **dict(result.effective_options.route_options or {}),
-            "model_type": normalized_model_type,
+            "model_type": model_type,
             "point_candidate_count": (
                 default_candidate_count(design_space.dimension)
                 if point_candidate_count is None
@@ -2763,7 +2769,7 @@ def train_top_down_mapping(
             None if initial_evaluation is None else initial_evaluation.metadata
         ),
         measure_choice=measure_choice,
-        model_type=normalized_model_type,
+        model_type=model_type,
         logging_level=logging_level,
         # Time the whole facade call: initial sampling runs before train_top_down starts.
         elapsed_seconds=time.perf_counter() - started,
