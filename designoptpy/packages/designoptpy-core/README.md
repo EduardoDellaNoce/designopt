@@ -351,6 +351,7 @@ Classification with `ConvexPolytope.classify`:
   A fixed factor of ten covers only `d <= 8`; the floor 10 keeps the earlier labels there.
   Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
 - `is_in_convex_hull_with_facet_normal` uses the same tolerance.
+  In place of `ptp(points)`, it uses the range of its facet reference points, or the supplied `coordinate_range`.
 - Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.
 - `ConvexPolytope.facet_deficits` returns the full sample-by-facet deficit matrix.
 
@@ -363,6 +364,17 @@ Facet offsets and scores:
 - With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores the deficit matrix with `variant_score_policy`.
   This is a `DeficitScoringPolicy` with weights and named or custom scorers. `None` selects `DeficitScoringPolicy()`.
   The labels do not change. The score then combines every facet instead of the closest one.
+- `coordinate_range` (default `None`) gives one finite nonnegative range per coordinate for the inferred tolerance.
+  It replaces the range `ptp(facet_points)` of the facet reference points in the term `|n| @ w`.
+  Pass the range of the hull points, so the allowance does not depend on which reference points the facets use.
+  It applies only to the inferred tolerance; together with an explicit `tolerance` it raises `ValueError`.
+- `membership_batch_size` (default `None`) is a positive maximum number of query rows per deficit batch.
+  Each batch forms its own deficit matrix, and the variant policy scores each batch separately.
+  A custom scorer must therefore score each row from its own deficits. `None` gives the policy every row in one call.
+  Without the variant score, a batch also holds at most `max(1, 2**21 // n_facets)` rows, about 16 MiB per float64 matrix.
+  Each deficit uses the fixed-order projection of its own row and facet, so labels and scores do not depend on the batch size.
+- Inputs that define no half-space raise `ValueError`: no facet, no coordinate, or a normal row of zeros.
+  A deficit that is not finite, for example after a large offset and tolerance overflow, also raises.
 
 Overflow and degenerate facets:
 

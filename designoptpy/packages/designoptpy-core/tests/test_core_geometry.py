@@ -774,6 +774,203 @@ def test_explicit_facet_tolerance_does_not_need_the_automatic_allowance() -> Non
         is_in_convex_hull_with_facet_normal(references, normals, queries, tolerance=None)
 
 
+# Square [0, 1]^2: facet reference points and inward normals of its four edges.
+_SQUARE_FACET_POINTS = [[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]]
+_SQUARE_INWARD_NORMALS = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]
+
+
+def test_coordinate_range_sets_the_automatic_facet_tolerance() -> None:
+    """Check that a supplied coordinate range replaces the facet range in the automatic tolerance.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The interval facets ``[0]`` and ``[1e-3]`` have the reference range ``1e-3``. The query
+    ``-1e-15`` lies ``1e-15`` outside the lower facet. With the range ``1`` the allowance is
+    ``10 * spacing(1)``, about ``2.2e-15``, so the query is inside. With the range ``1e-3``, or
+    without a range, the allowance is ``10 * spacing(1e-3)``, about ``2e-18``, so the query is
+    outside with the deficit ``1e-15 - 10 * spacing(1e-3)``. A distant query in the same call
+    does not enlarge the tolerance of the query ``2`` against the interval ``[0, 1]``.
+
+    Regression: The allowance ignores the supplied hull range.
+    """
+    references, normals, query = [[0.0], [1e-3]], [[1.0], [-1.0]], [[-1e-15]]
+    inside, score = is_in_convex_hull_with_facet_normal(
+        references, normals, query, coordinate_range=[1.0]
+    )
+    assert_array_equal(inside, [True])
+    assert_allclose(score, [1e-15 - 10.0 * np.spacing(1.0)], rtol=1e-12)
+    outside_score = 1e-15 - 10.0 * np.spacing(1e-3)
+    for coordinate_range in ([1e-3], None):
+        inside, score = is_in_convex_hull_with_facet_normal(
+            references, normals, query, coordinate_range=coordinate_range
+        )
+        assert_array_equal(inside, [False])
+        assert_allclose(score, [outside_score], rtol=1e-12)
+    with pytest.raises(ValueError, match="coordinate_range"):
+        is_in_convex_hull_with_facet_normal(references, normals, query, coordinate_range=[1.0, 1.0])
+    for queries in ([[2.0]], [[2.0], [1e16]]):
+        inside, _ = is_in_convex_hull_with_facet_normal([[0.0], [1.0]], [[1.0], [-1.0]], queries)
+        assert not inside[0]
+
+
+@pytest.mark.parametrize(
+    "variant_score_policy",
+    [None, DeficitScoringPolicy(score_good="worst-case")],
+    ids=["largest-deficit", "worst-case-variant"],
+)
+def test_facet_membership_does_not_depend_on_the_batch_size(
+    variant_score_policy: DeficitScoringPolicy | None,
+) -> None:
+    """Check that labels and scores of facet membership are the same for every batch size.
+
+    Parameters
+    ----------
+    variant_score_policy : DeficitScoringPolicy | None
+        ``None`` for the largest-deficit score, or the worst-case variant score.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each deficit is the fixed-order projection of its own query row and facet, and both scores
+    use only the deficits of their own row. Batches of one row, of two rows, and of all rows must
+    therefore give equal labels and bitwise equal scores.
+
+    Regression: Batching changes labels or scores.
+    """
+    queries = [[0.5, 0.5], [1.2, 0.5], [1.0, 0.25], [0.9, 0.1], [-0.5, 2.0]]
+    results = [
+        is_in_convex_hull_with_facet_normal(
+            _SQUARE_FACET_POINTS,
+            _SQUARE_INWARD_NORMALS,
+            queries,
+            compute_variant_score=variant_score_policy is not None,
+            variant_score_policy=variant_score_policy,
+            membership_batch_size=batch_size,
+        )
+        for batch_size in (1, 2, None)
+    ]
+    assert_array_equal(results[0][0], [True, False, True, True, False])
+    for labels, score in results[1:]:
+        assert_array_equal(labels, results[0][0])
+        assert_array_equal(score, results[0][1])
+
+
+def test_variant_scorer_receives_bounded_row_batches() -> None:
+    """Check that a custom variant scorer receives row batches no larger than the batch size.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The five queries lie inside the unit square, so every row reaches the custom scorer of the
+    inside rows. Batches of two rows give the scorer 2, 2, and 1 rows. The scorer returns the
+    largest deficit of each row, so the scores equal those of one unbatched call.
+
+    Regression: Callbacks receive more rows than the bound, or scores depend on the batch.
+    """
+    calls: list[int] = []
+
+    def largest_deficit(deficits: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """Record the row count of one call and return the largest deficit of each row.
+
+        Parameters
+        ----------
+        deficits : numpy.ndarray
+            Deficits of the inside rows of one batch, one column per facet.
+        weights : numpy.ndarray
+            One weight per facet; unused.
+
+        Returns
+        -------
+        numpy.ndarray
+            Largest deficit of each row.
+        """
+        del weights
+        calls.append(deficits.shape[0])
+        return np.asarray(np.max(deficits, axis=1))
+
+    queries = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+    policy = DeficitScoringPolicy(score_good=largest_deficit)
+    batched = is_in_convex_hull_with_facet_normal(
+        _SQUARE_FACET_POINTS,
+        _SQUARE_INWARD_NORMALS,
+        queries,
+        compute_variant_score=True,
+        variant_score_policy=policy,
+        membership_batch_size=2,
+    )
+    assert calls == [2, 2, 1]
+    unbatched = is_in_convex_hull_with_facet_normal(
+        _SQUARE_FACET_POINTS,
+        _SQUARE_INWARD_NORMALS,
+        queries,
+        compute_variant_score=True,
+        variant_score_policy=policy,
+    )
+    assert calls == [2, 2, 1, 5]
+    assert_array_equal(batched[0], unbatched[0])
+    assert_array_equal(batched[1], unbatched[1])
+
+
+def test_facet_membership_rejects_zero_normals_empty_facets_and_a_conflicting_range() -> None:
+    """Check that facet membership rejects inputs that define no half-space or ignore an option.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A zero normal row defines no half-space, and an empty facet list defines no hull. A
+    coordinate range applies only to the automatic tolerance, so it cannot be combined with an
+    explicit tolerance. A batch size is a positive integer count.
+
+    Regression: Inputs without a half-space accepted, or an option silently ignored.
+    """
+    with pytest.raises(ValueError, match="nonzero entry"):
+        is_in_convex_hull_with_facet_normal([[0.0, 0.0]], [[0.0, 0.0]], [[1.0, 1.0]])
+    with pytest.raises(ValueError, match="at least one facet"):
+        is_in_convex_hull_with_facet_normal(np.empty((0, 2)), np.empty((0, 2)), [[1.0, 1.0]])
+    with pytest.raises(ValueError, match="automatic tolerance"):
+        is_in_convex_hull_with_facet_normal(
+            [[0.0], [1.0]], [[1.0], [-1.0]], [[0.5]], tolerance=0.0, coordinate_range=[1.0]
+        )
+    with pytest.raises(ValueError, match="nonnegative"):
+        is_in_convex_hull_with_facet_normal(
+            [[0.0], [1.0]], [[1.0], [-1.0]], [[0.5]], coordinate_range=[-1.0]
+        )
+    with pytest.raises(ValueError, match="membership_batch_size"):
+        is_in_convex_hull_with_facet_normal(
+            [[0.0], [1.0]], [[1.0], [-1.0]], [[0.5]], membership_batch_size=0
+        )
+    with pytest.raises(TypeError, match="membership_batch_size"):
+        is_in_convex_hull_with_facet_normal(
+            [[0.0], [1.0]],
+            [[1.0], [-1.0]],
+            [[0.5]],
+            membership_batch_size=2.0,  # type: ignore[arg-type]
+        )
+
+
 def test_vertex_reference_points_and_unit_facet_normals() -> None:
     """Check vertex reference points and unit facet normals.
 

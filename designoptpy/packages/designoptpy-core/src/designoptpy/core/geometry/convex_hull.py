@@ -27,11 +27,18 @@ from designoptpy.core.arrays import (
     as_vector,
 )
 from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.validation import validate_integer
 
 # Target number of query-facet-coordinate differences held at once by the facet projections.
 # A block of 65,536 float64 values (512 KiB) stays in a typical processor cache. A block holds
 # at least one query row, so a row with more differences than this target forms its own block.
 _PROJECTION_BLOCK_ELEMENTS = 1 << 16
+
+# Largest number of query-facet entries in one batch of facet membership without a variant
+# score. Each float64 matrix of a batch (projections, allowances, deficits) then needs at most
+# 16 MiB. The cap bounds temporary storage only; every deficit is a property of its own query
+# row and facet, so labels and scores do not depend on it.
+_MEMBERSHIP_BATCH_ENTRIES = 1 << 21
 
 
 @overload
@@ -40,6 +47,8 @@ def _local_facet_projections(
     references: FloatArray,
     normals: FloatArray,
     hull_extent: None,
+    *,
+    row_offset: int = 0,
 ) -> tuple[FloatArray, None]:
     """Project local point differences onto facet normals for this typed result form.
 
@@ -51,6 +60,8 @@ def _local_facet_projections(
         Finite facet reference points and normals of shape ``(n_facets, n_dimensions)``.
     hull_extent : None
         Skip rounding allowances for explicit-tolerance or plane-placement calculations.
+    row_offset : int, default=0
+        Global row number of the first query row, added to the row named in an error.
 
     Returns
     -------
@@ -74,6 +85,8 @@ def _local_facet_projections(
     references: FloatArray,
     normals: FloatArray,
     hull_extent: FloatArray,
+    *,
+    row_offset: int = 0,
 ) -> tuple[FloatArray, FloatArray]:
     """Project local point differences onto facet normals for this typed result form.
 
@@ -86,6 +99,8 @@ def _local_facet_projections(
     hull_extent : numpy.ndarray
         Nonnegative widths of shape ``(n_dimensions,)``. Infinite widths are accepted as
         inputs but can produce a rejected nonfinite allowance.
+    row_offset : int, default=0
+        Global row number of the first query row, added to the row named in an error.
 
     Returns
     -------
@@ -108,6 +123,8 @@ def _local_facet_projections(
     references: FloatArray,
     normals: FloatArray,
     hull_extent: FloatArray | None,
+    *,
+    row_offset: int = 0,
 ) -> tuple[FloatArray, FloatArray | None]:
     """Project point differences onto facet normals and estimate local floating-point error.
 
@@ -123,6 +140,9 @@ def _local_facet_projections(
         accepted; the allowance check then reports it. ``None`` skips the rounding
         allowances, for a caller that does not use them: an explicit tolerance or a plane
         placement.
+    row_offset : int, default=0
+        Global row number of the first query row. A caller that passes one batch of a larger
+        query matrix gives the batch start, so an error names the row of the larger matrix.
 
     Returns
     -------
@@ -138,7 +158,7 @@ def _local_facet_projections(
     ValueError
         If a projection is not finite, or, when ``hull_extent`` is given, a rounding allowance
         is not finite. The two cases have distinct messages. Each message names the facet and
-        the query row.
+        the query row, counted from ``row_offset``.
 
     Notes
     -----
@@ -227,11 +247,13 @@ def _local_facet_projections(
                 tolerances[rows] = rounding_factor * np.abs(
                     np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
                 )
-    _require_finite_projections(projections, tolerances)
+    _require_finite_projections(projections, tolerances, row_offset=row_offset)
     return projections, tolerances
 
 
-def _require_finite_projections(projections: FloatArray, tolerances: FloatArray | None) -> None:
+def _require_finite_projections(
+    projections: FloatArray, tolerances: FloatArray | None, *, row_offset: int = 0
+) -> None:
     """Raise for the first facet, in facet order, with a nonfinite projection or allowance.
 
     Parameters
@@ -240,6 +262,8 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
         Signed projections of shape ``(n_queries, n_facets)``.
     tolerances : numpy.ndarray or None
         Rounding allowances of the same shape, or ``None`` when the caller forms none.
+    row_offset : int, default=0
+        Global row number of the first row, added to the row named in an error.
 
     Returns
     -------
@@ -252,7 +276,7 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
     ValueError
         At the first facet with a nonfinite value. A nonfinite projection of that facet is
         reported before a nonfinite allowance. The message names the facet and its first
-        failing query row.
+        failing query row, counted from ``row_offset``.
 
     Notes
     -----
@@ -269,12 +293,12 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
         return
     facet = int(failed_facets[0])
     if np.any(projection_failed[:, facet]):
-        query = int(np.flatnonzero(projection_failed[:, facet])[0])
+        query = row_offset + int(np.flatnonzero(projection_failed[:, facet])[0])
         raise ValueError(
             f"facet {facet} projection of query {query} is not finite, "
             "outside the supported numeric domain"
         )
-    query = int(np.flatnonzero(tolerance_failed[:, facet])[0])
+    query = row_offset + int(np.flatnonzero(tolerance_failed[:, facet])[0])
     raise ValueError(
         f"facet {facet} rounding allowance of query {query} is not "
         "finite, outside the supported numeric domain; rescale the coordinates or "
@@ -1148,8 +1172,10 @@ def is_in_convex_hull_with_facet_normal(
     *,
     tolerance: float | None = None,
     facet_offset: ArrayLike | None = None,
+    coordinate_range: ArrayLike | None = None,
     compute_variant_score: bool = False,
     variant_score_policy: DeficitScoringPolicy | None = None,
+    membership_batch_size: int | None = None,
 ) -> tuple[BoolArray, FloatArray]:
     """Classify points against inward-oriented facet reference points and normals.
 
@@ -1165,17 +1191,26 @@ def is_in_convex_hull_with_facet_normal(
     Parameters
     ----------
     facet_points, inward_normals : array_like
-        Equally shaped matrices with one reference point and inward normal per facet.
+        Equally shaped finite matrices ``(n_facets, n_dimensions)`` with one reference point and
+        inward normal per facet, ``n_facets >= 1`` and ``n_dimensions >= 1``. Every normal row
+        must have a nonzero entry.
     query_points : array_like
-        Query matrix with one sample per row.
+        Finite query matrix ``(n_queries, n_dimensions)`` with one sample per row. Zero rows are
+        allowed.
     tolerance : float, optional
-        Nonnegative projection tolerance; inferred from local hull geometry and
+        Nonnegative finite projection tolerance; inferred from local hull geometry and
         query-to-facet differences when omitted.
     facet_offset : array_like, optional
         Nonnegative finite outward shift of each facet plane in projection units, one value
         per facet. ``None`` shifts no plane. :func:`find_convex_hull_facet_normal_inside`
         returns the offsets that place each plane at the outermost hull point; with them,
         every hull point classifies inside for any tolerance.
+    coordinate_range : array_like, optional
+        One finite nonnegative range per coordinate, the width ``w`` of the inferred tolerance
+        in the Notes. ``None`` (default) uses the range ``ptp(facet_points)`` of the facet
+        reference points. A caller that knows the hull points passes their range, so the
+        allowance does not depend on which reference points the facets happen to use. It
+        applies only to the inferred tolerance, so it cannot be combined with ``tolerance``.
     compute_variant_score : bool, default=False
         Score the facet deficit matrix with ``variant_score_policy`` instead of taking the
         maximum facet deficit. Labels do not change.
@@ -1184,38 +1219,53 @@ def is_in_convex_hull_with_facet_normal(
         true. ``None`` selects ``DeficitScoringPolicy()``: inside rows score the negative
         weighted geometric mean of their facet margins, and outside rows the Euclidean norm of
         their positive facet deficits. A weight vector needs one weight per facet.
+    membership_batch_size : int, optional
+        Positive maximum number of query rows per deficit batch. Each batch forms its own
+        deficit matrix, with one value per batch row and facet. The variant policy scores
+        each batch separately, so a custom scorer must score each row from its own deficits.
+        ``None`` (default) gives the variant policy every row in one call. Labels and scores do
+        not depend on the batch size.
 
     Returns
     -------
     inside : numpy.ndarray
-        Boolean membership labels.
+        Boolean membership labels of shape ``(n_queries,)``.
     score : numpy.ndarray
-        Maximum tolerance-adjusted facet deficit, or the variant aggregate score. Each
-        deficit is the negative inward projection minus the facet offset and its applicable
-        tolerance.
+        Maximum tolerance-adjusted facet deficit, or the variant aggregate score, shape
+        ``(n_queries,)``. Each deficit is the negative inward projection minus the facet offset
+        and its applicable tolerance. A nonpositive maximum deficit means inside.
 
     Raises
     ------
     TypeError
-        If ``variant_score_policy`` is neither ``DeficitScoringPolicy`` nor ``None``.
+        If ``variant_score_policy`` is neither ``DeficitScoringPolicy`` nor ``None``, or if
+        ``membership_batch_size`` is a Boolean or not an integer.
     ValueError
         If the arrays are not finite, the facet matrices differ in shape, or the query width
         differs. Also if ``tolerance`` is negative or not finite, or ``facet_offset`` is not
-        one nonnegative finite value per facet. Also if a facet projection is not finite. This
-        error replaces a NaN score and a false label for a query-to-facet difference that
-        overflows. With an omitted tolerance, also if the rounding allowance of a facet
-        projection is not finite; an explicit tolerance does not use that allowance. The
-        variant policy also raises ``ValueError`` for invalid weights or scorer results.
+        one nonnegative finite value per facet. Also if there is no facet or no coordinate, a
+        normal row is zero, ``coordinate_range`` is not one finite nonnegative value per
+        coordinate or is combined with ``tolerance``, or ``membership_batch_size`` is below
+        one. Also if a facet projection is not finite. This error replaces a NaN score and a
+        false label for a query-to-facet difference that overflows. With an omitted tolerance,
+        also if the rounding allowance of a facet projection is not finite; an explicit
+        tolerance does not use that allowance. Also if a deficit is not finite, for example
+        when a large offset and tolerance overflow. Each of these messages names the facet and
+        the query row of ``query_points``. The variant policy also raises ``ValueError`` for
+        invalid weights or scorer results.
 
     Notes
     -----
     The inferred tolerance of facet ``f`` and query ``q`` is
-    ``max(10, d + 2) * spacing(max(|q - p_f| @ |n_f|, |n_f| @ ptp(facet_points)))`` for ``d``
-    dimensions. It bounds the rounding error of the dot product ``(q - p_f) @ n_f``, the
-    forward error bound ``gamma_(d+1)`` of a dot product with rounded differences. Each facet
-    uses its own projected scale. A point beyond the rounding error of a short facet is
-    therefore outside, also when another hull coordinate is much wider. The
-    local difference ``q - p_f`` keeps the tolerance independent of a common translation.
+    ``max(10, d + 2) * spacing(max(|q - p_f| @ |n_f|, |n_f| @ w, tiny))`` for ``d``
+    dimensions, the coordinate range ``w`` (``coordinate_range``, or ``ptp(facet_points)``), and
+    the smallest positive normal float64 ``tiny``. It bounds the rounding error of the dot
+    product ``(q - p_f) @ n_f``, the forward error bound ``gamma_(d+1)`` of a dot product with
+    rounded differences. The term ``|n_f| @ w`` covers the rounding of the facet data and keeps
+    the allowance positive at the reference point. Each facet uses its own projected scale. A
+    point beyond the rounding error of a short facet is therefore outside, also when another
+    hull coordinate is much wider. The local difference ``q - p_f`` keeps the tolerance
+    independent of a common translation.
     An explicit ``tolerance`` is absolute and has the units of the projection. It replaces the
     inferred tolerance, so the function does not form the inferred tolerance and does not
     require it to be finite. A finite deficit then gives a correct label also when the
@@ -1225,6 +1275,18 @@ def is_in_convex_hull_with_facet_normal(
     point slightly outside its own facet plane; the offset restores that point to the inside.
     The projection adds its coordinate products in a fixed order, so a hull point gets the
     projection that defined its offset in every batch.
+
+    Batches: the function processes the queries in consecutive row batches of at most
+    ``membership_batch_size`` rows. Without the variant score, a batch also holds at most
+    ``max(1, 2**21 // n_facets)`` rows, about ``2**21`` query-facet entries or 16 MiB per
+    float64 matrix. This automatic cap bounds the temporary storage of a large call. With the
+    variant score, only ``membership_batch_size`` bounds the batches, so the scorer receives
+    every row in one call by default. Every deficit uses the fixed-order projection of its
+    own query row and facet, so no deficit depends on the other rows of a call. The built-in
+    scorers score each row from its own deficits. Labels and scores are therefore the same
+    for every batch size; this is batch independence. With several batches, an error names
+    the first failing facet of the first failing batch. Zero query rows give empty labels
+    and scores; the variant policy then scores a ``(0, n_facets)`` matrix.
     """
 
     if variant_score_policy is not None and not isinstance(
@@ -1236,33 +1298,123 @@ def is_in_convex_hull_with_facet_normal(
     queries = as_samples(query_points)
     if references.shape != normals.shape or queries.shape[1] != references.shape[1]:
         raise ValueError("facet and query dimensions are incompatible")
+    n_facets, n_dimensions = references.shape
     if facet_offset is None:
-        offsets = np.zeros(references.shape[0], dtype=np.float64)
+        offsets = np.zeros(n_facets, dtype=np.float64)
     else:
-        offsets = as_vector(facet_offset, name="facet_offset", size=references.shape[0])
+        offsets = as_vector(facet_offset, name="facet_offset", size=n_facets)
         if np.any(offsets < 0.0):
             raise ValueError("facet_offset must be nonnegative")
-    tolerance_value: FloatArray | float
-    if tolerance is None:
-        # The automatic tolerance needs the range of the facet references. An overflow
-        # reaches the owned allowance error instead of a RuntimeWarning.
-        with np.errstate(over="ignore"):
-            reference_extent = np.ptp(references, axis=0)
-        inward_projection, tolerance_value = _local_facet_projections(
-            queries, references, normals, reference_extent
+    if tolerance is not None and (tolerance < 0 or not np.isfinite(tolerance)):
+        raise ValueError("tolerance must be finite and nonnegative")
+    # Without a facet or a coordinate, and with a zero normal, no half-space is defined.
+    if n_facets == 0 or n_dimensions == 0:
+        raise ValueError(
+            "facet_points must contain at least one facet with at least one coordinate"
         )
-    else:
-        if tolerance < 0 or not np.isfinite(tolerance):
-            raise ValueError("tolerance must be finite and nonnegative")
-        # An explicit tolerance uses no rounding allowance, so none is formed or checked.
-        inward_projection, _ = _local_facet_projections(queries, references, normals, None)
-        tolerance_value = tolerance
-    # Shift each plane outward by its offset before the tolerance applies.
-    deficits = -inward_projection - offsets - tolerance_value
+    if np.any(np.all(normals == 0.0, axis=1)):
+        raise ValueError("inward_normals must have a nonzero entry in every row")
+    supplied_range: FloatArray | None = None
+    if coordinate_range is not None:
+        supplied_range = as_vector(coordinate_range, name="coordinate_range", size=n_dimensions)
+        if np.any(supplied_range < 0.0):
+            raise ValueError("coordinate_range must be nonnegative")
+        if tolerance is not None:
+            raise ValueError(
+                "coordinate_range applies only to the automatic tolerance; omit it with an "
+                "explicit tolerance"
+            )
+    batch_limit = (
+        None
+        if membership_batch_size is None
+        else validate_integer(membership_batch_size, "membership_batch_size", minimum=1)
+    )
+    policy: DeficitScoringPolicy | None = None
     if compute_variant_score:
         policy = DeficitScoringPolicy() if variant_score_policy is None else variant_score_policy
-        return policy.score(deficits)
-    return np.all(deficits <= 0, axis=1), np.max(deficits, axis=1)
+    # The automatic tolerance uses the supplied range, or else the range of the facet
+    # references; an explicit tolerance does not use it. An overflow of the reference range
+    # reaches the owned allowance error instead of a RuntimeWarning.
+    if supplied_range is None:
+        with np.errstate(over="ignore"):
+            extent = np.ptp(references, axis=0)
+    else:
+        extent = supplied_range
+
+    n_queries = queries.shape[0]
+    batch_rows = n_queries if batch_limit is None else min(batch_limit, n_queries)
+    if policy is None:
+        # Without the variant score, the cap bounds the temporary storage of one batch.
+        batch_rows = min(batch_rows, max(1, _MEMBERSHIP_BATCH_ENTRIES // n_facets))
+    batch_rows = max(batch_rows, 1)
+    inside = np.empty(n_queries, dtype=np.bool_)
+    score = np.empty(n_queries, dtype=np.float64)
+    # Zero query rows form one empty batch, so the variant policy still scores a
+    # (0, n_facets) matrix.
+    batch_starts = range(0, n_queries, batch_rows) if n_queries > 0 else range(1)
+    tolerance_value: FloatArray | float
+    for start in batch_starts:
+        batch = slice(start, start + batch_rows)
+        if tolerance is None:
+            projection, tolerance_value = _local_facet_projections(
+                queries[batch], references, normals, extent, row_offset=start
+            )
+        else:
+            # An explicit tolerance uses no rounding allowance, so none is formed or checked.
+            projection, _ = _local_facet_projections(
+                queries[batch], references, normals, None, row_offset=start
+            )
+            tolerance_value = tolerance
+        # Shift each plane outward by its offset before the tolerance applies. Only a large
+        # offset and tolerance can overflow here; the check below reports it.
+        with np.errstate(over="ignore"):
+            deficits = -projection - offsets - tolerance_value
+        _require_finite_deficits(deficits, row_offset=start)
+        if policy is None:
+            inside[batch] = np.all(deficits <= 0, axis=1)
+            score[batch] = np.max(deficits, axis=1)
+        else:
+            inside[batch], score[batch] = policy.score(deficits)
+    return inside, score
+
+
+def _require_finite_deficits(deficits: FloatArray, *, row_offset: int) -> None:
+    """Raise for the first facet, in facet order, with a nonfinite deficit.
+
+    Parameters
+    ----------
+    deficits : numpy.ndarray
+        Facet deficits of shape ``(n_rows, n_facets)`` of one query batch.
+    row_offset : int
+        Global row number of the first batch row, added to the row named in the error.
+
+    Returns
+    -------
+    None
+        The call returns only when every deficit is finite. No array is changed.
+
+    Raises
+    ------
+    ValueError
+        At the first facet with a nonfinite deficit. The message names the facet and its first
+        failing query row, counted from ``row_offset``.
+
+    Notes
+    -----
+    The projections, allowances, offsets, and tolerance are finite when this check runs. A
+    deficit ``-projection - offset - tolerance`` can still overflow to ``-inf``. A label from it
+    would hide an arithmetic failure, so the function raises instead.
+    """
+    failed = ~np.isfinite(deficits)
+    failed_facets = np.flatnonzero(np.any(failed, axis=0))
+    if failed_facets.size == 0:
+        return
+    facet = int(failed_facets[0])
+    query = row_offset + int(np.flatnonzero(failed[:, facet])[0])
+    raise ValueError(
+        f"facet {facet} deficit of query {query} is not finite, outside the supported numeric "
+        "domain; rescale the coordinates or reduce the offsets and the tolerance"
+    )
 
 
 def is_in_convex_hull_linear_programming(

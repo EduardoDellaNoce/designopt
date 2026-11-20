@@ -94,6 +94,23 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   appears. The rank error now also states the rank. Both errors are `ValueError`. The rank decision changes only for a
   singular value within one rounding of the tolerance, because the tolerance multiplies `s_max * (max(n, d) * eps)`
   instead of `(s_max * max(n, d)) * eps`. Reason: one rank rule for the public function and the hull.
+- `is_in_convex_hull_with_facet_normal` gains two keyword options. `coordinate_range` (default `None`) supplies one finite
+  nonnegative range per coordinate for the inferred tolerance, in place of the range of the facet reference points; a
+  caller that knows the hull points passes their range, so the allowance does not depend on the chosen reference points.
+  It raises `ValueError` together with an explicit `tolerance`, so no input is ignored. `membership_batch_size` (default
+  `None`) bounds the query rows of one deficit batch; the variant policy scores each batch separately, so a custom scorer
+  receives at most that many rows per call. Without the variant score, a batch also holds at most `2**21 // n_facets`
+  rows (at least one), about 16 MiB per float64 matrix. Labels and scores do not depend on the batch size, because each
+  deficit uses the fixed-order projection of its own row and facet. Before, the range always came from the facet
+  references, and one deficit matrix held every query row. An error now names the query row of the whole call also
+  when it occurs in a later batch.
+- Result-signal change: `is_in_convex_hull_with_facet_normal` raises `ValueError` for inputs that define no half-space.
+  Before, a normal row of zeros passed every query at that facet (for example `facet_points=[[0, 0]]`,
+  `inward_normals=[[0, 0]]`, and the query `[[1, 1]]` gave the label true and the score `-5e-323`), and zero facets raised
+  a NumPy `ValueError` with the unrelated message "zero-size array to reduction operation maximum which has no
+  identity". A deficit that is not finite now also raises; only `-inf` can occur, from a large offset and tolerance, and
+  before, such a row was labeled inside with the score `-inf`. Reason: a zero normal defines no half-space, and an
+  overflowing deficit is an arithmetic failure, not a label.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
