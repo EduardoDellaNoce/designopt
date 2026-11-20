@@ -105,6 +105,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods._gradient import objective_change_within_tolerance
 from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
@@ -228,48 +229,77 @@ def best_objective_change(
     state: PopulationState,
     *,
     tolerance: float = 1e-6,
+    relative_tolerance: float = 0.0,
 ) -> bool:
-    """Return whether successive best objective values differ by at most tolerance.
+    """Return whether successive best objective values differ by at most a combined tolerance.
 
     If either preceding best design or preceding best objective is unavailable, the function
-    returns False. Otherwise it compares successive best scalar objective values. It reads
-    ``state.optimum_objective_value``, ``state.optimum_objective_value_previous``, and the
-    presence of ``state.optimum_candidate_previous``.
+    returns False. Otherwise it returns True when
+
+    ``|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)``,
+
+    with the current best objective ``f`` and the previous best objective ``f_prev``. A NaN or
+    infinite best objective gives False. It reads ``state.optimum_objective_value``,
+    ``state.optimum_objective_value_previous``, and the presence of
+    ``state.optimum_candidate_previous``.
+
+    The decision is that of :func:`~designoptpy.point.objective_change_within_tolerance`, the
+    objective-change stop rule of the local methods. Its relative branch divides the change and
+    the allowance by ``max(|f|, |f_prev|)``, so values near the float64 limit cannot pass through
+    ``inf <= inf``. With ``relative_tolerance=0`` it compares ``abs(f - f_prev) <= tolerance``,
+    the absolute rule. A small change of the best objective shows that the search stagnates; it
+    proves neither a global minimum nor stationarity.
+
+    Select the relative test with ``convergence_function=best_objective_change`` and
+    ``convergence_options={"tolerance": 0.0, "relative_tolerance": 1e-8}``. Pass the options
+    through ``convergence_options``: a ``functools.partial`` wrapper loses the identity that
+    ``skip_infeasible_objectives`` requires. The default criterion of a one-member population
+    keeps its absolute rule; a relative test selects this criterion explicitly.
 
     Parameters
     ----------
     state : PopulationState
         Generation state supplied by the population method.
     tolerance : float
-        Maximum permitted absolute change in the best objective value between
-        successive generations.
+        Maximum permitted absolute change in the best objective value between successive
+        generations; finite and nonnegative, default ``1e-6``.
+    relative_tolerance : float
+        Maximum change relative to the larger of the two best-objective magnitudes; finite and
+        nonnegative, default ``0.0``, which keeps the absolute rule. With ``tolerance=0`` and a
+        positive value, a positive rescaling of the objective does not change the decision.
 
     Returns
     -------
     bool
-        ``True`` when a preceding best design and objective are available and
-        the absolute change in best objective is no greater than ``tolerance``;
-        otherwise ``False``.
+        ``True`` when a preceding best design and objective are available and the change in
+        best objective lies within the combined tolerance; otherwise ``False``.
 
     Raises
     ------
+    TypeError
+        If a tolerance or a best objective is not one real number.
     ValueError
-        If tolerance is negative or not finite.
+        If a tolerance is negative or not finite. The check runs also without a previous best,
+        so an invalid value fails in the first generation.
     """
 
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
+    relative_tolerance = _as_real_scalar(relative_tolerance, name="relative_tolerance")
+    if relative_tolerance < 0.0 or not np.isfinite(relative_tolerance):
+        raise ValueError("relative_tolerance must be finite and nonnegative.")
     if state.optimum_candidate_previous is None or state.optimum_objective_value_previous is None:
         return False
-    return (
-        abs(
-            _as_real_scalar(state.optimum_objective_value, name="optimum_objective_value")
-            - _as_real_scalar(
-                state.optimum_objective_value_previous, name="optimum_objective_value_previous"
-            )
-        )
-        <= tolerance
+    current = _as_real_scalar(state.optimum_objective_value, name="optimum_objective_value")
+    previous = _as_real_scalar(
+        state.optimum_objective_value_previous, name="optimum_objective_value_previous"
+    )
+    return objective_change_within_tolerance(
+        previous,
+        current,
+        absolute_tolerance=tolerance,
+        relative_tolerance=relative_tolerance,
     )
 
 

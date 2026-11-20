@@ -266,6 +266,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   with `tolerance=0`, a positive rescaling of the objective does not change the decision.
   A positive relative tolerance compares the change and the allowance after division by that magnitude, so values near the float64 limit cannot pass through `inf <= inf`.
   The zero default keeps the absolute rule bit for bit, so no result changes. A custom `convergence_function` still receives only the absolute tolerance.
+- New keyword `relative_tolerance` (default `0.0`) of the population criterion `best_objective_change`.
+  Before, it compared the best objectives of successive generations with an absolute tolerance only.
+  It now applies the rule of `objective_change_within_tolerance`; select it with `convergence_function=best_objective_change` and both tolerances in `convergence_options`.
+  An invalid `relative_tolerance` raises `ValueError` also in the first generation. The zero default gives the same decisions as before.
+  The default criterion of a one-member population stays absolute.
 - New option `LevenbergMarquardtOptions.spectral_steps` (default False).
   Before, every trial stacked `[J_F; sqrt(damping) I]` and solved it with `lstsq`, also after a rejected trial with the same Jacobian.
   With the option, one singular-value decomposition per linearization gives every damped step through the filter factors `s / (s**2 + damping)`,

@@ -795,7 +795,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Method or setting | Options and defaults |
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
-| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
+| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives with `tolerance` (`1e-6`) and `relative_tolerance` (`0`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -1184,6 +1184,10 @@ It holds the one-based `iteration` and the current and previous best candidate, 
 A previous state is `None` when it is unavailable.
 `population_objective_range` compares the largest and smallest current objectives.
 `best_objective_change` compares the best objectives of successive generations.
+It passes when `|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)`, with the defaults `tolerance=1e-6` and `relative_tolerance=0` (the absolute rule); this is the rule of `objective_change_within_tolerance`.
+Select a relative test with `convergence_function=best_objective_change` and `convergence_options={"tolerance": 0.0, "relative_tolerance": 1e-8}`.
+Pass the tolerances through `convergence_options`, because a `functools.partial` wrapper is not the supported criterion that `skip_infeasible_objectives` requires.
+The default criterion of a one-member population keeps its absolute rule.
 A supplied criterion replaces the default objective-range test, so `population_tolerance` is not used.
 Under `constraint_selection="feasible-first"`, a true value of the criterion counts only when every member is feasible.
 
