@@ -639,16 +639,35 @@ Default surrogate:
   A coordinate whose deviation is below `sqrt(eps)` (about `1.49e-8`) stays in design units (center 0, scale 1).
 - The likelihood fit, the model, and its predictions use this one input transformation.
   Predictions therefore do not depend on the response units or on the units of a coordinate whose deviation is at least `sqrt(eps)`.
-- Each fit runs one three-parameter L-BFGS-B search with the lower bounds below, so fitting costs more than a fixed kernel. It searches one kernel family and does not select a basis.
+- Each fit runs one L-BFGS-B search with three parameters, four with `kernel="rational_quadratic"`, and the lower bounds below, so fitting costs more than a fixed kernel.
+  `kernel` and `basis` fix the family (see "Kernel and basis families" below). The fit does not search families or per-coordinate length scales.
 - By default (`likelihood_gradient="finite_difference"`), SciPy estimates the likelihood gradient by forward differences: four likelihood evaluations per gradient, each with a new distance matrix and a factorization.
   `likelihood_gradient="analytic"` computes the squared distances of the standardized designs once per fit and passes the exact gradient `0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)`.
   The constant mean is profiled out, so this partial derivative is the derivative of the profile likelihood.
+  It requires the default family (`kernel="squared_exponential"`, `basis="constant"`).
   Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.
+
+Kernel and basis families:
+
+- `BayesianOptions`, `GaussianProcess`, and `GaussianProcess.fit` take `kernel`, `basis`, and `rational_quadratic_alpha`. The objective model and every surrogate constraint model use the same family.
+- With the scaled distance `r = ||u - u'|| / length_scale` of two standardized designs, the kernel correlations are:
+  - `"squared_exponential"` (default): `exp(-r**2 / 2)`, the smoothest surface;
+  - `"exponential"`: `exp(-r)`, a continuous but rough surface;
+  - `"matern32"`: `(1 + sqrt(3) r) exp(-sqrt(3) r)`, once differentiable;
+  - `"matern52"`: `(1 + sqrt(5) r + 5 r**2 / 3) exp(-sqrt(5) r)`, twice differentiable;
+  - `"rational_quadratic"`: `(1 + r**2 / (2 alpha))**(-alpha)`, a mixture of length scales. `rational_quadratic_alpha` is the start (or the fixed value) of the shape `alpha`, default 1. It is valid only with this kernel.
+- The basis sets the prior mean `h(u)' beta` on the standardized designs `u`: `"zero"` (no trend), `"constant"` (default, `[1]`), `"linear"` (`[1, u]`), or `"quadratic"` (`[1, u, u**2]`, no cross products).
+  The fit profiles the coefficients `beta` by generalized least squares; `GaussianProcess.basis_coefficients` reports them in standardized response units.
+  `GaussianProcess.constant_mean` is the response-unit constant of the constant basis and `None` for every other basis.
+- The `"zero"` basis does not center the responses, so its prior mean is zero in response units. It assumes responses that vary around zero. The other bases center the responses by their mean, which their intercept absorbs.
+- A basis with more columns than training rows, or with dependent columns, is not identified. The coefficients are then the minimum-norm least-squares solution.
+- The analytic likelihood and acquisition gradients require the default family; another family raises `ValueError`.
+- Tradeoff: a fixed family is cheaper and repeats without random choices, but it can fit a response worse than a searched family. A `model_trainer` can supply a model of another family or with per-coordinate length scales.
 
 Bounds and starting values:
 
 - The noise standard deviation has the lower bound `max(1e-3, 0.01 * std(y))` in response units (`noise_standard_deviation_lower_bound`).
-- The length scale (standardized design units) and the signal standard deviation (response units) are at least `1e-6`, the values to which the squared-exponential kernel clips them. No setting has an upper bound.
+- The fit searches the length scale (standardized design units) and the signal standard deviation (response units) with the lower bound `1e-6` for every kernel family, and the fitted rational-quadratic shape with the lower bound `1e-6`. These are bounds of the search; no kernel clips a value. No setting has an upper bound.
 - `kernel_length_scale`, `signal_variance`, and `noise` are starting values in standardized units. They set where the search begins and do not limit the fitted values.
 - Their default `None` uses a data-based start:
   - length scale `max(1e-3, mean column standard deviation of the standardized designs)`, which is 1 unless a coordinate is near-constant;
@@ -680,8 +699,13 @@ Acquisition and uncertainty:
 - `acquisition_gradient="analytic"` passes the exact gradient of expected improvement or probability of improvement through the Gaussian-process prediction.
   The chain rule includes the input standardization and the response scaling: `dEI/dx = -Phi(z) * dmean/dx + phi(z) * dsigma/dx` and `dPI/dx = phi(z) * (dI/dx - z * dsigma/dx) / sigma`.
   One SLSQP request then costs one value-and-gradient evaluation, and one batched call scores the optimized candidates.
-  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
+  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model of the default family.
   Tradeoff: the SLSQP iterates follow another gradient, so candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
+- With `retain_trial_points=True` (default), each `BayesianIteration` keeps `acquisition_optimizer_outputs`: one `AcquisitionOptimizerOutput` per trial start, in start order.
+  It holds the optimizer's design before clipping, the final negative acquisition, the convergence flag, the termination text, the iterations, and the acquisition calls.
+  The built-in SLSQP search reports every field. A custom optimizer that returns only a design reports no evidence, so these fields are `None`, never `False` or zero.
+  The stored score `predicted_improvement` is the acquisition at the clipped candidate, so it can differ from `-negative_acquisition` when the optimizer left the bounds.
+  With `retain_trial_points=False`, the tuple is empty, as the trial and candidate arrays.
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
@@ -1248,6 +1272,9 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
 | Bayesian `sampling_function` | `sampling_function(bounds, count, rng, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
+| Bayesian `acquisition_function` | `acquisition_function(points, model, current_best, exploration)` returns one finite nonnegative score per design. Larger scores have priority. |
+| Bayesian `acquisition_optimizer` | `acquisition_optimizer(negative_acquisition, start, bounds, constraints)` returns a design vector or an `AcquisitionOptimizerOutput`. `start` is a copy. `constraints` is a tuple of SciPy dictionaries: `"ineq"` values must be nonnegative and `"eq"` values zero. The solver clips the design to the bounds. A value that cannot be converted to a real array, for example a `dict` or a nonnumeric string, raises `TypeError`. |
+| Bayesian `exploration_update` | `exploration_update(initial, current, iteration)` returns the next finite nonnegative exploration offset. The solver calls it from iteration 2. Return `current` for a constant schedule. |
 | Sampling `sampling_function` | `sampling_optimization(problem, sampling_function=..., sampling_options=...)` calls `sampling_function(problem, remaining_count, rng, sampling_options)`, which returns `remaining_count` design rows. `SamplingOptions` holds no sampler. |
 
 `point` is an independent copy of one design vector.

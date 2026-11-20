@@ -59,15 +59,24 @@ uncertainty scale follow the responses. EI and PI use the predictive variance, a
 likelihood calibrates that variance. A search that minimizes a cross-validation loss would tune only
 the mean.
 
-Tradeoff: the default fits one kernel family. It does not search basis and kernel families with a
-nested hyperparameter search, so it is cheaper and less thorough. Each fit costs about
-n**3/3 operations per likelihood evaluation and 8*n**2 bytes for n training rows;
-``max_training_samples`` limits n.
+The default fits one isotropic squared-exponential kernel with a constant mean. ``kernel`` and
+``basis`` select another family: the exponential, Matern 3/2, Matern 5/2, or rational-quadratic
+kernel, and the zero, linear, or pure quadratic mean basis. The solver does not search families
+or per-coordinate length scales; a ``model_trainer`` can supply such a model. Tradeoff: a fixed
+family is cheaper and repeats without random choices, but it can fit a response worse than a
+searched family. Limits: a basis with more columns than training rows is not identified (the
+fit uses minimum-norm coefficients), and the zero basis assumes responses that vary around
+zero. Each fit costs about n**3/3 operations per likelihood evaluation and 8*n**2 bytes for n
+training rows; ``max_training_samples`` limits n.
 
 Acquisition uses the surrogate estimates to balance predicted improvement and uncertain regions.
 The exploration offset subtracts from the improvement target and halves after the first iteration
 by default. SciPy sequential least squares programming (SLSQP) is the default acquisition
-optimizer. Direct constraint checks or surrogate constraint means restrict acquisition; actual
+optimizer. When ``retain_trial_points`` is true, the record of each iteration keeps the
+optimizer evidence of every start (:class:`AcquisitionOptimizerOutput`): the design,
+convergence, termination text, iterations, and acquisition calls. A custom optimizer that
+returns only a design reports this evidence as unavailable (None).
+Direct constraint checks or surrogate constraint means restrict acquisition; actual
 residuals qualify the incumbent. The result retains the selected observation index and its original
 constraint residuals. Repeated coordinates remain distinct observations; final qualification does
 not combine a recorded objective with a fresh constraint-only measurement. Surrogate mean
@@ -116,7 +125,7 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeResult, minimize
 from scipy.special import ndtr
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
@@ -148,6 +157,24 @@ _KERNEL_SCALE_FLOOR = 1e-6
 # Floor of the data-based start values, and the offset of a fitted noise start: a fitted noise
 # standard deviation starts at least this far above its lower bound, not on the bound.
 _START_FLOOR = 1e-3
+
+# Kernel families of the point Gaussian process: the correlation as a function of the scaled
+# distance between two standardized designs. One length scale is shared by all coordinates.
+type GaussianKernelName = Literal[
+    "squared_exponential", "exponential", "matern32", "matern52", "rational_quadratic"
+]
+# Mean-basis families of the point Gaussian process: the trend columns on standardized designs.
+type GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
+_KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+)
+_BASIS_NAMES: tuple[GaussianBasisName, ...] = ("zero", "constant", "linear", "quadratic")
+# The exact gradients of the likelihood and the acquisition use the formulas of this family.
+_ANALYTIC_FAMILY_TEXT = "kernel='squared_exponential' and basis='constant'"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -218,8 +245,8 @@ class BayesianOptions(ImmutableArrayRecord):
         Random generator of the initial and trial design samples: a NumPy Generator, a
         nonnegative integer seed, or None for fresh operating-system entropy.
     kernel_length_scale : float | None
-        Starting (or fixed) length scale of the squared-exponential kernel in standardized
-        design units. Finite and positive when supplied. None (default) uses the
+        Starting (or fixed) shared length scale of the kernel in standardized design units.
+        Finite and positive when supplied. None (default) uses the
         data-based value ``max(1e-3, mean column standard deviation of the standardized
         designs)``, which is 1 unless a coordinate is near-constant.
     signal_variance : float | None
@@ -263,8 +290,9 @@ class BayesianOptions(ImmutableArrayRecord):
         :meth:`GaussianProcess.fit`. The default ``'finite_difference'`` keeps the SciPy
         forward differences. ``'analytic'`` computes the squared distances once per fit and
         passes the exact likelihood gradient, with one factorization and one inverse per
-        evaluation. Tradeoff: the fitted settings can differ within the optimizer tolerance, so
-        a seeded run can differ from the default.
+        evaluation. It requires the default family, ``kernel='squared_exponential'`` and
+        ``basis='constant'``. Tradeoff: the fitted settings can differ within the optimizer
+        tolerance, so a seeded run can differ from the default.
     acquisition_max_iterations : int
         Maximum number of optimizer iterations used when maximizing the
         acquisition function. A positive integer.
@@ -276,11 +304,12 @@ class BayesianOptions(ImmutableArrayRecord):
         :func:`probability_of_improvement` through the :class:`GaussianProcess` prediction,
         with one value-and-gradient evaluation per SLSQP request, and scores the optimized
         candidates in one batched acquisition call. It requires a built-in acquisition, the
-        built-in SLSQP search, and a model of type :class:`GaussianProcess` (the built-in fit, or
-        a ``model_trainer`` that returns one). Tradeoff: the SLSQP iterates follow another
-        gradient, so the candidate designs, their scores, and therefore a seeded run can differ
-        from the default in low-order digits, and then in the evaluated designs. The default
-        keeps the finite differences and their results.
+        built-in SLSQP search, the default family (``kernel='squared_exponential'`` and
+        ``basis='constant'``), and a model of type :class:`GaussianProcess` of that family (the
+        built-in fit, or a ``model_trainer`` that returns one). Tradeoff: the SLSQP iterates
+        follow another gradient, so the candidate designs, their scores, and therefore a seeded
+        run can differ from the default in low-order digits, and then in the evaluated designs.
+        The default keeps the finite differences and their results.
     max_training_samples : int | None
         Number of newest observations used for each model fit, or None (default) for all. A
         positive integer when supplied. Incumbent selection and repeat exclusion always use all
@@ -302,6 +331,26 @@ class BayesianOptions(ImmutableArrayRecord):
         iteration that finds no unevaluated candidate. A true return value requests termination.
         The status is then STOPPED with ``success=False``, also when the incumbent or a fresh
         final observation reaches ``objective_threshold``.
+    kernel : GaussianKernelName
+        Kernel family of every built-in model (objective and surrogate constraints):
+        ``'squared_exponential'`` (default), ``'exponential'``, ``'matern32'``, ``'matern52'``,
+        or ``'rational_quadratic'``. With the scaled distance ``r`` between two standardized
+        designs (one shared length scale), the correlations are ``exp(-r**2 / 2)``,
+        ``exp(-r)``, ``(1 + sqrt(3) r) exp(-sqrt(3) r)``,
+        ``(1 + sqrt(5) r + 5 r**2 / 3) exp(-sqrt(5) r)``, and
+        ``(1 + r**2 / (2 alpha))**(-alpha)``. The squared exponential gives the smoothest
+        surface; the exponential gives a continuous but rough one; the Matern kernels lie in
+        between; the rational quadratic mixes length scales. See :class:`GaussianProcess`.
+    basis : GaussianBasisName
+        Mean basis of every built-in model: ``'zero'`` (zero prior mean in response units),
+        ``'constant'`` (default), ``'linear'`` (``[1, u]``), or ``'quadratic'``
+        (``[1, u, u**2]``, no cross products) on the standardized designs ``u``. The fit
+        profiles the basis coefficients by generalized least squares.
+    rational_quadratic_alpha : float | None
+        Starting (or fixed) shape ``alpha`` of the rational-quadratic kernel. Finite and positive
+        when supplied; only valid with ``kernel='rational_quadratic'``. None (default) starts at
+        1. With fit_hyperparameters=True the fit also chooses the shape, with the lower bound
+        ``1e-6``.
     """
 
     allow_repeated_evaluations: bool = False
@@ -330,6 +379,9 @@ class BayesianOptions(ImmutableArrayRecord):
     max_training_samples: int | None = None
     reevaluate_final_candidate: bool = False
     stop_callback: StopCallback | None = None
+    kernel: GaussianKernelName = "squared_exponential"
+    basis: GaussianBasisName = "constant"
+    rational_quadratic_alpha: float | None = None
 
     def __post_init__(self) -> None:
         """Validate acquisition budgets, kernel starting values, callbacks, and retention controls.
@@ -412,6 +464,12 @@ class BayesianOptions(ImmutableArrayRecord):
             raise TypeError("use_surrogate_constraints and fit_hyperparameters must be booleans.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        _resolved_family(self.kernel, self.basis, self.rational_quadratic_alpha)
+        default_family = self.kernel == "squared_exponential" and self.basis == "constant"
+        if self.likelihood_gradient == "analytic" and not default_family:
+            raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
+        if self.acquisition_gradient == "analytic" and not default_family:
+            raise ValueError(f"acquisition_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -460,6 +518,10 @@ class BayesianIteration(IterationRecord):
         iteration, because no later acquisition needed it and ``retain_surrogates`` is False.
         An iteration without new evaluations reports the count of the unchanged current model
         when ``retain_surrogates`` is True.
+    acquisition_optimizer_outputs : tuple[AcquisitionOptimizerOutput, ...]
+        Evidence of the acquisition search from each trial start: one output per row of
+        ``trial_points``, in start order. Empty when ``retain_trial_points`` is False, as the
+        trial and candidate arrays. Default empty.
     """
 
     exploration: float
@@ -474,6 +536,96 @@ class BayesianIteration(IterationRecord):
     evaluation_offset: int | None = None
     acquisition_uncertainty_kind: Literal["latent", "response"] | None = "latent"
     training_sample_count: int | None = None
+    acquisition_optimizer_outputs: tuple[AcquisitionOptimizerOutput, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class AcquisitionOptimizerOutput(ImmutableArrayRecord):
+    """Store the evidence of one acquisition search from one trial start.
+
+    Behavior. The record holds the design that the acquisition optimizer returned for one trial
+    start and the evidence that the optimizer reported about its search. ``None`` marks evidence
+    that the optimizer did not report. A design-only optimizer reports none. The built-in SLSQP
+    search (sequential least squares programming) reports every field. A custom
+    ``acquisition_optimizer`` can return this record instead of a design vector to keep its own
+    evidence.
+
+    Theory. Convergence of this local search is separate from the acquisition score that the
+    solver stores. The solver clips ``design`` to the bounds and scores the clipped candidate
+    again, so ``predicted_improvement`` can differ from ``-negative_acquisition`` when the
+    optimizer left the bounds. Missing evidence stays unavailable: it is never converted into
+    convergence or zero work.
+
+    Attributes
+    ----------
+    design : FloatArray
+        The optimizer's design before clipping, a finite vector of shape (n_variables,).
+        Required. The solver requires the problem width.
+    negative_acquisition : float | None
+        Finite value of the minimized negative acquisition at ``design``, as the optimizer
+        reports it, or None (default) when not reported.
+    converged : bool | None
+        The optimizer's own convergence report, or None (default) when not reported. For SLSQP
+        it includes constraint satisfaction at the SLSQP tolerance.
+    termination : str | None
+        The optimizer's termination text, or None (default) when not reported.
+    iterations : int | None
+        Nonnegative number of optimizer iterations, or None (default) when not reported.
+    acquisition_evaluations : int | None
+        Nonnegative number of negative-acquisition calls made by the optimizer, or None
+        (default) when not reported. A value-and-gradient call counts once.
+    """
+
+    design: FloatArray
+    negative_acquisition: float | None = None
+    converged: bool | None = None
+    termination: str | None = None
+    iterations: int | None = None
+    acquisition_evaluations: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the design and the reported evidence, then freeze the record.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`AcquisitionOptimizerOutput`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this AcquisitionOptimizerOutput instance in
+            place. It returns no value.
+
+        Raises
+        ------
+        TypeError
+            ``converged`` is not a boolean or None, ``termination`` is not a string or None, or
+            ``iterations`` or ``acquisition_evaluations`` is not an integer or None (a boolean
+            is not an integer).
+        ValueError
+            ``design`` is not a finite one-dimensional vector, ``negative_acquisition`` is not
+            one finite real value, or a count is negative.
+        TypeError, ValueError
+            ``design`` or ``negative_acquisition`` cannot be converted to real numbers, for
+            example a ``dict`` or a complex value; the conversion error passes through.
+        """
+        design = as_float_array(self.design, name="design")
+        if design.ndim != 1 or not np.all(np.isfinite(design)):
+            raise ValueError("design must be a finite design vector.")
+        object.__setattr__(self, "design", design)
+        if self.negative_acquisition is not None:
+            value = _as_real_scalar(self.negative_acquisition, name="negative_acquisition")
+            if not np.isfinite(value):
+                raise ValueError("negative_acquisition must be finite when supplied.")
+            object.__setattr__(self, "negative_acquisition", value)
+        if self.converged is not None and not isinstance(self.converged, bool):
+            raise TypeError("converged must be a boolean or None.")
+        if self.termination is not None and not isinstance(self.termination, str):
+            raise TypeError("termination must be a string or None.")
+        for name in ("iterations", "acquisition_evaluations"):
+            count = getattr(self, name)
+            if count is not None:
+                object.__setattr__(self, name, validate_integer(count, name, minimum=0))
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class SurrogateModel(Protocol):
@@ -519,7 +671,7 @@ AcquisitionOptimizer = Callable[
         Bounds,
         Sequence[dict[str, object]],
     ],
-    FloatArray,
+    FloatArray | AcquisitionOptimizerOutput,
 ]
 
 
@@ -578,12 +730,16 @@ def bayesian_optimization(
         If omitted, the function uses :func:`expected_improvement`. Pass
         ``acquisition_function=probability_of_improvement`` to use probability of improvement.
     acquisition_optimizer : AcquisitionOptimizer | None
-        Optional ``(negative_acquisition, start, bounds, constraints) -> design``
-        callback. start is a copy. The callback minimizes the supplied scalar and returns a finite
-        real vector with shape ``(n_variables,)``. The method clips the design
-        to bounds before scoring it. constraints is a tuple of SciPy dictionaries:
-        inequalities require nonnegative values, and equalities require zero values.
-        If omitted, the function uses sequential least squares programming (SLSQP).
+        Optional ``(negative_acquisition, start, bounds, constraints) -> design | output``
+        callback. start is a copy. The callback minimizes the supplied scalar. It returns either
+        a finite real design vector with shape ``(n_variables,)`` or an
+        :class:`AcquisitionOptimizerOutput` whose ``design`` has that shape. Any array-like
+        design, such as a list of numbers, is valid; the solver records it as an output without
+        evidence (every evidence field None). The method clips the design to bounds before
+        scoring it. constraints is a tuple of SciPy dictionaries: inequalities require
+        nonnegative values, and equalities require zero values. If omitted, the function uses
+        sequential least squares programming (SLSQP) and records its convergence flag,
+        termination message, iteration count, and acquisition call count.
     exploration_update : ExplorationUpdate | None
         Optional callback returning the next nonnegative exploration offset from
         its initial value, current value, and one-based (first index is 1) iteration. By default the
@@ -611,11 +767,16 @@ def bayesian_optimization(
     TypeError
         ``model_trainer`` returns an object without a callable ``predict``, or an object that
         is not a :class:`GaussianProcess` while ``options.acquisition_gradient`` is
-        ``'analytic'``.
+        ``'analytic'``. ``acquisition_optimizer`` returns a value that is not an
+        :class:`AcquisitionOptimizerOutput` and cannot be converted to a real array, for
+        example a ``dict`` or a nonnumeric string.
     ValueError
         An option, a sampler output, an objective value, or an acquisition score is invalid, or
-        ``options.acquisition_gradient`` is ``'analytic'`` with a custom acquisition function or
-        a custom acquisition optimizer.
+        ``options.acquisition_gradient`` is ``'analytic'`` with a custom acquisition function, a
+        custom acquisition optimizer, or a ``model_trainer`` that returns a
+        :class:`GaussianProcess` of another family than ``kernel='squared_exponential'`` with
+        ``basis='constant'``. ``acquisition_optimizer`` returns a design that is not one finite
+        vector of the problem width; a numeric string or None gives this error.
     """
 
     options = BayesianOptions() if options is None else options
@@ -706,6 +867,8 @@ def bayesian_optimization(
         )
         candidate_points = np.empty_like(trial_points)
         improvements = np.empty(options.trial_batch_size)
+        # One optimizer output per trial start, in start order.
+        optimizer_outputs: list[AcquisitionOptimizerOutput] = []
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
         constraint_models = _constraint_models(constraints, points, options, model_trainer)
         scipy_constraints: list[dict[str, object]] = []
@@ -760,6 +923,11 @@ def bayesian_optimization(
             # The exact gradient needs the known form of the built-in Gaussian process.
             if type(model) is not GaussianProcess:
                 raise TypeError("acquisition_gradient='analytic' requires a GaussianProcess model.")
+            if model.kernel != "squared_exponential" or model.basis != "constant":
+                raise ValueError(
+                    "acquisition_gradient='analytic' requires a GaussianProcess with "
+                    f"{_ANALYTIC_FAMILY_TEXT}."
+                )
             value_and_gradient = partial(
                 _negative_acquisition_and_gradient,
                 acquisition=acquisition,
@@ -787,25 +955,20 @@ def bayesian_optimization(
                             "disp": False,
                         },
                     )
-                    candidate = np.asarray(
-                        result.x if result.x is not None else start, dtype=np.float64
-                    )
+                    output = _slsqp_output(result, start)
                 else:
-                    candidate = as_float_array(
+                    output = _custom_optimizer_output(
                         acquisition_optimizer(
                             acquisition_objective,
                             start.copy(),
                             problem.bounds,
                             tuple(scipy_constraints),
                         ),
-                        name="acquisition_optimizer",
+                        start,
                     )
-                    if candidate.shape != start.shape or not np.all(np.isfinite(candidate)):
-                        raise ValueError(
-                            "acquisition_optimizer must return one finite design vector."
-                        )
+                optimizer_outputs.append(output)
                 candidate_points[index] = np.clip(
-                    candidate, problem.bounds.lower, problem.bounds.upper
+                    output.design, problem.bounds.lower, problem.bounds.upper
                 )
                 if not analytic_gradient:
                     improvements[index] = _as_real_scalar(
@@ -868,6 +1031,9 @@ def bayesian_optimization(
                 evaluation_offset=points.shape[0],
                 acquisition_uncertainty_kind=acquisition_uncertainty_kind,
                 training_sample_count=training_sample_count if options.retain_surrogates else None,
+                acquisition_optimizer_outputs=tuple(optimizer_outputs)
+                if options.retain_trial_points
+                else (),
             )
             history.append(current_record)
             _retain_history(history, options.history_stride, options.history_limit)
@@ -932,6 +1098,9 @@ def bayesian_optimization(
             evaluation_offset=evaluation_offset,
             acquisition_uncertainty_kind=acquisition_uncertainty_kind,
             training_sample_count=record_training_count,
+            acquisition_optimizer_outputs=tuple(optimizer_outputs)
+            if options.retain_trial_points
+            else (),
         )
         completed_iterations = iteration
         history.append(current_record)
@@ -1108,44 +1277,67 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcess(ImmutableArrayRecord):
-    """Fit a read-only Gaussian process (GP) with a constant mean on standardized data.
+    """Fit a read-only Gaussian process (GP) with a chosen kernel and mean basis.
 
     Behavior. The model stores finite design rows and one finite scalar response per row. It
     standardizes each design coordinate, ``u = (x - center_x) / scale_x``. The center is the mean
     and the scale is the sample standard deviation. A coordinate whose deviation is below
     ``sqrt(eps)`` (about 1.49e-8, for example with one training row) keeps center 0 and scale 1. The
-    model standardizes the responses, ``t = (y - mean_y) / std_y``; a zero response standard
-    deviation becomes one. The same input transformation serves the likelihood fit, the model
-    construction, and the predictions.
+    model standardizes the responses, ``t = (y - center_y) / std_y``; a zero response standard
+    deviation becomes one. The center ``center_y`` is the response mean, except for the
+    ``"zero"`` basis, whose center is 0. The same transformations serve the likelihood fit, the
+    model construction, and the predictions.
 
-    The model treats ``t`` as a constant mean ``beta`` plus a zero-mean GP with the isotropic
-    squared-exponential covariance
-    ``k(u, u') = signal_variance * exp(-0.5 * ||u - u'||**2 / length_scale**2)`` and independent
-    observation noise of variance ``noise``. For the given covariance, ``beta`` is the generalized
-    least-squares (GLS) coefficient ``(1' K^-1 t) / (1' K^-1 1)`` with ``K = k(U, U) + noise * I``.
+    The model treats ``t`` as a trend ``h(u)' beta`` plus a zero-mean GP with an isotropic
+    covariance ``k(u, u') = signal_variance * rho(r)`` and independent observation noise of
+    variance ``noise``. Here ``r = ||u - u'|| / length_scale`` is the scaled distance and
+    ``rho`` the correlation of the kernel family (``kernel``):
+
+    - ``"squared_exponential"`` (default): ``rho = exp(-r**2 / 2)``;
+    - ``"exponential"``: ``rho = exp(-r)``;
+    - ``"matern32"``: ``rho = (1 + sqrt(3) r) exp(-sqrt(3) r)``;
+    - ``"matern52"``: ``rho = (1 + sqrt(5) r + 5 r**2 / 3) exp(-sqrt(5) r)``;
+    - ``"rational_quadratic"``: ``rho = (1 + r**2 / (2 alpha))**(-alpha)`` with the shape
+      ``alpha = rational_quadratic_alpha``.
+
+    The basis family (``basis``) sets the trend columns ``h(u)``: ``"zero"`` has none (zero
+    prior mean in response units), ``"constant"`` (default) is ``[1]``, ``"linear"`` is
+    ``[1, u]``, and ``"quadratic"`` is ``[1, u, u**2]`` without cross products. For the given
+    covariance ``K = k(U, U) + noise * I``, the coefficients ``beta`` are the generalized
+    least-squares (GLS) solution. For the constant basis this is
+    ``(1' K^-1 t) / (1' K^-1 1)``. For the linear and quadratic bases it is the minimum-norm least
+    squares solution of the whitened system ``L^-1 H beta = L^-1 t``, where ``K = L L'``.
     Construction factors ``K`` once by Cholesky decomposition. :meth:`predict` returns means and
-    standard deviations in response units. :meth:`fit` chooses the three covariance settings by
+    standard deviations in response units. :meth:`fit` chooses the covariance settings by
     maximum marginal likelihood.
 
     Theory. A Gaussian process is a probabilistic function model specified by a mean and a
     covariance. Isotropic means one distance scale is shared by all standardized coordinates.
     Standardized inputs make that length scale independent of the design units. The ``sqrt(eps)``
     threshold keeps the rounding noise of a constant coordinate from becoming a
-    unit spread. The center has no effect on predictions, because the kernel depends only on
-    coordinate differences. Standardized responses make ``signal_variance`` and ``noise``
+    unit spread. The input center has no effect on the predictions of an identified model: every
+    kernel depends only on coordinate differences, and every basis with an intercept contains
+    each shift of its own columns. Standardized responses make ``signal_variance`` and ``noise``
     multiples of the response variance, so the uncertainty scale follows the data. Response
-    standardization adds no hidden intercept: the GLS coefficient absorbs any constant shift
-    exactly, so ``mean_y + std_y * beta`` is the GLS coefficient of the raw responses. Cholesky
-    factorization writes a positive definite covariance as a triangular matrix times its
-    transpose, so solves need no explicit inverse.
-    Predictions treat ``beta`` as known (a plug-in estimate); they omit the extra variance of the
-    estimated mean.
+    standardization adds no hidden intercept: a basis with an intercept absorbs any constant shift
+    exactly, so ``center_y + std_y * beta_0`` is the GLS constant of the raw responses. The zero
+    basis has no coefficient to absorb a shift, so it keeps the center 0; otherwise its zero
+    prior mean would become the sample mean. The kernel families differ in smoothness: the
+    squared exponential gives an infinitely differentiable surface, the Matern 5/2 and 3/2
+    kernels twice and once differentiable surfaces, and the exponential a continuous but rough
+    one. The rational quadratic is a mixture of squared exponentials with many length scales;
+    a large ``alpha`` approaches the squared exponential. Cholesky factorization writes a
+    positive definite covariance as a triangular matrix times its transpose, so solves need no
+    explicit inverse. Predictions treat ``beta`` as known (a plug-in estimate); they omit the
+    extra variance of the estimated coefficients.
 
     Limits. Training costs about n**3/3 operations and 8*n**2 bytes for n rows. Data whose mean
     or standard deviation leaves the float64 range raise ``ValueError`` (plain formulas, no rescue
     arithmetic). Duplicate designs with too little noise give a singular covariance. A coordinate
     whose genuine spread is below about 1.5e-8 is not rescaled, so its length scale is in design
-    units; rescale such a coordinate before fitting.
+    units; rescale such a coordinate before fitting. A basis with more columns than training
+    rows, or with dependent columns, is not identified: the coefficients are then the
+    minimum-norm solution. The zero basis assumes responses that vary around zero.
 
     Attributes
     ----------
@@ -1162,18 +1354,31 @@ class GaussianProcess(ImmutableArrayRecord):
         It is added to the training kernel diagonal and to the response predictive variance.
         These three defaults apply only to direct construction. :meth:`fit` and
         :class:`BayesianOptions` start from the data-based values instead.
+    kernel : GaussianKernelName
+        Kernel family, default ``"squared_exponential"``.
+    basis : GaussianBasisName
+        Mean basis family, default ``"constant"``.
+    rational_quadratic_alpha : float | None
+        Positive finite shape of the rational-quadratic kernel. None (default) resolves to 1 for
+        ``kernel="rational_quadratic"``; the stored value is the shape used. Must be None for
+        another kernel.
     signal_standard_deviation, noise_standard_deviation : float
         Read-only square roots of ``signal_variance`` and ``noise`` converted to response units
         (multiplied by ``std_y``).
-    constant_mean : float
-        Read-only GLS constant mean ``mean_y + std_y * beta`` in response units. Predictions far
-        from every training design tend to this value.
+    basis_coefficients : FloatArray
+        Read-only GLS coefficients ``beta`` in standardized response units, shape (n_basis,):
+        0 for ``"zero"``, 1 for ``"constant"``, ``1 + n_variables`` for ``"linear"``, and
+        ``1 + 2 * n_variables`` for ``"quadratic"``.
+    constant_mean : float | None
+        Read-only GLS constant mean ``mean_y + std_y * beta`` in response units for
+        ``basis="constant"``; predictions far from every training design tend to this value.
+        None for every other basis.
 
     Raises
     ------
     ValueError
-        Training data or hyperparameters are invalid, or the standardization or the fitted
-        weights leave the finite numerical range.
+        Training data, hyperparameters, or the family are invalid, or the standardization or
+        the fitted weights leave the finite numerical range.
     numpy.linalg.LinAlgError
         The covariance is not positive definite at the supplied noise variance.
     """
@@ -1183,23 +1388,26 @@ class GaussianProcess(ImmutableArrayRecord):
     length_scale: float = 1.0
     signal_variance: float = 1.0
     noise: float = 1e-8
+    kernel: GaussianKernelName = "squared_exponential"
+    basis: GaussianBasisName = "constant"
+    rational_quadratic_alpha: float | None = None
     _input_center: FloatArray = field(init=False, repr=False)
     _input_scale: FloatArray = field(init=False, repr=False)
-    _response_mean: float = field(init=False, repr=False)
+    _response_center: float = field(init=False, repr=False)
     _response_scale: float = field(init=False, repr=False)
     _standardized_points: FloatArray = field(init=False, repr=False)
     _factor: tuple[FloatArray, bool] = field(init=False, repr=False)
-    _beta: float = field(init=False, repr=False)
+    _beta: FloatArray = field(init=False, repr=False)
     _alpha: FloatArray = field(init=False, repr=False)
     _log_likelihood: float = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Standardize the data, profile the constant mean, and freeze the fitted model.
+        """Standardize the data, profile the basis coefficients, and freeze the fitted model.
 
-        Steps: the method validates the data and the covariance settings. It standardizes the
-        inputs and the responses by their means and deviations. It factors
-        the covariance and computes the GLS constant ``beta`` and the prediction weights
-        ``K^-1 (t - beta)``. It records the profile log marginal likelihood.
+        Steps: the method validates the data, the covariance settings, and the family. It
+        standardizes the inputs and the responses (center 0 for the ``"zero"`` basis). It
+        factors the covariance and computes the GLS coefficients ``beta`` and the prediction
+        weights ``K^-1 (t - H beta)``. It records the profile log marginal likelihood.
 
         The method has no explicit inputs. It reads the initialized fields documented on
         :class:`GaussianProcess`.
@@ -1213,7 +1421,7 @@ class GaussianProcess(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            Training data, hyperparameters, or fitted arithmetic are invalid.
+            Training data, hyperparameters, the family, or fitted arithmetic are invalid.
         numpy.linalg.LinAlgError
             The covariance is not positive definite at the supplied noise variance.
         """
@@ -1230,22 +1438,27 @@ class GaussianProcess(ImmutableArrayRecord):
             raise ValueError(
                 "length_scale and signal_variance must be positive and noise nonnegative."
             )
+        shape = _resolved_family(self.kernel, self.basis, self.rational_quadratic_alpha)
         input_center, input_scale = _input_standardization(points)
-        response_mean, response_scale, _ = _response_standardization(values)
+        response_center, response_scale, _ = _family_response_standardization(values, self.basis)
         standardized_points = (points - input_center) / input_scale
-        standardized_values = (values - response_mean) / response_scale
-        factor, beta, alpha, log_likelihood = _constant_mean_fit(
+        standardized_values = (values - response_center) / response_scale
+        factor, beta, alpha, log_likelihood = _profile_fit(
             standardized_points,
             standardized_values,
             self.length_scale,
             self.signal_variance,
             self.noise,
+            kernel=self.kernel,
+            basis=self.basis,
+            rational_quadratic_alpha=shape,
         )
+        object.__setattr__(self, "rational_quadratic_alpha", shape)
         object.__setattr__(self, "training_points", points)
         object.__setattr__(self, "training_values", values)
         object.__setattr__(self, "_input_center", input_center)
         object.__setattr__(self, "_input_scale", input_scale)
-        object.__setattr__(self, "_response_mean", response_mean)
+        object.__setattr__(self, "_response_center", response_center)
         object.__setattr__(self, "_response_scale", response_scale)
         object.__setattr__(self, "_standardized_points", standardized_points)
         object.__setattr__(self, "_factor", factor)
@@ -1283,18 +1496,42 @@ class GaussianProcess(ImmutableArrayRecord):
         return self._response_scale * float(np.sqrt(self.noise))
 
     @property
-    def constant_mean(self) -> float:
-        """GLS constant mean in response units, ``mean_y + std_y * beta``.
+    def constant_mean(self) -> float | None:
+        """GLS constant mean in response units, ``mean_y + std_y * beta``, for a constant basis.
 
-        The property has no explicit inputs. It reads ``_beta``, ``_response_mean``, and
-        ``_response_scale`` from this GaussianProcess instance.
+        The property has no explicit inputs. It reads ``basis``, ``_beta``,
+        ``_response_center``, and ``_response_scale`` from this GaussianProcess instance.
 
         Returns
         -------
-        float
-            Fitted constant mean in original response units. GLS means generalized least squares.
+        float | None
+            Fitted constant mean in original response units for ``basis="constant"``. GLS means
+            generalized least squares. None for every other basis, whose trend is not one
+            constant; :attr:`basis_coefficients` holds its coefficients.
         """
-        return self._response_mean + self._response_scale * self._beta
+        if self.basis != "constant":
+            return None
+        return self._response_center + self._response_scale * float(self._beta[0])
+
+    @property
+    def basis_coefficients(self) -> FloatArray:
+        """GLS coefficients of the mean basis in standardized response units.
+
+        The coefficients ``beta`` multiply the basis columns ``h(u)`` of the standardized
+        designs ``u``, in the order ``[1, u_1 .. u_d, u_1**2 .. u_d**2]`` (as far as the basis
+        has them). The trend in response units is ``center_y + std_y * h(u)' beta``.
+
+        The property has no explicit inputs. It reads ``_beta`` from this GaussianProcess
+        instance.
+
+        Returns
+        -------
+        FloatArray
+            Read-only coefficient vector, shape (n_basis,): 0 for ``"zero"``, 1 for
+            ``"constant"``, ``1 + n_variables`` for ``"linear"``, and ``1 + 2 * n_variables``
+            for ``"quadratic"``.
+        """
+        return self._beta
 
     def predict(
         self, points: ArrayLike, *, uncertainty_kind: Literal["response", "latent"] = "response"
@@ -1304,6 +1541,7 @@ class GaussianProcess(ImmutableArrayRecord):
         The method normalizes a single vector to one query row and requires the training variable
         width. It standardizes the queries with the training center and scale. It predicts in
         standardized units and converts the mean and the standard deviation back to response units.
+        The standardized mean is the basis trend plus the kernel term, ``h(u)' beta + k' alpha``.
         The default uncertainty_kind='response' adds observation noise to latent posterior variance.
         For 'latent', the method reports the variance of the underlying process instead. It clips
         small negative calculated latent variances to zero before taking square roots.
@@ -1346,10 +1584,10 @@ class GaussianProcess(ImmutableArrayRecord):
         ):
             raise ValueError("points must be finite with the training_points width.")
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * _squared_exponential(
-            self._standardized_points, standardized_query, self.length_scale
+        cross = self.signal_variance * self._query_correlation(standardized_query)
+        standardized_mean = (
+            _basis_matrix(standardized_query, self.basis) @ self._beta + cross.T @ self._alpha
         )
-        standardized_mean = self._beta + cross.T @ self._alpha
         # Whitened cross-covariance L^-1 k: one forward solve with the lower Cholesky factor.
         whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
         variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
@@ -1357,7 +1595,7 @@ class GaussianProcess(ImmutableArrayRecord):
             variance = variance + self.noise
         return GaussianProcessPrediction(
             mean=np.asarray(
-                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+                self._response_center + self._response_scale * standardized_mean, dtype=np.float64
             ),
             standard_deviation=self._response_scale * np.sqrt(variance),
             uncertainty_kind=uncertainty_kind,
@@ -1397,13 +1635,13 @@ class GaussianProcess(ImmutableArrayRecord):
         ):
             raise ValueError("points must be one finite design with the training_points width.")
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * _squared_exponential(
-            self._standardized_points, standardized_query, self.length_scale
+        cross = self.signal_variance * self._query_correlation(standardized_query)
+        standardized_mean = (
+            _basis_matrix(standardized_query, self.basis) @ self._beta + cross.T @ self._alpha
         )
-        standardized_mean = self._beta + cross.T @ self._alpha
         mean = float(
             np.asarray(
-                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+                self._response_center + self._response_scale * standardized_mean, dtype=np.float64
             )[0]
         )
         if not np.isfinite(mean):
@@ -1420,7 +1658,9 @@ class GaussianProcess(ImmutableArrayRecord):
         :meth:`predict`, so both equal ``predict(point, uncertainty_kind="latent")``. It also
         returns their gradients with respect to the design coordinates, in response units per
         design unit. A latent variance that :meth:`predict` clips to zero gives a zero deviation
-        and a zero deviation gradient, the gradient of the flat clipped branch.
+        and a zero deviation gradient, the gradient of the flat clipped branch. The formulas hold
+        only for the default family, ``kernel="squared_exponential"`` with ``basis="constant"``;
+        the solver calls the method only for that family.
 
         Theory. With the standardized query ``u = (x - center) / scale`` and the kernel vector
         ``k_i = s2 * exp(-0.5 * ||U_i - u||**2 / l**2)``, the chain rule gives
@@ -1450,10 +1690,9 @@ class GaussianProcess(ImmutableArrayRecord):
         """
         query = np.asarray(point, dtype=np.float64).reshape(1, -1)
         standardized_query = (query - self._input_center) / self._input_scale
-        cross = self.signal_variance * _squared_exponential(
-            self._standardized_points, standardized_query, self.length_scale
-        )
-        standardized_mean = self._beta + cross.T @ self._alpha
+        cross = self.signal_variance * self._query_correlation(standardized_query)
+        # The constant basis has the single coefficient beta_0.
+        standardized_mean = self._beta[0] + cross.T @ self._alpha
         # The whitened form of predict, then the backward solve that gives K^-1 k.
         whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
         solved = solve_triangular(
@@ -1462,7 +1701,7 @@ class GaussianProcess(ImmutableArrayRecord):
         variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
         mean = float(
             np.asarray(
-                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+                self._response_center + self._response_scale * standardized_mean, dtype=np.float64
             )[0]
         )
         deviation = float((self._response_scale * np.sqrt(variance))[0])
@@ -1481,14 +1720,37 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         return mean, deviation, mean_gradient, deviation_gradient
 
+    def _query_correlation(self, standardized_query: FloatArray) -> FloatArray:
+        """Return the kernel correlations between the training designs and standardized queries.
+
+        Parameters
+        ----------
+        standardized_query : FloatArray
+            Query rows in the standardized design units of this model, shape
+            (n_queries, n_variables).
+
+        Returns
+        -------
+        FloatArray
+            Correlations in [0, 1] of this model's kernel family, shape (n_training, n_queries).
+        """
+        return _correlation(
+            self._standardized_points,
+            standardized_query,
+            self.length_scale,
+            self.kernel,
+            self.rational_quadratic_alpha,
+        )
+
     def log_marginal_likelihood(self) -> float:
         """Return the profile log marginal likelihood of the training responses.
 
         The marginal likelihood is the probability density of the observed responses under the
         GP, after integrating over the unknown function values. Its logarithm combines the data
-        fit ``-0.5 * r' K^-1 r`` (residual ``r = t - beta``). It also contains the covariance size
-        ``-0.5 * log(det(K))`` and the Gaussian normalization ``-0.5 * n * log(2 * pi)``.
-        Profile means that the constant ``beta`` is the GLS coefficient of the same covariance.
+        fit ``-0.5 * r' K^-1 r`` (residual ``r = t - H beta``). It also contains the covariance
+        size ``-0.5 * log(det(K))`` and the Gaussian normalization ``-0.5 * n * log(2 * pi)``.
+        Profile means that the basis coefficients ``beta`` are the GLS coefficients of the same
+        covariance.
         The value is reported in response units: the standardized value minus
         ``n * log(std_y)``, the change-of-variables term of the response scaling. This term does
         not depend on the covariance settings, so both forms rank models the same way.
@@ -1519,31 +1781,38 @@ class GaussianProcess(ImmutableArrayRecord):
         noise_standard_deviation_lower_bound: float | None = None,
         max_iterations: int = 100,
         likelihood_gradient: Literal["finite_difference", "analytic"] = "finite_difference",
+        kernel: GaussianKernelName = "squared_exponential",
+        basis: GaussianBasisName = "constant",
+        rational_quadratic_alpha: float | None = None,
     ) -> GaussianProcess:
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
         Behavior. A setting left at None starts at the data-based value of the training data
         (step 2). If optimize_hyperparameters is False, the method returns the model with these
         settings. Otherwise it maximizes the profile log marginal likelihood over the length
-        scale, the signal variance, and the noise variance (type-II maximum likelihood):
+        scale, the signal variance, and the noise variance (type-II maximum likelihood). For
+        ``kernel="rational_quadratic"`` the search also fits the shape ``alpha``, so it has four
+        parameters instead of three. ``kernel`` and ``basis`` select the family of
+        :class:`GaussianProcess`; the fit does not search families. The steps are:
 
-        1. The method standardizes the responses and finds the noise lower bound in response
-           units.
+        1. The method standardizes the responses with the center of the basis family (the mean,
+           or 0 for the ``"zero"`` basis) and finds the noise lower bound in response units.
         2. It chooses the start of each setting that is None, with the data-based rule. The
            length scale is ``max(1e-3, mean column standard deviation of the
            standardized designs)``, which is 1 unless a coordinate is near-constant. The signal
            standard deviation is ``max(1e-3, std(y) / sqrt(2))``. The noise standard deviation
            is ``max(1e-3, std(y) / sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for
            a fitted noise and to the lower bound for a fixed noise. It converts both deviations
-           to standardized variances, ``(deviation / std_y)**2``.
+           to standardized variances, ``(deviation / std_y)**2``. A rational-quadratic shape
+           left at None starts at 1.
         3. It converts the lower limits from response units to standardized variances. The noise
            lower bound becomes ``(bound / std_y)**2`` and the signal standard deviation floor
            ``1e-6`` becomes ``(1e-6 / std_y)**2``. The length-scale floor is ``1e-6`` in
-           standardized design units.
+           standardized design units, and the rational-quadratic shape floor is ``1e-6``.
         4. It raises starting values below these floors to the floors and constructs the starting
            model.
         5. It minimizes the negative profile log marginal likelihood over the logarithms of the
-           three settings with bounded limited-memory Broyden-Fletcher-Goldfarb-Shanno
+           three (or four) settings with bounded limited-memory Broyden-Fletcher-Goldfarb-Shanno
            (L-BFGS-B), a quasi-Newton method that approximates curvature from gradient changes.
            The search has the floors as lower bounds and no upper bounds.
         6. It returns the fitted model only when its likelihood is not worse than the starting
@@ -1552,7 +1821,8 @@ class GaussianProcess(ImmutableArrayRecord):
         Theory. The marginal likelihood calibrates the predictive variance that expected and
         probability of improvement use. Logarithmic coordinates keep every setting positive.
         The length scale and the signal standard deviation (response units) have the lower
-        bound ``1e-6`` and no upper limit; the bound keeps the kernel finite. The default noise
+        bound ``1e-6`` and no upper limit; the bound keeps the covariance away from a zero
+        length scale or a zero signal, where it is undefined or singular. The default noise
         lower bound ``max(1e-3, 0.01 * std(y))`` keeps the covariance well conditioned for
         nearly duplicate designs. ``std(y)`` uses the n - 1 denominator and is zero for one
         row. The fitted noise has no upper bound.
@@ -1601,10 +1871,23 @@ class GaussianProcess(ImmutableArrayRecord):
             distance matrix and a factorization, per gradient. ``'analytic'`` computes the squared
             distances of the standardized designs once per fit and passes the exact gradient
             ``0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)``, with one factorization and one
-            inverse per evaluation. Tradeoff: the covariance entries round differently and the
-            search follows another path, so the fitted settings can differ within the optimizer
-            tolerance, and a seeded Bayesian run can then differ. The acceptance rule against
-            the starting model stays.
+            inverse per evaluation. It requires the default family,
+            ``kernel="squared_exponential"`` and ``basis="constant"``. The method checks the
+            choice and this restriction also when ``optimize_hyperparameters`` is False, so an
+            inconsistent call raises instead of being ignored. Tradeoff: the covariance
+            entries round differently and the search follows another path, so the fitted settings
+            can differ within the optimizer tolerance, and a seeded Bayesian run can then differ.
+            The acceptance rule against the starting model stays.
+        kernel : GaussianKernelName
+            Kernel family: ``"squared_exponential"`` (default), ``"exponential"``,
+            ``"matern32"``, ``"matern52"``, or ``"rational_quadratic"``.
+        basis : GaussianBasisName
+            Mean basis family: ``"zero"``, ``"constant"`` (default), ``"linear"``, or
+            ``"quadratic"``.
+        rational_quadratic_alpha : float | None
+            Finite positive starting (or fixed) shape of the rational-quadratic kernel, or None
+            to start at 1. Only valid with ``kernel="rational_quadratic"``. The fit raises a
+            smaller start to ``1e-6``.
 
         Returns
         -------
@@ -1614,15 +1897,25 @@ class GaussianProcess(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            The data, a setting, the noise lower bound, the iteration limit, or the likelihood
-            gradient choice is invalid.
+            The data, a setting, the family, the noise lower bound, the iteration limit, or the
+            likelihood gradient choice is invalid, or ``likelihood_gradient="analytic"`` is
+            combined with another family than the default.
         numpy.linalg.LinAlgError
             The starting covariance is not positive definite.
         """
 
         points, values = _training_data(training_points, training_values)
+        shape = _resolved_family(kernel, basis, rational_quadratic_alpha)
+        if likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
+        if likelihood_gradient == "analytic" and (
+            kernel != "squared_exponential" or basis != "constant"
+        ):
+            raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
         # Step 1: Standardize the responses and find the noise lower bound in response units.
-        response_mean, response_scale, response_spread = _response_standardization(values)
+        response_center, response_scale, response_spread = _family_response_standardization(
+            values, basis
+        )
         if noise_standard_deviation_lower_bound is None:
             noise_floor = max(1e-3, 0.01 * response_spread)
         else:
@@ -1651,11 +1944,12 @@ class GaussianProcess(ImmutableArrayRecord):
                 length_scale=length_scale,
                 signal_variance=signal_variance,
                 noise=noise,
+                kernel=kernel,
+                basis=basis,
+                rational_quadratic_alpha=shape,
             )
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
-        if likelihood_gradient not in ("finite_difference", "analytic"):
-            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
         # Step 3: Convert the response-unit floors (signal standard deviation and noise standard
         # deviation) to standardized variances.
         noise_variance_floor = (noise_floor / response_scale) ** 2
@@ -1667,24 +1961,33 @@ class GaussianProcess(ImmutableArrayRecord):
             length_scale=max(length_scale, _KERNEL_SCALE_FLOOR),
             signal_variance=max(signal_variance, signal_variance_floor),
             noise=max(noise, noise_variance_floor),
+            kernel=kernel,
+            basis=basis,
+            rational_quadratic_alpha=None if shape is None else max(shape, _KERNEL_SCALE_FLOOR),
         )
         # Step 5: Maximize the likelihood in logarithmic coordinates with lower bounds only. A floor
         # that is zero, or that underflows to zero, has no finite logarithm, so that setting then
-        # has no lower bound in these coordinates.
-        log_bounds = tuple(
-            (float(np.log(floor)) if floor > 0.0 else None, None)
-            for floor in (_KERNEL_SCALE_FLOOR, signal_variance_floor, noise_variance_floor)
-        )
+        # has no lower bound in these coordinates. The rational-quadratic shape is the fourth
+        # coordinate, with the floor 1e-6.
+        floors = [_KERNEL_SCALE_FLOOR, signal_variance_floor, noise_variance_floor]
         # A zero noise start has no logarithm; start the search just above zero instead.
-        starting_parameters = np.log(
-            np.array([start.length_scale, start.signal_variance, max(start.noise, 1e-300)])
+        starts = [start.length_scale, start.signal_variance, max(start.noise, 1e-300)]
+        if start.rational_quadratic_alpha is not None:
+            floors.append(_KERNEL_SCALE_FLOOR)
+            starts.append(start.rational_quadratic_alpha)
+        log_bounds = tuple(
+            (float(np.log(floor)) if floor > 0.0 else None, None) for floor in floors
         )
-        # The likelihood uses the standardized designs of the starting model, so fitting,
-        # construction, and prediction share one input transformation.
+        starting_parameters = np.log(np.array(starts))
+        # The likelihood uses the standardized designs and responses of the starting model, so
+        # fitting, construction, and prediction share one transformation.
+        standardized_values = (values - response_center) / response_scale
         objective = partial(
             _negative_profile_log_likelihood,
             standardized_points=start._standardized_points,
-            standardized_values=(values - response_mean) / response_scale,
+            standardized_values=standardized_values,
+            kernel=kernel,
+            basis=basis,
         )
         if likelihood_gradient == "analytic":
             # The squared distances do not depend on the settings, so they are computed once.
@@ -1692,7 +1995,7 @@ class GaussianProcess(ImmutableArrayRecord):
                 partial(
                     _negative_profile_log_likelihood_and_gradient,
                     squared_distances=_squared_distances(start._standardized_points),
-                    standardized_values=(values - response_mean) / response_scale,
+                    standardized_values=standardized_values,
                 ),
                 starting_parameters,
                 method="L-BFGS-B",
@@ -1709,16 +2012,21 @@ class GaussianProcess(ImmutableArrayRecord):
                 options={"maxiter": max_iterations},
             )
         parameters = np.asarray(result.x, dtype=np.float64)
-        if parameters.shape != (3,) or not np.all(np.isfinite(parameters)):
+        if parameters.shape != starting_parameters.shape or not np.all(np.isfinite(parameters)):
             return start
-        fitted_length_scale, fitted_signal_variance, fitted_noise = np.exp(parameters)
+        fitted_settings = np.exp(parameters)
         try:
             fitted = cls(
                 points,
                 values,
-                length_scale=float(fitted_length_scale),
-                signal_variance=float(fitted_signal_variance),
-                noise=float(fitted_noise),
+                length_scale=float(fitted_settings[0]),
+                signal_variance=float(fitted_settings[1]),
+                noise=float(fitted_settings[2]),
+                kernel=kernel,
+                basis=basis,
+                rational_quadratic_alpha=float(fitted_settings[3])
+                if fitted_settings.size == 4
+                else None,
             )
         except (np.linalg.LinAlgError, ValueError):
             return start
@@ -1774,8 +2082,9 @@ def _input_standardization(points: FloatArray) -> tuple[FloatArray, FloatArray]:
     distance information, so it stays unchanged. The absolute threshold keeps the
     rounding noise of a constant column from becoming a unit spread. The exact-constant test
     keeps that promise also for large constant values, whose rounded mean can give a computed
-    deviation above ``sqrt(eps)``. The center does not change predictions, because the
-    squared-exponential kernel depends only on coordinate differences. Limits: the threshold
+    deviation above ``sqrt(eps)``. The center does not change predictions of an identified model:
+    every kernel depends only on coordinate differences, and every basis with an intercept
+    contains each shift of its own columns. Limits: the threshold
     is in design units, so a coordinate whose genuine spread is below about 1.5e-8 is not
     rescaled; rescale such a coordinate before fitting. The plain formulas apply (no rescue
     arithmetic). The ``GaussianProcessSurrogate`` of designoptpy-surrogate applies the same rule;
@@ -1849,6 +2158,97 @@ def _response_standardization(values: FloatArray) -> tuple[float, float, float]:
     return response_mean, response_scale, response_spread
 
 
+def _family_response_standardization(
+    values: FloatArray, basis: GaussianBasisName
+) -> tuple[float, float, float]:
+    """Return the response center and scale of one basis family, and the response spread.
+
+    Behavior. The scale and the spread are those of :func:`_response_standardization`. The
+    center is the response mean for the constant, linear, and quadratic bases, and 0 for the
+    ``"zero"`` basis.
+
+    Theory. A basis with an intercept absorbs any constant shift of the responses, so centering
+    changes nothing but rounding. The zero basis has no coefficient. Centering would then turn
+    its zero prior mean into a sample-mean prior mean, so its center stays 0 and its prior mean
+    stays zero in response units.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Validated finite responses, shape (n_samples,).
+    basis : GaussianBasisName
+        Validated mean basis family.
+
+    Returns
+    -------
+    response_center, response_scale : float
+        Response center and positive response scale: ``t = (y - center) / scale``.
+    response_spread : float
+        Response standard deviation before the zero-to-one replacement.
+
+    Raises
+    ------
+    ValueError
+        The mean or the standard deviation leaves the finite float64 range.
+    """
+    response_mean, response_scale, response_spread = _response_standardization(values)
+    return (0.0 if basis == "zero" else response_mean), response_scale, response_spread
+
+
+def _resolved_family(
+    kernel: object, basis: object, rational_quadratic_alpha: float | None
+) -> float | None:
+    """Check one kernel and basis family and return the rational-quadratic shape it uses.
+
+    Behavior. The kernel must be one of the five kernel names and the basis one of the four
+    basis names. For ``kernel="rational_quadratic"``, a shape of None resolves to 1 and a
+    supplied shape must be finite and positive. Another kernel has no shape, so a supplied
+    shape raises instead of being ignored.
+
+    Parameters
+    ----------
+    kernel : object
+        Candidate kernel name.
+    basis : object
+        Candidate basis name.
+    rational_quadratic_alpha : float | None
+        Candidate rational-quadratic shape, or None.
+
+    Returns
+    -------
+    float | None
+        The positive finite shape for the rational-quadratic kernel, None for every other
+        kernel.
+
+    Raises
+    ------
+    TypeError, ValueError
+        The shape is not a real scalar.
+    ValueError
+        The kernel or the basis name is unknown, the shape is not finite and positive, or a
+        shape is supplied with another kernel.
+    """
+    if not isinstance(kernel, str) or kernel not in _KERNEL_NAMES:
+        raise ValueError(
+            "kernel must be one of 'squared_exponential', 'exponential', 'matern32', "
+            "'matern52', or 'rational_quadratic'."
+        )
+    if not isinstance(basis, str) or basis not in _BASIS_NAMES:
+        raise ValueError("basis must be one of 'zero', 'constant', 'linear', or 'quadratic'.")
+    if kernel != "rational_quadratic":
+        if rational_quadratic_alpha is not None:
+            raise ValueError(
+                "rational_quadratic_alpha applies only to kernel='rational_quadratic'."
+            )
+        return None
+    if rational_quadratic_alpha is None:
+        return 1.0
+    shape = _as_real_scalar(rational_quadratic_alpha, name="rational_quadratic_alpha")
+    if not np.isfinite(shape) or shape <= 0.0:
+        raise ValueError("rational_quadratic_alpha must be finite and positive.")
+    return shape
+
+
 def _hyperparameter_start_values(
     points: FloatArray,
     response_spread: float,
@@ -1912,14 +2312,41 @@ def _hyperparameter_start_values(
     )
 
 
-def _squared_exponential(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
-    """Return the unit-amplitude squared-exponential correlation matrix of two row sets.
+def _correlation(
+    left: FloatArray,
+    right: FloatArray,
+    length_scale: float,
+    kernel: GaussianKernelName,
+    rational_quadratic_alpha: float | None,
+) -> FloatArray:
+    """Return the unit-amplitude kernel correlation matrix of two row sets.
 
-    The function evaluates ``exp(-0.5 * ||left_i - right_j||**2 / length_scale**2)`` with one
-    coordinate at a time, so no three-dimensional difference array is stored. Nearby designs have
-    a correlation
-    near one; distant designs have a correlation near zero. A query far outside the data can
-    overflow the squared distance to infinity, whose correlation zero is the correct limit.
+    Behavior. The function adds the squared scaled coordinate differences
+    ``d2 = sum(((left_i - right_j) / length_scale)**2)`` one coordinate at a time, so no
+    three-dimensional difference array is stored. With ``r = sqrt(d2)`` it returns:
+
+    - ``"squared_exponential"``: ``exp(-0.5 * d2)``;
+    - ``"exponential"``: ``exp(-r)``;
+    - ``"matern32"``: ``(1 + sqrt(3) r) exp(-sqrt(3) r)``;
+    - ``"matern52"``: ``(1 + sqrt(5) r + 5 d2 / 3) exp(-sqrt(5) r)``;
+    - ``"rational_quadratic"``: ``exp(-alpha * log1p(q))`` with the ratio
+      ``q = (d2 / 2) / alpha``, which equals ``(1 + d2 / (2 alpha))**(-alpha)``. Where ``q``
+      overflows for a finite ``d2``, ``log1p(q)`` becomes ``log(d2 / 2) - log(alpha)``.
+
+    Nearby designs have a correlation near one; distant designs have a correlation near zero.
+
+    Theory. A query far outside the data can overflow ``d2`` to infinity, whose correlation zero
+    is the correct limit of every family; the function returns that zero explicitly. Where the
+    exponential factor of a Matern kernel underflows to zero, the correlation is zero; this
+    avoids the undefined product ``inf * 0`` of an overflowed polynomial factor. The rational
+    quadratic divides ``d2 / 2`` by ``alpha`` instead of dividing ``d2`` by ``2 alpha``, so
+    every finite positive shape works: ``2 alpha`` overflows for ``alpha`` above about
+    ``9e307``. Halving and doubling are exact in float64 outside the subnormal range, so both
+    forms round the same exact quotient once and give the same bits. A very small shape can
+    overflow ``q`` at a finite distance. ``1 + q`` then equals ``q`` in float64, so the
+    logarithmic form is exact there. ``log1p`` keeps a small ratio ``q`` for a large shape, so
+    the rational quadratic approaches the squared exponential ``exp(-d2 / 2)`` without
+    rounding to one.
 
     Parameters
     ----------
@@ -1927,6 +2354,10 @@ def _squared_exponential(left: FloatArray, right: FloatArray, length_scale: floa
         Standardized design rows with the same coordinate width.
     length_scale : float
         Positive distance scale in standardized units.
+    kernel : GaussianKernelName
+        Validated kernel family.
+    rational_quadratic_alpha : float | None
+        Positive finite shape for ``"rational_quadratic"``; ignored (None) for the others.
 
     Returns
     -------
@@ -1938,25 +2369,90 @@ def _squared_exponential(left: FloatArray, right: FloatArray, length_scale: floa
         for column in range(left.shape[1]):
             difference = (left[:, [column]] - right[:, column]) / length_scale
             distance_squared += np.square(difference)
-    return np.exp(-0.5 * distance_squared)
+    if kernel == "squared_exponential":
+        return np.exp(-0.5 * distance_squared)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        if kernel == "rational_quadratic":
+            assert rational_quadratic_alpha is not None
+            shape = rational_quadratic_alpha
+            half_distance_squared = 0.5 * distance_squared
+            ratio = half_distance_squared / shape
+            log_term = np.where(
+                np.isfinite(ratio),
+                np.log1p(ratio),
+                np.log(half_distance_squared) - np.log(shape),
+            )
+            correlation = np.exp(-shape * log_term)
+            return np.where(np.isinf(distance_squared), 0.0, correlation)
+        distance = np.sqrt(distance_squared)
+        if kernel == "exponential":
+            return np.exp(-distance)
+        if kernel == "matern32":
+            scaled = np.sqrt(3.0) * distance
+            polynomial = 1.0 + scaled
+        else:
+            scaled = np.sqrt(5.0) * distance
+            polynomial = 1.0 + scaled + 5.0 * distance_squared / 3.0
+        decay = np.exp(-scaled)
+        return np.where(decay > 0.0, polynomial * decay, 0.0)
 
 
-def _constant_mean_fit(
+def _basis_matrix(standardized_points: FloatArray, basis: GaussianBasisName) -> FloatArray:
+    """Return the mean-basis columns ``H`` of standardized design rows.
+
+    Behavior. The columns are: none for ``"zero"`` (shape (n, 0)), ``[1]`` for
+    ``"constant"``, ``[1, u]`` for ``"linear"``, and ``[1, u, u**2]`` for ``"quadratic"``
+    (a pure quadratic: squares of each coordinate, no cross products).
+
+    Theory. The trend ``H beta`` is the prior mean of the standardized responses. A pure
+    quadratic adds one curvature per coordinate with ``1 + 2 d`` columns instead of the
+    ``(d + 1)(d + 2) / 2`` columns of a full quadratic, so it needs fewer training rows.
+
+    Parameters
+    ----------
+    standardized_points : FloatArray
+        Standardized design rows ``u``, shape (n, n_variables).
+    basis : GaussianBasisName
+        Validated basis family.
+
+    Returns
+    -------
+    FloatArray
+        Basis matrix, shape (n, n_basis) with n_basis 0, 1, ``1 + n_variables``, or
+        ``1 + 2 * n_variables``.
+    """
+    count = standardized_points.shape[0]
+    if basis == "zero":
+        return np.empty((count, 0), dtype=np.float64)
+    ones = np.ones((count, 1), dtype=np.float64)
+    if basis == "constant":
+        return ones
+    if basis == "linear":
+        return np.hstack((ones, standardized_points))
+    return np.hstack((ones, standardized_points, np.square(standardized_points)))
+
+
+def _profile_fit(
     standardized_points: FloatArray,
     standardized_values: FloatArray,
     length_scale: float,
     signal_variance: float,
     noise: float,
-) -> tuple[tuple[FloatArray, bool], float, FloatArray, float]:
-    """Factor one GP covariance and profile its constant mean by generalized least squares.
+    *,
+    kernel: GaussianKernelName,
+    basis: GaussianBasisName,
+    rational_quadratic_alpha: float | None,
+) -> tuple[tuple[FloatArray, bool], FloatArray, FloatArray, float]:
+    """Factor one GP covariance and profile its basis coefficients by generalized least squares.
 
-    Steps: the function builds ``K = signal_variance * R + noise * I`` with the
-    squared-exponential correlation R and factors ``K = L L'``. It computes the GLS constant
-    ``beta = (1' K^-1 t) / (1' K^-1 1)`` and the weights ``alpha = K^-1 (t - beta)``. Then it
-    evaluates the profile log marginal likelihood
-    ``-0.5 * (t - beta)' alpha - sum(log(diag(L))) - 0.5 * n * log(2 * pi)``. The middle term
-    equals ``-0.5 * log(det(K))``. GLS weights each residual by the inverse covariance, so
-    correlated observations count less than independent ones.
+    Steps: the function builds ``K = signal_variance * R + noise * I`` with the correlation R of
+    the kernel family and factors ``K = L L'``. It computes the GLS coefficients ``beta`` of the
+    basis family and the weights ``alpha = K^-1 (t - H beta)``. Then it evaluates the profile
+    log marginal likelihood ``-0.5 * r' alpha - sum(log(diag(L))) - 0.5 * n * log(2 * pi)``
+    with ``r = t - H beta``. The middle term equals ``-0.5 * log(det(K))``. GLS weights each
+    residual by the inverse covariance, so correlated observations count less than independent
+    ones. The constant basis uses :func:`_profile_constant_mean`; the other bases use
+    :func:`_profile_basis_mean`.
 
     Parameters
     ----------
@@ -1968,15 +2464,21 @@ def _constant_mean_fit(
         Positive covariance settings in standardized units.
     noise : float
         Nonnegative noise variance in standardized response units.
+    kernel : GaussianKernelName
+        Validated kernel family.
+    basis : GaussianBasisName
+        Validated basis family.
+    rational_quadratic_alpha : float | None
+        Positive finite shape for the rational-quadratic kernel, else None.
 
     Returns
     -------
     factor : tuple[FloatArray, bool]
         Lower Cholesky factor of K in the ``scipy.linalg.cho_factor`` form.
-    beta : float
-        GLS constant mean in standardized response units.
+    beta : FloatArray
+        GLS basis coefficients in standardized response units, shape (n_basis,).
     alpha : FloatArray
-        Prediction weights ``K^-1 (t - beta)``, shape (n,).
+        Prediction weights ``K^-1 (t - H beta)``, shape (n,).
     log_likelihood : float
         Profile log marginal likelihood in standardized units.
 
@@ -1985,14 +2487,21 @@ def _constant_mean_fit(
     numpy.linalg.LinAlgError
         K is not positive definite.
     ValueError
-        The factor, the coefficient, or the weights are not finite.
+        The factor, the coefficients, or the weights are not finite.
     """
     sample_count = standardized_values.size
-    covariance = signal_variance * _squared_exponential(
-        standardized_points, standardized_points, length_scale
+    covariance = signal_variance * _correlation(
+        standardized_points, standardized_points, length_scale, kernel, rational_quadratic_alpha
     )
     covariance.flat[:: sample_count + 1] += noise
-    return _profile_constant_mean(covariance, standardized_values)
+    if basis == "constant":
+        factor, constant, alpha, log_likelihood = _profile_constant_mean(
+            covariance, standardized_values
+        )
+        return factor, np.array([constant]), alpha, log_likelihood
+    return _profile_basis_mean(
+        covariance, standardized_values, _basis_matrix(standardized_points, basis)
+    )
 
 
 def _profile_constant_mean(
@@ -2000,9 +2509,10 @@ def _profile_constant_mean(
 ) -> tuple[tuple[FloatArray, bool], float, FloatArray, float]:
     """Factor a GP covariance and profile its constant mean by generalized least squares.
 
-    The function performs the steps of :func:`_constant_mean_fit` after the covariance is built:
-    the Cholesky factor ``K = L L'``, the GLS constant ``beta``, the weights
-    ``alpha = K^-1 (t - beta)``, and the profile log marginal likelihood.
+    The function performs the steps of :func:`_profile_fit` for the constant basis after the
+    covariance is built: the Cholesky factor ``K = L L'``, the GLS constant
+    ``beta = (1' K^-1 t) / (1' K^-1 1)``, the weights ``alpha = K^-1 (t - beta)``, and the
+    profile log marginal likelihood.
 
     Parameters
     ----------
@@ -2052,29 +2562,110 @@ def _profile_constant_mean(
     return factor, beta, alpha, log_likelihood
 
 
+def _profile_basis_mean(
+    covariance: FloatArray, standardized_values: FloatArray, basis_matrix: FloatArray
+) -> tuple[tuple[FloatArray, bool], FloatArray, FloatArray, float]:
+    """Factor a GP covariance and profile the coefficients of a general basis.
+
+    Behavior. The function factors ``K = L L'``. Without basis columns (the ``"zero"`` basis),
+    the coefficients are empty and the weights are ``alpha = K^-1 t``. Otherwise the
+    coefficients ``beta`` solve the whitened least-squares problem
+    ``min ||L^-1 H beta - L^-1 t||`` with the minimum-norm rule of
+    ``numpy.linalg.lstsq(rcond=None)``, and ``alpha = K^-1 (t - H beta)``. The profile log
+    marginal likelihood is ``-0.5 * r' alpha - sum(log(diag(L))) - 0.5 * n * log(2 * pi)``
+    with ``r = t - H beta``.
+
+    Theory. Whitening by ``L^-1`` turns generalized least squares into ordinary least squares,
+    whose normal equations are ``H' K^-1 H beta = H' K^-1 t``. The singular value decomposition
+    of ``lstsq`` treats singular values at or below ``eps * max(n, p)`` times the largest one as
+    zero, so a rank-deficient basis (for example a near-constant coordinate, or more columns
+    than rows) gets the minimum-norm coefficients instead of an error.
+
+    Parameters
+    ----------
+    covariance : FloatArray
+        Covariance ``K`` with the noise on its diagonal, shape (n, n). The function does not
+        change it.
+    standardized_values : FloatArray
+        Standardized responses t, shape (n,).
+    basis_matrix : FloatArray
+        Basis columns ``H`` of the standardized designs, shape (n, n_basis); n_basis may be 0.
+
+    Returns
+    -------
+    factor : tuple[FloatArray, bool]
+        Lower Cholesky factor of K in the ``scipy.linalg.cho_factor`` form.
+    beta : FloatArray
+        GLS basis coefficients in standardized response units, shape (n_basis,).
+    alpha : FloatArray
+        Prediction weights ``K^-1 (t - H beta)``, shape (n,).
+    log_likelihood : float
+        Profile log marginal likelihood in standardized units.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        K is not positive definite, or the least-squares solve does not converge.
+    ValueError
+        The factor, the coefficients, or the weights are not finite.
+    """
+    sample_count = standardized_values.size
+    factor = cho_factor(covariance, lower=True, check_finite=False)
+    if basis_matrix.shape[1] == 0:
+        beta = np.empty(0, dtype=np.float64)
+        residual = standardized_values
+    else:
+        whitened_basis = solve_triangular(factor[0], basis_matrix, lower=True, check_finite=False)
+        whitened_values = solve_triangular(
+            factor[0], standardized_values, lower=True, check_finite=False
+        )
+        beta = np.linalg.lstsq(whitened_basis, whitened_values, rcond=None)[0]
+        residual = standardized_values - basis_matrix @ beta
+    alpha = cho_solve(factor, residual, check_finite=False)
+    log_likelihood = float(
+        -0.5 * residual @ alpha
+        - np.sum(np.log(np.diag(factor[0])))
+        - 0.5 * sample_count * np.log(2.0 * np.pi)
+    )
+    if (
+        not np.all(np.isfinite(factor[0]))
+        or not np.all(np.isfinite(beta))
+        or not np.all(np.isfinite(alpha))
+        or not np.isfinite(log_likelihood)
+    ):
+        raise ValueError("GaussianProcess fitted weights leave the finite numerical range.")
+    return factor, beta, alpha, log_likelihood
+
+
 def _negative_profile_log_likelihood(
     log_parameters: FloatArray,
     *,
     standardized_points: FloatArray,
     standardized_values: FloatArray,
+    kernel: GaussianKernelName = "squared_exponential",
+    basis: GaussianBasisName = "constant",
 ) -> float:
     """Return the minimization score of logarithmic Gaussian-process (GP) settings.
 
     The function exponentiates log_parameters to obtain the positive length scale, signal
-    variance, and noise variance. It negates the profile log marginal likelihood of
-    :func:`_constant_mean_fit`. A singular covariance or a result outside the float64 range
-    returns the largest finite float64 value, so the bounded optimizer rejects that setting
-    without an exception.
+    variance, and noise variance, and for the rational-quadratic kernel the shape. It negates
+    the profile log marginal likelihood of :func:`_profile_fit`. A singular covariance or a
+    result outside the float64 range returns the largest finite float64 value, so the bounded
+    optimizer rejects that setting without an exception.
 
     Parameters
     ----------
     log_parameters : FloatArray
         Natural logarithms of the length scale, the signal variance, and the noise variance,
-        shape (3,).
+        shape (3,), followed by the rational-quadratic shape for that kernel, shape (4,).
     standardized_points : FloatArray
         Standardized training design rows, shape (n, n_variables).
     standardized_values : FloatArray
         Standardized training responses, shape (n,).
+    kernel : GaussianKernelName
+        Validated kernel family, default ``"squared_exponential"``.
+    basis : GaussianBasisName
+        Validated basis family, default ``"constant"``.
 
     Returns
     -------
@@ -2084,16 +2675,20 @@ def _negative_profile_log_likelihood(
     """
 
     with np.errstate(over="ignore"):
-        length_scale, signal_variance, noise = np.exp(log_parameters)
-    if not (np.isfinite(length_scale) and np.isfinite(signal_variance) and np.isfinite(noise)):
+        settings = np.exp(log_parameters)
+    if not np.all(np.isfinite(settings)):
         return float(np.finfo(np.float64).max)
+    length_scale, signal_variance, noise = settings[:3]
     try:
-        *_, log_likelihood = _constant_mean_fit(
+        *_, log_likelihood = _profile_fit(
             standardized_points,
             standardized_values,
             float(length_scale),
             float(signal_variance),
             float(noise),
+            kernel=kernel,
+            basis=basis,
+            rational_quadratic_alpha=float(settings[3]) if settings.size == 4 else None,
         )
     except (np.linalg.LinAlgError, ValueError):
         return float(np.finfo(np.float64).max)
@@ -2487,8 +3082,9 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
     The function passes the starting values, the fitting switch, the noise lower bound, the
-    solver budget, and the likelihood gradient choice to :meth:`GaussianProcess.fit`. The same
-    policy applies to objective and surrogate-constraint columns.
+    solver budget, the likelihood gradient choice, and the kernel and basis family to
+    :meth:`GaussianProcess.fit`. The same policy applies to objective and surrogate-constraint
+    columns.
 
     Parameters
     ----------
@@ -2497,8 +3093,8 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     values : FloatArray
         Finite training values, shape (n,).
     options : BayesianOptions
-        Kernel starting values, fitting switch, noise lower bound, iteration budget, and
-        likelihood gradient choice.
+        Kernel starting values, fitting switch, noise lower bound, iteration budget,
+        likelihood gradient choice, and family.
 
     Returns
     -------
@@ -2516,6 +3112,9 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
         noise_standard_deviation_lower_bound=options.noise_standard_deviation_lower_bound,
         max_iterations=options.hyperparameter_max_iterations,
         likelihood_gradient=options.likelihood_gradient,
+        kernel=options.kernel,
+        basis=options.basis,
+        rational_quadratic_alpha=options.rational_quadratic_alpha,
     )
 
 
@@ -2689,6 +3288,107 @@ def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> f
     if type(model) is GaussianProcess:
         return model._predict_mean(point)
     return float(model.predict(point).mean[0])
+
+
+def _slsqp_output(result: OptimizeResult, start: FloatArray) -> AcquisitionOptimizerOutput:
+    """Return the evidence of one built-in SLSQP acquisition search.
+
+    Behavior. The function keeps the SLSQP design ``result.x``, the final negative acquisition
+    ``result.fun`` when it is finite, the convergence flag ``result.success``, the termination
+    text ``result.message``, the iteration count ``result.nit``, and the call count
+    ``result.nfev``. If SciPy returns no design, the design is ``start`` and the value is None,
+    because ``result.fun`` then does not describe the returned design; the other reported fields
+    stay. A count or value that the result does not hold is None. For example, SciPy reports no
+    iteration count when the bounds fix every variable, because it then runs no iteration.
+
+    Theory. ``result.nfev`` counts every call of the minimized function, also the calls of the
+    forward-difference gradient. With an exact gradient (``jac=True``) each call returns the
+    value and the gradient, so it counts once. SLSQP is sequential least squares programming.
+    A missing field stays unavailable instead of becoming zero work.
+
+    Parameters
+    ----------
+    result : scipy.optimize.OptimizeResult
+        Result of ``scipy.optimize.minimize(method="SLSQP")``.
+    start : FloatArray
+        Trial start of the search, shape (n_variables,).
+
+    Returns
+    -------
+    AcquisitionOptimizerOutput
+        Output with every evidence field that SLSQP reports.
+    """
+    if result.x is None:
+        design, value = start, None
+    else:
+        design = np.asarray(result.x, dtype=np.float64)
+        reported_value = result.get("fun")
+        value = None if reported_value is None else float(reported_value)
+        if value is not None and not np.isfinite(value):
+            value = None
+    iterations = result.get("nit")
+    evaluations = result.get("nfev")
+    return AcquisitionOptimizerOutput(
+        design=design,
+        negative_acquisition=value,
+        converged=bool(result.success),
+        termination=str(result.message),
+        iterations=None if iterations is None else int(iterations),
+        acquisition_evaluations=None if evaluations is None else int(evaluations),
+    )
+
+
+def _custom_optimizer_output(returned: object, start: FloatArray) -> AcquisitionOptimizerOutput:
+    """Return the checked output of one custom acquisition optimizer call.
+
+    Behavior. An :class:`AcquisitionOptimizerOutput` is used as returned. Every other value is a
+    design vector: the function converts it with the real-array rule of the solver, so a list or
+    tuple of numbers stays valid, and wraps it in an output without evidence. A value that the
+    conversion rejects, for example a ``dict`` or a nonnumeric string, raises ``TypeError``. The
+    design must then be one finite vector with the shape of ``start``. A value that converts but
+    has another shape, for example a numeric string or None (a zero-dimensional array), raises
+    the shape error.
+
+    Theory. The shape check runs before the wrapping, so a wrong design keeps the solver's
+    message instead of the record's own message. A design-only optimizer reports no evidence, and
+    the record keeps that evidence unavailable (None) instead of reporting nonconvergence or zero
+    work.
+
+    Parameters
+    ----------
+    returned : object
+        Value returned by the custom acquisition optimizer: a design vector, an
+        :class:`AcquisitionOptimizerOutput`, or an invalid value to reject.
+    start : FloatArray
+        Trial start of the search, shape (n_variables,).
+
+    Returns
+    -------
+    AcquisitionOptimizerOutput
+        The returned record, or a design-only record of the returned vector.
+
+    Raises
+    ------
+    TypeError
+        The value is not a record and cannot be converted to a real array.
+    ValueError
+        The design is not one finite vector of shape ``start.shape``.
+    """
+    if isinstance(returned, AcquisitionOptimizerOutput):
+        output: AcquisitionOptimizerOutput | None = returned
+        design = returned.design
+    else:
+        output = None
+        try:
+            design = as_float_array(returned, name="acquisition_optimizer")
+        except (TypeError, ValueError) as error:
+            raise TypeError(
+                "acquisition_optimizer must return a design vector or an "
+                "AcquisitionOptimizerOutput."
+            ) from error
+    if design.shape != start.shape or not np.all(np.isfinite(design)):
+        raise ValueError("acquisition_optimizer must return one finite design vector.")
+    return AcquisitionOptimizerOutput(design=design) if output is None else output
 
 
 def _negative_custom_acquisition(

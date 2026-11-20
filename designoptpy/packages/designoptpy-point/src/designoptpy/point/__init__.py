@@ -66,7 +66,10 @@ from designoptpy.point.methods.augmented_lagrangian import (
     augmented_lagrangian,
 )
 from designoptpy.point.methods.bayesian_optimization import (
+    AcquisitionOptimizerOutput,
     BayesianOptions,
+    GaussianBasisName,
+    GaussianKernelName,
     GaussianProcess,
     GaussianProcessPrediction,
     SurrogateModel,
@@ -237,6 +240,7 @@ from designoptpy.point.workflow_mapping import (
 from designoptpy.point.workflow_wrappers import nonlinear_constraint_violation
 
 __all__ = [
+    "AcquisitionOptimizerOutput",
     "ActiveSetOptions",
     "AugmentedLagrangianIteration",
     "AugmentedLagrangianOptions",
@@ -264,6 +268,8 @@ __all__ = [
     "FeasibleStartOptions",
     "GaussNewtonIteration",
     "GaussNewtonOptions",
+    "GaussianBasisName",
+    "GaussianKernelName",
     "GaussianProcess",
     "GaussianProcessPrediction",
     "GeneticAlgorithmOptions",
