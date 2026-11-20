@@ -177,6 +177,37 @@ Rejected performance rows contain positive infinity in every column.
 The physical rejection signal remains decisive when performance limits have any direction.
 Use `into_mapping_response()` to supply the shared core mapping adapters.
 
+## Tube section properties
+
+`tube_section_properties(radius, thickness)` returns the section values that the tube evaluators use.
+The inputs are arrays of equal shape and any dimension. The function does not broadcast.
+Each entry pair is one tube with outer radius `r` and wall thickness `t`.
+
+```rust
+use designopt_truss::tube_section_properties;
+use ndarray::array;
+
+let radius = array![0.03, 0.03, 0.03];
+let thickness = array![0.003, 0.03, 0.04];
+let sections = tube_section_properties(radius.view(), thickness.view())?;
+assert!((sections.area[0] - 5.372123437638545e-4).abs() < 1e-18);
+assert_eq!(sections.geometry_deficit[1], 0.0); // A solid bar is a valid section.
+assert!(sections.area[2].is_nan()); // A wall thicker than the radius has no section.
+assert!(sections.geometry_deficit[2] > 0.0);
+# Ok::<(), designopt_truss::TrussError>(())
+```
+
+- `geometry_deficit` is `t-r`. A value at or below zero is a valid section.
+  A radius or thickness that is NaN, infinite, zero, or negative is an invalid primitive dimension. Its deficit is positive infinity.
+- `area` is `pi*t*(2*r-t)`, the outer circle minus the inner circle in factored form.
+  The factored form avoids the cancellation of two nearly equal squared radii for a thin wall.
+- `moment_of_inertia` is the second moment of area about a diameter, `area*(r*r+(r-t)*(r-t))/4`.
+- Invalid sections get NaN (unavailable) area and second moment of area.
+
+A valid section whose area or second moment of area is not positive and finite returns `TrussError::Numerical`.
+For example, `r = 1e155` and `t = 1e-155` give the finite area `2*pi` and an overflowing second moment of area.
+An infinite second moment of area would give a compressed bar zero buckling demand, so it is never returned.
+
 ## Failure types and numerical limits
 
 `TrussError::InvalidInput` reports malformed shapes, nonfinite source data, or invalid mechanical property domains.

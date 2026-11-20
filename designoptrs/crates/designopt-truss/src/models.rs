@@ -7,7 +7,9 @@ use std::f64::consts::PI;
 use std::time::Instant;
 
 use designopt_core::parallel::{WorkerCount, try_map_ordered};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
+use ndarray::{
+    Array, Array1, Array2, ArrayView, ArrayView1, ArrayView2, Axis, Dimension, Slice, Zip, array,
+};
 
 use crate::analysis::{SupportLoads, solve_prepared, validate_boundary_data, validate_source};
 use crate::{
@@ -387,6 +389,116 @@ pub fn two_bar_definition(load: f64) -> TrussAnalysisResult<TrussApplicationDefi
     )
 }
 
+/// Area, second moment of area, and wall deficit of hollow circular sections (tubes).
+///
+/// [`tube_section_properties`] returns this record. Every array has the shape of the radius and
+/// thickness inputs. Entry `k` of each array describes the section of entry `k` of the inputs.
+#[derive(Debug, Clone)]
+pub struct TubeSectionProperties<D: Dimension> {
+    /// Section area `pi*t*(2*r-t)` in length squared.
+    /// NaN (unavailable) where `geometry_deficit` is positive.
+    pub area: Array<f64, D>,
+    /// Second moment of area about a diameter, `area*(r*r+(r-t)*(r-t))/4`, in length to the fourth power.
+    /// NaN (unavailable) where `geometry_deficit` is positive.
+    pub moment_of_inertia: Array<f64, D>,
+    /// Wall deficit `t-r`. A value at or below zero is a valid section.
+    /// Positive infinity marks an invalid primitive dimension: a radius or thickness that is not positive and finite.
+    pub geometry_deficit: Array<f64, D>,
+}
+
+/// Return the area, second moment of area, and wall deficit of hollow circular sections.
+///
+/// A hollow circular section, or tube, has an outer radius `r` and a wall thickness `t`.
+/// The function evaluates each pair of corresponding entries separately.
+/// The tube evaluators of this crate use the same formulas.
+///
+/// Inputs: `radius` and `thickness`, real arrays of equal shape in one length unit. Any dimension is
+/// accepted, including zero-dimensional and empty arrays. NaN, infinity, zero, and negative values are
+/// accepted. They mark an invalid primitive dimension, not an error.
+///
+/// Output: three arrays with the input shape. `geometry_deficit` is `t-r`, or positive infinity where
+/// `r` or `t` is not positive and finite. An entry is a valid section when this deficit is at or below
+/// zero. `area` and `moment_of_inertia` hold the section values of the valid entries and NaN
+/// (unavailable) for every other entry. A wall equal to the radius (`t == r`) is a solid circular bar
+/// and is a valid section.
+///
+/// Errors: `TrussError::InvalidInput` when the two shapes differ (the function does not broadcast).
+/// `TrussError::Numerical` when the area or the second moment of area of a valid section is not
+/// positive and finite. The function checks the area of every valid entry before any second moment,
+/// so an input with both failures reports the area.
+///
+/// Theory: the area is the outer circle minus the concentric inner circle of radius `r-t`:
+/// `pi*(r*r-(r-t)*(r-t)) = pi*t*(2*r-t)`. The factored form avoids the cancellation of two nearly
+/// equal squared radii for a thin wall. The second moment of area is the integral of the squared
+/// distance from a bending axis through the section center (a diameter). For the tube it is
+/// `pi*(r^4-(r-t)^4)/4`, written as `area*(r*r+(r-t)*(r-t))/4`. Bending and buckling checks use it.
+/// A wall thicker than the radius gives a negative inner radius, so the formulas would describe a
+/// fictitious annulus. The positive deficit reports this condition, and the properties are unavailable.
+///
+/// Numeric domain: ordinary engineering magnitudes in double precision. The formulas use their plain
+/// form. A valid section whose area or second moment of area overflows or underflows is an error. The
+/// function never returns an infinite or zero property, because an infinite second moment of area
+/// would give a compressed bar zero buckling demand. For example, `r = 1e155` and `t = 1e-155` give
+/// the finite area `2*pi` but an infinite second moment of area, so the call returns an error.
+pub fn tube_section_properties<D: Dimension>(
+    radius: ArrayView<'_, f64, D>,
+    thickness: ArrayView<'_, f64, D>,
+) -> TrussAnalysisResult<TubeSectionProperties<D>> {
+    if radius.shape() != thickness.shape() {
+        return Err(TrussError::InvalidInput(
+            "radius and thickness must have the same shape".into(),
+        ));
+    }
+    // Wall deficit, or positive infinity for a radius or thickness that is not positive and finite.
+    let geometry_deficit = Zip::from(&radius)
+        .and(&thickness)
+        .map_collect(|&radius, &thickness| {
+            if is_positive_finite(radius) && is_positive_finite(thickness) {
+                thickness - radius
+            } else {
+                f64::INFINITY
+            }
+        });
+    // Check the area of every valid section first, then every second moment of area.
+    let area = Zip::from(&radius)
+        .and(&thickness)
+        .and(&geometry_deficit)
+        .map_collect(|&radius, &thickness, &deficit| {
+            if deficit <= 0.0 {
+                PI * thickness * (2.0 * radius - thickness)
+            } else {
+                f64::NAN
+            }
+        });
+    for (value, deficit) in area.iter().zip(&geometry_deficit) {
+        if *deficit <= 0.0 {
+            require_positive_response(*value, "tube section area")?;
+        }
+    }
+    let moment_of_inertia = Zip::from(&area)
+        .and(&radius)
+        .and(&thickness)
+        .and(&geometry_deficit)
+        .map_collect(|&area, &radius, &thickness, &deficit| {
+            if deficit <= 0.0 {
+                let inner_radius = radius - thickness;
+                area * (radius * radius + inner_radius * inner_radius) / 4.0
+            } else {
+                f64::NAN
+            }
+        });
+    for (value, deficit) in moment_of_inertia.iter().zip(&geometry_deficit) {
+        if *deficit <= 0.0 {
+            require_positive_response(*value, "tube second moment of area")?;
+        }
+    }
+    Ok(TubeSectionProperties {
+        area,
+        moment_of_inertia,
+        geometry_deficit,
+    })
+}
+
 /// Evaluate finite `radius, thickness, modulus, density, yield_strength` blocks per element.
 ///
 /// `designs` has shape `(samples, 5*elements)`. Geometry must be fixed and finite.
@@ -649,7 +761,7 @@ struct TubeProperties {
 }
 
 /// Prepare fixed geometry once, then rebuild each tube design's section properties and sparse stiffness.
-/// Area is `pi*t*(2*r-t)`. Inertia is `A*(r^2+(r-t)^2)/4`. Euler load is `pi^2*E*I/L^2`.
+/// Area and inertia come from `tube_section_properties`. Euler load is `pi^2*E*I/L^2`.
 /// The geometry, its stiffness pattern, and the support and load record are shared by all rows.
 /// Each row supplies only its areas and moduli to the sparse solve.
 /// Return independent accepted/rejected rows; callback and numerical failures abort the call.
@@ -683,44 +795,26 @@ fn evaluate_tubes(
     );
     // Check every valid section before rejecting rows. A sibling failure cannot hide
     // an unrepresentable section that would otherwise report false buckling safety.
-    let mut section_area = Array2::zeros((samples, elements));
-    let mut section_inertia = Array2::zeros((samples, elements));
+    let sections = tube_section_properties(properties.radius.view(), properties.thickness.view())?;
+    let section_area = &sections.area;
+    let section_inertia = &sections.moment_of_inertia;
     let mut physical_tube = vec![true; samples];
-    for sample in 0..samples {
+    for (sample, physical) in physical_tube.iter_mut().enumerate() {
         for element in 0..elements {
-            let radius = properties.radius[[sample, element]];
-            let thickness = properties.thickness[[sample, element]];
-            let invalid_primitive = radius <= 0.0
-                || thickness <= 0.0
-                || properties.modulus[[sample, element]] <= 0.0
-                || properties.density[[sample, element]] <= 0.0
-                || properties.yield_strength[[sample, element]] <= 0.0;
-            let deficit = if invalid_primitive {
+            // A modulus, density, or yield strength that is not positive and finite is an invalid
+            // primitive value too. The section deficit already covers the radius and thickness.
+            // The design rows and fixed values of these evaluators are finite, so this test gives
+            // the same rejections as the test `value <= 0.0`.
+            let invalid_material = !is_positive_finite(properties.modulus[[sample, element]])
+                || !is_positive_finite(properties.density[[sample, element]])
+                || !is_positive_finite(properties.yield_strength[[sample, element]]);
+            let deficit = if invalid_material {
                 f64::INFINITY
             } else {
-                thickness - radius
+                sections.geometry_deficit[[sample, element]]
             };
             result.physical_feasibility[[sample, element]] = deficit;
-            physical_tube[sample] &= deficit <= 0.0;
-            if radius > 0.0 && thickness > 0.0 && thickness <= radius {
-                let area = PI * thickness * (2.0 * radius - thickness);
-                require_positive_response(area, "tube section area")?;
-                section_area[[sample, element]] = area;
-            }
-        }
-    }
-    for sample in 0..samples {
-        for element in 0..elements {
-            let radius = properties.radius[[sample, element]];
-            let thickness = properties.thickness[[sample, element]];
-            if radius > 0.0 && thickness > 0.0 && thickness <= radius {
-                let inner_radius = radius - thickness;
-                let inertia = section_area[[sample, element]]
-                    * (radius * radius + inner_radius * inner_radius)
-                    / 4.0;
-                require_positive_response(inertia, "tube second moment of area")?;
-                section_inertia[[sample, element]] = inertia;
-            }
+            *physical &= deficit <= 0.0;
         }
     }
     let performance_names = &result.performance_names;
@@ -897,6 +991,11 @@ fn require_finite_measures(values: &[f64], names: &[String]) -> TrussAnalysisRes
         }
     }
     Ok(())
+}
+
+/// Return whether a value is positive and finite. NaN, infinity, zero, and negative values give false.
+fn is_positive_finite(value: f64) -> bool {
+    value.is_finite() && value > 0.0
 }
 
 /// Require a positive finite derived mechanical property; report range failure rather than physical rejection.

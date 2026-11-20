@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Topology catalogues, tube sections, and local buckling
+
+- Add `tube_section_properties(radius, thickness)` and its record `TubeSectionProperties` (`area`, `moment_of_inertia`, `geometry_deficit`) for arrays of any dimension. It exposes the hollow circular section formulas of the tube evaluators: `pi*t*(2*r-t)`, `area*(r*r+(r-t)*(r-t))/4`, and the wall deficit `t-r`, which is positive infinity for a radius or thickness that is not positive and finite. Invalid sections get NaN properties. A valid section whose area or second moment of area leaves the positive finite range returns `TrussError::Numerical`. The tube evaluators now call this function; their results are bit-identical.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
