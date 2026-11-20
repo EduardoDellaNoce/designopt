@@ -29,6 +29,7 @@ designopt-surrogate = { path = "../designopt-surrogate", version = "0.1.0" }
 designopt-truss = { path = "../designopt-truss", version = "0.1.0" }
 designopt-xray = { path = "../designopt-xray", version = "0.1.0" }
 designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
+log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"

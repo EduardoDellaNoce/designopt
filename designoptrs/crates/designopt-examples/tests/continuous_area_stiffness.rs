@@ -10,8 +10,8 @@ use designopt_core::parallel::WorkerCount;
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaSearchResult,
     ContinuousAreaStudy, ContinuousAreaStudyOptions, IterationLogLevel, area_distribution_plot,
-    format_significant, normalized_measure_plots, run_continuous_area_study,
-    run_continuous_area_study_with_progress, run_summary_lines, two_bar_continuous_area_stiffness,
+    normalized_measure_plots, run_continuous_area_study, run_continuous_area_study_with_progress,
+    run_summary_lines, two_bar_continuous_area_stiffness,
 };
 use ndarray::{Array2, array};
 
@@ -290,15 +290,4 @@ fn parallel_area_study_matches_the_serial_study() {
         (seen, result.unwrap_err().to_string())
     };
     assert_eq!(stopped(1), stopped(3));
-}
-
-/// Significant-digit formatting follows the C `%g` rules that the progress lines use.
-/// Regression: progress values printed with another precision or notation.
-#[test]
-fn significant_digits_follow_the_general_format() {
-    assert_eq!(format_significant(0.0064, 4), "0.0064");
-    assert_eq!(format_significant(4.096e-5, 4), "4.096e-05");
-    assert_eq!(format_significant(123_456.0, 4), "1.235e+05");
-    assert_eq!(format_significant(1.0, 6), "1");
-    assert_eq!(format_significant(0.999_999_9, 6), "1");
 }

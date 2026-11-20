@@ -360,8 +360,10 @@ Inside `candidate_sampler_options`, both readers check the two keys when they pr
   0, a negative or fractional value, `-Inf`, and `NaN` fail.
 
 DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.
-Text cannot name a function, and this crate has no logger, so these columns are errors here.
+Text cannot name a function, and DesignOptRs has no per-run logging option, so these columns are errors here.
 `growth_adaptation_options` is the one exception: it sets a typed field of the built-in volume policies.
+A native run writes its progress records through the `log` facade, and the application selects them
+(see "Progress records" in `README.md`). The `logging_level` error names this reason.
 
 For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
 

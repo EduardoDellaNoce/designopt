@@ -67,6 +67,33 @@ therefore take a generator type that owns its state (`'static`). One generator d
 callback has its own stream; the component measure estimates use the seed of their `MeasureOptions`.
 Equal native seeds do not reproduce NumPy samples.
 
+### Progress records
+
+The box and component workflows also write progress records through the `log` crate facade.
+A record is one call of a `log` macro. It has a level and a target, which names the source module.
+The crate installs no logger. Without a backend that the application installs, a run writes nothing and formats no message.
+An application installs a backend, for example the run logger of the `designopt-examples` lessons.
+It selects the records with the process threshold, for example `log::set_max_level(log::LevelFilter::Warn)`,
+or with a target filter of its backend.
+
+Box runs write these records with the target `designopt_sso::workflow`.
+`PHASE` is `exploration` or `consolidation` (`OptimizationPhase::as_str`), and `N` is the one-based iteration of the phase.
+
+| Level | Text | When |
+| --- | --- | --- |
+| `Debug` | `box SSO PHASE iteration N counts: samples=S good=G physically_feasible=F acceptable=A useful=U joint=J` | After the batch is labeled. |
+| `Warn` | `box SSO PHASE iteration N kept the prior box because the sample was unsuitable for trimming` | The batch rolls back. When the growth policy reduced the rate, the text ends with `; the growth rate is reduced to RATE`. |
+| `Info` | `box SSO PHASE iteration N: purity=P measure=M` | After the iteration record is complete. `M` is the measure that the run keeps after the iteration. |
+| `Warn` | `box SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements` | Once at the end, when the run stops with `NoValidSample` and no iteration had an acceptable row. |
+
+Component runs write the matching records with the target `designopt_sso::components` (see `COMPONENTS.md`).
+Floating-point values have six significant digits in the general format of `designopt_core::format_general`, the `%.6g` of DesignOptPy.
+So both implementations write the same text. The records change no search decision, count, result, or seeded draw.
+They do not depend on `retain_history`.
+DesignOptPy selects the same records with the option `BoxSsoOptions.logging_level`.
+DesignOptRs has no per-run logging option: the backend of the application selects the records.
+A `logging_level` column of a batch table is therefore an input error (see `batch.md`).
+
 ## Algorithm and evidence
 
 1. During exploration, move each face outward by the growth rate times its domain side length.

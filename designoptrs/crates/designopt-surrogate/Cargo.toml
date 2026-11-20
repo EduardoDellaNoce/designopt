@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
+log.workspace = true
 ndarray.workspace = true
 nalgebra.workspace = true
 rand.workspace = true

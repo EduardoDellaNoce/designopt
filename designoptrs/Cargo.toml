@@ -12,6 +12,7 @@ authors = ["Eduardo Rodrigues Della Noce"]
 designopt-core = { path = "crates/designopt-core", version = "0.1.0" }
 designopt-point = { path = "crates/designopt-point", version = "0.1.0" }
 designopt-sso = { path = "crates/designopt-sso", version = "0.1.0" }
+log = "0.4"
 ndarray = { version = "0.17", features = ["serde"] }
 nalgebra = "0.35"
 rand = "0.9"

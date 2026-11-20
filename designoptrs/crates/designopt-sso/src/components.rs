@@ -19,7 +19,7 @@ use crate::{
 use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_core::{
     DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator,
-    DesignOptError, EvaluationMetadata, Result, sample_box,
+    DesignOptError, EvaluationMetadata, Result, format_general, sample_box,
 };
 use designopt_regions::{
     BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerRemovalRegion,
@@ -2606,6 +2606,10 @@ pub fn optimize_components_from_box(
     )
 }
 
+/// Detail text of the record that a component run writes when a sampler stops at its proposal or batch cap.
+const SAMPLING_LIMIT_TEXT: &str =
+    "candidate-region sampling limit reached before filling the sample";
+
 /// Run the component workflow. `seed_defined` is false for a numeric seed, which is not yet a solution space.
 #[allow(
     clippy::too_many_arguments,
@@ -2723,6 +2727,8 @@ fn run_components(
     let mut leanness_candidates = 0usize;
     let mut leanness_cuts = 0usize;
     let mut leanness_updates = LeannessUpdateTotals::default();
+    // Whether any completed iteration had an acceptable row. It decides the final warning, also without history.
+    let mut any_acceptable = false;
     let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
     facts.has_consolidation = consolidation_iterations > 0;
     'phases: for (phase, maximum) in [
@@ -2837,6 +2843,11 @@ fn run_components(
             if sampled.termination != RegionSamplingTermination::Complete
                 || sampled.samples.nrows() != requested
             {
+                log::warn!(
+                    "component SSO {} iteration {} stopped at a sampling limit: {SAMPLING_LIMIT_TEXT}",
+                    phase.as_str(),
+                    iteration + 1
+                );
                 termination = ComponentTerminationReason::WorkLimit;
                 break 'phases;
             }
@@ -2920,6 +2931,13 @@ fn run_components(
                 .count();
             let purity = acceptable as f64 / sampled.samples.nrows() as f64;
             timings.count = stage.elapsed().as_secs_f64();
+            log::debug!(
+                "component SSO {} iteration {} counts: samples={} padding={} good={good} physically_feasible={physically_feasible} acceptable={acceptable} useful={useful} joint={jointly}",
+                phase.as_str(),
+                iteration + 1,
+                sampled.samples.nrows(),
+                sampled.padding_samples.nrows()
+            );
             let rollback = jointly == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
@@ -2959,6 +2977,14 @@ fn run_components(
                     growth_rate_after_rollback = Some(next);
                 }
                 timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
+            }
+            if rollback {
+                log::warn!(
+                    "component SSO {} iteration {} kept the prior regions because the sample was unsuitable for trimming{}",
+                    phase.as_str(),
+                    iteration + 1,
+                    crate::workflow::rollback_rate_text(growth_rate_after_rollback)
+                );
             }
             let mut pure_reused = 0;
 
@@ -3035,6 +3061,11 @@ fn run_components(
                 timings.shape = prepared.shape_seconds;
                 timings.prepare = (stage.elapsed().as_secs_f64() - prepared.shape_seconds).max(0.0);
                 if !prepared.complete {
+                    log::warn!(
+                        "component SSO {} iteration {} stopped at a sampling limit: {SAMPLING_LIMIT_TEXT}",
+                        phase.as_str(),
+                        iteration + 1
+                    );
                     termination = ComponentTerminationReason::WorkLimit;
                     break 'phases;
                 }
@@ -3370,6 +3401,17 @@ fn run_components(
                 sampler_proposals: iteration_proposals,
                 timings,
             };
+            any_acceptable |= acceptable > 0;
+            log::info!(
+                "component SSO {} iteration {}: purity={} measure={}",
+                record.phase.as_str(),
+                record.iteration,
+                format_general(record.purity, 6),
+                product_measure(&record.measures_after).map_or_else(
+                    |_| "unavailable".to_owned(),
+                    |value| format_general(value, 6)
+                )
+            );
             let callback_stop = callbacks
                 .progress
                 .as_mut()
@@ -3443,6 +3485,12 @@ fn run_components(
         .copied()
         .map(component_stop_reason)
         .collect();
+    let termination_reason = component_stop_reason(TerminationFacts::primary(&status_reasons));
+    if termination_reason == ComponentTerminationReason::NoValidSample && !any_acceptable {
+        log::warn!(
+            "component SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
+        );
+    }
     // A summary failure keeps the completed run. The measure is then unavailable.
     let final_measure = match product_measure(&measures) {
         Ok(value) => Some(value),
@@ -3476,7 +3524,7 @@ fn run_components(
         evaluated_rows,
         evaluation_batches: calls,
         sampler_proposals,
-        termination_reason: component_stop_reason(TerminationFacts::primary(&status_reasons)),
+        termination_reason,
         termination_reasons,
         has_useful_retained_evidence: facts.useful_witness,
         geometry_status,

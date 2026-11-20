@@ -53,6 +53,43 @@ When the folder of that second exists already, the run adds the suffix `_001`, t
 The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.
 DesignOptPy uses the local time, so the folder names of the two implementations can differ by the UTC offset.
 
+The libraries write progress records through the `log` facade (see "Native conventions" in [the workspace README](../../README.md)).
+`RunOptions::start` installs the run logger of this crate, also with `--no-save`.
+The run logger prints each record at or above the run threshold as one line `LEVEL target: message`, for example
+`INFO designopt_sso::workflow: box SSO exploration iteration 1: purity=P measure=M`.
+`Console Output.txt` records the same line, in console order with the `say!` lines.
+The lines have no time stamp, because the Rust standard library cannot format the local time.
+`RunOptions::log_level` sets the threshold. The default `Warn` shows warnings, such as SSO rollbacks, and hides the iteration records.
+`Warn` is the threshold of a DesignOptPy example that does not call `logging.basicConfig`: its root logger keeps the default level WARNING.
+These lessons set `Info`, because their DesignOptPy counterparts call `logging.basicConfig(level=logging.INFO)`,
+so their SSO progress appears live:
+
+- `tutorial_02_box_solution_space`
+- `tutorial_09_component_solution_space`
+- `application_uav_seed_search`
+
+A new lesson sets `Info` exactly when its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`.
+These studies print their own ordered iteration lines, so they keep `Warn` with one worker and set `Off` with more workers:
+
+- `application_continuous_area_stiffness`
+- `application_uav_product_family`
+
+`Info` records would repeat the study lines, and records from worker threads would break the item order of the progress blocks.
+The threshold is process-wide, so the last started run sets it. If a program installs another `log` backend before the first run starts,
+the run logger leaves that backend and its threshold unchanged, and library records do not reach `Console Output.txt`.
+
+A saved run can also keep copies of its input files. `RunOptions::archive_files` lists relative file names,
+and `RunOptions::archive_search_folders` lists the folders that the run searches in order (default: the current folder).
+Before it opens `Console Output.txt`, the run copies each found file to `Files/NAME` in the run folder and keeps its relative folders.
+These names are input errors, found before the run folder exists:
+
+- a name that is absolute or empty, or that contains `..`;
+- a name whose file resolves outside its search folder, for example through a link;
+- two found names with the same destination, compared without letter case, as on the Windows and macOS file systems.
+
+A name that no search folder holds gives the warning record `archive file NAME was not found`, and the run continues without it.
+A failed copy removes the new run folder. `--no-save` checks and copies nothing.
+
 Options after the Cargo argument separator `--` change one default each:
 
 | Option | Accepted by | Effect |

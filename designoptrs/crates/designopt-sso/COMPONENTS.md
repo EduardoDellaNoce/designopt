@@ -444,6 +444,28 @@ Callbacks borrow mutable caller-owned state. They do not require universal threa
 - `trimming` supplies an independent whole trimmer and cut, component, or pass rankings.
 - `progress` observes completed iterations independently of retained history.
 
+The run also writes progress records through the `log` facade, with the target `designopt_sso::components`.
+The crate installs no logger, so the application selects the records with its backend (see "Progress records" in `README.md`).
+`PHASE` is `exploration` or `consolidation`, and `N` is the one-based iteration of the phase:
+
+- `Debug`, after the batch is labeled: `component SSO PHASE iteration N counts: samples=S padding=D good=G physically_feasible=F acceptable=A useful=U joint=J`.
+  `D` counts the padding rows of the iteration after the minimum-padding supplement and the maximum cap.
+- `Warn`, when a candidate sampler or the shape completion stops at its proposal or batch cap during the iteration:
+  `component SSO PHASE iteration N stopped at a sampling limit: candidate-region sampling limit reached before filling the sample`.
+  A cap check that stops the run before it draws a batch or a padding supplement writes no record.
+- `Warn`, when the batch rolls back (exploration) or is invalid (consolidation):
+  `component SSO PHASE iteration N kept the prior regions because the sample was unsuitable for trimming`.
+  When the growth policy reduced the rate, the text ends with `; the growth rate is reduced to RATE`.
+- `Info`, after the iteration record is complete: `component SSO PHASE iteration N: purity=P measure=M`.
+  `M` is the product of the component measures that the run keeps after the iteration (`measures_after`).
+  It is `unavailable` when a kept component measure is unavailable or the product cannot be represented.
+- `Warn`, once at the end, when the run stops with `NoValidSample` and no iteration had an acceptable row:
+  `component SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements`.
+
+A stop because a component geometry is unavailable during growth or measurement writes no record.
+The run reports it through its termination reason and geometry status. Floating-point values use `%.6g` (`designopt_core::format_general`).
+The records change no search decision, count, result, or seeded draw, and they do not depend on `retain_iterations`.
+
 The candidate sampler receives every applicable proposal, batch, and padding cap.
 The coordinator first checks the minimum requested local membership work.
 This precheck applies to custom samplers and shape-complement wrappers.

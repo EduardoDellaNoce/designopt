@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Progress records
+
+- `cross_validate` and `cross_validate_parallel` write `Info` progress records through the `log` crate facade
+  (new dependency `log` 0.4, target `designopt_surrogate::validation`): `Training cross-validation fold K/N` before
+  each fold fit and `Training the final model on all R rows` before the final fit. The texts equal the DesignOptPy records.
+  The crate installs no logger, and `CrossValidationOptions` gains no field. Results, counts, and errors do not change.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification section of the README no longer refers to a shared build directory, because `PORTING.md`

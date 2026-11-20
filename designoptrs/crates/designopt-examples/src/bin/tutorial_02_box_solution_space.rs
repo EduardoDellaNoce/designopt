@@ -17,14 +17,16 @@ use rand_chacha::ChaCha8Rng;
 /// Search in `[-1.2, 1.2]^2` from the feasible origin and print independent sampled acceptance.
 /// The returned box is approximate. Neither iteration termination nor perfect sampled purity certifies every design.
 fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+    let mut run = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
-    )?
-    .start()?;
+    )?;
+    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    run.log_level = log::LevelFilter::Info;
+    let out = run.start()?;
     let domain = DesignBox::new(array![-1.2, -1.2], array![1.2, 1.2])?;
     let initial = DesignBox::new(array![0.0, 0.0], array![0.0, 0.0])?;
     let options = BoxSsoOptions {

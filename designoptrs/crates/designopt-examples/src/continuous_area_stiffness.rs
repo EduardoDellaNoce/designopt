@@ -18,7 +18,7 @@ use std::time::Instant;
 use designopt_core::parallel::WorkerCount;
 use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignOptError, InterpolationCurve, InterpolationMethod,
-    MappedDesignEvaluator, MappingResponse, Result, sample_box,
+    MappedDesignEvaluator, MappingResponse, Result, format_general, sample_box,
 };
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PHASE_COLOR, PURPLE};
 use designopt_plotting::{
@@ -895,14 +895,14 @@ fn report_iteration(
         ));
     }
     if level != IterationLogLevel::Off {
-        let measure = line.measure.map_or("unavailable".to_string(), |value| {
-            format_significant(value, 6)
-        });
+        let measure = line
+            .measure
+            .map_or("unavailable".to_string(), |value| format_general(value, 6));
         lines.push(format!(
             "{kind} SSO {} iteration {}: purity={} measure={measure}",
             line.phase,
             line.iteration,
-            format_significant(line.purity, 6)
+            format_general(line.purity, 6)
         ));
     }
     for text in lines {
@@ -934,7 +934,7 @@ pub fn run_summary_lines(run: &ContinuousAreaRun) -> Vec<String> {
         .map(|search| {
             let measure = search
                 .normalized_measure
-                .map_or("unavailable".to_string(), |value| format_significant(value, 4));
+                .map_or("unavailable".to_string(), |value| format_general(value, 4));
             let mut line = format!(
                 "  {:<6} normalized measure {measure}, status {}",
                 search.method.name(),
@@ -1427,38 +1427,4 @@ fn kebab_case(name: &str) -> String {
         }
     }
     text
-}
-
-/// Format a value with `digits` significant digits in the style of the C `%g` conversion: fixed notation for
-/// decimal exponents from -4 to `digits - 1`, scientific notation otherwise, and no trailing zeros.
-/// Nonfinite values print as `NaN`, `inf`, or `-inf`. `digits` must be positive.
-pub fn format_significant(value: f64, digits: usize) -> String {
-    if !value.is_finite() {
-        return format!("{value}");
-    }
-    if value == 0.0 {
-        return "0".into();
-    }
-    let digits = digits.max(1);
-    let scientific = format!("{:.*e}", digits - 1, value);
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("Rust scientific formatting always holds an exponent");
-    let exponent: i32 = exponent
-        .parse()
-        .expect("Rust scientific formatting gives an integer exponent");
-    let trim = |text: &str| -> String {
-        if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            text.to_string()
-        }
-    };
-    if exponent < -4 || exponent >= digits as i32 {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
-    } else {
-        let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
-        trim(&format!("{value:.decimals$}"))
-    }
 }

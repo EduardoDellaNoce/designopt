@@ -111,6 +111,10 @@ pub struct CrossValidationResult<M> {
 /// Fit errors propagate. No unsupported matrix is converted into a vector or ignored.
 /// The fits run on the calling thread in fold order, so `options.workers` must be one; more workers return an
 /// input error. [`cross_validate_parallel`] runs the same validation with a `Fn + Sync` factory on several threads.
+///
+/// Progress records: before each fold fit the function writes the `Info` record `Training cross-validation fold K/N`
+/// through the `log` facade (target `designopt_surrogate::validation`), and before the final fit
+/// `Training the final model on all R rows`. The records follow the fold order and change no result.
 pub fn cross_validate<M, F>(
     mut factory: F,
     samples: ArrayView2<'_, f64>,
@@ -134,6 +138,9 @@ where
 /// use fixed row sets and fresh models, so the fits are independent. The result keeps the fold order, and the first
 /// error in fold order is returned, so results, counts, and errors do not depend on the worker count.
 /// After an error, fits that already started finish, and their results are dropped.
+///
+/// Progress records: the function writes the records of [`cross_validate`]. Each record appears when its fit
+/// starts, so with more than one worker the record order can differ from the fold order.
 pub fn cross_validate_parallel<M, F>(
     factory: F,
     samples: ArrayView2<'_, f64>,
@@ -210,11 +217,26 @@ impl CrossValidationSetup {
     /// prediction, its shape check, or the fold metrics. A fold fit withholds the rows of its group label and
     /// predicts them. Its metrics are unavailable when every validation row has zero diagnostic weight.
     /// The all-rows fit uses every accepted row and the complete fitting weights.
+    ///
+    /// Before the fit starts, the function writes one `Info` record through the `log` facade:
+    /// `Training cross-validation fold K/N` (one-based fold, fold count) or
+    /// `Training the final model on all R rows` (accepted rows). The record changes no result.
     fn fit<M: TrainableModel>(
         &self,
         fit: ValidationFit,
         mut model: M,
     ) -> Result<FittedValidation<M>> {
+        match fit {
+            ValidationFit::Fold(fold) => log::info!(
+                "Training cross-validation fold {}/{}",
+                fold + 1,
+                self.labels.len()
+            ),
+            ValidationFit::AllRows => log::info!(
+                "Training the final model on all {} rows",
+                self.data.samples.nrows()
+            ),
+        }
         let data = &self.data;
         let ValidationFit::Fold(fold) = fit else {
             fit_validation_model(

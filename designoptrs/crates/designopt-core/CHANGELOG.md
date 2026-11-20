@@ -40,6 +40,14 @@
   sharing one metadata value. Evaluations without metadata compare as before.
 - Add `serde_json` as a development dependency for the serialization test. It is a workspace dependency already.
 
+### Progress records
+
+- Add `format_general(value, precision)`, the text of the C conversion `%.<precision>g` (Python `'%.*g' % (precision, value)`).
+  Progress records of the native crates format their floating-point values with it, so they write the same text as DesignOptPy.
+  The function accepts every `f64` and every precision: precision 0 counts as 1, and a precision above 800 gives
+  the text of precision 800, which is the same text. No existing result, count, or seeded draw changes.
+- Add `serde_json` as a dev-dependency for the reference-vector test `tests/general_number_format.rs`.
+
 ### Portable toolchain instructions (documentation)
 
 - The qualification section of the README no longer points to historical result logs in disposable `.artifacts`

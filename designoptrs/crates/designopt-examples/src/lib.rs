@@ -6,16 +6,22 @@
 //! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
 //! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
 //! and opens the figure index at the end. Tests and qualification opt out with `--no-save`.
+//!
+//! The library crates write progress records through the `log` facade. [`RunOptions::start`] installs the
+//! run logger of this crate, which prints each record at or above [`RunOptions::log_level`] as
+//! `LEVEL target: message` and records it in `Console Output.txt`. A saved run can also copy its input files
+//! into the [`ARCHIVE_FOLDER`] of the run folder ([`RunOptions::archive_files`]).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
 use designopt_plotting::SvgPlot;
@@ -29,11 +35,15 @@ pub mod continuous_area_stiffness;
 pub mod crash_xray;
 pub mod global_compensation;
 pub mod progress_blocks;
+mod run_log;
 pub mod uav_product_family;
 pub mod uav_seed_search;
 
 /// Name of the file in each run folder that records the console lines of the run.
 pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
+
+/// Name of the folder in a saved run folder that holds the copies of [`RunOptions::archive_files`].
+pub const ARCHIVE_FOLDER: &str = "Files";
 
 /// The optional command-line options that a lesson uses.
 ///
@@ -73,6 +83,24 @@ pub struct RunOptions {
     pub results_folder: Option<PathBuf>,
     /// Open the figure index of a saved run at its end. Default true for a lesson with figures.
     pub show: bool,
+    /// Lowest level of library records that the run shows and records. Default `Warn`, the threshold of a
+    /// DesignOptPy example that does not call `logging.basicConfig`: the root logger then keeps its default level
+    /// WARNING, so INFO and DEBUG records are dropped. A lesson whose DesignOptPy counterpart calls
+    /// `logging.basicConfig(level=logging.INFO)` sets `Info`. The level is process-wide; the last started run sets it.
+    /// No command-line option sets it, because the DesignOptPy examples set their level in code.
+    pub log_level: log::LevelFilter,
+    /// Relative names of input files to copy into [`ARCHIVE_FOLDER`] of a saved run. Default empty.
+    ///
+    /// A name has at least one normal component and only normal or `.` components, so it cannot be absolute
+    /// or contain `..`. The copy keeps the relative folders of the name. A run without a folder (`--no-save`)
+    /// checks and copies nothing.
+    pub archive_files: Vec<PathBuf>,
+    /// Folders searched in order for each archive file. Default `["."]`, the current folder.
+    /// Lessons set `PathBuf::from(env!("CARGO_MANIFEST_DIR"))` to archive their bundled data.
+    ///
+    /// DesignOptPy always searches the `RunArchive.root` folder before its `search_folders`.
+    /// This list replaces the default instead, so a lesson names every folder that it searches.
+    pub archive_search_folders: Vec<PathBuf>,
     /// True after `--no-save` or `--output`, so a second choice of the save location is an input error.
     save_choice_read: bool,
 }
@@ -81,6 +109,7 @@ impl RunOptions {
     /// Return the options of a plain run for the lesson `name` with the given `capabilities`.
     ///
     /// The run saves below `RESULTS`, shows its figures when it has any, and retains no diagnostics.
+    /// It shows and records library records at level `Warn` and above, and it archives no input file.
     /// No file or folder is created.
     pub fn new(name: &str, capabilities: Capabilities) -> Self {
         Self {
@@ -89,6 +118,9 @@ impl RunOptions {
             diagnostics: false,
             results_folder: Some(PathBuf::from("RESULTS")),
             show: capabilities.figures,
+            log_level: log::LevelFilter::Warn,
+            archive_files: Vec::new(),
+            archive_search_folders: vec![PathBuf::from(".")],
             save_choice_read: false,
         }
     }
@@ -184,16 +216,55 @@ impl RunOptions {
         Self::new(name, capabilities).parse(std::env::args_os().skip(1))
     }
 
-    /// Start the run: create the run folder, open its console record, and print `Run folder: PATH` first.
+    /// Start the run: create the run folder, copy the archive files, open the console record, install the
+    /// run logger, and print `Run folder: PATH` first.
     ///
-    /// With `results_folder` `None`, the function creates nothing and prints no folder line.
+    /// With `results_folder` `Some`, the steps are:
+    ///
+    /// 1. Check every name of [`archive_files`](Self::archive_files) before anything is created. For each name, the
+    ///    first folder of [`archive_search_folders`](Self::archive_search_folders) that holds it as a file supplies it.
+    ///    A name that no folder holds is missing; the run skips it.
+    /// 2. Create the run folder, then copy each found file to `ARCHIVE_FOLDER/NAME` in the run folder.
+    ///    `Files` is created only when a file is copied.
+    /// 3. Create `Console Output.txt`, install the run logger with [`log_level`](Self::log_level), and print the folder line.
+    /// 4. Write the warning record `archive file NAME was not found` for each missing name.
+    ///    The default level `Warn` shows and records it; a lesson that sets `Off` or `Error` hides it.
+    ///
+    /// With `results_folder` `None` (`--no-save`), the function creates nothing, checks and copies no archive file,
+    /// installs the run logger for the console only, and prints no folder line.
+    ///
+    /// The run logger is the one `log` backend of the process. It prints each record at or above `log_level` as
+    /// `LEVEL target: message` and appends the line to `Console Output.txt` of every active run. When another
+    /// backend was installed first, the function keeps it and its threshold, and library records do not reach
+    /// the transcript. Nothing restores the process threshold after a run.
+    ///
+    /// Differences from the DesignOptPy `RunArchive`: it attaches its file handler after it copies the archive
+    /// files, so its missing-file warning reaches the console but not `Console Output.txt`; this run records it.
+    /// `std::fs::copy` copies the file content and its permissions, not the time stamps that `shutil.copy2` keeps.
+    ///
     /// Output: the [`RunOutput`] that the lesson uses for its console lines, figures, and final step.
-    /// Errors: an input or I/O error when the run folder or `Console Output.txt` cannot be created.
+    /// Errors:
+    /// - before the run folder exists: an input error for an archive name that is absolute, empty, or contains
+    ///   `..`; for a found file that resolves outside its search folder, for example through a link; and for two
+    ///   found names with the same destination, compared without letter case as on the Windows and macOS file
+    ///   systems. An I/O error when a found archive file cannot be resolved;
+    /// - an input or I/O error when the run folder cannot be created;
+    /// - an I/O error when a copy fails; the function then removes the new run folder;
+    /// - an I/O error when `Console Output.txt` cannot be created; the run folder then stays.
     pub fn start(self) -> Result<RunOutput> {
         let mut transcript = Transcript::default();
+        let mut missing = Vec::new();
         let folder = match &self.results_folder {
             Some(parent) => {
+                let archive =
+                    find_archive_files(&self.archive_files, &self.archive_search_folders)?;
+                missing = archive.missing;
                 let folder = create_run_folder(parent, &self.name)?;
+                // The copy comes before the transcript opens, so the removal never meets an open file.
+                if let Err(error) = copy_archive_files(&folder, &archive.found) {
+                    let _ = std::fs::remove_dir_all(&folder);
+                    return Err(error);
+                }
                 let path = folder.join(CONSOLE_OUTPUT_FILE);
                 let file = File::create(&path).map_err(|error| {
                     DesignOptError::Io(format!("create {}: {error}", path.display()))
@@ -203,28 +274,153 @@ impl RunOptions {
             }
             None => None,
         };
+        let transcript = Arc::new(Mutex::new(transcript));
+        run_log::register(&transcript);
+        run_log::install(self.log_level);
         let output = RunOutput {
             name: self.name,
             diagnostics: self.diagnostics,
             figures: self.capabilities.figures,
             show: self.show,
             folder,
-            transcript: Mutex::new(transcript),
+            transcript,
         };
         if let Some(folder) = &output.folder {
             output.say(format_args!("Run folder: {}", folder.display()));
+        }
+        for name in &missing {
+            log::warn!("archive file {} was not found", name.display());
         }
         Ok(output)
     }
 }
 
+/// The archive files of a run, after the checks of [`RunOptions::start`] and before any copy.
+struct ArchivePlan {
+    /// Each found file: its canonical source path and its destination below [`ARCHIVE_FOLDER`].
+    found: Vec<(PathBuf, PathBuf)>,
+    /// The requested names that no search folder holds, in request order.
+    missing: Vec<PathBuf>,
+}
+
+/// Check the archive names and find each file in the first search folder that holds it.
+///
+/// Inputs: the requested relative names and the ordered search folders. Output: the found files with their
+/// destinations (the normal components of the name, so `./a.csv` becomes `a.csv`) and the missing names.
+/// The function reads only file metadata and creates nothing.
+/// Errors: an input error for a name that is absolute, empty, or contains `..`; for a found file whose canonical
+/// path lies outside the canonical search folder; and for two found names whose destinations differ only in
+/// letter case. An I/O error when a found file or its folder cannot be canonicalized.
+fn find_archive_files(names: &[PathBuf], folders: &[PathBuf]) -> Result<ArchivePlan> {
+    let mut plan = ArchivePlan {
+        found: Vec::new(),
+        missing: Vec::new(),
+    };
+    let mut destinations = HashSet::new();
+    for name in names {
+        let relative = name
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+        let named = name
+            .components()
+            .any(|component| matches!(component, Component::Normal(_)));
+        if !relative || !named {
+            return Err(DesignOptError::InvalidInput(format!(
+                "archive file names must be relative and may not traverse parents: {name:?}"
+            )));
+        }
+        let canonical = |path: &Path| {
+            std::fs::canonicalize(path).map_err(|error| {
+                DesignOptError::Io(format!("resolve archive file {}: {error}", path.display()))
+            })
+        };
+        let mut source = None;
+        for folder in folders {
+            let candidate = folder.join(name);
+            if !candidate.is_file() {
+                continue;
+            }
+            let file = canonical(&candidate)?;
+            if !file.starts_with(canonical(folder)?) {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "archive file {name:?} resolves outside its search folder"
+                )));
+            }
+            source = Some(file);
+            break;
+        }
+        let Some(source) = source else {
+            plan.missing.push(name.clone());
+            continue;
+        };
+        let destination: PathBuf = name
+            .components()
+            .filter(|component| matches!(component, Component::Normal(_)))
+            .collect();
+        // Names that differ only in letter case name one file on the Windows and macOS file systems.
+        let key = destination
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().to_lowercase())
+            .collect::<Vec<_>>()
+            .join("/");
+        if !destinations.insert(key) {
+            return Err(DesignOptError::InvalidInput(format!(
+                "archive file {name:?} is requested twice"
+            )));
+        }
+        plan.found.push((source, destination));
+    }
+    Ok(plan)
+}
+
+/// Copy each found archive file to `ARCHIVE_FOLDER/DESTINATION` in the run folder and create its parent folders.
+///
+/// Inputs: the new run folder and the found files of [`find_archive_files`]. Output: nothing.
+/// No folder is created when no file is found. Errors: an I/O error that names the failed folder or file.
+fn copy_archive_files(run_folder: &Path, found: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (source, destination) in found {
+        let target = run_folder.join(ARCHIVE_FOLDER).join(destination);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                DesignOptError::Io(format!("create {}: {error}", parent.display()))
+            })?;
+        }
+        std::fs::copy(source, &target).map_err(|error| {
+            DesignOptError::Io(format!(
+                "copy archive file {} to {}: {error}",
+                source.display(),
+                target.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// The open console record of a run and its first write failure.
 #[derive(Debug, Default)]
 struct Transcript {
-    /// `Console Output.txt` of the run folder. `None` without a run folder or after a write failure.
+    /// `Console Output.txt` of the run folder. `None` without a run folder, after a write failure,
+    /// or after [`RunOutput::finish`].
     file: Option<File>,
     /// Description of the first failed write. [`RunOutput::finish`] returns it as an error.
     error: Option<String>,
+}
+
+impl Transcript {
+    /// Append one complete line to `Console Output.txt`, when the file is open.
+    ///
+    /// The first failed write closes the file and keeps its description, so the record stops there and
+    /// [`RunOutput::finish`] returns the failure. The caller holds the transcript lock and prints the line.
+    fn append(&mut self, line: &str) {
+        let failure = match self.file.as_mut() {
+            Some(file) => file.write_all(line.as_bytes()).err(),
+            None => None,
+        };
+        if let Some(error) = failure {
+            self.file = None;
+            self.error = Some(format!("record console output: {error}"));
+        }
+    }
 }
 
 /// The output of one started run: its optional run folder, its console record, and its show choice.
@@ -235,6 +431,7 @@ struct Transcript {
 ///
 /// The methods take `&self`, so a progress closure and the rest of a lesson can share one output.
 /// An internal lock keeps the record in console order, also when several threads print.
+/// The run logger appends the progress records of the libraries under the same lock (see [`RunOptions::start`]).
 /// Lines printed with `println!` instead, and the error message of a failed `main`, are not recorded.
 #[derive(Debug)]
 pub struct RunOutput {
@@ -248,8 +445,8 @@ pub struct RunOutput {
     show: bool,
     /// The new run folder, or `None` with `--no-save`.
     folder: Option<PathBuf>,
-    /// Console record, locked for each line.
-    transcript: Mutex<Transcript>,
+    /// Console record, locked for each line. The run logger holds a weak reference to it.
+    transcript: Arc<Mutex<Transcript>>,
 }
 
 /// Print one line and append it to `Console Output.txt` of the run, like `println!`.
@@ -278,7 +475,7 @@ impl RunOutput {
         self.show
     }
 
-    /// Return the run folder, or `None` when the run saves nothing (`--no-save`).
+    /// Return the absolute path of the run folder, or `None` when the run saves nothing (`--no-save`).
     /// Lessons write other result files, such as tables, into this folder.
     pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
@@ -295,16 +492,9 @@ impl RunOutput {
         let mut transcript = self
             .transcript
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         print!("{line}");
-        let failure = match transcript.file.as_mut() {
-            Some(file) => file.write_all(line.as_bytes()).err(),
-            None => None,
-        };
-        if let Some(error) = failure {
-            transcript.file = None;
-            transcript.error = Some(format!("record console output: {error}"));
-        }
+        transcript.append(&line);
     }
 
     /// Save `plot` as `file_name` in the run folder and print its path and item counts.
@@ -358,6 +548,8 @@ impl RunOutput {
     /// When showing, the default viewer opens the index without blocking. A viewer that does not start
     /// prints a note and does not fail the run. Without SVG files or without a run folder, nothing opens.
     ///
+    /// The function then closes `Console Output.txt`, so later library records no longer reach it.
+    ///
     /// Errors: an I/O error when the index cannot be written, or when a line could not be appended to
     /// `Console Output.txt` during the run.
     pub fn finish(self) -> Result<()> {
@@ -378,11 +570,12 @@ impl RunOutput {
                 }
             }
         }
-        let transcript = self
+        let mut transcript = self
             .transcript
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match transcript.error {
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        transcript.file = None;
+        match transcript.error.take() {
             Some(error) => Err(DesignOptError::Io(error)),
             None => Ok(()),
         }

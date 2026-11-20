@@ -36,6 +36,7 @@ Store one design or response per row. Check dimensions at public boundaries.
 Use Rust-native algorithms. Do not call Python or another numerical runtime from the numerical crates.
 Use mutable callbacks without universal thread-safety requirements.
 Retain optional diagnostics and distinguish ordinary termination from configuration errors.
+Write progress records through the `log` facade. A library crate never prints and never installs a logger.
 
 ## Local toolchain
 

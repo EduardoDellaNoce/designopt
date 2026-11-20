@@ -576,7 +576,13 @@ fn main() -> Result<(), Error> {
     let catalogues = &loaded.catalogues;
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
-    let out = arguments.run.start()?;
+    let mut run = arguments.run;
+    // The study prints its own ordered iteration lines, so INFO records would repeat them. Records from worker
+    // threads would also break the item order of the progress blocks, so more workers show no record.
+    if !options.workers.is_serial() {
+        run.log_level = log::LevelFilter::Off;
+    }
+    let out = run.start()?;
     say!(
         out,
         "Steps 1 to 7 start for {products} products. Each box and component search runs {} exploration and {} consolidation iterations with {} samples per iteration.",

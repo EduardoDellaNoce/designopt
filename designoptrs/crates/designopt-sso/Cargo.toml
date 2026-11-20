@@ -11,6 +11,7 @@ designopt-core.workspace = true
 designopt-point.workspace = true
 designopt-io = { path = "../designopt-io", version = "0.1.0" }
 designopt-regions = { path = "../designopt-regions", version = "0.1.0" }
+log.workspace = true
 ndarray.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true

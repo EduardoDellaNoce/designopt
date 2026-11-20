@@ -135,6 +135,25 @@ Completed physical infeasibility changes nominal convergence or optimality to `I
 Budget denial preserves the nominal solver status and prevents success.
 Reduced searches can change selected geometry or solution quality. Their options state this tradeoff.
 
+Library crates print nothing. They write progress records through the `log` crate facade.
+SSO runs write `Info` once per iteration, `Debug` for the label counts, and `Warn` for rollbacks, sampling limits,
+and a run without an acceptable sample. Cross-validation writes `Info` before each model fit.
+A record has a level and a target, the module path of its source, for example `designopt_sso::workflow`.
+No library installs a logger and no algorithm has a logging option. Without a backend, a record costs a level comparison.
+An application installs one backend with `log::set_logger` and sets the threshold with `log::set_max_level`.
+The lessons of `designopt-examples` install their run logger, with the default threshold `Warn`.
+The records change no result, count, or seeded draw. Result records and progress callbacks stay the interface for programs.
+The DesignOptPy `ConsoleLogging` class names seven thresholds. They map to the two ecosystems as follows:
+
+| Threshold name | Shown records | DesignOptPy `logging` threshold | `log::LevelFilter` |
+| --- | --- | --- | --- |
+| ALL, TRACE | debug, info, warn | `logging.DEBUG - 5` | `Trace` |
+| DEBUG | debug, info, warn | `logging.DEBUG` | `Debug` |
+| INFO | info, warn | `logging.INFO` | `Info` |
+| WARN | warn | `logging.WARNING` | `Warn` |
+| ERROR | none (no library writes an error record) | `logging.ERROR` | `Error` |
+| OFF | none | `"off"` or `None` (SSO `logging_level`) | `Off` |
+
 ## Development
 
 Use a current stable Rust toolchain and a platform linker.

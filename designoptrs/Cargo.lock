@@ -529,6 +529,7 @@ dependencies = [
  "designopt-surrogate",
  "designopt-truss",
  "designopt-xray",
+ "log",
  "ndarray",
  "rand",
  "rand_chacha",
@@ -619,6 +620,7 @@ dependencies = [
  "designopt-io",
  "designopt-point",
  "designopt-regions",
+ "log",
  "ndarray",
  "rand",
  "rand_chacha",
@@ -632,6 +634,7 @@ version = "0.1.0"
 dependencies = [
  "designopt-core",
  "libm",
+ "log",
  "nalgebra",
  "ndarray",
  "rand",

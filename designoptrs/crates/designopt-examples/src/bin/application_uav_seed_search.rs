@@ -47,6 +47,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let folder = folder.ok_or("supply exactly one caller-owned catalogue folder")?;
     let loaded = load_quadrotor_catalogues(&folder, &Default::default())?;
+    // The DesignOptPy counterpart displays INFO records, so the library progress records appear live here too.
+    run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
     say!(
         out,

@@ -227,7 +227,13 @@ fn main() -> Result<()> {
     let options = &arguments.options;
     // Check the settings before the start lines and before any folder is created.
     options.validate()?;
-    let out = arguments.run.start()?;
+    let mut run = arguments.run;
+    // The study prints its own ordered iteration lines, so INFO records would repeat them. Records from worker
+    // threads would also break the item order of the progress blocks, so more workers show no record.
+    if !options.workers.is_serial() {
+        run.log_level = log::LevelFilter::Off;
+    }
+    let out = run.start()?;
     let case_figures = arguments.case_figures && out.folder().is_some();
     say!(
         out,
