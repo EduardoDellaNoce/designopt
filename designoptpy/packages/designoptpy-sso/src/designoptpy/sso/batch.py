@@ -1524,7 +1524,10 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     """Merge, normalize, bind configured functions, and validate one typed option object.
 
     The names are the option field names, plus ``<field>_options`` for keywords of a configured
-    function. A case value replaces the fixed value of the same name. A blank (``None``) case
+    function. A name that is a field of the option record is always that field, so the
+    component field ``measure_options`` holds a :class:`~designoptpy.sso.regions.MeasureOptions`,
+    while ``measure_options`` of a box record binds keywords to the box ``measure`` function.
+    A case value replaces the fixed value of the same name. A blank (``None``) case
     value keeps the fixed value, or the option default when no fixed value exists. The ``[]``
     marker of :func:`_options_from_table` replaces the fixed value with ``None``. A
     ``<field>_options`` entry binds its keywords to the configured function (sampler, trimmer,
@@ -1571,7 +1574,12 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     candidate_inherits_padding = False
     for name, value in combined.items():
         callback_name = name.removesuffix("_options")
-        if name.endswith("_options") and callback_name in _CONFIGURED_FUNCTIONS:
+        # A field of the record takes precedence over the keyword rule of a function.
+        if (
+            name not in accepted
+            and name.endswith("_options")
+            and callback_name in _CONFIGURED_FUNCTIONS
+        ):
             if callback_name not in accepted:
                 unknown.append(name)
             elif value is not _SET_NONE:

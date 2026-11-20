@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Never
+from typing import Never, cast
 
 import numpy as np
 import pytest
@@ -53,7 +53,12 @@ from designoptpy.sso import (
 )
 from designoptpy.sso.batch import _build_options
 from designoptpy.sso.models import ComponentSamplingStrategy, SsoTerminationReason
-from designoptpy.sso.regions import GeometryUnavailableError
+from designoptpy.sso.regions import (
+    MEASURE_ESTIMATION_SEED,
+    GeometryUnavailableError,
+    MeasureEstimate,
+    MeasureOptions,
+)
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
@@ -836,7 +841,11 @@ def test_component_run_with_default_options_runs_to_its_iteration_limit(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _UnmeasurableCornerRegion(CornerRemovalRegion):
-    """Corner region whose measure exceeds a work limit once it holds evidence."""
+    """Corner region whose measure exceeds a work limit once it holds evidence.
+
+    Component SSO measures a region with ``estimate_measure`` when the region has it, so the
+    fixture overrides that method as well as the ``measure`` property.
+    """
 
     @property
     def measure(self) -> float | None:
@@ -856,6 +865,47 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
         """
         if self.definition is None:
             return None if self.sampling_bounds is None else self.sampling_bounds.measure
+        raise GeometryUnavailableError("measure exceeds the test budget", status="work-limit")
+
+    def estimate_measure(
+        self,
+        number_samples: int | None = None,
+        *,
+        seed: int = MEASURE_ESTIMATION_SEED,
+        confidence_level: float = 0.95,
+        refresh: bool = False,
+    ) -> MeasureEstimate:
+        """Estimate a region without evidence, or raise a work-limit error for evidence.
+
+        Parameters
+        ----------
+        number_samples : int or None
+            Positive sample count, or ``None`` for the default count.
+        seed : int
+            Seed of the local generator.
+        confidence_level : float
+            Coverage of the Wilson intervals.
+        refresh : bool
+            Whether to recompute a stored estimate.
+
+        Returns
+        -------
+        MeasureEstimate
+            The estimate of the parent class for a region without evidence.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Status ``work-limit`` once the region holds evidence.
+        """
+        if self.definition is None:
+            return CornerRemovalRegion.estimate_measure(
+                self,
+                number_samples,
+                seed=seed,
+                confidence_level=confidence_level,
+                refresh=refresh,
+            )
         raise GeometryUnavailableError("measure exceeds the test budget", status="work-limit")
 
 
@@ -3421,3 +3471,152 @@ def test_a_dropped_proposal_blocks_convergence_and_keeps_iteration_leanness() ->
     assert result.iterations[0].trimming_search_complete is False
     assert SsoTerminationReason.EXPLORATION_CONVERGED not in result.termination_reasons
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE in result.termination_reasons
+
+
+def _ball(samples: FloatArray) -> DesignEvaluation:
+    """Evaluate the ball requirement ``sum(x**2) <= 0.5`` without physical requirements.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite designs, one per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance deficit ``sum(x**2) - 0.5`` per row and an empty physical matrix.
+    """
+    return DesignEvaluation(
+        np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
+    )
+
+
+def _ball_run(options: ComponentSsoOptions) -> ComponentOptimizationResult:
+    """Run component SSO on the ball in four variables with two two-variable components.
+
+    A one-variable planar region is an interval equal to its sampling box, so every Monte
+    Carlo sample lies inside it, and its estimate does not depend on the seed. Two-variable
+    components get oblique cuts, so their estimates depend on the seed.
+
+    Parameters
+    ----------
+    options : ComponentSsoOptions
+        Options of the run.
+
+    Returns
+    -------
+    ComponentOptimizationResult
+        Result of four exploration and one consolidation iteration of 40 samples on
+        ``[-1, 1]**4``, from the box ``[-0.1, 0.1]**4``, with the layout ``((0, 1), (2, 3))``
+        and seed 4.
+    """
+    return optimize_components(
+        _ball,
+        Box([-0.1] * 4, [0.1] * 4),
+        Box([-1.0] * 4, [1.0] * 4),
+        ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4),
+        options=replace(
+            options,
+            maximum_exploration_iterations=4,
+            maximum_consolidation_iterations=1,
+            number_samples=40,
+            growth_rate=0.2,
+            adaptive_growth=False,
+        ),
+        rng=4,
+    )
+
+
+def test_component_measure_options_set_the_measure_estimates() -> None:
+    """The measure options of a run set the final estimates, with one seed per component.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every planar component is measured with ``estimate_measure`` and the run options:
+    component ``i`` uses the seed ``7 + i``, the confidence level 0.9, and 2000 samples. A
+    region without cuts is exactly its envelope, so its estimate draws no sample. The final
+    component measures are the values of these estimates.
+
+    Regressions: the run ignores the measure policy; the components share one measure stream,
+    so their estimates are correlated.
+    """
+    result = _ball_run(
+        ComponentSsoOptions(
+            measure_options=MeasureOptions(number_samples=2000, seed=7, confidence_level=0.9)
+        )
+    )
+    assert result.final_component_measure is not None
+    assert len(result.final_measure_estimates) == 2
+    assert any(cast(PlanarRegion, region).cuts for region in result.candidate_regions)
+    for component, (estimate, region) in enumerate(
+        zip(result.final_measure_estimates, result.candidate_regions, strict=True)
+    ):
+        assert estimate is not None
+        assert estimate.seed == 7 + component
+        assert estimate.confidence_level == 0.9
+        assert estimate.sample_count == (2000 if cast(PlanarRegion, region).cuts else 0)
+        assert result.final_component_measure[component] == estimate.value
+
+
+def test_default_measure_options_follow_the_component_seed_rule() -> None:
+    """Default measures equal the ``measure`` property for component 0 and seed ``i`` after it.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default options use the default sample count of each region and the seed
+    :data:`~designoptpy.sso.regions.MEASURE_ESTIMATION_SEED` for component 0. The ``measure``
+    property uses the same count and seed, so component 0 equals it. Component ``i`` uses the
+    seed ``MEASURE_ESTIMATION_SEED + i``, so ``estimate_measure`` with that seed reproduces its
+    value.
+
+    The seed of component 1 changes its estimate in this fixture, so the shared seed would
+    give another value; the test checks that, so it can detect a shared stream.
+
+    Regression: the default policy differs from the documented property and seed rule, or
+    the components share one measure stream.
+    """
+    result = _ball_run(ComponentSsoOptions())
+    assert result.final_component_measure is not None
+    regions = cast(tuple[PlanarRegion, ...], result.candidate_regions)
+    assert result.final_component_measure[0] == regions[0].measure
+    for component, region in enumerate(regions):
+        expected = region.estimate_measure(seed=MEASURE_ESTIMATION_SEED + component).value
+        assert result.final_component_measure[component] == expected
+    shared = regions[1].estimate_measure(seed=MEASURE_ESTIMATION_SEED).value
+    assert result.final_component_measure[1] != shared
+
+
+def test_regions_without_estimates_report_no_measure_evidence() -> None:
+    """Box regions compute their measure exactly, so they report no Monte Carlo evidence.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A :class:`~designoptpy.sso.BoundingBoxRegion` has no ``estimate_measure``. Its measure is
+    the exact box measure, so its entry in ``final_measure_estimates`` is ``None``.
+
+    Regression: an exact region reports invented estimator evidence.
+    """
+    result = _ball_run(ComponentSsoOptions(candidate_factories=BoundingBoxRegion))
+    assert result.final_measure_estimates == (None, None)
+    assert result.final_component_measure is not None

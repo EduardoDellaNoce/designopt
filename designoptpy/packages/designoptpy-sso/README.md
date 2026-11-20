@@ -1080,6 +1080,20 @@ Measure estimates:
 - With cuts and without an exact measure, the property draws `measure_samples` rows when set, or `measure_estimation_factor` rows per evidence row without an upper cap.
   The property and `estimate_measure()` then give the same estimate.
 
+Measure policy of component SSO:
+
+- `ComponentSsoOptions.measure_options` (`MeasureOptions`: `number_samples`, `seed`, `confidence_level`, `refresh`) sets how component SSO measures every region: the initial, grown, trimmed, lean, and final regions, and the measures inside the built-in trimmer.
+  A region with `estimate_measure` (planar and corner regions) is measured with it. A box or hull region gives its exact `measure`.
+- Component `i` (zero-based, in layout order) uses the seed `measure_options.seed + i`. Each estimate records its seed, so `estimate_measure` with that seed and the same count reproduces it.
+- Theory: the product measure is the product of the component measures. Independent component estimates give an unbiased product, because `E[XY] = E[X] E[Y]` for independent `X` and `Y`.
+  One shared seed would make the components transform the same uniform numbers, so the estimates would be correlated, and `Cov(X, Y)` would bias the product.
+  Each component restarts from its own seed for every estimate, so its estimates over the run use common random numbers: their differences, which drive growth and trimming, carry less sampling noise.
+- The default `MeasureOptions()` reproduces the `measure` property for component 0. A component after the first uses another seed than the property, so its run measure can differ from `region.measure` within the sampling error.
+- Limit: two runs whose seeds differ by less than the number of components share some component seeds. The seeds inside one run are distinct.
+- `ComponentOptimizationResult.final_measure_estimates` keeps the final `MeasureEstimate` of each component, or `None` for a region without an estimator. `final_component_measure` holds their values.
+- A custom trimmer receives the policy in `ComponentTrimmingControls.measure_options`. A custom region subclass that overrides only the `measure` property must also override `estimate_measure`, because component SSO measures through the method.
+- A batch table has no text form for `measure_options`; pass a `MeasureOptions` in the fixed options. A field of the options record takes precedence over the `<field>_options` keyword rule, so the component field is not read as keywords of the box `measure` function.
+
 ### Independent purity estimate
 
 `estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000, adaptive_batch_size=False)` checks a returned region with fresh samples that the optimizer did not see.

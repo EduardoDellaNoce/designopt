@@ -24,7 +24,11 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
-from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
+from ._component_regions import (
+    _component_measures,
+    _numeric_region_measure,
+    _require_trimming_capabilities,
+)
 from ._sample_contracts import _binary_labels, _trim_inputs
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
 from .models import TrimmingPasses, TrimmingTimings
@@ -33,6 +37,7 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
     ConvexHullRegion,
+    MeasureOptions,
     PlanarRegion,
 )
 from .regions.base import (
@@ -439,18 +444,25 @@ class ComponentTrimmingControls:
         retained: leanness then measures its own regions, and the iteration measures the
         trimmed regions only when the leaner regions have no measure. A custom trimmer always
         receives True.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Monte Carlo measure policy of the region measures of the trim, from
+        ``ComponentSsoOptions.measure_options``. Component ``i`` (zero-based, in layout order)
+        measures with the seed ``measure_options.seed + i``, so the components draw
+        independent samples. A custom trimmer applies the same rule to measure like the run.
 
     Raises
     ------
     ValueError
         If ``maximum_passes`` is not a positive integer or ``None``.
     TypeError
-        If ``retain_diagnostics`` or ``measure_regions`` is not a bool.
+        If ``retain_diagnostics`` or ``measure_regions`` is not a bool, or ``measure_options``
+        is not a ``MeasureOptions``.
     """
 
     maximum_passes: int | None = None
     retain_diagnostics: bool = True
     measure_regions: bool = True
+    measure_options: MeasureOptions = field(default_factory=MeasureOptions)
 
     def __post_init__(self) -> None:
         """Require each control to have its documented type and range.
@@ -476,10 +488,14 @@ class ComponentTrimmingControls:
             raise TypeError("retain_diagnostics must be bool")
         if not isinstance(self.measure_regions, bool):
             raise TypeError("measure_regions must be bool")
+        if not isinstance(self.measure_options, MeasureOptions):
+            raise TypeError("measure_options must be MeasureOptions")
 
 
-# Shared default of the built-in trimmer. The record is frozen, so sharing it is safe.
+# Shared defaults of the built-in trimmer and leanness. The records are frozen, so sharing
+# them is safe.
 _DEFAULT_TRIMMING_CONTROLS = ComponentTrimmingControls()
+_DEFAULT_MEASURE_OPTIONS = MeasureOptions()
 
 
 def _viable_box_volume(samples: FloatArray, retained_viable: BoolArray) -> float:
@@ -1368,7 +1384,10 @@ def _trial_membership(
 
 
 def _product_measures(
-    component: int, region: CandidateRegion, current: Sequence[CandidateRegion]
+    component: int,
+    region: CandidateRegion,
+    current: Sequence[CandidateRegion],
+    measure_options: MeasureOptions,
 ) -> tuple[float, float]:
     """Return the measure of ``region`` and the product measure with it replacing ``component``.
 
@@ -1380,6 +1399,8 @@ def _product_measures(
         Proposed region of that component.
     current : Sequence[CandidateRegion]
         Current component regions.
+    measure_options : MeasureOptions
+        Measure options of the search; component ``i`` uses the seed ``seed + i``.
 
     Returns
     -------
@@ -1395,11 +1416,13 @@ def _product_measures(
     ValueError
         If a region measure is not a finite nonnegative real scalar.
     """
-    region_measure = _numeric_region_measure(region)
+    region_measure = _numeric_region_measure(region, measure_options, component)
     total_measure = float(
         np.prod(
             [
-                region_measure if index == component else _numeric_region_measure(item)
+                region_measure
+                if index == component
+                else _numeric_region_measure(item, measure_options, index)
                 for index, item in enumerate(current)
             ]
         )
@@ -1535,6 +1558,7 @@ def _measure_on_demand(
     proposed: CandidateRegion | _TrialRegion,
     component: int,
     regions: Sequence[CandidateRegion | _TrialRegion],
+    measure_options: MeasureOptions,
     *,
     nan_when_unavailable: bool = False,
 ) -> Callable[[], tuple[float, float]]:
@@ -1553,6 +1577,8 @@ def _measure_on_demand(
         Component regions before the proposal, or the builders of their temporary copies.
         The caller must not change the sequence after the call, because the function reads
         it later.
+    measure_options : MeasureOptions
+        Measure options of the search; component ``i`` uses the seed ``seed + i``.
     nan_when_unavailable : bool, default=False
         Return ``(nan, nan)`` instead of an error when a trial geometry or a measure is
         unavailable. A retained cut history uses this: an unavailable temporary copy cannot
@@ -1595,7 +1621,9 @@ def _measure_on_demand(
                     "trial geometry of a proposal is unavailable"
                 )
             product_regions = cast(list[CandidateRegion], built)
-            return _product_measures(component, product_regions[component], product_regions)
+            return _product_measures(
+                component, product_regions[component], product_regions, measure_options
+            )
         except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
             if nan_when_unavailable:
                 return float("nan"), float("nan")
@@ -1734,6 +1762,7 @@ def _component_trim_pass(
     record_replay: bool = False,
     proposal_cache: _ProposalCache | None = None,
     measure_regions: bool = False,
+    measure_options: MeasureOptions,
 ) -> _PassOutcome:
     """Trim one ordered set of rejected rows while protecting viable evidence.
 
@@ -1774,6 +1803,9 @@ def _component_trim_pass(
         Give the result the regions and measures of the pass, with temporary copies for
         accepted exact-mask cuts. A custom pass chooser can read them. The default chooser
         reads only counts, so the result then holds the unchanged regions and NaN measures.
+    measure_options : MeasureOptions
+        Measure policy of every region measure of the pass; component ``i`` uses the seed
+        ``seed + i``.
 
     Returns
     -------
@@ -2107,7 +2139,7 @@ def _component_trim_pass(
                     diagnostic = _cut_diagnostic(
                         component,
                         cut,
-                        _measure_on_demand(offer_trial, component, regions_before),
+                        _measure_on_demand(offer_trial, component, regions_before, measure_options),
                         mask_counts[position],
                         memberships[:, position],
                         joint_viable,
@@ -2161,7 +2193,7 @@ def _component_trim_pass(
                     diagnostic = _cut_diagnostic(
                         component,
                         cut,
-                        _measure_on_demand(trial, component, regions_before),
+                        _measure_on_demand(trial, component, regions_before, measure_options),
                         exact_counts[candidate_index]
                         if exact_counts is not None
                         else _cut_counts(
@@ -2301,6 +2333,7 @@ def _component_trim_pass(
                         measuring,
                         proposal_component,
                         tuple(measured),
+                        measure_options,
                         nan_when_unavailable=True,
                     ),
                     _cut_counts(
@@ -2334,9 +2367,7 @@ def _component_trim_pass(
         result_regions = tuple(
             region if item is None else item for item, region in zip(built, current, strict=True)
         )
-        result_measures = np.asarray(
-            [_numeric_region_measure(region) for region in result_regions], dtype=float
-        )
+        result_measures = _component_measures(result_regions, measure_options)
     residual_rows = np.flatnonzero(combined_inside & exclude).astype(np.int64)
     candidate = ComponentTrimResult(
         result_regions,
@@ -2574,7 +2605,7 @@ def trim_components(
     best_regions = tuple(regions)
     if removal.size == 0:
         measures = (
-            np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+            _component_measures(best_regions, controls.measure_options)
             if controls.measure_regions
             else np.full(len(best_regions), np.nan)
         )
@@ -2669,6 +2700,7 @@ def trim_components(
                 record_replay=keep_replay and anchor is None,
                 proposal_cache=proposal_cache,
                 measure_regions=_chooser_reads_regions(optimal_choice),
+                measure_options=controls.measure_options,
             )
             candidate_result = outcome.result
             pass_count += 1
@@ -2710,7 +2742,7 @@ def trim_components(
         work.apply_seconds += perf_counter() - start
     # Without measure_regions the caller measures other regions, so NaN states no measure.
     measures = (
-        np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+        _component_measures(best_regions, controls.measure_options)
         if controls.measure_regions
         else np.full(len(best_regions), np.nan)
     )
@@ -2873,6 +2905,7 @@ def _component_leanness_pass(
     work: _TrimWork | None = None,
     defer_updates: bool = False,
     fast_diagnostics: bool = False,
+    measure_options: MeasureOptions = _DEFAULT_MEASURE_OPTIONS,
 ) -> tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]:
     """Run leanness trimming and report the regions plus per-cut diagnostics.
 
@@ -2931,6 +2964,9 @@ def _component_leanness_pass(
         copy geometry differs, so such a record, and with it the completeness of the search,
         can differ in rare floating-point cases. Corner regions keep their detailed pruning for
         trial copies, so the option does not apply to them.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Measure policy of the measures of the retained diagnostics; component ``i`` uses the
+        seed ``seed + i``. The pass itself reads no measure.
 
     Returns
     -------
@@ -3117,6 +3153,7 @@ def _component_leanness_pass(
                                 keep,
                                 inside_component[:, component] & ~removed,
                                 before,
+                                measure_options,
                             )
                         )
                 deferred[component] = (
@@ -3202,6 +3239,7 @@ def _component_leanness_pass(
                             keep,
                             component_inside & ~performed_removed,
                             current,
+                            measure_options,
                         )
                     )
             current[component] = updated
@@ -3239,6 +3277,7 @@ def _leanness_diagnostics(
     keep: BoolArray,
     component_inside: BoolArray,
     regions: Sequence[CandidateRegion | None],
+    measure_options: MeasureOptions,
 ) -> CutDiagnostics:
     """Describe one applied leanness cut with the shared cut-diagnostics fields.
 
@@ -3262,6 +3301,8 @@ def _leanness_diagnostics(
         Membership in the cut component after the cut.
     regions : Sequence[CandidateRegion or None]
         Component regions before the cut. None marks an unavailable temporary copy.
+    measure_options : MeasureOptions
+        Measure policy of the cut measures; component ``i`` uses the seed ``seed + i``.
 
     Returns
     -------
@@ -3274,7 +3315,7 @@ def _leanness_diagnostics(
     if proposal is not None and all(item is not None for item in regions):
         try:
             measures = _product_measures(
-                component, proposal, cast(Sequence[CandidateRegion], regions)
+                component, proposal, cast(Sequence[CandidateRegion], regions), measure_options
             )
         except GeometryUnavailableError:
             # A region without a measure keeps the NaN measures.

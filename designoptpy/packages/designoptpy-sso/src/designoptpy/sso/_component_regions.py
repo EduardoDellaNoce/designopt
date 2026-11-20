@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 import numpy as np
@@ -28,6 +28,8 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
     ConvexHullRegion,
+    MeasureEstimate,
+    MeasureOptions,
     PlanarRegion,
     SamplingControls,
     SamplingLimitError,
@@ -112,8 +114,54 @@ def _combined_sampling_box(
     return Box(lower, upper)
 
 
-def _numeric_region_measure(region: CandidateRegion) -> float:
+def _component_measure_options(options: MeasureOptions, component: int) -> MeasureOptions:
+    """Return the measure options of one component: the run options with the seed ``seed + i``.
+
+    Parameters
+    ----------
+    options : MeasureOptions
+        Measure options of the run, with a nonnegative seed for component 0.
+    component : int
+        Zero-based component index in layout order, nonnegative.
+
+    Returns
+    -------
+    MeasureOptions
+        A copy whose seed is ``options.seed + component``. Every other field passes through
+        unchanged, so a field added later keeps its value.
+
+    Notes
+    -----
+    Each component estimates its measure from its own seed, so the components use different
+    draws. Each component also restarts from its seed for every estimate, so all estimates of
+    one component in a run use the same draws. This is the technique of common random numbers:
+    the variance of the difference of two estimates, ``Var(X - Y) = Var(X) + Var(Y) - 2 Cov(X,
+    Y)``, falls when the estimates are positively correlated, so the growth and trimming
+    comparisons of one component see less sampling noise.
+
+    The product region is a Cartesian product, so its measure is the product of the component
+    measures. For independent component estimates ``X`` and ``Y``, ``E[XY] = E[X] E[Y]``, so
+    unbiased component estimates give an unbiased product. One shared seed makes every
+    component transform the same uniform numbers, so the estimates are correlated, and
+    ``E[XY] = E[X] E[Y] + Cov(X, Y)`` adds a bias. A distinct seed per component removes that
+    correlation. NumPy hashes the integer seed into the generator state, so neighboring seeds
+    give unrelated sequences.
+
+    Limit: two runs whose seeds differ by less than the number of components share some
+    component seeds, for example component 1 of seed 0 and component 0 of seed 1. The seeds
+    inside one run are distinct.
+    """
+    return replace(options, seed=options.seed + component)
+
+
+def _numeric_region_measure(
+    region: CandidateRegion, measure_options: MeasureOptions, component: int
+) -> float:
     """Return a numeric optimization measure for generated or unconstrained regions.
+
+    A region with ``estimate_measure`` (planar and corner regions) is measured with
+    ``estimate_measure`` and the measure options of its component (see
+    :func:`_component_measure_options`). Another region gives its ``measure`` property.
 
     A region without a measure (``None``) uses the measure of its sampling box, so growth and
     trimming can compare it with measured regions. Built-in regions initialized from a box
@@ -127,6 +175,10 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
     ----------
     region : CandidateRegion
         Component region.
+    measure_options : MeasureOptions
+        Measure options of the run (``ComponentSsoOptions.measure_options``).
+    component : int
+        Zero-based component index of ``region`` in layout order; it selects the seed.
 
     Returns
     -------
@@ -141,7 +193,8 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
         If the measure is not a finite nonnegative real scalar.
     """
 
-    measure = region.measure
+    estimate = _region_measure_estimate(region, measure_options, component)
+    measure = region.measure if estimate is None else estimate.value
     if measure is None and isinstance(region, ConvexHullRegion) and region.equations is not None:
         raise GeometryUnavailableError(
             "the physical volume of a fitted hull is outside the floating-point range",
@@ -156,13 +209,59 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
     return value
 
 
-def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
+def _region_measure_estimate(
+    region: CandidateRegion, measure_options: MeasureOptions, component: int
+) -> MeasureEstimate | None:
+    """Return the Monte Carlo estimate of one component region, or None without an estimator.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region.
+    measure_options : MeasureOptions
+        Measure options of the run.
+    component : int
+        Zero-based component index of ``region`` in layout order; it selects the seed
+        ``measure_options.seed + component``.
+
+    Returns
+    -------
+    MeasureEstimate or None
+        ``region.estimate_measure(...)`` with the options of the component, or ``None`` for a
+        region without ``estimate_measure``, such as a box or hull region, which computes its
+        measure exactly.
+
+    Raises
+    ------
+    TypeError
+        If ``estimate_measure`` returns another type than :class:`MeasureEstimate`.
+    """
+    estimator = getattr(region, "estimate_measure", None)
+    if estimator is None:
+        return None
+    options = _component_measure_options(measure_options, component)
+    estimate = estimator(
+        options.number_samples,
+        seed=options.seed,
+        confidence_level=options.confidence_level,
+        refresh=options.refresh,
+    )
+    if not isinstance(estimate, MeasureEstimate):
+        raise TypeError("estimate_measure must return a MeasureEstimate")
+    return estimate
+
+
+def _component_measures(
+    regions: Sequence[CandidateRegion], measure_options: MeasureOptions
+) -> FloatArray:
     """Return numeric component measures, using sampling-box measure when unavailable.
 
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
-        Component regions.
+        Component regions in layout order; the position of a region is its component index.
+    measure_options : MeasureOptions
+        Measure options of the run; component ``i`` uses the seed ``seed + i``.
 
     Returns
     -------
@@ -174,7 +273,13 @@ def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
     GeometryUnavailableError
         A fitted hull has no measure (see :func:`_numeric_region_measure`).
     """
-    return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
+    return np.asarray(
+        [
+            _numeric_region_measure(region, measure_options, component)
+            for component, region in enumerate(regions)
+        ],
+        dtype=float,
+    )
 
 
 def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArray:

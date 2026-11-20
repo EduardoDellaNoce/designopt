@@ -475,6 +475,24 @@ The [README](README.md) states the method, the options, the result signals, and 
   ("leanness_order must give one order: score-ascending, score-descending, or random"), because leanness runs one order.
   Before, the built-in leanness order was fixed to ascending scores. `random` draws from the run generator, so the later
   draws of a seeded run change.
+- Add `MeasureOptions` (`number_samples`, `seed`, `confidence_level`, `refresh`; exported from `designoptpy.sso` and
+  `designoptpy.sso.regions`), `ComponentSsoOptions.measure_options`, `ComponentTrimmingControls.measure_options`, and
+  `ComponentOptimizationResult.final_measure_estimates`. Component SSO measures every region (initial, grown, trimmed,
+  lean, and final, also inside the built-in trimmer) with `estimate_measure` and these options when the region has the
+  method, and with its `measure` property otherwise. `final_measure_estimates` keeps the final estimate of each component
+  with its sample count, seed, standard error, and Wilson intervals, or `None` for a box or hull region. Before, component SSO
+  used the `measure` property only, so a run could not set its Monte Carlo policy and returned no estimator evidence.
+  A custom region subclass that overrides only `measure` must now also override `estimate_measure`. A batch name that is a
+  field of the option record is now that field, so a fixed component `measure_options` is accepted; before, it was read as
+  keywords of the box `measure` function and rejected. Corner regions now compute their exact cell measure once per region,
+  as their `measure` property already did.
+- Result-signal change: component `i` (zero-based) estimates its Monte Carlo measure with the seed `measure_options.seed + i`
+  (default seed 0). Before, every component used the seed 0, so the estimates of different components came from the same
+  uniform numbers and were correlated, which biases their product. The estimates of every planar or corner component after
+  the first change, and with them the growth updates, trimming decisions, regions, and seeded results of component runs with
+  two or more such components. A run with one component, or with components whose measures are exact, keeps its results. The
+  `measure` property keeps the seed 0, so for a component after the first it can differ from the run measure within the
+  sampling error.
 
 ### Evaluation records and names
 

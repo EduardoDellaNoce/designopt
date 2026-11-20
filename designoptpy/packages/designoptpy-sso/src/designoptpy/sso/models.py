@@ -40,6 +40,7 @@ from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord,
 from designoptpy.core.geometry import Box
 
 from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
+from .regions.base import MeasureEstimate, MeasureOptions
 
 if TYPE_CHECKING:
     from ._component_regions import ShapeSamplingControls
@@ -1710,7 +1711,17 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
-        Returned component measures in layout order, when all are available.
+        Returned component measures in layout order, when all are available. A region with
+        ``estimate_measure`` gives the value of its entry in ``final_measure_estimates``, with
+        the seed ``measure_options.seed + i`` of component ``i``. The ``measure`` property of
+        a region always uses :data:`~designoptpy.sso.regions.MEASURE_ESTIMATION_SEED`, so for
+        a component after the first it can differ from this value within the sampling error.
+    final_measure_estimates : tuple[MeasureEstimate | None, ...]
+        Measure evidence of each returned region, in layout order: the estimate with its
+        sample count, seed, standard error, and Wilson intervals (see
+        :class:`~designoptpy.sso.regions.MeasureEstimate`). ``None`` for a region without
+        ``estimate_measure``, such as a box or hull region, which computes its measure
+        exactly. Empty in a hand-built result.
     final_geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary reconstruction status of each returned component. This is
         separate from a repeatable Monte Carlo measure estimate. Incomplete
@@ -1738,6 +1749,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
     sampler_proposals: int = 0
     sampler_batches: int = 0
+    final_measure_estimates: tuple[MeasureEstimate | None, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -2564,6 +2576,17 @@ class ComponentSsoOptions(CommonSsoOptions):
         Scoped geometric comparison cell, planar-combination, and solve limits, and the
         comparison rounding precision, used for convergence, repeatable trimming ties, and
         custom-result containment.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Monte Carlo measure policy of every component measurement of the run: the initial,
+        grown, trimmed, lean, and final regions, and the measures inside the built-in trimmer.
+        A region with ``estimate_measure`` (planar and corner regions) is measured with it;
+        another region gives its exact ``measure``. Component ``i`` (zero-based) uses the seed
+        ``measure_options.seed + i``, so the components draw independent samples. The default
+        reproduces the ``measure`` property for component 0; components after the first then
+        differ from the property within the sampling error. A custom trimmer receives the
+        options in ``ComponentTrimmingControls.measure_options``. Batch tables have no text
+        form for it; pass a :class:`~designoptpy.sso.regions.MeasureOptions` in the fixed
+        options.
     save_trimming_diagnostics : bool, default=False
         If true, each iteration record keeps one cut description per applied trimming and
         leanness cut. Memory grows with the number of applied cuts and the
@@ -2623,6 +2646,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         Callable[[tuple[CandidateRegion, ...], tuple[CandidateRegion, ...]], float] | None
     ) = None
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
+    measure_options: MeasureOptions = field(default_factory=MeasureOptions)
     save_trimming_diagnostics: bool = False
     defer_leanness_updates: bool = False
     fast_leanness_diagnostics: bool = False
@@ -2645,6 +2669,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
+        if not isinstance(self.measure_options, MeasureOptions):
+            raise TypeError("measure_options must be MeasureOptions")
         if self.geometry_change is not None and not callable(self.geometry_change):
             raise TypeError("geometry_change must be callable or None")
         object.__setattr__(
