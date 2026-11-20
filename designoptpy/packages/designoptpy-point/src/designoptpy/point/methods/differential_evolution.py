@@ -50,8 +50,11 @@ of each row nonincreasing, and among feasible rows its objective nonincreasing. 
 differences do not prove a global minimum.
 
 Each retained DifferentialEvolutionIteration stores the source population, donor indices and
-vectors, the coordinate recombination mask with its forced coordinates, trial vectors, and the
-selection mask. Its population contains the designs after accepted replacements.
+vectors, the uniform recombination draws, the coordinate recombination mask with its forced
+coordinates, trial vectors, and the selection mask. Its properties ``base_vectors`` and
+``difference_vectors`` give the base vectors x_r1 and the unclipped differences x_r2 - x_r3, so
+the record explains every mutation and recombination decision. Its population contains the
+designs after accepted replacements.
 
 Reference: R. Storn and K. Price, Differential evolution - a simple and efficient heuristic for
 global optimization over continuous spaces, Journal of Global Optimization 11 (1997) 341-359.
@@ -178,8 +181,22 @@ class DifferentialEvolutionIteration(PopulationIteration):
     """Differential-evolution mutation, recombination, and selection trace.
 
     The record describes one generation before and after selection. Source indices refer to
-    starting_population. The recombination mask records random per-coordinate decisions that
-    cannot be inferred from equal donor and target coordinates.
+    starting_population. The recombination draws and mask record random per-coordinate
+    decisions that cannot be inferred from equal donor and target coordinates.
+
+    The record explains every decision of the generation with these identities:
+
+    - ``base_vectors == starting_population[donor_indices[:, 0]]`` (the base vectors x_r1);
+    - ``difference_vectors == starting_population[donor_indices[:, 1]] -
+      starting_population[donor_indices[:, 2]]`` (the differences x_r2 - x_r3, before scaling
+      and clipping);
+    - ``donor_vectors == problem.project(base_vectors + F * difference_vectors)``;
+    - ``recombination_mask == (recombination_factors < CR)``, except at the forced coordinate
+      ``forced_coordinates[i]`` of each row i, where the mask is True whatever the draw.
+
+    The two vector properties compute the arrays from ``starting_population`` and
+    ``donor_indices`` with the same float operations as the generation, so they cost no memory
+    and agree with the generation bit for bit.
 
     Attributes
     ----------
@@ -191,6 +208,10 @@ class DifferentialEvolutionIteration(PopulationIteration):
         (n_population, n_variables).
     trial_vectors : FloatArray
         Binomial-crossover trials before selection, shape (n_population, n_variables).
+    recombination_factors : FloatArray
+        Uniform draws in [0, 1) that binomial crossover compared with the crossover constant
+        CR, shape (n_population, n_variables). The forced coordinate also has a draw, but its
+        mask entry is True regardless.
     recombination_mask : BoolArray
         Coordinate mask, shape (n_population, n_variables): ``True`` where the trial coordinate
         comes from the donor and ``False`` where it keeps the target coordinate. Equal donor and
@@ -215,11 +236,58 @@ class DifferentialEvolutionIteration(PopulationIteration):
     donor_indices: IntArray
     donor_vectors: FloatArray
     trial_vectors: FloatArray
+    recombination_factors: FloatArray
     recombination_mask: BoolArray
     forced_coordinates: IntArray
     accepted: BoolArray
     evaluation_is_reused: BoolArray | None = None
     evaluation_origin: IntArray | None = None
+
+    @property
+    def base_vectors(self) -> FloatArray:
+        """Base vectors x_r1 of the donors of this generation.
+
+        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
+
+        Returns
+        -------
+        FloatArray
+            ``starting_population[donor_indices[:, 0]]``, shape (n_population, n_variables).
+
+        Raises
+        ------
+        ValueError
+            The record has no ``starting_population``. Differential evolution always sets it.
+        """
+        if self.starting_population is None:
+            raise ValueError("this record has no starting_population.")
+        return self.starting_population[self.donor_indices[:, 0]]
+
+    @property
+    def difference_vectors(self) -> FloatArray:
+        """Unclipped, unscaled difference vectors x_r2 - x_r3 of the donors of this generation.
+
+        No explicit inputs. The property reads ``starting_population`` and ``donor_indices``.
+
+        Returns
+        -------
+        FloatArray
+            ``starting_population[donor_indices[:, 1]] - starting_population[donor_indices[:,
+            2]]``, shape (n_population, n_variables). The values are bit-identical to the
+            differences of the generation, which used the same subtraction before the scaling
+            by the mutation factor and before the projection.
+
+        Raises
+        ------
+        ValueError
+            The record has no ``starting_population``. Differential evolution always sets it.
+        """
+        if self.starting_population is None:
+            raise ValueError("this record has no starting_population.")
+        return (
+            self.starting_population[self.donor_indices[:, 1]]
+            - self.starting_population[self.donor_indices[:, 2]]
+        )
 
 
 @account_evaluations
@@ -362,7 +430,8 @@ def differential_evolution(
 
         # Step 2: Binomial recombination. Coordinate j comes from the donor when its draw is
         # below CR or when j is the forced coordinate j_rand of the row.
-        use_donor = generator.random((size, dimension)) < options.crossover_probability
+        recombination_factors = generator.random((size, dimension))
+        use_donor = recombination_factors < options.crossover_probability
         forced_coordinates = generator.integers(dimension, size=size)
         use_donor[rows, forced_coordinates] = True
         trials = np.where(use_donor, donors, population)
@@ -412,6 +481,7 @@ def differential_evolution(
                 donor_indices=donor_indices,
                 donor_vectors=donors,
                 trial_vectors=trials,
+                recombination_factors=recombination_factors,
                 recombination_mask=use_donor,
                 forced_coordinates=forced_coordinates,
                 accepted=accepted,

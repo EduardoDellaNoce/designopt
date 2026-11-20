@@ -2542,6 +2542,49 @@ def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() ->
     assert np.all(np.sum(result.history[0].recombination_mask, axis=1) == 1)
 
 
+def test_differential_evolution_records_draws_and_mutation_vectors() -> None:
+    """Each DE record keeps the draws and vectors that explain its mutation and crossover.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A sphere on ``[-2, 2]^3`` with six members runs three generations. For each record, the
+    recombination draws lie in ``[0, 1)``, and the mask is ``draw < CR`` (CR = 0.5) or the
+    forced coordinate. The donors equal the projection of ``base + F * difference`` (F = 0.8)
+    exactly, because the record properties repeat the float operations of the generation.
+
+    Regression: the draws or vectors stop explaining the recorded decisions.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1), np.zeros((0, 3)), [-2.0] * 3, [2.0] * 3
+    )
+    result = differential_evolution(
+        problem,
+        options=DifferentialEvolutionOptions(population_size=6, max_iterations=3, rng=4),
+    )
+    assert len(result.history) == 3
+    for record in result.history:
+        assert isinstance(record, DifferentialEvolutionIteration)
+        assert record.starting_population is not None
+        factors = record.recombination_factors
+        assert factors.shape == (6, 3)
+        assert np.all((factors >= 0.0) & (factors < 1.0))
+        forced = np.zeros((6, 3), dtype=bool)
+        forced[np.arange(6), record.forced_coordinates] = True
+        assert_array_equal(record.recombination_mask, (factors < 0.5) | forced)
+        assert_array_equal(
+            record.base_vectors, record.starting_population[record.donor_indices[:, 0]]
+        )
+        assert_array_equal(
+            record.donor_vectors,
+            problem.project(record.base_vectors + 0.8 * record.difference_vectors),
+        )
+
+
 def test_reused_cma_eigendecomposition_keeps_the_search_quality() -> None:
     """Reusing the floored CMA-ES eigenpairs converges like a fresh decomposition.
 

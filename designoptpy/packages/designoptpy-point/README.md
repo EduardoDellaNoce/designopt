@@ -520,6 +520,8 @@ Differential evolution:
 - Each target row gets a donor from three other distinct rows: `x_r1 + F * (x_r2 - x_r3)` with `0 < F <= 2` (`mutation_factor`, default 0.8).
 - Binomial crossover takes each trial coordinate from the donor when a draw in `[0, 1)` is below `CR` (`crossover_probability`, default 0.5), plus one forced coordinate per row.
 - `DifferentialEvolutionIteration.recombination_mask` is the coordinate mask, and `forced_coordinates` holds each forced coordinate.
+  `recombination_factors` keeps the uniform draws that crossover compared with `CR`, so `recombination_mask == (recombination_factors < CR)` except at the forced coordinate.
+  The properties `base_vectors` (`x_r1`) and `difference_vectors` (`x_r2 - x_r3`, unscaled and unclipped) give `donor_vectors == problem.project(base_vectors + F * difference_vectors)` exactly.
 - The population needs at least four rows. A trial equal to its target reuses the known value and costs no callback row.
 
 Particle swarm:
@@ -1427,6 +1429,9 @@ Each gradient method describes bound projection separately because projection an
 Population records combine the generation operators with the population after selection or movement.
 Read the owning module to identify the timing of each field.
 Genetic fitness belongs to the parent population; the stored population follows survivor selection.
+The random decision draws are part of the records: `DifferentialEvolutionIteration.recombination_factors` (one draw per coordinate, compared with `CR`),
+and `GeneticIteration.crossover_factors` (one per couple) and `mutation_factors` (one per member).
+`DifferentialEvolutionIteration.base_vectors` and `difference_vectors` give the mutation vectors before scaling and projection, computed from `starting_population` and `donor_indices`.
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
