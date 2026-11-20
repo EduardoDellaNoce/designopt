@@ -811,7 +811,9 @@ def find_common_design(
        check visits the membership-valid rows in ranking order and stops at the first pass,
        because no later row can be selected. When no row passes, it keeps the first pooled row
        as an unverified diagnostic row. With ``stop_when_existing_feasible``, a retained
-       witness ends the search.
+       witness ends the search. ``pooled_rows`` of the result counts the scored pooled rows,
+       and ``pooled_member_rows`` the rows inside the bounds with a signed score at most zero,
+       before the physical check.
     3. Unless disabled, it runs the score search through the shared solve-and-verify step of
        :mod:`.search_adapters`. The start is ``initial_design``, else the retained witness or
        the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
@@ -925,7 +927,57 @@ def _find_common_design(
     Returns
     -------
     CommonDesignResult
-        Result of the search, as in :func:`find_common_design`.
+        Result of the search, as in :func:`find_common_design`, with the pooled-row counts of
+        step 2 (``pooled_rows`` and ``pooled_member_rows``) on every outcome.
+    """
+    pooled = _PooledRows()
+    result = _search_common_design(regions, options, linear_program, pooled)
+    if pooled.rows == 0:
+        return result
+    return replace(result, pooled_rows=pooled.rows, pooled_member_rows=pooled.member_rows)
+
+
+@dataclass(slots=True)
+class _PooledRows:
+    """Pooled-row counts that step 2 of one common-design search records.
+
+    Attributes
+    ----------
+    rows : int
+        Scored pooled rows: known designs plus retained inside samples.
+    member_rows : int
+        Pooled rows inside the exact common bounds with a signed score at most zero, counted
+        before the physical check.
+    """
+
+    rows: int = 0
+    member_rows: int = 0
+
+
+def _search_common_design(
+    regions: Sequence[RegionQuery],
+    options: CommonDesignOptions | None,
+    linear_program: PolyhedralIntersection | None,
+    pooled: _PooledRows,
+) -> CommonDesignResult:
+    """Run the steps of :func:`find_common_design` and record the pooled-row counts of step 2.
+
+    Parameters
+    ----------
+    regions : Sequence[RegionQuery]
+        Regions with one shared coordinate dimension.
+    options : CommonDesignOptions | None
+        Search settings; ``None`` uses the defaults.
+    linear_program : PolyhedralIntersection | None
+        Stored test of step 5, as in :func:`_find_common_design`, or ``None``.
+    pooled : _PooledRows
+        Counts that step 2 sets after it scores the pool; they stay zero when step 2 scores
+        nothing. :func:`_find_common_design` attaches them to the returned result.
+
+    Returns
+    -------
+    CommonDesignResult
+        Result of the search without the pooled-row counts.
     """
     settings = CommonDesignOptions() if options is None else options
     if not isinstance(settings, CommonDesignOptions):
@@ -1250,6 +1302,9 @@ def _find_common_design(
             return stopped(str(stop))
         # A signed score at or below zero means that every region accepts the row.
         valid = (signed <= 0.0) & np.all((pool >= lower) & (pool <= upper), axis=1)
+        # The counts describe the candidates before the physical check clears failing rows.
+        pooled.rows = pool.shape[0]
+        pooled.member_rows = int(np.count_nonzero(valid))
         if settings.existing_sample_ranking == "worst-case":
             ranking = np.max(region_scores, axis=1)
         else:
@@ -1747,6 +1802,8 @@ class _SubsetSearch:
             result = self.finder(selected)
         memo.diagnostics.common_design_evaluations += 1
         memo.diagnostics.design_point_evaluations += result.evaluations
+        memo.diagnostics.pooled_rows += result.pooled_rows
+        memo.diagnostics.pooled_member_rows += result.pooled_member_rows
         if self.stop_on_inner_cancellation and result.reason == "cancelled":
             raise GroupingLimitReachedError("cancelled")
         if result.feasible:

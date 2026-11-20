@@ -1354,6 +1354,9 @@ Start and objective:
 - The selected pooled row is the best verified known design or retained sample. When no row passes, it is the first pooled row.
   The physical check of the pooled rows visits the membership-valid rows in ranking order and stops at the first pass,
   because no later row can be selected. `constraint_function` therefore does not run on the later rows, and their errors do not surface.
+- `CommonDesignResult.pooled_rows` counts the scored pooled rows (known designs plus retained inside samples), and `pooled_member_rows` the pooled rows inside the exact common bounds with a signed score at most zero, before the physical check.
+  These are the candidates of the physical check; without a physical constraint each of them is a verified witness. Both are zero when the search scores no pool.
+  The count of physically passing rows does not exist, because the check stops at the first pass. `SearchDiagnostics` sums both counts over the searches of a family call; reused answers add nothing.
 - The objective is the membership-signed cumulative score: `-|s|` inside every region and `max(|s|, tiny)` outside.
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.

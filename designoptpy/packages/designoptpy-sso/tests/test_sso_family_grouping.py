@@ -504,6 +504,45 @@ def test_common_design() -> None:
     assert 0.5 <= result.design[0] <= 1.0
 
 
+def test_common_design_reports_pooled_and_member_row_counts() -> None:
+    """The search reports its pooled rows and the rows that pass membership and the bounds.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The boxes ``[0, 2]`` and ``[1, 3]`` on the domain ``[0, 4]`` share ``[1, 2]``. Of the five
+    known designs ``0.5, 1.5, 2.5, 1.2, 3.5``, only ``1.5`` and ``1.2`` lie in both boxes, so the
+    pool has 5 rows and 2 member rows. A grouping of the two variants searches only the pair
+    (the whole group is the stored pair answer), so its diagnostics hold the same totals.
+
+    Regression: The counts are missing, or they count rows outside a region.
+    """
+    domain = Box([0.0], [4.0])
+    regions = [
+        BoundingBoxRegion(domain, Box([0.0], [2.0])),
+        BoundingBoxRegion(domain, Box([1.0], [3.0])),
+    ]
+    options = CommonDesignOptions(
+        known_designs=np.array([[0.5], [1.5], [2.5], [1.2], [3.5]]),
+        check_existing_samples=False,
+        check_score_optimization=False,
+        check_with_linear_program=False,
+    )
+    result = find_common_design(regions, options)
+    assert result.feasible
+    assert (result.pooled_rows, result.pooled_member_rows) == (5, 2)
+    grouping = clique_compatible_groups(regions, common_design=options)
+    assert grouping.complete
+    diagnostics = grouping.diagnostics
+    assert (diagnostics.pooled_rows, diagnostics.pooled_member_rows) == (5, 2)
+
+
 def test_empty_and_disjoint_regions_have_no_common_design() -> None:
     """No witness is fabricated for empty or disjoint region inputs.
 
