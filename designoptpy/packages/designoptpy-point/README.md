@@ -1001,6 +1001,23 @@ Certificates:
   A stop in Phase I or the artificial-basis cleanup leaves it `None`.
 - A residual cost within its own rounding error counts as zero, so a free or basic coordinate cannot fail the check at random.
 
+Returned evidence of the simplex (`LinearProgrammingResult`):
+
+| Field | Present when | Meaning |
+| --- | --- | --- |
+| `dual_certificate` | The dual certificate ran, also when it failed | `SimplexDualCertificate`: multipliers per tableau row, residual costs, coordinate limits, primal and dual objectives, gap, and `certified`, in internal units |
+| `inequality_multipliers`, `equality_multipliers` | The dual certificate ran with finite multipliers | Caller-unit multipliers of the supplied rows: `linear + A.T @ lambda + E.T @ nu - mu_lower + mu_upper = 0` with `lambda >= 0` |
+| `dual_lower_bound`, `duality_gap` | The dual certificate ran with a finite dual objective | Lower bound on every feasible objective in caller units, constant included, and `objective_value - dual_lower_bound` |
+| `unbounded_ray` | Status `UNBOUNDED` | The recession direction that passed the supplied-model check, in supplied coordinates |
+| `infeasibility_certificate` | Status `INFEASIBLE` | `InfeasibilityCertificate`: the verified multipliers of the supplied rows and the positive contradiction |
+| `infeasibility_candidates` | Phase I ended at an optimum with a positive sum of artificial variables | Zero to two `InfeasibilityCandidate` records in build order, each with the tested multipliers, its separation, and its verdict (`contradiction`, `stationarity_residual`) |
+
+- The multipliers cover the supplied rows only, as in DesignOptRs. `QuadraticProgrammingResult.inequality_multipliers` instead appends the bound rows.
+- The plain candidate holds its multipliers on a short binary grid, a positive multiple of the dual multipliers; the margin candidate holds unrounded multipliers.
+  Each listed candidate holds the multipliers that the verifier tested, so its verdict can be recomputed from them.
+- A candidate whose separation is not above the tolerance has no verdict (`None`), and the search stops there. The certificate equals the last candidate.
+- The callback LP wrapper keeps these fields of the recovered coefficient model. When its callback check of the returned design turns `OPTIMAL` into `INFEASIBLE`, the result keeps the dual evidence and has no `infeasibility_certificate`, because the callback check, not a simplex proof, decided that status.
+
 The active-set QP solver works as follows.
 
 Scaling and start:

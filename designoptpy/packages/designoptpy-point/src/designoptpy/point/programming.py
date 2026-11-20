@@ -141,7 +141,12 @@ def optimization_linear_programming(
         Simplex design/objective, slack values, Phase I and Phase II statuses, termination
         status, evaluation counts, and the pivots that ``retain_tableau`` and ``history_limit``
         keep, as ``SimplexIteration`` records. ``feasible`` is False when the step-4 callback
-        check fails, else the simplex value (None when Phase I stopped first).
+        check fails, else the simplex value (None when Phase I stopped first). The simplex
+        evidence (multipliers, dual bound, dual certificate, ray, infeasibility certificate,
+        and candidates) describes the recovered coefficient model, with the presence rules of
+        :func:`~designoptpy.point.simplex`. A step-4 INFEASIBLE keeps the dual evidence of the
+        solved model and carries no ``infeasibility_certificate``, because the callback check,
+        not a simplex proof, decided it.
 
     Raises
     ------

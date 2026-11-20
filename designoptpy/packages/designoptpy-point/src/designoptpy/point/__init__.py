@@ -198,6 +198,8 @@ from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,
     GradientOptimizationResult,
+    InfeasibilityCandidate,
+    InfeasibilityCertificate,
     LinearProgrammingResult,
     LineSearchResult,
     MultiobjectiveOptimizationResult,
@@ -207,6 +209,7 @@ from designoptpy.point.results import (
     PopulationOptimizationResult,
     SamplingResult,
     SequentialOptimizationResult,
+    SimplexDualCertificate,
 )
 from designoptpy.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
 from designoptpy.point.workflow_logging import ConstraintLogger, ObjectiveLogger
@@ -248,6 +251,8 @@ __all__ = [
     "GoldenSectionOptions",
     "GradientOptimizationResult",
     "HypervolumeOptions",
+    "InfeasibilityCandidate",
+    "InfeasibilityCertificate",
     "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
@@ -291,6 +296,7 @@ __all__ = [
     "SamplingResult",
     "ScalarizationOptions",
     "SequentialOptimizationResult",
+    "SimplexDualCertificate",
     "SimplexOptions",
     "SlpIteration",
     "SlpOptions",

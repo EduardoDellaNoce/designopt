@@ -191,6 +191,12 @@ This distribution provides point optimization: the search for one best design. I
   Before, `save_tableau=False` retained no pivot record. Now `retain_tableau=False` keeps the records without tableaus (`SimplexIteration.tableau=None`),
   and `history_limit` keeps only the newest records with their absolute iteration numbers (`0` keeps none). Pivots, counts, and results do not change.
   The final stationarity check solves its LP with `retain_tableau=False` and `history_limit=0`.
+- `simplex` and `optimization_linear_programming` return the evidence that decided the status. `LinearProgrammingResult` gains
+  `inequality_multipliers` and `equality_multipliers` (caller units, supplied rows), `dual_lower_bound` and `duality_gap` (caller units),
+  `dual_certificate` (`SimplexDualCertificate`, internal units, also when it failed), `unbounded_ray` (status `UNBOUNDED`),
+  `infeasibility_certificate` (`InfeasibilityCertificate`, status `INFEASIBLE`), and `infeasibility_candidates` (zero to two
+  `InfeasibilityCandidate` records with their verdicts and `stationarity_residual`). Every field defaults to unavailable, so other constructors stay valid.
+  Before, the solver verified certificates and rays internally and returned only slacks and phase statuses. Statuses do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

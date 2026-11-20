@@ -56,7 +56,9 @@ noise. INFEASIBLE therefore requires a separating certificate (multipliers whose
 rows contradicts every point of the box) that holds on the supplied rows. The certificate has one
 multiplier per supplied row and none per bound, because the proof already minimizes the combined
 row over the box. Compensated sums evaluate this combination, because its terms cancel by design.
-An uncertain certificate gives NUMERICAL_ERROR. See :func:`_verified_contradiction`.
+An uncertain certificate gives NUMERICAL_ERROR. See :func:`_verified_contradiction`. The result
+returns every tested candidate with its verdict in ``infeasibility_candidates``, and the verified
+one in ``infeasibility_certificate``.
 
 Tradeoff: a coordinate without a bound in the descending direction needs an exact coefficient sign.
 Rounded multipliers of general real rows rarely cancel exactly on a free coordinate. A truly
@@ -69,7 +71,15 @@ A column without a leaving row only proposes a ray, because rounding can remove 
 coefficient. UNBOUNDED requires a check on the supplied model: an origin that is feasible within
 rounding and an improving recession direction whose row slopes have exact signs. See
 :func:`_unbounded_claim_failure`. A failed check gives NUMERICAL_ERROR. A ray in Phase I also gives
-NUMERICAL_ERROR, because the sum of artificial variables cannot decrease without limit.
+NUMERICAL_ERROR, because the sum of artificial variables cannot decrease without limit. An
+UNBOUNDED result returns the checked direction in ``unbounded_ray``, in supplied coordinates.
+
+Dual evidence
+-------------
+An OPTIMAL claim needs a dual certificate (see :func:`_simplex_optimality_message`). The result
+returns its internal evidence in ``dual_certificate`` whenever it ran, also when it failed. It
+also returns the caller-unit multipliers of the supplied rows, the dual lower bound in caller
+objective units, and the duality gap.
 
 Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real
 coefficients. A truly unbounded problem with such a row can therefore give NUMERICAL_ERROR.
@@ -130,9 +140,12 @@ from designoptpy.point.problem import (
 from designoptpy.point.program_models import LinearProgram, typed_program_to_problem
 from designoptpy.point.results import (
     EvaluationCounts,
+    InfeasibilityCandidate,
+    InfeasibilityCertificate,
     IterationRecord,
     LinearProgrammingResult,
     OptimizationStatus,
+    SimplexDualCertificate,
 )
 
 
@@ -416,6 +429,17 @@ def simplex(
         cancellation noise on a feasible problem (see the module Infeasibility certificate section).
         ``UNBOUNDED`` requires a checked origin and recession direction on the supplied model. A
         failed check gives ``NUMERICAL_ERROR`` (see the module Unboundedness claim section).
+        The evidence of these decisions follows these presence rules:
+
+        - ``dual_certificate``: whenever the dual certificate ran, also when it failed.
+        - ``inequality_multipliers`` and ``equality_multipliers``: when the dual certificate
+          ran and its multipliers are finite, in caller units of the supplied rows.
+        - ``dual_lower_bound`` and ``duality_gap``: when the dual certificate ran and its dual
+          objective is finite.
+        - ``unbounded_ray``: only for ``UNBOUNDED``.
+        - ``infeasibility_certificate``: only for ``INFEASIBLE``.
+        - ``infeasibility_candidates``: when Phase I ended at an optimum with a positive sum of
+          artificial variables; empty otherwise.
 
     Raises
     ------
@@ -583,6 +607,8 @@ def _solve_split_problem(
     LinearProgrammingResult
         Result in caller coordinates. Its problem is the supplied problem. Each pivot record keeps
         the split tableau and basis, in which the x_minus columns follow the design columns.
+        The multipliers, candidates, and certificate refer to the supplied rows, and the ray
+        to the supplied coordinates. ``dual_certificate`` belongs to the split tableau.
     """
     dimension = linear.size
     identity = np.eye(dimension)
@@ -634,6 +660,9 @@ def _solve_split_problem(
         equality_matrix=equality_matrix,
         equality_rhs=equality_rhs,
     )
+    objective_value = float(linear @ candidate + constant)
+    # The multipliers and candidates already belong to the supplied rows, and the ray to the
+    # supplied coordinates. The dual bound holds for both forms; the gap uses this objective.
     return replace(
         split,
         problem=typed_program_to_problem(
@@ -643,7 +672,10 @@ def _solve_split_problem(
             tolerance=options.tolerance,
         ),
         point=candidate,
-        objective_value=float(linear @ candidate + constant),
+        objective_value=objective_value,
+        duality_gap=(
+            None if split.dual_lower_bound is None else objective_value - split.dual_lower_bound
+        ),
         initial_point=initial,
         initial_objective_value=float(linear @ initial + constant),
         history=history,
@@ -803,6 +835,9 @@ def _dense_two_phase_simplex(
         basis[row] = column
     original_coefficients = coefficients[:, :first_artificial].copy()
     original_rhs = np.concatenate((shifted_rhs, shifted_equalities))
+    # Sign flip and positive scale of each tableau row; they map a row dual to supplied units.
+    row_signs = np.concatenate((np.where(violated, -1.0, 1.0), np.where(negative, -1.0, 1.0)))
+    row_scales = np.concatenate((inequality_scale, equality_scale))
     tableau = np.column_stack((coefficients, original_rhs))
     history: list[SimplexIteration] = []
     # Completed pivots of all phases; history keeps only the newest records within the limit.
@@ -811,6 +846,11 @@ def _dense_two_phase_simplex(
     phase_two_status = None
     status = OptimizationStatus.OPTIMAL
     message = "An optimal simplex tableau was reached."
+    # Returned evidence; each stays unavailable unless its check runs.
+    infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
+    infeasibility_certificate: InfeasibilityCertificate | None = None
+    dual_certificate: SimplexDualCertificate | None = None
+    unbounded_ray: FloatArray | None = None
 
     if artificial_count:
         cost = np.zeros(variable_count)
@@ -841,18 +881,21 @@ def _dense_two_phase_simplex(
                 "without limit, so this ray comes from rounding."
             )
         if status is OptimizationStatus.OPTIMAL and tableau[-1, -1] > options.tolerance:
-            contradiction = _phase_one_contradiction(
+            infeasibility_candidates = _phase_one_candidates(
                 coefficients,
                 original_rhs,
                 basis,
                 first_artificial,
                 inequality_count,
-                np.concatenate((np.where(violated, -1.0, 1.0), np.where(negative, -1.0, 1.0))),
-                np.concatenate((inequality_scale, equality_scale)),
+                row_signs,
+                row_scales,
                 supplied,
                 options.tolerance,
             )
-            if contradiction is None:
+            # The candidate loop stops at the first verified candidate, so only the last one
+            # can hold a contradiction.
+            last = infeasibility_candidates[-1] if infeasibility_candidates else None
+            if last is None or last.contradiction is None:
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = (
                     "Phase I kept a positive sum of artificial variables, but no separating "
@@ -860,10 +903,15 @@ def _dense_two_phase_simplex(
                 )
             else:
                 status = OptimizationStatus.INFEASIBLE
+                infeasibility_certificate = InfeasibilityCertificate(
+                    inequality_multipliers=last.inequality_multipliers,
+                    equality_multipliers=last.equality_multipliers,
+                    contradiction=last.contradiction,
+                )
                 message = (
                     "Phase I could not reduce the sum of artificial variables to zero, and a "
                     "separating certificate passed against the supplied rows "
-                    f"(contradiction {contradiction:.6g})."
+                    f"(contradiction {last.contradiction:.6g})."
                 )
         if status is OptimizationStatus.OPTIMAL:
             # Count cleanup pivots against the shared budget. Record them as Phase I pivots.
@@ -907,6 +955,7 @@ def _dense_two_phase_simplex(
                 tableau = tableau[:-1, np.r_[np.arange(first_artificial), variable_count]]
     # One caller objective unit in Phase II tableau units; Phase II divides costs by their scale.
     objective_unit = 1.0
+    objective_scale = 1.0
     if status is OptimizationStatus.OPTIMAL:
         cost = np.zeros(tableau.shape[1] - 1)
         transformed_linear = linear * coordinate_scale
@@ -954,12 +1003,12 @@ def _dense_two_phase_simplex(
         )
         feasible = failure is None
         if status is OptimizationStatus.UNBOUNDED and phase_two.ray is not None:
+            direction = supplied.split_map @ (phase_two.ray[:dimension] * coordinate_scale)
             claim_failure = _unbounded_claim_failure(
-                supplied.split_map @ candidate,
-                supplied.split_map @ (phase_two.ray[:dimension] * coordinate_scale),
-                supplied,
+                supplied.split_map @ candidate, direction, supplied
             )
             if claim_failure is None:
+                unbounded_ray = direction
                 message = (
                     "A feasible improving recession direction passed the supplied-model check."
                 )
@@ -977,7 +1026,7 @@ def _dense_two_phase_simplex(
             ):
                 failure = "The final simplex tableau failed dual optimality verification."
             if failure is None:
-                failure = _simplex_optimality_message(
+                failure, dual_certificate = _simplex_optimality_message(
                     original_coefficients,
                     original_rhs,
                     cost,
@@ -989,6 +1038,25 @@ def _dense_two_phase_simplex(
                 )
             if failure is not None:
                 status, message = OptimizationStatus.NUMERICAL_ERROR, failure
+    objective_value = float(linear @ candidate + constant)
+    # Caller-unit dual evidence. Supplied row i carries the tableau row sign_i * (A_i * s) / rho_i
+    # and the cost is linear * s / objective_scale, so lambda_i = -w_i * sign_i * scale / rho_i.
+    inequality_multipliers: FloatArray | None = None
+    equality_multipliers: FloatArray | None = None
+    dual_lower_bound: float | None = None
+    if dual_certificate is not None:
+        if np.all(np.isfinite(dual_certificate.multipliers)):
+            caller_multipliers = (
+                -dual_certificate.multipliers * row_signs * objective_scale / row_scales
+            )
+            inequality_multipliers = caller_multipliers[: supplied.inequality_rhs.size]
+            equality_multipliers = caller_multipliers[inequality_count:]
+        if dual_certificate.dual_objective is not None:
+            # In caller units: linear @ x + constant = scale * (cost @ z) + linear @ lower +
+            # constant. A compensated sum keeps a small shift term when large products cancel.
+            shift = float(_compensated_products(linear[None, :], bounds.lower)[0])
+            bound = dual_certificate.dual_objective * objective_scale + shift + constant
+            dual_lower_bound = bound if np.isfinite(bound) else None
 
     program = LinearProgram(
         linear=linear,
@@ -1017,7 +1085,7 @@ def _dense_two_phase_simplex(
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,
-        objective_value=float(linear @ candidate + constant),
+        objective_value=objective_value,
         status=status,
         success=status is OptimizationStatus.OPTIMAL,
         message=message,
@@ -1032,6 +1100,14 @@ def _dense_two_phase_simplex(
         slack_values=slack_values,
         phase_one_status=phase_one_status,
         phase_two_status=phase_two_status,
+        inequality_multipliers=inequality_multipliers,
+        equality_multipliers=equality_multipliers,
+        dual_lower_bound=dual_lower_bound,
+        duality_gap=None if dual_lower_bound is None else objective_value - dual_lower_bound,
+        dual_certificate=dual_certificate,
+        unbounded_ray=unbounded_ray,
+        infeasibility_certificate=infeasibility_certificate,
+        infeasibility_candidates=infeasibility_candidates,
     )
 
 
@@ -1206,7 +1282,7 @@ def _short_multipliers(
     )
 
 
-def _phase_one_contradiction(
+def _phase_one_candidates(
     coefficients: FloatArray,
     rhs: FloatArray,
     basis: IntArray,
@@ -1216,8 +1292,8 @@ def _phase_one_contradiction(
     row_scales: FloatArray,
     caller: _CallerModel,
     tolerance: float,
-) -> float | None:
-    """Express the Phase I dual as a separating certificate in supplied units, and verify it.
+) -> tuple[InfeasibilityCandidate, ...]:
+    """Express the Phase I dual as separating certificates in supplied units, and verify them.
 
     The Phase I multipliers ``dual`` satisfy ``dual @ column <= 0`` for each real column and
     ``dual @ rhs > 0`` at a positive Phase I optimum. Together with nonnegative real variables, this
@@ -1244,6 +1320,18 @@ def _phase_one_contradiction(
     Each candidate proves infeasibility only through the verifier, so its construction needs no
     proof. A margin can use up a very small separation; the result is then NUMERICAL_ERROR.
 
+    The function builds and verifies the candidates in this order and lists each one that it
+    built, zero to two entries:
+
+    - A candidate whose dual is not finite is not listed, and the loop stops.
+    - A candidate with a finite dual is listed with the multipliers that the verifier tests: the
+      short-grid form for the plain candidate, the unrounded form for the margin candidate.
+    - A listed candidate whose separation ``rhs @ dual`` is not above the tolerance gets no
+      verdict (``contradiction`` and ``stationarity_residual`` are None), and the loop stops.
+    - The loop stops after the first verified candidate.
+
+    So infeasibility is proven exactly when the last listed candidate has a contradiction.
+
     Parameters
     ----------
     coefficients : FloatArray
@@ -1265,8 +1353,8 @@ def _phase_one_contradiction(
 
     Returns
     -------
-    float | None
-        Positive contradiction, or None when the certificate is uncertain.
+    tuple[InfeasibilityCandidate, ...]
+        Listed candidates in loop order, each with its verdict.
     """
     design_columns = first_artificial - inequality_count
     dimension = caller.split_map.shape[0]
@@ -1278,28 +1366,50 @@ def _phase_one_contradiction(
     cost = np.zeros(coefficients.shape[1])
     cost[first_artificial:] = 1.0
     margin_size = 64.0 * 8.0 * (rhs.size + 1) * float(np.finfo(np.float64).eps)
+    candidates: list[InfeasibilityCandidate] = []
     for margin in (0.0, margin_size):
         target = cost.copy()
         target[margin_columns] = -margin
         dual = _basis_dual(coefficients, basis, target)
         dual[slack_basis - design_columns] = 0.0
-        if not np.all(np.isfinite(dual)) or not float(rhs @ dual) > tolerance:
-            return None
+        if not np.all(np.isfinite(dual)):
+            break
+        separation = float(rhs @ dual)
         row_multipliers = -dual * row_signs / row_scales
         # The tableau inequality rows start with the supplied rows. Later rows hold upper bounds.
         inequality = np.maximum(row_multipliers[:caller_rows], 0.0)
         equality = row_multipliers[inequality_count:]
         if margin == 0.0:
             inequality, equality = _short_multipliers(inequality, equality)
-        contradiction = _verified_contradiction(inequality, equality, caller)
+        if not separation > tolerance:
+            candidates.append(
+                InfeasibilityCandidate(
+                    separation=separation,
+                    inequality_multipliers=inequality,
+                    equality_multipliers=equality,
+                    contradiction=None,
+                    stationarity_residual=None,
+                )
+            )
+            break
+        contradiction, stationarity_residual = _verified_contradiction(inequality, equality, caller)
+        candidates.append(
+            InfeasibilityCandidate(
+                separation=separation,
+                inequality_multipliers=inequality,
+                equality_multipliers=equality,
+                contradiction=contradiction,
+                stationarity_residual=stationarity_residual,
+            )
+        )
         if contradiction is not None:
-            return contradiction
-    return None
+            break
+    return tuple(candidates)
 
 
 def _verified_contradiction(
     inequality: FloatArray, equality: FloatArray, caller: _CallerModel
-) -> float | None:
+) -> tuple[float | None, float | None]:
     """Prove a contradiction from multipliers with the supplied coefficients and right-hand sides.
 
     The combination of the rows gives ``g @ x <= R`` for every feasible x. Thus
@@ -1325,6 +1435,12 @@ def _verified_contradiction(
     ``2^-1000 * x = 2^-500``, ``x = 2^500`` are feasible, but the multiplier ``-2^-75`` has a
     coefficient that underflows to zero and leaves only ``R = -2^-575``.
 
+    The function also returns the stationarity residual, a diagnostic that does not change the
+    verdict. It is the largest ``|g_j| / term_size_j`` over the coordinates without a finite bound
+    in the descending direction of the rounded ``g_j``, with ``term_size_j = sum_i |A_ij| |y_i|``.
+    Such a coordinate must cancel exactly for a proof. Zero means that no such coordinate
+    exists; a positive value shows how far the multipliers were from cancelling there.
+
     Parameters
     ----------
     inequality, equality : FloatArray
@@ -1335,8 +1451,12 @@ def _verified_contradiction(
 
     Returns
     -------
-    float | None
+    contradiction : float | None
         Positive contradiction ``min(g @ x) - R``, or None when the proof is uncertain.
+    stationarity_residual : float | None
+        Nonnegative residual of the coordinates without a descending endpoint. None when an
+        unsafe product stopped the verifier, or when R, a coefficient ``g_j``, or a term size is
+        not finite.
     """
     bounds = caller.bounds
     rows = np.vstack((caller.inequality_matrix, caller.equality_matrix))
@@ -1344,28 +1464,41 @@ def _verified_contradiction(
     multipliers = np.concatenate((inequality, equality))
     roundoff = 8.0 * (multipliers.size + 1) * float(np.finfo(np.float64).eps)
     if _has_unsafe_product(np.abs(right_side), np.abs(multipliers)):
-        return None
+        return None, None
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         combined = float(_compensated_products(right_side[None, :], multipliers)[0])
         remainder = _compensated_products(rows.T, multipliers)
         term_size = np.abs(rows.T) @ np.abs(multipliers)
+        stationarity_residual: float | None = None
+        if (
+            np.isfinite(combined)
+            and np.all(np.isfinite(remainder))
+            and np.all(np.isfinite(term_size))
+        ):
+            # A coefficient whose descending direction has no finite endpoint must cancel.
+            no_endpoint = ((remainder > 0.0) & ~np.isfinite(bounds.lower)) | (
+                (remainder < 0.0) & ~np.isfinite(bounds.upper)
+            )
+            stationarity_residual = float(
+                np.max(np.abs(remainder[no_endpoint]) / term_size[no_endpoint], initial=0.0)
+            )
         minimum = 0.0
         size = float(np.abs(right_side) @ np.abs(multipliers))
         for column in range(bounds.lower.size):
             sign = _exact_dot_sign(rows[:, column], multipliers)
             if sign is None:
-                return None
+                return None, stationarity_residual
             if sign == 0:
                 continue
             endpoint = float(bounds.lower[column] if sign > 0 else bounds.upper[column])
             if not np.isfinite(endpoint):
-                return None
+                return None, stationarity_residual
             term = float(remainder[column]) * endpoint
             minimum += term - roundoff * float(term_size[column]) * abs(endpoint)
             size += abs(term)
         contradiction = minimum - combined
         # A nonfinite value fails this comparison, so it cannot prove a contradiction.
-        return contradiction if contradiction > roundoff * size else None
+        return (contradiction if contradiction > roundoff * size else None), stationarity_residual
 
 
 def _unbounded_claim_failure(
@@ -1563,14 +1696,17 @@ def _simplex_optimality_message(
     limits: FloatArray,
     inequality_count: int,
     tolerance: float,
-) -> str | None:
-    """Return a dual-certificate failure message, or None when the objective gap is acceptable.
+) -> tuple[str | None, SimplexDualCertificate]:
+    """Return a dual-certificate failure message (None when the gap passes) and its evidence.
 
     The function recovers dual multipliers from the explicit basis and refines their linear
     residuals. It corrects inequality multiplier signs and bounds residual gains using finite
     coordinate limits. It rejects NaN or infinite evidence or an unresolved gain on an unbounded
     coordinate. It compares the primal and dual objectives with the configured relative
     tolerance.
+
+    The function returns this evidence as a :class:`SimplexDualCertificate` also when the
+    check fails.
 
     The primal objective is the candidate value.
     The dual objective is a lower bound derived from constraint multipliers.
@@ -1605,8 +1741,12 @@ def _simplex_optimality_message(
 
     Returns
     -------
-    str | None
+    message : str | None
         Failure message, or None when the dual lower bound certifies the candidate value.
+    certificate : SimplexDualCertificate
+        The sign-corrected multipliers, residual costs, and coordinate limits. The primal and
+        dual objectives and the gap are None when nonfinite evidence or an unbounded descent
+        term stops the check before the gap.
     """
     dual = _basis_dual(coefficients, basis, cost)
     dimension = point.size
@@ -1614,8 +1754,17 @@ def _simplex_optimality_message(
     invalid_sign = dual[:inequality_count] * slack_signs > 0.0
     dual[:inequality_count][invalid_sign] = 0.0
     residual_cost = cost[:dimension] - coefficients[:, :dimension].T @ dual
+    evidence = SimplexDualCertificate(
+        primal_objective=None,
+        dual_objective=None,
+        gap=None,
+        multipliers=dual,
+        residual_costs=residual_cost,
+        coordinate_limits=limits,
+        certified=False,
+    )
     if not np.all(np.isfinite(dual)) or not np.all(np.isfinite(residual_cost)):
-        return "The simplex dual certificate contains nonfinite values."
+        return "The simplex dual certificate contains nonfinite values.", evidence
     roundoff = (
         8.0
         * (rhs.size + 1)
@@ -1625,15 +1774,23 @@ def _simplex_optimality_message(
     negative = residual_cost < 0.0
     unbounded = ~np.isfinite(limits)
     if np.any(negative & unbounded & (residual_cost < -roundoff)):
-        return "An unbounded coordinate prevents a verified simplex dual lower bound."
+        return "An unbounded coordinate prevents a verified simplex dual lower bound.", evidence
     bounded_negative = negative & ~unbounded
     dual_value = float(rhs @ dual + residual_cost[bounded_negative] @ limits[bounded_negative])
     primal_value = float(cost[:dimension] @ point)
     gap = primal_value - dual_value
     scale = max(1.0, abs(primal_value), abs(dual_value))
-    if not np.isfinite(gap) or abs(gap) > tolerance * scale:
-        return "The simplex primal/dual objective gap exceeds tolerance."
-    return None
+    certified = bool(np.isfinite(gap) and abs(gap) <= tolerance * scale)
+    evidence = replace(
+        evidence,
+        primal_objective=primal_value,
+        dual_objective=dual_value,
+        gap=gap,
+        certified=certified,
+    )
+    if not certified:
+        return "The simplex primal/dual objective gap exceeds tolerance.", evidence
+    return None, evidence
 
 
 def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> FloatArray:

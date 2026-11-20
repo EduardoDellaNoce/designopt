@@ -1219,7 +1219,7 @@ def test_contradiction_rejects_a_coefficient_that_underflows() -> None:
         Bounds([2.0**500], [2.0**500]),
         np.eye(1),
     )
-    contradiction = _verified_contradiction(np.empty(0), np.array([-(2.0**-75)]), model)
+    contradiction, _ = _verified_contradiction(np.empty(0), np.array([-(2.0**-75)]), model)
     assert contradiction is None
 
 
