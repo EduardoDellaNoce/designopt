@@ -60,6 +60,7 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
+    _contour_levels,
     _design_limits,
     _draw_constraint_slice,
     _draw_design_path,
@@ -315,7 +316,10 @@ def plot_point_optimization_results(
         uses the problem constraints.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
-        values, or the level values in increasing order.
+        values, or the level values in increasing order. The colorbar says "levels at
+        quantiles" only when the quantile rule set the levels. A constant field, or a field
+        whose rounded quantiles leave fewer than two levels, leaves the choice to Matplotlib,
+        and the colorbar then names only the scalar.
     contour_resolution : int
         Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
@@ -664,6 +668,9 @@ def plot_point_optimization_results(
                         levels=contour_levels,
                         options=styles.contour,
                     )
+                    # When the quantile rule keeps the count, the plotting library chooses the
+                    # levels, so the key names no quantiles. The extra call repeats one quantile
+                    # computation on the grid; it makes no objective evaluation.
                     _field_colorbar(
                         figure,
                         axis,
@@ -671,7 +678,8 @@ def plot_point_optimization_results(
                         lines,
                         scalar,
                         quantile_levels=isinstance(contour_levels, (int, np.integer))
-                        and "levels" not in (styles.contour or {}),
+                        and "levels" not in (styles.contour or {})
+                        and not isinstance(_contour_levels(objective_grid, contour_levels), int),
                     )
                 if has_constraints:
                     if grid_constraints is not None:
@@ -1280,7 +1288,10 @@ def plot_point_optimization_contour_2d(
         level-set tips. A larger value costs fewer evaluations and draws coarser contours.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
-        values, or the level values in increasing order.
+        values, or the level values in increasing order. The colorbar says "levels at
+        quantiles" only when the quantile rule set the levels. A constant field, or a field
+        whose rounded quantiles leave fewer than two levels, leaves the choice to Matplotlib,
+        and the colorbar then names only the scalar.
     design_variable_names : tuple[str, str] | None
         Labels for the plotted design coordinates; default ``$x_{1}$`` and ``$x_{2}$``.
     contour_options : Mapping[str, Any] | None
@@ -1335,13 +1346,15 @@ def plot_point_optimization_contour_2d(
     values = as_float_array(objective(points), name="objective").reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("objective must return one finite scalar per grid point.")
+    # The level rule and the color key read this one field array.
+    field = values.reshape(x_grid.shape)
     with _figure_context(ax is None):
         figure, axis = _target_axes(ax)
         filled, lines = _plot_objective_contour(
             axis,
             x_grid,
             y_grid,
-            values.reshape(x_grid.shape),
+            field,
             levels=contour_levels,
             options=contour_options,
         )
@@ -1354,6 +1367,9 @@ def plot_point_optimization_contour_2d(
             axis.set_aspect("equal", adjustable="box")
         _set_grid(axis, show_grid)
         if show_colorbar:
+            # When the quantile rule keeps the count, the plotting library chooses the levels,
+            # so the key names no quantiles. The extra call repeats one quantile computation on
+            # the grid; it makes no objective evaluation.
             _field_colorbar(
                 figure,
                 axis,
@@ -1361,7 +1377,8 @@ def plot_point_optimization_contour_2d(
                 lines,
                 "objective",
                 quantile_levels=isinstance(contour_levels, (int, np.integer))
-                and "levels" not in (contour_options or {}),
+                and "levels" not in (contour_options or {})
+                and not isinstance(_contour_levels(field, contour_levels), int),
             )
     if ax is None:
         _finish_owned_figure(figure)

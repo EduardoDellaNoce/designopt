@@ -796,6 +796,58 @@ def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
     assert set(plt.get_fignums()) == previous
 
 
+@pytest.mark.parametrize(
+    ("objective", "expected"),
+    [
+        (lambda points: np.full(points.shape[0], 3.0), "objective"),
+        (lambda points: np.sum(points**2, axis=1), "objective, levels at quantiles"),
+    ],
+    ids=["constant", "quadratic"],
+)
+def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
+    objective: Callable[[FloatArray], FloatArray], expected: str
+) -> None:
+    """The dashboard and standalone contour keys name quantile levels only when they were used.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], FloatArray]
+        Scalar objective of the 5-by-5 grid on ``[-1, 1]**2``. Cases: the constant 3 and the
+        sum of squares.
+    expected : str
+        Expected label of the colorbar: ``"objective"`` for the constant and
+        ``"objective, levels at quantiles"`` for the quadratic.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A constant field has no quantile levels, so the quantile rule keeps the count and
+    Matplotlib chooses the levels. The quadratic gives the levels
+    ``[0.25, 0.341, 0.5, 0.864, 1.0, 1.25]``. The key is the y label of the inset colorbar
+    axes of each contour axes.
+
+    Regression: a key that claims quantile levels that Matplotlib did not use, in either
+    function.
+    """
+    dashboard = plot_point_optimization_results(
+        two_step_result(
+            OptimizationProblem.from_bounds(objective, [0.0, 0.0], [-1.0, -1.0], [1.0, 1.0])
+        ),
+        show_surface=False,
+        contour_resolution=5,
+    )
+    standalone = plot_point_optimization_contour_2d(
+        objective, Bounds([-1.0, -1.0], [1.0, 1.0]), grid_relative_step_size=0.25
+    )
+    for contour_axis in (dashboard.axes[2], standalone.axes[0]):
+        (colorbar_axis,) = contour_axis.child_axes
+        assert colorbar_axis.get_ylabel() == expected
+
+
 def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
     """A second contour drawn on the first plot's axes adds its levels to that axes.
 

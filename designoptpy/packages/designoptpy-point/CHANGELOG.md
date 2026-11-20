@@ -20,6 +20,9 @@ This distribution provides point optimization: the search for one best design. I
   Legends sit above the panels. Default variable names are math text (`$x_{1}$`).
 - Plots: an integer `contour_levels` places the levels at value quantiles of the sampled field, and backgrounds are a light filled field with thin contour lines.
   Before, Matplotlib chose evenly spaced levels, and steep fields showed few levels in their valleys. Colorbars state "levels at quantiles".
+- Plots: the objective colorbars of `plot_point_optimization_results` and `plot_point_optimization_contour_2d` say "levels at quantiles"
+  only when the quantile rule set the levels. Before, they said so also for a constant field or when fewer than two rounded levels
+  remained, where Matplotlib chose the levels.
 - Plots: `plot_constraint_boundaries_2d` draws inequality boundaries dark grey and equality boundaries dashed purple (were red and blue), width 1.6 (was 2), with labels `inequality boundary <k>` and `equality boundary <k>` (were `Inequality Constraint <k>` and `Equality Constraint <k>`).
   The dashboard and the constraint-progress plot shade the inequality-infeasible region with red hatching.
 - Plots: `plot_constraint_optimization_progress` shows three panels for two variables (design space, objective, largest violation) instead of two, and marks feasible designs with green circles and infeasible designs with red crosses (`ConstraintValues.feasible`).
