@@ -1872,7 +1872,9 @@ class GaussianProcess(ImmutableArrayRecord):
             distances of the standardized designs once per fit and passes the exact gradient
             ``0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)``, with one factorization and one
             inverse per evaluation. It requires the default family,
-            ``kernel="squared_exponential"`` and ``basis="constant"``. Tradeoff: the covariance
+            ``kernel="squared_exponential"`` and ``basis="constant"``. The method checks the
+            choice and this restriction also when ``optimize_hyperparameters`` is False, so an
+            inconsistent call raises instead of being ignored. Tradeoff: the covariance
             entries round differently and the search follows another path, so the fitted settings
             can differ within the optimizer tolerance, and a seeded Bayesian run can then differ.
             The acceptance rule against the starting model stays.
@@ -1904,6 +1906,12 @@ class GaussianProcess(ImmutableArrayRecord):
 
         points, values = _training_data(training_points, training_values)
         shape = _resolved_family(kernel, basis, rational_quadratic_alpha)
+        if likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
+        if likelihood_gradient == "analytic" and (
+            kernel != "squared_exponential" or basis != "constant"
+        ):
+            raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
         # Step 1: Standardize the responses and find the noise lower bound in response units.
         response_center, response_scale, response_spread = _family_response_standardization(
             values, basis
@@ -1942,12 +1950,6 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
-        if likelihood_gradient not in ("finite_difference", "analytic"):
-            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
-        if likelihood_gradient == "analytic" and (
-            kernel != "squared_exponential" or basis != "constant"
-        ):
-            raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
         # Step 3: Convert the response-unit floors (signal standard deviation and noise standard
         # deviation) to standardized variances.
         noise_variance_floor = (noise_floor / response_scale) ** 2
@@ -2327,17 +2329,24 @@ def _correlation(
     - ``"exponential"``: ``exp(-r)``;
     - ``"matern32"``: ``(1 + sqrt(3) r) exp(-sqrt(3) r)``;
     - ``"matern52"``: ``(1 + sqrt(5) r + 5 d2 / 3) exp(-sqrt(5) r)``;
-    - ``"rational_quadratic"``: ``exp(-alpha * log1p(d2 / (2 alpha)))``, which equals
-      ``(1 + d2 / (2 alpha))**(-alpha)``.
+    - ``"rational_quadratic"``: ``exp(-alpha * log1p(q))`` with the ratio
+      ``q = (d2 / 2) / alpha``, which equals ``(1 + d2 / (2 alpha))**(-alpha)``. Where ``q``
+      overflows for a finite ``d2``, ``log1p(q)`` becomes ``log(d2 / 2) - log(alpha)``.
 
     Nearby designs have a correlation near one; distant designs have a correlation near zero.
 
     Theory. A query far outside the data can overflow ``d2`` to infinity, whose correlation zero
-    is the correct limit of every family. Where the exponential factor of a Matern kernel
-    underflows to zero, the correlation is zero; this avoids the undefined product
-    ``inf * 0`` of an overflowed polynomial factor. ``log1p`` keeps a small increment
-    ``d2 / (2 alpha)`` for a large shape, so the rational quadratic approaches the squared
-    exponential without rounding to one.
+    is the correct limit of every family; the function returns that zero explicitly. Where the
+    exponential factor of a Matern kernel underflows to zero, the correlation is zero; this
+    avoids the undefined product ``inf * 0`` of an overflowed polynomial factor. The rational
+    quadratic divides ``d2 / 2`` by ``alpha`` instead of dividing ``d2`` by ``2 alpha``, so
+    every finite positive shape works: ``2 alpha`` overflows for ``alpha`` above about
+    ``9e307``. Halving and doubling are exact in float64 outside the subnormal range, so both
+    forms round the same exact quotient once and give the same bits. A very small shape can
+    overflow ``q`` at a finite distance. ``1 + q`` then equals ``q`` in float64, so the
+    logarithmic form is exact there. ``log1p`` keeps a small ratio ``q`` for a large shape, so
+    the rational quadratic approaches the squared exponential ``exp(-d2 / 2)`` without
+    rounding to one.
 
     Parameters
     ----------
@@ -2362,11 +2371,19 @@ def _correlation(
             distance_squared += np.square(difference)
     if kernel == "squared_exponential":
         return np.exp(-0.5 * distance_squared)
-    with np.errstate(over="ignore", invalid="ignore"):
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         if kernel == "rational_quadratic":
             assert rational_quadratic_alpha is not None
             shape = rational_quadratic_alpha
-            return np.exp(-shape * np.log1p(distance_squared / (2.0 * shape)))
+            half_distance_squared = 0.5 * distance_squared
+            ratio = half_distance_squared / shape
+            log_term = np.where(
+                np.isfinite(ratio),
+                np.log1p(ratio),
+                np.log(half_distance_squared) - np.log(shape),
+            )
+            correlation = np.exp(-shape * log_term)
+            return np.where(np.isinf(distance_squared), 0.0, correlation)
         distance = np.sqrt(distance_squared)
         if kernel == "exponential":
             return np.exp(-distance)
@@ -3281,11 +3298,13 @@ def _slsqp_output(result: OptimizeResult, start: FloatArray) -> AcquisitionOptim
     text ``result.message``, the iteration count ``result.nit``, and the call count
     ``result.nfev``. If SciPy returns no design, the design is ``start`` and the value is None,
     because ``result.fun`` then does not describe the returned design; the other reported fields
-    stay.
+    stay. A count or value that the result does not hold is None. For example, SciPy reports no
+    iteration count when the bounds fix every variable, because it then runs no iteration.
 
     Theory. ``result.nfev`` counts every call of the minimized function, also the calls of the
     forward-difference gradient. With an exact gradient (``jac=True``) each call returns the
     value and the gradient, so it counts once. SLSQP is sequential least squares programming.
+    A missing field stays unavailable instead of becoming zero work.
 
     Parameters
     ----------
@@ -3303,16 +3322,19 @@ def _slsqp_output(result: OptimizeResult, start: FloatArray) -> AcquisitionOptim
         design, value = start, None
     else:
         design = np.asarray(result.x, dtype=np.float64)
-        value = None if result.fun is None else float(result.fun)
+        reported_value = result.get("fun")
+        value = None if reported_value is None else float(reported_value)
         if value is not None and not np.isfinite(value):
             value = None
+    iterations = result.get("nit")
+    evaluations = result.get("nfev")
     return AcquisitionOptimizerOutput(
         design=design,
         negative_acquisition=value,
         converged=bool(result.success),
         termination=str(result.message),
-        iterations=int(result.nit),
-        acquisition_evaluations=int(result.nfev),
+        iterations=None if iterations is None else int(iterations),
+        acquisition_evaluations=None if evaluations is None else int(evaluations),
     )
 
 

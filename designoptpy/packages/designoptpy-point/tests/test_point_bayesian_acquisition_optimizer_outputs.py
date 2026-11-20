@@ -149,6 +149,39 @@ def test_bayesian_records_one_optimizer_output_per_trial_start(retain_trial_poin
             np.testing.assert_array_equal(np.clip(output.design, -2.0, 2.0), candidate)
 
 
+def test_fixed_bounds_search_keeps_the_unreported_iteration_count_unavailable() -> None:
+    """A run whose bounds fix every variable completes and keeps the missing count as None.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    With equal lower and upper bounds, SciPy's SLSQP (sequential least squares programming)
+    runs no iteration and its result holds no iteration count. The only design is already
+    observed, so the run stops with NO_FEASIBLE_STEP after one record with one output. The
+    output keeps the fixed design and stores the absent count as None, not as zero work.
+
+    Regression: recording the built-in optimizer evidence raises ``AttributeError`` for a valid
+    run with fixed bounds, or a missing count is reported as a number.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=_quadratic, initial_design=[1.0], lower=[1.0], upper=[1.0]
+    )
+    result = bayesian_optimization(
+        problem,
+        options=BayesianOptions(initial_evaluations=1, max_iterations=1, trial_batch_size=1),
+    )
+    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert result.n_iterations == 1
+    assert len(result.history) == 1
+    (output,) = result.history[0].acquisition_optimizer_outputs
+    np.testing.assert_array_equal(output.design, [1.0])
+    assert output.iterations is None
+
+
 def _record_stub(
     objective: Callable[[FloatArray], float],
     start: FloatArray,

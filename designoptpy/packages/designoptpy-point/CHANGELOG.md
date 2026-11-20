@@ -158,7 +158,7 @@ This distribution provides point optimization: the search for one best design. I
   (`"squared_exponential"` default, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`), `basis` (`"zero"`, `"constant"`
   default, `"linear"`, `"quadratic"`), and `rational_quadratic_alpha`. The defaults keep every result unchanged. `GaussianProcess.constant_mean`
   is `None` for a basis other than `"constant"`; the new `basis_coefficients` reports the GLS coefficients. The analytic gradient options
-  require the default family. The `"zero"` basis does not center the responses, so its prior mean is zero in response units.
+  require the default family; `GaussianProcess.fit` checks `likelihood_gradient` also with `optimize_hyperparameters=False`. The `"zero"` basis does not center the responses, so its prior mean is zero in response units.
   For `"rational_quadratic"` the fit also chooses the shape, with the lower bound `1e-6`. The type aliases `GaussianKernelName` and
   `GaussianBasisName` are exported. Before, the point Gaussian process had one squared-exponential kernel with a constant mean, and
   another family needed a custom `model_trainer`. Limit: one shared length scale; no family search.

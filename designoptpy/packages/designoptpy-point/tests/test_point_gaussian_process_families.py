@@ -77,6 +77,63 @@ def test_kernel_family_sets_the_prior_correlation(kernel: str, distance: float) 
     np.testing.assert_allclose(deviation, [expected], rtol=1e-12)
 
 
+@pytest.mark.parametrize(
+    ("alpha", "distance", "correlation"),
+    [
+        (1e308, 0.25, float(np.exp(-0.125))),
+        (1e308, 1e200, 0.0),
+        (1e-6, 5e151, float(5e303**-1e-6 * 1e-6**1e-6)),
+    ],
+    ids=["huge-shape", "infinite-squared-distance", "overflowing-ratio"],
+)
+def test_rational_quadratic_keeps_its_limits_for_extreme_shapes(
+    alpha: float, distance: float, correlation: float
+) -> None:
+    """The rational quadratic gives its true correlation for every finite positive shape.
+
+    Parameters
+    ----------
+    alpha : float
+        Fixed rational-quadratic shape. Cases: ``1e308``, ``1e308``, ``1e-6``.
+    distance : float
+        Query distance from the training design 0. Cases: ``0.25``, ``1e200``, ``5e151``.
+    correlation : float
+        Expected correlation ``(1 + q)**(-alpha)`` with ``q = (distance / 0.5)**2 / (2 alpha)``,
+        to float64 precision.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The setup is that of :func:`test_kernel_family_sets_the_prior_correlation`. For the huge
+    shape, ``2 alpha`` is above the float64 range, and the correlation is the squared
+    exponential limit ``exp(-r**2 / 2) = exp(-0.125)``. The distance ``1e200`` overflows the
+    squared distance to infinity, whose correlation is zero, so the deviation is one. For the
+    shape ``1e-6`` at ``r = 1e152``, ``q = 5e309`` is above the float64 range but the
+    correlation ``q**(-alpha) = (5e303)**(-alpha) * alpha**alpha`` is about 0.9993. The mean
+    stays the training response 2 in each case.
+
+    Regression: an overflow of ``2 alpha`` or of ``q`` gives a wrong deviation, or an infinite
+    squared distance gives NaN instead of zero correlation.
+    """
+    model = GaussianProcess(
+        [[0.0]],
+        [2.0],
+        length_scale=0.5,
+        signal_variance=1.0,
+        noise=1e-12,
+        kernel="rational_quadratic",
+        rational_quadratic_alpha=alpha,
+    )
+    prediction = model.predict([[distance]], uncertainty_kind="latent")
+    expected = np.sqrt(1.0 - correlation**2 / (1.0 + 1e-12))
+    np.testing.assert_allclose(prediction.standard_deviation, [expected], rtol=1e-12)
+    np.testing.assert_allclose(prediction.mean, [2.0], rtol=1e-12)
+
+
 _TREND_DESIGNS = np.array([[0.0], [0.5], [1.0], [1.5], [2.0]])
 
 
@@ -237,13 +294,21 @@ def test_family_options_reject_inconsistent_choices(
     Notes
     -----
     ``BayesianOptions`` checks every setting. ``GaussianProcess.fit`` has every field except
-    ``acquisition_gradient``, so it checks the other cases. The analytic gradients use the
-    formulas of the default family, so another family would use a wrong gradient.
+    ``acquisition_gradient``, so it checks the other cases, with and without the likelihood
+    search. The analytic gradients use the formulas of the default family, so another family
+    would use a wrong gradient.
 
-    Regression: an inconsistent family choice is silently ignored or uses a wrong gradient.
+    Regression: an inconsistent family choice is silently ignored or uses a wrong gradient, or
+    ``optimize_hyperparameters=False`` skips the check.
     """
     with pytest.raises(ValueError, match=message):
         BayesianOptions(**fields)
     if "acquisition_gradient" not in fields:
-        with pytest.raises(ValueError, match=message):
-            GaussianProcess.fit([[0.0], [0.5], [1.0]], [0.0, 0.3, 1.0], **fields)
+        for optimize_hyperparameters in (True, False):
+            with pytest.raises(ValueError, match=message):
+                GaussianProcess.fit(
+                    [[0.0], [0.5], [1.0]],
+                    [0.0, 0.3, 1.0],
+                    optimize_hyperparameters=optimize_hyperparameters,
+                    **fields,
+                )
