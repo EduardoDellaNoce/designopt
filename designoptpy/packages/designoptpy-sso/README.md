@@ -1395,10 +1395,26 @@ Passing the common-design search:
   - `None` selects `find_common_design` with default options.
   - A `CommonDesignOptions` record selects `find_common_design` with those options.
   - A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
-- The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, and `feasibility_tolerance` for the whole family problem.
+- The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, `variant_score_policy`, and `feasibility_tolerance` for the whole family problem.
   Their built-in common-design search inherits these values.
   It reuses observations only when both the family `reuse_observations` and its own option allow it.
-- Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
+- Options that set the constraint fields, `use_variant_score=False`, or a `variant_score_policy` therefore raise `ValueError`.
+
+Variant-score weights and rules:
+
+- `variant_score_policy` (a `designoptpy.core.DeficitScoringPolicy`, default `None`) sets the weights and the good and bad rules of the variant score.
+  `component_cumulative_score`, `CommonDesignOptions`, `component_product_family_constraints`, and the three component optimizers take it.
+  With region scores `d_i` (inactive `-inf` entries dropped) and weights `w_i`, a satisfying row scores `-prod(|d_i| ** (w_i / sum(w_i)))` (`"geometric-mean"`, the default) and a violating row `norm(w_i * max(d_i, 0))` (`"euclidean-norm"`, the default).
+  `"worst-case"` takes the largest weighted deficit. A custom scorer runs once per scored batch.
+- Membership alone decides feasibility: the sign of the score follows region membership, whatever the policy. The policy changes rankings, solver guidance, starts, and witnesses.
+  The good score is invariant to a common factor of the weights; the violation norm is not.
+- `deficit_weight` is a scalar or one weight per region of the call: the supplied regions of `component_cumulative_score` and `find_common_design`, or the product variants of `clique_compatible_groups`, `validate_component_commonality`, and the family optimizers.
+  Each subset search, witness check, and group coverage column uses the weights of its members, in member order. A scalar applies unchanged to every subset.
+  For example, weights `[1, 2, 3]` and the assignment `(0, 1, 0)` give the group of variants 0 and 2 the weights `[1, 3]`.
+- In `find_common_design`, the policy reaches the solver objective, the membership inequality, the `"cumulative"` ranking of the pooled rows, and the comparison of the refinement with the retained witness.
+- A policy together with `use_variant_score=False` or a custom `score_function`, or with a weight width other than one and the region count, raises `ValueError` before any region classification.
+  The observation reuse of the searches assumes deterministic scorers.
+- `random_compatible_groups` keeps its fixed default cumulative score and takes no policy.
   Options whose `feasibility_tolerance` differs from both the default `1e-6` and the family `feasibility_tolerance` raise `ValueError` too. The default counts as unset.
 - One family run decides feasibility with one tolerance: the witness search supplies the starts, gates metaheuristic assignments, and reports subset results as feasible.
 

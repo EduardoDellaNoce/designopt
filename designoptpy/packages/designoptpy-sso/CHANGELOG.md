@@ -425,6 +425,18 @@
   `find_common_design` scores, and those of them inside the exact common bounds with a signed score at most zero, counted before the
   physical check. `SearchDiagnostics` gains the same two counters, summed over the common-design searches of a family call. Before,
   the search reported only the scored rows (`evaluations`), so the size of the retained-sample step and its candidates were unknown.
+- Add `variant_score_policy: DeficitScoringPolicy | None = None` to `component_cumulative_score`, `CommonDesignOptions`,
+  `component_product_family_constraints`, `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `optimize_component_product_family_metaheuristic_runs`. It sets the
+  weights and the good and bad rules (or custom scorers) of the variant score. Before, the family layer always used unit weights
+  and the default rules. `deficit_weight` is a scalar or one weight per region of the call (per product variant for grouping and
+  family calls); each subset search, witness check, and group coverage column uses the weights of its members, in member order.
+  Membership alone still decides feasibility. A policy with `use_variant_score=False`, with a custom `score_function`, with a
+  weight width other than one and the region count, or set on the nested options of a family optimization raises `ValueError`
+  before any model work. Default calls give the same results as before.
+- The nested-options error of the component optimizers names `variant_score_policy` too: "set constraint_function,
+  constraint_options, use_variant_score, and variant_score_policy on the family optimization; its common-design search inherits
+  them".
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.

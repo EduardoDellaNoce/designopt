@@ -19,6 +19,7 @@ import pytest
 from numpy.typing import NDArray
 
 from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.geometry import Box
 from designoptpy.sso import (
     AnalyticalRegion,
@@ -46,10 +47,13 @@ from designoptpy.sso.family import (
     clique_compatible_groups,
     common_bounds,
     component_cumulative_score,
+    component_product_family_constraints,
     find_common_design,
     group_boxes,
     group_intervals,
     interval_commonality,
+    optimize_component_product_family_exhaustive,
+    optimize_component_product_family_metaheuristic,
     polyhedral_intersection,
     random_compatible_groups,
     validate_component_commonality,
@@ -541,6 +545,355 @@ def test_common_design_reports_pooled_and_member_row_counts() -> None:
     assert grouping.complete
     diagnostics = grouping.diagnostics
     assert (diagnostics.pooled_rows, diagnostics.pooled_member_rows) == (5, 2)
+
+
+@dataclass(frozen=True)
+class _FixedScoreRegion:
+    """Region stub on ``[0, 1]`` that gives every row one fixed score and accepts it at ``<= 0``."""
+
+    score: float
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 1]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional unit box.
+        """
+        return Box([0.0], [1.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box outside which it accepts nothing.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Return the fixed score for every row, inside exactly when it is at most zero.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows; only their count is used.
+
+        Returns
+        -------
+        RegionClassification
+            Fixed membership labels and scores, one per row.
+        """
+        count = designs.shape[0]
+        return RegionClassification(
+            np.full(count, self.score <= 0.0), np.full(count, self.score, dtype=np.float64)
+        )
+
+
+@dataclass(frozen=True)
+class _ThresholdRegion:
+    """Region stub on ``[0, 10]`` that accepts ``x <= limit`` with the score ``x - limit``."""
+
+    limit: float
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 10]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional domain.
+        """
+        return Box([0.0], [10.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box outside which it accepts nothing.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Return the threshold membership and the signed distance to the limit.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows with one coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            ``x <= limit`` and ``x - limit`` per row.
+        """
+        return RegionClassification(designs[:, 0] <= self.limit, designs[:, 0] - self.limit)
+
+
+@dataclass(frozen=True)
+class _UnclassifiedRegion:
+    """Region stub on ``[0, 1]`` whose classification fails, to prove that none runs."""
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 1]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional unit box.
+        """
+        return Box([0.0], [1.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Fail, because the test expects an input error before any classification.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows.
+
+        Returns
+        -------
+        RegionClassification
+            Never returns.
+
+        Raises
+        ------
+        AssertionError
+            Always.
+        """
+        raise AssertionError("a region was classified before the input check")
+
+
+@pytest.mark.parametrize(
+    ("scores", "policy", "use_variant_score", "expected"),
+    [
+        ((-1.0, -4.0), None, True, -2.0),
+        ((3.0, -4.0), None, True, 3.0),
+        ((-1.0, -4.0), DeficitScoringPolicy(deficit_weight=[2.0, 2.0]), True, -2.0),
+        ((3.0, -4.0), DeficitScoringPolicy(deficit_weight=[2.0, 2.0]), True, 6.0),
+        (
+            (-0.5, -1.0),
+            DeficitScoringPolicy(deficit_weight=[2.0, 1.0], score_good="worst-case"),
+            True,
+            -0.25,
+        ),
+        ((-2.0, -8.0, -np.inf), DeficitScoringPolicy(deficit_weight=[1.0, 1.0, 100.0]), True, -4.0),
+        ((-np.inf, -np.inf), None, True, -1.0),
+        (
+            (3.0, 1.0),
+            DeficitScoringPolicy(deficit_weight=[2.0, 1.0], score_bad="worst-case"),
+            True,
+            6.0,
+        ),
+        ((-1.0, -4.0), None, False, -1.0),
+    ],
+)
+def test_variant_score_policy_ranks_rows_without_changing_membership(
+    scores: tuple[float, ...],
+    policy: DeficitScoringPolicy | None,
+    use_variant_score: bool,
+    expected: float,
+) -> None:
+    """The weights and rules of the policy set the score magnitude; membership sets its sign.
+
+    Parameters
+    ----------
+    scores : tuple[float, ...]
+        Region score of one row in each region; a region accepts the row at a score ``<= 0``.
+    policy : DeficitScoringPolicy | None
+        Variant-score policy, or ``None`` for unit weights and the default rules.
+    use_variant_score : bool
+        Whether the variant-score transform applies.
+    expected : float
+        Membership-signed cumulative score.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A satisfying row scores ``-prod(|d_i| ** (w_i / sum(w_i)))``: ``[-1, -4]`` gives ``-2`` with
+    any equal weights, and ``[-2, -8, -inf]`` gives ``-4``, because the inactive ``-inf`` entry
+    and its weight drop out. A violating row scores ``norm(w_i * max(d_i, 0))``: ``[3, -4]`` gives
+    ``3``, and ``6`` with the weights ``[2, 2]``. ``"worst-case"`` takes the largest weighted
+    deficit: ``max(-0.5 / 2, -1 / 1) = -0.25`` and ``max(3 * 2, 1 * 1) = 6``. A row without an
+    active deficit scores ``-1``. Without the transform, the largest score ``-1`` remains. A row
+    inside every region is negative, any other row positive.
+
+    Regression: The weights or the rules are ignored, or a rule changes the sign of a score.
+    """
+    regions = [_FixedScoreRegion(score) for score in scores]
+    value = component_cumulative_score(
+        np.array([[0.5]]),
+        regions,
+        use_variant_score=use_variant_score,
+        variant_score_policy=policy,
+    )
+    np.testing.assert_allclose(value, [expected], rtol=1e-12, atol=0.0)
+
+
+def test_family_constraints_use_the_weights_of_each_group() -> None:
+    """Each group column of the family constraints uses the weights of its own members.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The regions accept ``x <= c_i`` for ``c = [2, 5, 3]`` and score ``x - c_i``. The weights are
+    ``[1, 2, 3]``, and the assignment ``(0, 1, 0)`` puts variants 0 and 2 in group 0. The block
+    ``x = 4`` of group 0 violates both member regions by ``[2, 1]``; with the member weights
+    ``[1, 3]``, the violation norm is ``sqrt(2**2 + 3**2) = sqrt(13)``. The block ``x = 1`` of
+    group 1 satisfies region 1 with the margin 4, so it scores ``-4``. The first weights
+    ``[1, 2]`` would give ``sqrt(8)``, and unit weights ``sqrt(5)``.
+
+    Regression: A group uses the first weights of the policy instead of its members' weights.
+    """
+    regions = [_ThresholdRegion(2.0), _ThresholdRegion(5.0), _ThresholdRegion(3.0)]
+    columns = component_product_family_constraints(
+        np.array([[4.0, 1.0]]),
+        regions,
+        AssignmentScheme((0, 1, 0)),
+        variant_score_policy=DeficitScoringPolicy(deficit_weight=[1.0, 2.0, 3.0]),
+    )
+    np.testing.assert_allclose(columns, [[np.sqrt(13.0), -4.0]], rtol=1e-12, atol=0.0)
+
+
+def _unused_cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+    """Fail when called, because the tests expect an input error before any cost evaluation.
+
+    Parameters
+    ----------
+    design : FloatArray
+        Packed group design.
+    assignment : AssignmentScheme
+        Assignment of the design.
+
+    Returns
+    -------
+    float
+        Never returns.
+
+    Raises
+    ------
+    AssertionError
+        Always.
+    """
+    raise AssertionError("the cost ran before the input check")
+
+
+@pytest.mark.parametrize(
+    ("configure", "message"),
+    [
+        (
+            lambda: CommonDesignOptions(
+                use_variant_score=False, variant_score_policy=DeficitScoringPolicy()
+            ),
+            "variant_score_policy requires use_variant_score=True",
+        ),
+        (
+            lambda: CommonDesignOptions(
+                score_function=lambda designs: np.zeros(designs.shape[0]),
+                variant_score_policy=DeficitScoringPolicy(),
+            ),
+            "variant_score_policy requires score_function=None",
+        ),
+        (
+            lambda: find_common_design(
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                CommonDesignOptions(
+                    variant_score_policy=DeficitScoringPolicy(deficit_weight=[1.0, 2.0, 3.0])
+                ),
+            ),
+            "deficit_weight must be a scalar or have one weight per region",
+        ),
+        (
+            lambda: optimize_component_product_family_exhaustive(
+                _unused_cost,
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                common_design=CommonDesignOptions(variant_score_policy=DeficitScoringPolicy()),
+            ),
+            "use_variant_score, and variant_score_policy on the family optimization",
+        ),
+        (
+            lambda: optimize_component_product_family_metaheuristic(
+                _unused_cost,
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                use_variant_score=False,
+                variant_score_policy=DeficitScoringPolicy(),
+            ),
+            "variant_score_policy requires use_variant_score=True",
+        ),
+    ],
+)
+def test_variant_score_policy_requires_the_default_variant_score(
+    configure: Callable[[], object], message: str
+) -> None:
+    """A policy that no score would use is an input error before any model work.
+
+    Parameters
+    ----------
+    configure : Callable[[], object]
+        Builds options or starts a search with one invalid policy configuration.
+    message : str
+        Expected part of the error message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The largest region score (``use_variant_score=False``) uses no weight and no scorer, and a
+    custom ``score_function`` replaces the variant score, so a policy would change nothing. A
+    weight vector must have one entry per region of the call. A family optimization defines the
+    score of its common-design search, so nested options must not set their own policy. The
+    regions fail when classified and the cost fails when called, so each error comes first.
+
+    Regression: A score input is silently ignored, or the check runs after model work.
+    """
+    with pytest.raises(ValueError, match=message):
+        configure()
 
 
 def test_empty_and_disjoint_regions_have_no_common_design() -> None:

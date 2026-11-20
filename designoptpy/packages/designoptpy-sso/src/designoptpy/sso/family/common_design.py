@@ -50,7 +50,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designoptpy.core.evaluation import deficit_to_label_score
+from designoptpy.core.evaluation import DeficitScoringPolicy, deficit_to_label_score
 from designoptpy.core.geometry import Box
 from designoptpy.sso._sample_contracts import _binary_labels
 from designoptpy.sso.family.polyhedral import (
@@ -350,7 +350,11 @@ def _memberships_and_scores(
     return inside, np.column_stack([entry[1] for entry in classifications])
 
 
-def _aggregate_region_scores(scores: FloatArray, use_variant_score: bool) -> FloatArray:
+def _aggregate_region_scores(
+    scores: FloatArray,
+    use_variant_score: bool,
+    variant_score_policy: DeficitScoringPolicy | None = None,
+) -> FloatArray:
     """Return one cumulative score per row from a region-score matrix.
 
     See :func:`component_cumulative_score` for the two aggregation rules.
@@ -360,17 +364,120 @@ def _aggregate_region_scores(scores: FloatArray, use_variant_score: bool) -> Flo
     scores : FloatArray, shape (n_designs, n_regions)
         Region scores without NaN; positive infinity marks a rejected row.
     use_variant_score : bool
-        True aggregates with :func:`designoptpy.core.deficit_to_label_score`; False takes the
-        largest region score.
+        True treats the region scores as requirement deficits and scores them with the
+        deficit scoring of :mod:`designoptpy.core`; False takes the largest region score.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the deficit scoring, with one weight per column or one scalar.
+        ``None`` uses unit weights, the geometric mean of the good rows, and the Euclidean norm
+        of the bad rows. Only used with ``use_variant_score``.
 
     Returns
     -------
     FloatArray, shape (n_designs,)
-        Cumulative score; a value at or below zero means every region accepts the row.
+        Cumulative score before the membership sign; a value at or below zero means every
+        region score is satisfied. A custom scorer of the policy runs once for the batch.
     """
-    if use_variant_score:
+    if not use_variant_score:
+        return np.max(scores, axis=1)
+    if variant_score_policy is None:
         return deficit_to_label_score(scores)[1]
-    return np.max(scores, axis=1)
+    return variant_score_policy.score(scores)[1]
+
+
+def _validate_variant_score_policy(
+    variant_score_policy: object, use_variant_score: bool
+) -> DeficitScoringPolicy | None:
+    """Return a variant-score policy after its type and score-rule checks, or ``None``.
+
+    Parameters
+    ----------
+    variant_score_policy : object
+        Candidate policy, or ``None``.
+    use_variant_score : bool
+        Whether the variant-score transform is on; a policy needs it.
+
+    Returns
+    -------
+    DeficitScoringPolicy | None
+        The policy.
+
+    Raises
+    ------
+    TypeError
+        If the policy is neither a ``DeficitScoringPolicy`` nor ``None``.
+    ValueError
+        If a policy is given with ``use_variant_score=False``: the largest region score uses no
+        weight and no scorer, so the policy would be an unused input.
+    """
+    if variant_score_policy is None:
+        return None
+    if not isinstance(variant_score_policy, DeficitScoringPolicy):
+        raise TypeError("variant_score_policy must be DeficitScoringPolicy or None")
+    if not use_variant_score:
+        raise ValueError("variant_score_policy requires use_variant_score=True")
+    return variant_score_policy
+
+
+def _check_variant_weight_width(
+    variant_score_policy: DeficitScoringPolicy | None, n_regions: int
+) -> None:
+    """Require a scalar weight or one weight per region of the call.
+
+    Parameters
+    ----------
+    variant_score_policy : DeficitScoringPolicy | None
+        Checked policy, or ``None``.
+    n_regions : int
+        Regions of the call: the supplied regions of a common-design search, or the product
+        variants of a grouping or family call.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If ``deficit_weight`` has neither one entry nor ``n_regions`` entries.
+    """
+    if variant_score_policy is None:
+        return
+    if np.asarray(variant_score_policy.deficit_weight).size not in (1, n_regions):
+        raise ValueError(
+            "variant_score_policy.deficit_weight must be a scalar or have one weight per region"
+        )
+
+
+def _member_policy(
+    variant_score_policy: DeficitScoringPolicy | None, members: Sequence[int]
+) -> DeficitScoringPolicy | None:
+    """Return the policy of a variant subset: the weights of its members, in member order.
+
+    A grouping or family call takes one weight per product variant. A subset search, a witness
+    check, or a coverage column scores the regions of its members only, so it uses
+    ``deficit_weight[list(members)]``. A scalar weight applies unchanged to every subset. The
+    scorer functions stay the same objects.
+
+    Parameters
+    ----------
+    variant_score_policy : DeficitScoringPolicy | None
+        Policy with a scalar weight or one weight per product variant, or ``None``.
+    members : Sequence[int]
+        Zero-based product-variant indices in the order of the subset regions.
+
+    Returns
+    -------
+    DeficitScoringPolicy | None
+        The policy of the subset, ``variant_score_policy`` itself for a scalar weight, or
+        ``None``.
+    """
+    if variant_score_policy is None:
+        return None
+    weights = np.asarray(variant_score_policy.deficit_weight, dtype=np.float64).reshape(-1)
+    if weights.size == 1:
+        return variant_score_policy
+    return replace(variant_score_policy, deficit_weight=weights[list(members)])
 
 
 def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
@@ -485,18 +592,31 @@ def component_cumulative_score(
     regions: Sequence[RegionQuery],
     *,
     use_variant_score: bool = True,
+    variant_score_policy: DeficitScoringPolicy | None = None,
 ) -> FloatArray:
     """Aggregate the region scores of each design row into one membership-signed score.
 
     With ``use_variant_score=False``, the function ranks by the worst (largest) region score.
-    With ``use_variant_score=True``, it treats region scores as deficits and applies the
-    good/bad score transform of the deficit scoring. Positive deficits contribute their
-    Euclidean norm.
-    Satisfied finite deficits give the negative geometric mean of their margins. Negative
-    infinity is inactive, and an all-inactive row receives ``-1``. Positive infinity rejects
-    the row. Region membership then fixes the sign: a row inside every region receives
-    ``-|s|``, any other row ``max(|s|, tiny)`` with the smallest positive normal float
-    ``tiny``. The score is therefore at most zero exactly when every region accepts the row.
+    With ``use_variant_score=True``, it treats the region scores ``d_i`` of a row as
+    requirement deficits and scores them with ``variant_score_policy``, the deficit scoring of
+    :class:`~designoptpy.core.evaluation.DeficitScoringPolicy`, with weights ``w_i``. Negative
+    infinity is an inactive deficit; positive infinity rejects the row. The default rules are:
+
+    - a satisfying row (every active ``d_i <= 0``), ``"geometric-mean"``:
+      ``-prod(|d_i| ** (w_i / sum(w_i)))`` over the active deficits. Any zero margin gives
+      ``0``, and a row without an active deficit gives ``-1``. A common factor of all weights
+      leaves the score unchanged.
+    - a violating row, ``"euclidean-norm"``: ``norm(w_i * max(d_i, 0))``. The weights keep
+      their absolute scale here.
+
+    The rule ``"worst-case"`` of either group takes the largest weighted active deficit: a
+    positive deficit is multiplied by its weight, a nonpositive margin divided by it. A custom
+    scorer receives the rows of its group with the expanded weight row and its options, and it
+    runs once per scored batch.
+
+    Region membership then fixes the sign: a row inside every region receives ``-|s|``, any
+    other row ``max(|s|, tiny)`` with the smallest positive normal float ``tiny``. The score is
+    therefore at most zero exactly when every region accepts the row, whatever the policy.
 
     Parameters
     ----------
@@ -506,6 +626,10 @@ def component_cumulative_score(
         Regions with one shared coordinate dimension.
     use_variant_score : bool
         Whether to apply the variant-score transform; default True.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score: ``deficit_weight`` is a scalar or one positive
+        weight per supplied region. ``None`` uses unit weights and the default rules. It
+        requires ``use_variant_score=True``.
 
     Returns
     -------
@@ -515,9 +639,12 @@ def component_cumulative_score(
     Raises
     ------
     TypeError
-        A region lacks a :class:`RegionQuery` member.
+        A region lacks a :class:`RegionQuery` member, or the policy has the wrong type.
     ValueError
-        Designs or region data are invalid, or no regions are supplied.
+        Designs or region data are invalid, no regions are supplied, a policy is given with
+        ``use_variant_score=False``, its weight width differs from one and from the region
+        count, or a custom scorer returns an invalid value. The policy checks run before any
+        region classification.
 
     Notes
     -----
@@ -526,6 +653,10 @@ def component_cumulative_score(
     design. The magnitude still changes continuously near a smooth region boundary, so a
     gradient-based solver receives information that leads toward the shared region. A step
     function such as ``-1`` inside and ``+1`` outside has zero gradient almost everywhere.
+
+    Example values with unit weights: region scores ``[-1, -4]`` inside both regions give
+    ``-2``; ``[3, -4]`` outside the first region give ``3``, and ``6`` with the weights
+    ``[2, 2]``.
     """
     matrix = np.asarray(designs, dtype=np.float64)
     if matrix.ndim == 1:
@@ -533,8 +664,10 @@ def component_cumulative_score(
     if matrix.ndim != 2 or np.any(~np.isfinite(matrix)):
         raise ValueError("designs must be a finite sample-major matrix")
     _validate_regions(regions)
+    policy = _validate_variant_score_policy(variant_score_policy, use_variant_score)
+    _check_variant_weight_width(policy, len(regions))
     inside, scores = _memberships_and_scores(regions, matrix)
-    return _membership_signed(_aggregate_region_scores(scores, use_variant_score), inside)
+    return _membership_signed(_aggregate_region_scores(scores, use_variant_score, policy), inside)
 
 
 # ---------- common-design search
@@ -602,6 +735,17 @@ class CommonDesignOptions(ImmutableArrayRecord):
     use_variant_score : bool, default=True
         Whether the default score applies the variant-score transform; see
         :func:`component_cumulative_score`.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score of the default score (see
+        :func:`component_cumulative_score`). The policy reaches the solver objective, the
+        membership inequality, the ``"cumulative"`` ranking of the pooled rows, and the
+        comparison of the refinement with the retained witness. ``deficit_weight`` is a scalar
+        or one weight per region of the call: the supplied regions of
+        :func:`find_common_design`, or the product variants of a grouping or family call, whose
+        subset searches use the weights of their members in member order. Membership alone
+        decides feasibility, so the policy changes rankings, starts, and witnesses, never the
+        sign of a score. ``None`` uses unit weights and the default rules. It requires
+        ``use_variant_score=True`` and ``score_function=None``.
     constraint_function : Callable[..., object] | None
         Physical inequality residuals of one design: an array that is feasible at or below
         ``feasibility_tolerance``. Negative infinity is inactive; positive infinity rejects the
@@ -695,10 +839,14 @@ class CommonDesignOptions(ImmutableArrayRecord):
     Raises
     ------
     TypeError
-        A callable field has the wrong type, or ``feasibility_tolerance`` is not a real number.
+        A callable field has the wrong type, ``variant_score_policy`` is neither a
+        ``DeficitScoringPolicy`` nor ``None``, or ``feasibility_tolerance`` is not a real
+        number.
     ValueError
-        ``existing_sample_ranking`` is unknown, ``initial_design`` is not a finite vector, or
-        ``feasibility_tolerance`` is negative or not finite.
+        ``existing_sample_ranking`` is unknown, ``initial_design`` is not a finite vector,
+        ``feasibility_tolerance`` is negative or not finite, or ``variant_score_policy`` comes
+        with ``use_variant_score=False`` or with a ``score_function``. The policy would be an
+        unused input in both cases.
 
     Notes
     -----
@@ -715,6 +863,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
     score_optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer
     score_optimizer_options: Mapping[str, object] | None = None
     use_variant_score: bool = True
+    variant_score_policy: DeficitScoringPolicy | None = None
     constraint_function: Callable[..., object] | None = None
     constraint_options: Mapping[str, object] | None = None
     membership_residual_function: MembershipResidualFunction | None = None
@@ -736,11 +885,14 @@ class CommonDesignOptions(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads ``score_optimizer``, optional ``membership_residual_function`` and
-        ``cancellation``, ``existing_sample_ranking``, optional ``initial_design``, and
-        ``feasibility_tolerance``. Collaborators must be callable when supplied. Ranking
-        is worst-case or cumulative; an initial design is a finite vector. The method
-        normalizes the finite nonnegative feasibility tolerance and stores independent
-        read-only option data. Valid settings alone do not prove a common design exists.
+        ``cancellation``, the optional ``variant_score_policy`` with ``use_variant_score`` and
+        ``score_function``, ``existing_sample_ranking``, optional ``initial_design``, and
+        ``feasibility_tolerance``. Collaborators must be callable when supplied. A policy needs
+        the default variant score. Ranking is worst-case or cumulative; an initial design is a
+        finite vector. The method normalizes the finite nonnegative feasibility tolerance and
+        stores independent read-only option data. Valid settings alone do not prove a common
+        design exists. The weight width of a policy is checked by the search, which knows the
+        regions of the call.
 
         Returns
         -------
@@ -753,6 +905,12 @@ class CommonDesignOptions(ImmutableArrayRecord):
             value = getattr(self, name)
             if value is not None and not callable(value):
                 raise TypeError(f"{name} must be callable or None")
+        if (
+            _validate_variant_score_policy(self.variant_score_policy, self.use_variant_score)
+            is not None
+            and self.score_function is not None
+        ):
+            raise ValueError("variant_score_policy requires score_function=None")
         if self.existing_sample_ranking not in ("worst-case", "cumulative"):
             raise ValueError("existing_sample_ranking must be 'worst-case' or 'cumulative'")
         if self.initial_design is not None:
@@ -993,6 +1151,7 @@ def _search_common_design(
         )
     # Validate the regions once; the scored rows below use them without further checks.
     dimension = _validate_regions(regions)
+    _check_variant_weight_width(settings.variant_score_policy, len(regions))
     selected = tuple(regions)
     bounds = _bound_intersection(selected)
     if bounds is None:
@@ -1059,7 +1218,9 @@ def _search_common_design(
         evaluations += matrix.shape[0]
         inside, region_scores = _memberships_and_scores(selected, matrix, declared_boxes)
         if settings.score_function is None:
-            values = _aggregate_region_scores(region_scores, settings.use_variant_score)
+            values = _aggregate_region_scores(
+                region_scores, settings.use_variant_score, settings.variant_score_policy
+            )
             signed = _membership_signed(values, inside)
         else:
             values = as_float_array(settings.score_function(matrix), name="score_function")
@@ -1670,7 +1831,8 @@ class _SubsetSearch:
             If ``common_design`` has none of the three forms, a region is invalid, or
             ``reuse_search_misses`` is not a Boolean.
         ValueError
-            If the region dimensions differ.
+            If the region dimensions differ, or the ``variant_score_policy`` of the options has
+            neither a scalar weight nor one weight per product variant.
         """
         if common_design is None:
             options: CommonDesignOptions | None = CommonDesignOptions()
@@ -1685,6 +1847,9 @@ class _SubsetSearch:
             raise TypeError("reuse_search_misses must be a boolean")
         if regions:
             _validate_regions(regions)
+        if options is not None:
+            # A grouping or family call takes one weight per product variant.
+            _check_variant_weight_width(options.variant_score_policy, len(regions))
         return cls(
             tuple(regions), _SearchMemo(), options, finder, reuse_search_misses=reuse_search_misses
         )
@@ -1796,7 +1961,9 @@ class _SubsetSearch:
         selected = [self.regions[index] for index in members]
         if self.finder is None:
             result = _find_common_design(
-                selected, self.options, linear_program=self.linear_programs.get(key)
+                selected,
+                self._member_options(members),
+                linear_program=self.linear_programs.get(key),
             )
         else:
             result = self.finder(selected)
@@ -1807,7 +1974,7 @@ class _SubsetSearch:
         if self.stop_on_inner_cancellation and result.reason == "cancelled":
             raise GroupingLimitReachedError("cancelled")
         if result.feasible:
-            result = self._verified_witness(selected, result)
+            result = self._verified_witness(selected, members, result)
         if result.search_miss and result.reason != "cancelled":
             if self.finder is None and result.linear_program is not None:
                 self.linear_programs[key] = result.linear_program
@@ -1880,15 +2047,40 @@ class _SubsetSearch:
             ),
         )
 
+    def _member_options(self, members: tuple[int, ...]) -> CommonDesignOptions | None:
+        """Return the search options of one subset: its members' variant-score weights.
+
+        Parameters
+        ----------
+        members : tuple[int, ...]
+            Zero-based variant indices of the subset, in the order of its regions.
+
+        Returns
+        -------
+        CommonDesignOptions | None
+            The options of this search, with ``variant_score_policy`` reduced to the weights of
+            ``members`` (see :func:`_member_policy`). Options without a policy or with a scalar
+            weight are returned unchanged; ``None`` for a caller-supplied finder.
+        """
+        options = self.options
+        if options is None:
+            return None
+        policy = _member_policy(options.variant_score_policy, members)
+        if policy is options.variant_score_policy:
+            return options
+        return replace(options, variant_score_policy=policy)
+
     def _verified_witness(
-        self, selected: list[RegionQuery], result: CommonDesignResult
+        self, selected: list[RegionQuery], members: tuple[int, ...], result: CommonDesignResult
     ) -> CommonDesignResult:
         """Check a claimed witness and attach its recomputed score and common bounds.
 
         The witness must meet four conditions. It is finite. It lies in the exact common bounds
         and in every region. It has a membership-signed score of at most zero. It satisfies the
         configured physical inequalities within the feasibility tolerance. A caller-supplied
-        finder is checked with the default cumulative score and no constraints.
+        finder is checked with the default cumulative score and no constraints. The built-in
+        search is checked with its own score: the ``variant_score_policy`` of the options with
+        the weights of the members, or the ``score_function``.
 
         One classification of the witness gives both the membership test and the region scores
         of the default cumulative score. The built-in search computed the common bounds of the
@@ -1899,6 +2091,8 @@ class _SubsetSearch:
         ----------
         selected : list[RegionQuery]
             Regions of the subset members.
+        members : tuple[int, ...]
+            Zero-based variant indices of the subset, in the order of ``selected``.
         result : CommonDesignResult
             Claimed feasible result.
 
@@ -1943,9 +2137,12 @@ class _SubsetSearch:
         score = settings.score_function if settings is not None else None
         if score is None:
             use_variant_score = True if settings is None else settings.use_variant_score
+            policy = (
+                None if settings is None else _member_policy(settings.variant_score_policy, members)
+            )
             actual_score = float(
                 _membership_signed(
-                    _aggregate_region_scores(region_scores, use_variant_score), inside
+                    _aggregate_region_scores(region_scores, use_variant_score, policy), inside
                 )[0]
             )
         else:
