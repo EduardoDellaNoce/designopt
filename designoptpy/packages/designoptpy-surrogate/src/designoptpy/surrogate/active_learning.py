@@ -989,6 +989,7 @@ def train_active(
         if not allow_repeated_evaluations:
             existing = _existing_rows(candidates, known)
             if np.all(existing):
+                proposal_seconds = time.perf_counter() - proposal_started
                 _LOGGER.warning(
                     "No new points to evaluate found in iteration %d. %s.", iteration, "Stopping"
                 )
@@ -997,7 +998,7 @@ def train_active(
                     "evaluation %.3g s, fitting %.3g s",
                     iteration,
                     0,
-                    time.perf_counter() - proposal_started,
+                    proposal_seconds,
                     0.0,
                     0.0,
                 )

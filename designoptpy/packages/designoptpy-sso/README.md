@@ -1094,7 +1094,7 @@ WARNING records report three conditions:
 
 A severity is the importance number of a record, such as `logging.INFO` (20).
 `logging_level` is a severity threshold: the run writes a record only when its severity is at least this value.
-The option accepts a standard integer severity, used as given, a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`.
+The option accepts a standard integer severity (used as given), a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`.
 A Boolean raises `TypeError`, and an unknown name raises `ValueError`.
 `None` and `"off"` disable every record, including warnings. The default is `"info"`.
 `batch_sso_stochastic_analysis`, `iter_batch_sso_stochastic_analysis`, and `sso_stochastic_options` treat a `None` option value as blank: it keeps the inherited or default value, as for every option there.

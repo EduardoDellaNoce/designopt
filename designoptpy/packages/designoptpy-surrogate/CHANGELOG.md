@@ -142,12 +142,12 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   candidate pool of R rows...` (before: `  No new unique samples to evaluate. Trying with larger candidate pool...`), and
   the WARNING `No new points to evaluate found in iteration N. Stopping.` (before: `No new points to evaluate found in
   iteration N` and `No distinct replacement candidate in iteration N`). The Bayesian trainer now writes this warning
-  before the `Done with iteration` record of the round instead of after it. `train_active` writes the same records as the other trainers (before:
-  none). `cross_validate` adds `Training the final model on all N rows` before the all-rows fit. The records change no
-  result, count, or random draw. Two consequences are visible: `cross_validate` now writes its fold and final-fit
-  records on every call (before, its default `None` wrote nothing), and the new `train_active` WARNING appears on
-  standard error when the application configures no handler, because Python then writes WARNING and higher records
-  through `logging.lastResort`.
+  before the `Done with iteration` record of the round instead of after it. `train_active` writes the same records as
+  the other trainers (before: none). `cross_validate` adds `Training the final model on all N rows` before the all-rows
+  fit. The records change no result, count, or random draw. Two consequences are visible: `cross_validate` now writes
+  its fold and final-fit records on every call (before, its default `None` wrote nothing), and the new `train_active`
+  WARNING appears on standard error when the application configures no handler, because Python then writes WARNING and
+  higher records through `logging.lastResort`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
   box-boundary step could round one unit in the last place past a face, for example to `-6.000000000000001` for the bound `-6`,
   and `train_top_down_mapping` then stopped with "regional sampling returned invalid designs". The Rust samplers already clip.

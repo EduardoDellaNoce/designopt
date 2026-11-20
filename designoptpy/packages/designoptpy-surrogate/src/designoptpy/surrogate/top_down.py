@@ -1816,11 +1816,11 @@ def train_top_down(
     An empty initial matrix returns before the first record. Each ``T`` is a stage time
     in wall-clock seconds (:func:`time.perf_counter`). The proposal stage covers the
     candidate strategies, the novelty filter, and the budget truncation, but not the
-    snapshot copy. The evaluation stage covers the measure call
-    and its output checks, and the fitting stage covers the model fit or update. A
-    skipped stage reports 0. The library adds no log handler, so the application decides
-    what is displayed. ``logging.basicConfig(level=logging.INFO)`` displays the records,
-    and ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    snapshot copy. The evaluation stage covers the measure call and its output checks,
+    and the fitting stage covers the model fit or update. A skipped stage reports 0. The
+    library adds no log handler, so the application decides what is displayed.
+    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
     INFO progress. The records change no result, count, or random draw.
 
     A factory creates a new model. A callable is a function or object supporting a
