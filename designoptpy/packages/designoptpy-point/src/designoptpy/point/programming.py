@@ -320,6 +320,10 @@ def optimization_quadratic_programming(
         A failed start repair returns the clipped start with its repair status and
         ``preparation_iterations``; see :func:`~designoptpy.point.solve_quadratic_program`.
         ``feasible`` is False when the step-4 callback check fails, else the solver value.
+        ``optimality_certificate`` describes the recovered coefficient model, with the
+        presence rule of :func:`~designoptpy.point.solve_quadratic_program`. A step-4
+        INFEASIBLE keeps the certificate of the solved model, because the callback check, not
+        the certificate, decided that status.
 
     Raises
     ------

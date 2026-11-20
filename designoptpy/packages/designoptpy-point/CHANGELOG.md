@@ -197,6 +197,10 @@ This distribution provides point optimization: the search for one best design. I
   `infeasibility_certificate` (`InfeasibilityCertificate`, status `INFEASIBLE`), and `infeasibility_candidates` (zero to two
   `InfeasibilityCandidate` records with their verdicts and `stationarity_residual`). Every field defaults to unavailable, so other constructors stay valid.
   Before, the solver verified certificates and rays internally and returned only slacks and phase statuses. Statuses do not change.
+- `solve_quadratic_program` and `optimization_quadratic_programming` return the final convex certificate as
+  `QuadraticProgrammingResult.optimality_certificate` (`QuadraticOptimalityCertificate`: `primal_feasible`, `minimum_change_bound`,
+  `duality_gap`, `dual_lower_bound`, `certified`). It is present whenever the check ran, also when it rejected the candidate.
+  Before, the check returned only a message. Statuses and messages do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

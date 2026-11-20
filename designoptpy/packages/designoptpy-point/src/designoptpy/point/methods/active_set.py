@@ -47,7 +47,9 @@ violation.
 Every new point must be finite, and its scaled residuals must stay within
 ``10 * tolerance * max(1, |b| + |A| @ |x|)``. Otherwise the run stops with NUMERICAL_ERROR at the
 last checked point. The solver verifies a claimed optimum with an independent convex primal/dual
-gap. ``n_iterations`` counts completed steps: an unbounded ray or a failed direction does not
+gap and returns that evidence as ``optimality_certificate`` (see
+:class:`QuadraticOptimalityCertificate`). ``n_iterations`` counts completed steps: an unbounded
+ray or a failed direction does not
 count. Dense matrix calculations limit this implementation to small or moderate problems.
 
 Examples
@@ -66,7 +68,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -204,6 +206,50 @@ class ActiveSetOptions(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class QuadraticOptimalityCertificate(ImmutableArrayRecord):
+    """Final convex optimality evidence of an active-set quadratic programming candidate.
+
+    The solver builds this record when the working-set iteration reaches a stationary point
+    whose multipliers pass the sign test. It first checks primal feasibility. It then bounds the
+    objective decrease that any feasible design can still reach and compares the candidate
+    objective with the resulting lower bound. The difference is the duality gap. The candidate
+    is certified when the gap is finite and at most ``tolerance * max(1, |q(x)|)``.
+
+    Theory: the Lagrangian with nonnegative inequality multipliers lies below the objective on
+    the feasible set. Its value at the candidate plus the smallest change of
+    ``rho @ d + 0.5 * d @ H @ d`` over the box is a lower bound on every feasible objective. Here
+    ``rho`` is the Lagrangian gradient. The bound ``m`` of that change is the larger of the box
+    support of ``rho`` and the sum of the positive-curvature minimum
+    ``-0.5 * sum(c_k**2 / h_k)`` and the box support of the zero-curvature part of ``rho``. The
+    gap ``-lambda @ (A @ x - b) - mu @ (E @ x - e) - m`` is a sum of nonnegative terms at a feasible
+    design. The solver works in scaled coordinates, but it does not normalize the objective, so
+    the gap and the bound are in caller objective units.
+
+    Attributes
+    ----------
+    primal_feasible : bool
+        Whether the candidate passed the primal feasibility check of the certificate.
+    minimum_change_bound : float | None
+        The bound m, nonpositive; ``-inf`` when the box gives no finite bound. None when the
+        primal check failed.
+    duality_gap : float | None
+        Gap in caller objective units. None when the primal check failed or the gap is not
+        finite.
+    dual_lower_bound : float | None
+        ``objective_value - duality_gap``, a lower bound on every feasible objective in caller
+        units with the constant. None with ``duality_gap``.
+    certified : bool
+        True when the candidate passed the primal check and the gap test.
+    """
+
+    primal_feasible: bool
+    minimum_change_bound: float | None
+    duality_gap: float | None
+    dual_lower_bound: float | None
+    certified: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class QuadraticProgrammingResult(OptimizationResult):
     """Quadratic programming (QP) candidate and its active-set evidence.
 
@@ -228,6 +274,11 @@ class QuadraticProgrammingResult(OptimizationResult):
         when the clipped start was feasible. Its problem is the zero-objective displacement
         problem in scaled units. A failed repair keeps it too, even for a violated constant
         constraint.
+    optimality_certificate : QuadraticOptimalityCertificate | None
+        Final convex certificate. Present whenever the working-set iteration reached a
+        stationary point with valid multiplier signs and the final check ran, whether it
+        certified the candidate (OPTIMAL) or rejected it (NUMERICAL_ERROR). None for a failed
+        start repair, MAX_ITERATIONS, UNBOUNDED, and a failed step guard or tangent solve.
     """
 
     inequality_multipliers: FloatArray
@@ -235,6 +286,7 @@ class QuadraticProgrammingResult(OptimizationResult):
     active_inequalities: BoolArray
     preparation_iterations: int = 0
     preparation_result: LinearProgrammingResult | None = None
+    optimality_certificate: QuadraticOptimalityCertificate | None = None
 
 
 class _FeasibilityError(Exception):
@@ -331,7 +383,10 @@ def solve_quadratic_program(
         ``preparation_result``. Every other result has ``feasible=True`` (OPTIMAL,
         MAX_ITERATIONS, UNBOUNDED, and NUMERICAL_ERROR from a failed step guard or tangent
         solve). The exception is a failed final certificate, which reports its own primal check.
-        That check can be False.
+        That check can be False. ``optimality_certificate`` holds the final convex certificate
+        whenever it ran: for OPTIMAL, and for the NUMERICAL_ERROR of a rejected certificate.
+        It is None for a failed start repair, MAX_ITERATIONS, UNBOUNDED, and a failed step
+        guard or tangent solve.
 
     Raises
     ------
@@ -586,6 +641,7 @@ def solve_quadratic_program(
     # Every iterate kept here passed the start check or the step guard, so it is feasible. A
     # failed final certificate reports its own primal check instead.
     feasible = True
+    certificate: QuadraticOptimalityCertificate | None = None
     if status is OptimizationStatus.OPTIMAL:
         failure = _quadratic_feasibility_message(
             current,
@@ -598,8 +654,16 @@ def solve_quadratic_program(
             options.tolerance,
         )
         feasible = failure is None
-        if failure is None:
-            failure = _quadratic_optimality_message(
+        if failure is not None:
+            certificate = QuadraticOptimalityCertificate(
+                primal_feasible=False,
+                minimum_change_bound=None,
+                duality_gap=None,
+                dual_lower_bound=None,
+                certified=False,
+            )
+        else:
+            failure, certificate = _quadratic_optimality_message(
                 hessian,
                 linear,
                 current,
@@ -621,6 +685,12 @@ def solve_quadratic_program(
         + program.linear @ current_design
         + program.constant
     )
+    if certificate is not None and certificate.duality_gap is not None:
+        # The objective is not normalized, so the gap is in caller units; the bound adds back
+        # the constant through the caller objective value.
+        certificate = replace(
+            certificate, dual_lower_bound=final_objective_value - certificate.duality_gap
+        )
 
     problem = typed_program_to_problem(
         program, name="quadratic_program", initial_design=start, tolerance=options.tolerance
@@ -646,6 +716,7 @@ def solve_quadratic_program(
         active_inequalities=active.copy(),
         preparation_iterations=preparation_iterations,
         preparation_result=preparation_result,
+        optimality_certificate=certificate,
     )
 
 
@@ -1035,8 +1106,8 @@ def _quadratic_optimality_message(
     inequality_multipliers: FloatArray,
     equality_multipliers: FloatArray,
     tolerance: float,
-) -> str | None:
-    """Return a final convex primal/dual gap failure message, or None when the gap passes.
+) -> tuple[str | None, QuadraticOptimalityCertificate]:
+    """Return a final convex gap failure message (None when the gap passes) and its evidence.
 
     The caller runs :func:`_quadratic_feasibility_message` first, so current is primal feasible
     within the scaled residual rule. The function uses nonnegative inequality multipliers to form a
@@ -1102,8 +1173,12 @@ def _quadratic_optimality_message(
 
     Returns
     -------
-    str | None
+    message : str | None
         Failure message for an excessive or nonfinite gap, or None when the gap passes.
+    certificate : QuadraticOptimalityCertificate
+        ``primal_feasible=True``, the bound m (``-inf`` without a finite box bound), the gap
+        (None when not finite), and the verdict. ``dual_lower_bound`` is None here; the solver
+        fills it in caller units from the caller objective value.
     """
     # 1. Residuals at the primal-feasible candidate.
     inequality_residual = inequalities @ current - inequality_rhs
@@ -1143,9 +1218,17 @@ def _quadratic_optimality_message(
         - minimum_change_bound
     )
     value = float(0.5 * current @ hessian @ current + linear @ current)
-    if not np.isfinite(gap) or abs(gap) > tolerance * max(1.0, abs(value)):
-        return "The quadratic primal/dual objective gap exceeds tolerance."
-    return None
+    certified = bool(np.isfinite(gap) and abs(gap) <= tolerance * max(1.0, abs(value)))
+    certificate = QuadraticOptimalityCertificate(
+        primal_feasible=True,
+        minimum_change_bound=float(minimum_change_bound),
+        duality_gap=gap if np.isfinite(gap) else None,
+        dual_lower_bound=None,
+        certified=certified,
+    )
+    if not certified:
+        return "The quadratic primal/dual objective gap exceeds tolerance.", certificate
+    return None, certificate
 
 
 def _quadratic_box_support(

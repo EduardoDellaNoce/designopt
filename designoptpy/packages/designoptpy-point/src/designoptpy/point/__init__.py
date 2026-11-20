@@ -52,6 +52,7 @@ from designoptpy.point.line_search import (
 )
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
+    QuadraticOptimalityCertificate,
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
@@ -290,6 +291,7 @@ __all__ = [
     "PopulationOptimizationResult",
     "PopulationOptions",
     "PopulationState",
+    "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
     "SamplingOptions",

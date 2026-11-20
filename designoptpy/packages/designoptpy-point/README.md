@@ -1043,6 +1043,10 @@ Stationarity and certificate:
   Here `r` and `e` are the residuals, and `m` bounds the remaining model decrease.
 - A residual passes within `tolerance * (1 + |b| + |A| @ |x|)`, and a Lagrangian-gradient entry within the stationarity tolerance counts as zero.
 - Both gap terms are nonnegative, so a multiplier on an inactive row cannot cancel a remaining descent. The gap must be at most `tolerance * max(1, |objective|)`.
+- `QuadraticProgrammingResult.optimality_certificate` returns this check as a `QuadraticOptimalityCertificate`: `primal_feasible`, `minimum_change_bound` (`m`; `-inf` without a finite box bound), `duality_gap` (caller objective units), `dual_lower_bound` (`objective_value - duality_gap`, constant included), and `certified`.
+  It is present whenever the check ran, for `OPTIMAL` and for the `NUMERICAL_ERROR` of a rejected certificate, and `None` for a failed start repair, `MAX_ITERATIONS`, `UNBOUNDED`, and a failed step guard or tangent solve.
+  A failed primal check leaves `minimum_change_bound`, `duality_gap`, and `dual_lower_bound` at `None`.
+  For `x^2 - 2x` on [0, 4], `lagrange_tolerance=1.0` keeps the lower bound active at x = 0, and the certificate reports the gap 1 and the bound -1 before the status becomes `NUMERICAL_ERROR`.
 - The solver reports mathematical QP infeasibility as `INFEASIBLE`.
 
 Step guard and the `feasible` signal:

@@ -447,7 +447,7 @@ def test_qp_certificate_rejects_a_multiplier_on_an_inactive_row() -> None:
     the complementarity term 0.5 and the remaining decrease 0.5, so the gap 1 rejects the
     claim.
     """
-    message = _quadratic_optimality_message(
+    message, _ = _quadratic_optimality_message(
         np.zeros((1, 1)),
         np.array([-1.0]),
         np.array([0.0]),
@@ -1345,3 +1345,95 @@ def test_cholesky_tangent_step_leaves_flat_and_tiny_curvature_to_the_eigenvalue_
     result = solve_quadratic_program(semidefinite, [0.0, 0.0], options=options)
     assert result.status is OptimizationStatus.OPTIMAL
     assert np.sum(result.point) == pytest.approx(0.5, abs=1e-9)
+
+
+def _square_program_on_zero_to_four() -> QuadraticProgram:
+    """Return the program ``x^2 - 2x`` on [0, 4], whose optimum is -1 at x = 1.
+
+    This helper takes no arguments.
+
+    Returns
+    -------
+    QuadraticProgram
+        One-variable program with the quadratic coefficient 1, linear coefficient -2, and
+        constant 0.
+    """
+    return QuadraticProgram(
+        quadratic=np.array([[1.0]]),
+        linear=np.array([-2.0]),
+        constant=0.0,
+        bounds=Bounds([0.0], [4.0]),
+    )
+
+
+def test_quadratic_certificate_reports_the_gap_of_accepted_and_rejected_optima() -> None:
+    """The final convex certificate is returned for an accepted and for a rejected optimum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The program ``x^2 - 2x`` on [0, 4] has the optimum -1 at x = 1. With the default options the
+    certificate holds a zero gap and the bound -1. With ``lagrange_tolerance=1.0`` the sign test
+    keeps the active lower bound, so the solver claims x = 0 and the certificate rejects it. In
+    the scaled coordinate ``y = x / 4`` the Hessian is 32 and the linear term -8. At ``y = 0``
+    the clipped multiplier is 0, so ``rho = -8``. The box support is ``-8 * 1 = -8``, and the
+    curvature bound is ``-0.5 * 64 / 32 = -1``, so ``m = max(-8, -1) = -1``. The gap is
+    ``-m = 1``, the true excess of the objective 0 over the optimum -1, and the bound is -1.
+
+    Regression: the certificate that decided OPTIMAL or NUMERICAL_ERROR is not returned, or its
+    units are wrong.
+    """
+    program = _square_program_on_zero_to_four()
+    accepted = solve_quadratic_program(program, [0.0])
+    assert accepted.status is OptimizationStatus.OPTIMAL
+    assert_allclose(accepted.point, [1.0], rtol=0.0, atol=1e-12)
+    certificate = accepted.optimality_certificate
+    assert certificate is not None
+    assert certificate.certified and certificate.primal_feasible
+    assert certificate.duality_gap is not None and certificate.dual_lower_bound is not None
+    assert abs(certificate.duality_gap) <= 1e-12
+    assert_allclose(certificate.dual_lower_bound, -1.0, rtol=0.0, atol=1e-12)
+
+    rejected = solve_quadratic_program(
+        program, [0.0], options=ActiveSetOptions(lagrange_tolerance=1.0)
+    )
+    assert rejected.status is OptimizationStatus.NUMERICAL_ERROR
+    assert_allclose(rejected.point, [0.0], rtol=0.0, atol=1e-12)
+    certificate = rejected.optimality_certificate
+    assert certificate is not None
+    assert not certificate.certified and certificate.primal_feasible
+    assert certificate.minimum_change_bound is not None
+    assert certificate.duality_gap is not None and certificate.dual_lower_bound is not None
+    assert_allclose(certificate.minimum_change_bound, -1.0, rtol=0.0, atol=1e-12)
+    assert_allclose(certificate.duality_gap, 1.0, rtol=0.0, atol=1e-12)
+    assert_allclose(certificate.dual_lower_bound, -1.0, rtol=0.0, atol=1e-12)
+
+
+def test_quadratic_iteration_limit_returns_no_certificate() -> None:
+    """A run that stops at its iteration limit runs no final certificate.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    From x = 4, one iteration of ``x^2 - 2x`` on [0, 4] does not end at a stationary point with
+    valid multiplier signs, so the final certificate never runs.
+
+    Regression: an unverified candidate carries a certificate.
+    """
+    result = solve_quadratic_program(
+        _square_program_on_zero_to_four(), [4.0], options=ActiveSetOptions(max_iterations=1)
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.optimality_certificate is None
