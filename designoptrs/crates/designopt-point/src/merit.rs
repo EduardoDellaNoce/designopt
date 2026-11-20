@@ -167,6 +167,22 @@ impl EvaluationOptions {
         }
         Ok(())
     }
+
+    /// Return whether the policy adds any constraint term to the merit.
+    ///
+    /// True for a positive `penalty_constant` or a nonzero multiplier or merit weight. Without such
+    /// a term, the merit equals the scalarized objective, so the mapped workflows need no second
+    /// constraint source for the merit.
+    pub(crate) fn has_constraint_terms(&self) -> bool {
+        self.penalty_constant > 0.0
+            || self
+                .inequality_lagrange
+                .iter()
+                .chain(&self.equality_lagrange)
+                .chain(&self.inequality_merit_weight)
+                .chain(&self.equality_merit_weight)
+                .any(|&value| value != 0.0)
+    }
 }
 
 /// Return the squared positive part `max(c, 0)^2` of each inequality residual.

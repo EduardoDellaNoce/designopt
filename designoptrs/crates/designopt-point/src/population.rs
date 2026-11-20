@@ -4715,9 +4715,11 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     Ok(run.finish(problem, initial_state, state, status))
 }
 
-/// Evaluate at least two minimization objectives at one finite bounded design, or at a batch of rows.
+/// Evaluate one or more minimization objectives at one finite bounded design, or at a batch of rows.
 ///
-/// Return a vector with the same length at every invocation. No scalarization is performed.
+/// Return a vector with the same length at every invocation. No scalarization is performed here.
+/// Pareto search requires two or more objectives. `merit::ObjectiveEvaluator` accepts one or more
+/// columns and scalarizes two or more with its merit policy.
 /// Implementations can hold mutable state and have no thread-safety requirement.
 /// The row-batch methods follow `Objective`: by default each design is one `evaluate` call.
 pub trait MultiObjective {

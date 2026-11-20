@@ -342,8 +342,43 @@ This conservative conjunction is an explicit native extension for stateful callb
 It differs from the target's fresh-only feasibility field and keeps result status and feasibility consistent.
 See [constrained.md](constrained.md) for method-specific formulas and collaborator contracts.
 
-Generic mapped scalar and Pareto workflow wrappers are not yet available.
-The examples crate's deterministic beam recipe is a specific adapter, with an explicit one-design response cache.
+## Workflows
+
+`workflow::solve` runs any native scalar solver, or a caller's `workflow::CustomSolver`, on one `workflow::PointProblem`
+and returns one `workflow::SolveResult` envelope. The native record stays in `SolveResult::details`.
+`workflow::PointSolver` names the solvers as DesignOptPy `solve` does: `"sqp"` (the default, the closest native analog of SLSQP),
+`"slp"`, `"augmented-lagrangian"`, `"mma"`, `"pattern-search"`, `"nelder-mead"`, `"differential-evolution"`,
+`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, and `"sampling"`.
+One evaluation budget covers every phase and every policy check of a solve.
+`workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
+(`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).
+A returned earlier design reports `BestFeasibleSelected` and never claims convergence.
+
+The mapped workflows `workflow::optimize_quantities_of_interest`, `workflow::optimize_quantities_of_interest_pareto`,
+and `workflow::optimize_performance_score` optimize quantities of a bottom-up mapping over its free coordinates.
+Rejected rows (a `+inf` measure) get finite placeholders and a rejection inequality, and the final check reads the raw response.
+A noisy mode qualifies the returned design with one fresh observation.
+
+```rust
+use designopt_core::Result;
+use designopt_point::PointBounds;
+use designopt_point::workflow::{PointProblem, PointSolver, SolverSelection, WorkflowOptions, solve};
+use ndarray::{ArrayView1, array};
+
+fn main() -> Result<()> {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 1.0).powi(2)) };
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.0].view());
+    let solver = PointSolver::default();
+    let result = solve(&mut problem, SolverSelection::Native(&solver), &WorkflowOptions::default())?;
+    assert!(result.success);
+    Ok(())
+}
+```
+
+See [WORKFLOWS.md](WORKFLOWS.md) for the solver table, the input errors, the policies, the adapter rules of the mapped
+workflows, the `CustomSolver` route to workflow policies in a mapped workflow, and the native limits.
+The examples crate's deterministic beam recipe remains a specific adapter, with an explicit one-design response cache.
 
 ## Derivative-free pattern search
 

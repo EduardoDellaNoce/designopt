@@ -101,10 +101,11 @@ impl EvaluationLedger {
     /// Return capacity available to new reservations, or `None` for an unlimited budget.
     pub fn remaining(&self) -> Option<usize> {
         let state = self.lock();
-        state
-            .budget
-            .total
-            .map(|total| total - state.counts.total() - state.reserved)
+        state.budget.total.map(|total| {
+            total
+                .saturating_sub(state.counts.total())
+                .saturating_sub(state.reserved)
+        })
     }
 
     /// Return whether any complete reservation was denied, even if later smaller requests fit.
@@ -154,6 +155,26 @@ impl EvaluationLedger {
             objective_rows,
             constraint_rows,
         })
+    }
+
+    /// Record callback work that a solver with its own row cap already invoked.
+    ///
+    /// Input: the invoked objective and constraint rows and batches of that solver. They are
+    /// actual work, so they always count. The caller gives the solver a cap no larger than
+    /// `remaining`, so the rows fit; rows above the limit would also set the denial flag.
+    pub(crate) fn charge(&self, counts: &EvaluationCounts) {
+        let mut state = self.lock();
+        state.counts.objective += counts.objective;
+        state.counts.objective_batches += counts.objective_batches;
+        state.counts.constraints += counts.constraints;
+        state.counts.constraint_batches += counts.constraint_batches;
+        if state
+            .budget
+            .total
+            .is_some_and(|total| state.counts.total().saturating_add(state.reserved) > total)
+        {
+            state.denied = true;
+        }
     }
 
     /// Borrow ledger state for a short accounting update.

@@ -39,6 +39,7 @@ pub mod least_squares;
 pub mod population;
 pub mod programming;
 pub mod scalarization;
+pub mod workflow; // Solver selection, workflow policies, and mapped workflows.
 
 pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{

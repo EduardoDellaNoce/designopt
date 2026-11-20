@@ -303,6 +303,41 @@ pub struct NonlinearConstraints<'a> {
     pub nonfinite_policy: NonfiniteModelPolicy,
 }
 
+/// Keep the settings of a constraint source without its callback.
+///
+/// The workflows bind these settings to a wrapper of the original callback (a logger or a
+/// counter), so the wrapped source keeps the tolerances, the pending row sizing, the bound-only
+/// flag, and the nonfinite policy of the original source.
+#[derive(Clone, Debug)]
+pub(crate) struct ConstraintSettings {
+    /// Tolerance vectors; empty while `rows_pending` is true.
+    tolerances: ConstraintTolerances,
+    /// True until the first residual evaluation sizes an omitted tolerance.
+    rows_pending: bool,
+    /// True for an empty bound-only channel.
+    bound_only: bool,
+    /// Meaning of a raw nonfinite objective or residual.
+    nonfinite_policy: NonfiniteModelPolicy,
+}
+
+impl ConstraintSettings {
+    /// Bind these settings to `callback` and return the new source.
+    ///
+    /// The new source validates and sizes residual records exactly as the original source does.
+    pub(crate) fn bind<'b>(
+        &self,
+        callback: &'b mut dyn ConstraintCallback,
+    ) -> NonlinearConstraints<'b> {
+        NonlinearConstraints {
+            callback,
+            tolerances: self.tolerances.clone(),
+            rows_pending: self.rows_pending,
+            bound_only: self.bound_only,
+            nonfinite_policy: self.nonfinite_policy,
+        }
+    }
+}
+
 /// Store physical residual derivatives, with one row per residual and one column per design coordinate.
 #[derive(Clone, Debug)]
 pub struct ConstraintJacobians {
@@ -650,6 +685,40 @@ impl<'a> NonlinearConstraints<'a> {
             rows_pending: false,
             bound_only: true,
             nonfinite_policy: NonfiniteModelPolicy::Error,
+        }
+    }
+
+    /// Copy the settings of this source without its callback.
+    ///
+    /// The output holds the tolerances, the pending row sizing, the bound-only flag, and the
+    /// nonfinite policy. `ConstraintSettings::bind` attaches them to another callback, for example
+    /// a logger or a counter that wraps the callback of this source.
+    pub(crate) fn settings(&self) -> ConstraintSettings {
+        ConstraintSettings {
+            tolerances: self.tolerances.clone(),
+            rows_pending: self.rows_pending,
+            bound_only: self.bound_only,
+            nonfinite_policy: self.nonfinite_policy,
+        }
+    }
+
+    /// Borrow the raw callback of this source, so that a wrapper can observe or count its calls.
+    ///
+    /// The output is the unvalidated callback. Bind a wrapper with `ConstraintSettings::bind`, so
+    /// the validation of this source still applies to every record.
+    pub(crate) fn callback_mut(&mut self) -> &mut dyn ConstraintCallback {
+        &mut *self.callback
+    }
+
+    /// Take the row counts that a rebound source learned at its first evaluation.
+    ///
+    /// Input: the settings of a source that `ConstraintSettings::bind` built from this one, read
+    /// after its run. A pending tolerance of this source then gets the sized vectors, as a direct
+    /// solver call would size it. Known rows stay unchanged.
+    pub(crate) fn adopt_rows(&mut self, settings: &ConstraintSettings) {
+        if self.rows_pending && !settings.rows_pending {
+            self.tolerances = settings.tolerances.clone();
+            self.rows_pending = false;
         }
     }
 

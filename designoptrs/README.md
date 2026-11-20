@@ -134,6 +134,7 @@ Final feasibility can be unavailable when qualification work is denied; inspect 
 Completed physical infeasibility changes nominal convergence or optimality to `Infeasible` in both status fields.
 Budget denial preserves the nominal solver status and prevents success.
 Reduced searches can change selected geometry or solution quality. Their options state this tradeoff.
+Native solver selection (`designopt_point::workflow::solve`) and mapped quantity-of-interest and performance-score workflows exist in `designopt-point`.
 
 ## Development
 
