@@ -216,7 +216,13 @@ Stationarity test:
 
 Objective-change stop rule:
 
-- The solvers also stop when the objective changes by at most `LocalOptions.objective_tolerance` (default `1e-6`).
+- The solvers also stop when the objective change between accepted designs is at most `objective_tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)`.
+  The defaults are `LocalOptions.objective_tolerance=1e-6` and `LocalOptions.objective_relative_tolerance=0`, the absolute rule.
+- `objective_change_within_tolerance(previous, current, absolute_tolerance=..., relative_tolerance=...)` is this rule.
+  With a positive relative tolerance it divides both sides by `max(|f_previous|, |f_current|)`, so values near the float64 limit cannot give `inf <= inf`, a false stop.
+  With `objective_tolerance=0` and a positive relative tolerance, a positive rescaling of the objective does not change the decision.
+  A NaN or infinite value never passes. SLP, SQP, MMA, and `penalty_barrier` apply the same rule with their `tolerance` and `objective_relative_tolerance`.
+  A custom `convergence_function` replaces the rule and receives no relative tolerance.
 - A small change measures progress only. The next pass computes the gradient at the accepted design, and the stationarity test decides: `CONVERGED`, otherwise `STALLED`, which is not a success.
 - This pass runs also after the last permitted iteration.
 - `trust_region` and `limited_memory_bfgs` use the same projected-gradient test, at the initial design and after each accepted step, also after the last permitted iteration.
@@ -791,7 +797,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
-| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
+| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
 | Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
 | Finite-difference work (all default off) | `batch_derivative_probes`, `first_derivative_stencil` (`"three-point"`), `two_probe_mixed_derivatives`, `hessian_from_gradient`, `adaptive_initial_step`, `inverse_update_form` (`"product"`); see [Finite-difference derivatives](#finite-difference-derivatives) |
@@ -809,10 +815,10 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
-| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
-| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
+| Sequential linear programming (SLP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
+| Sequential quadratic programming (SQP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
+| Method of moving asymptotes (MMA) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
+| Penalty and barrier | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 

@@ -402,6 +402,7 @@ def conjugate_gradient(
                     iteration,
                     options.objective_tolerance,
                     convergence_function,
+                    relative_tolerance=options.objective_relative_tolerance,
                 )
             # Record both ends of the step before advancing the current iterate.
             history.append(

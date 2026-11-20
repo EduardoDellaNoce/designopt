@@ -127,6 +127,7 @@ from designoptpy.point.methods._gradient import (
     GradientFunction,
     _budget_message,
     _single_initial_point,
+    objective_change_within_tolerance,
 )
 from designoptpy.point.methods.constrained import (
     JacobianFunction,
@@ -194,6 +195,12 @@ class PenaltyOptions(ImmutableArrayRecord):
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance between successive subproblem results.
+    objective_relative_tolerance : float
+        Finite nonnegative relative partner of ``tolerance``, default 0. The outer rule requires
+        an objective change of at most
+        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
+        absolute rule bit for bit.
     duality_gap_tolerance : float
         Finite nonnegative barrier-mode bound on the remaining objective improvement, in
         objective units, default 1e-6. In barrier mode, convergence also requires
@@ -225,6 +232,7 @@ class PenaltyOptions(ImmutableArrayRecord):
     history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     duality_gap_tolerance: float = 1e-6
     penalty_function: PenaltyFunction = squared_inequality_penalty
     barrier_function: PenaltyFunction = logarithmic_barrier
@@ -271,6 +279,10 @@ class PenaltyOptions(ImmutableArrayRecord):
             raise ValueError("initial_penalty_factor must be finite and positive.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         if self.duality_gap_tolerance < 0.0 or not np.isfinite(self.duality_gap_tolerance):
             raise ValueError("duality_gap_tolerance must be finite and nonnegative.")
         if not callable(self.penalty_function) or not callable(self.barrier_function):
@@ -652,9 +664,13 @@ def penalty_barrier(
                 raise ValueError("base_optimizer point must be a finite in-bounds design vector")
             next_objective_value = original_evaluator.scalar(candidate)
             next_constraints = constraints(candidate)
-            converged = abs(
-                next_objective_value - previous_objective_value
-            ) <= options.tolerance and bool(next_constraints.feasible()[0])
+            # The first previous value is +inf, so the first comparison never passes.
+            converged = objective_change_within_tolerance(
+                previous_objective_value,
+                next_objective_value,
+                absolute_tolerance=options.tolerance,
+                relative_tolerance=options.objective_relative_tolerance,
+            ) and bool(next_constraints.feasible()[0])
             # A box bound can hold successive barrier results at one design while the barrier still
             # keeps it away from the constraint. The duality gap bounds the remaining improvement.
             duality_gap = (

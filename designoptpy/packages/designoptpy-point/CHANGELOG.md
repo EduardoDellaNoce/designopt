@@ -258,6 +258,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With the option, steepest descent and conjugate gradient start each later search at `t_previous * slope_previous / slope`, and L-BFGS starts a search with an empty memory at `min(1, 1 / ||d||_2)`.
   On a three-variable scaled quadratic with a quartic term, 300 steepest-descent iterations fell from 6325 to 4814 objective rows and conjugate gradient from 221 to 207, with the same final values; L-BFGS rose from 72 to 98 rows on the same problem.
   Tradeoff: the sampled steps and the selected steps change, so paths, counts, and statuses can change, and a start that is too short can cost rows.
+- New function `objective_change_within_tolerance(previous, current, *, absolute_tolerance=1e-6, relative_tolerance=0.0)` and new option
+  `objective_relative_tolerance` (default `0.0`) in `LocalOptions` (steepest descent, conjugate gradient, quasi-Newton, modified Newton),
+  `SlpOptions`, `SqpOptions`, `MmaOptions`, and `PenaltyOptions`.
+  Before, the objective-change stop rule was absolute only: `abs(f_current - f_previous) <= tolerance`.
+  The rule now passes when the change is at most `tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)`, so a stop can follow the objective magnitude;
+  with `tolerance=0`, a positive rescaling of the objective does not change the decision.
+  A positive relative tolerance compares the change and the allowance after division by that magnitude, so values near the float64 limit cannot pass through `inf <= inf`.
+  The zero default keeps the absolute rule bit for bit, so no result changes. A custom `convergence_function` still receives only the absolute tolerance.
 - New option `LevenbergMarquardtOptions.spectral_steps` (default False).
   Before, every trial stacked `[J_F; sqrt(damping) I]` and solved it with `lstsq`, also after a rejected trial with the same Jacobian.
   With the option, one singular-value decomposition per linearization gives every damped step through the filter factors `s / (s**2 + damping)`,

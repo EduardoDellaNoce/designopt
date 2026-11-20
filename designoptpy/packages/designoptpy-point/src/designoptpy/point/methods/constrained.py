@@ -73,6 +73,7 @@ from designoptpy.point.methods._gradient import (
     _gradient,
     _projected_gradient,
     _single_initial_point,
+    objective_change_within_tolerance,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.problem import (
@@ -383,15 +384,16 @@ def _constrained_has_converged(
     convergence_function: ConstraintConvergence | None,
     *,
     require_feasible: bool,
+    relative_tolerance: float,
 ) -> bool:
     """Compare successive objective values and optionally require constraint feasibility.
 
     If convergence_function is supplied, the function returns its boolean decision without
-    applying the default checks. Otherwise, it requires absolute objective change no larger than
-    tolerance. If require_feasible is true, it also uses the constraint values' own feasibility
-    tolerances. Objective
-    stagnation alone does not rule out feasible first-order descent. Final result verification
-    supplies that separate stationarity check.
+    applying the default checks; it receives only the absolute tolerance. Otherwise, it applies
+    :func:`~designoptpy.point.objective_change_within_tolerance` with the absolute ``tolerance``
+    and the ``relative_tolerance``. If require_feasible is true, it also uses the constraint
+    values' own feasibility tolerances. Objective stagnation alone does not rule out feasible
+    first-order descent. Final result verification supplies that separate stationarity check.
 
     Parameters
     ----------
@@ -408,6 +410,10 @@ def _constrained_has_converged(
         None for the default rule.
     require_feasible : bool
         True also requires feasible residuals in the default rule.
+    relative_tolerance : float
+        Finite nonnegative objective-change tolerance relative to
+        ``max(|previous_fun|, |next_objective_value|)`` in the default rule; zero keeps the
+        absolute rule.
 
     Returns
     -------
@@ -421,7 +427,12 @@ def _constrained_has_converged(
                 previous_fun, next_objective_value, constraints, iteration, tolerance
             )
         )
-    objective_converged = abs(next_objective_value - previous_fun) <= tolerance
+    objective_converged = objective_change_within_tolerance(
+        previous_fun,
+        next_objective_value,
+        absolute_tolerance=tolerance,
+        relative_tolerance=relative_tolerance,
+    )
     return objective_converged and (not require_feasible or bool(constraints.feasible()[0]))
 
 

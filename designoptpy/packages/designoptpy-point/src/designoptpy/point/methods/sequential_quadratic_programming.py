@@ -204,6 +204,12 @@ class SqpOptions(ImmutableArrayRecord):
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance.
+    objective_relative_tolerance : float
+        Finite nonnegative relative partner of ``tolerance``, default 0. The default rule stops
+        when the objective change is at most
+        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
+        absolute rule bit for bit. A custom ``convergence_function`` receives only ``tolerance``.
     use_lagrangian_quadratic_formulation : bool
         Whether the quadratic subproblem's Hessian approximates the
         Lagrangian (including constraint curvature) rather than the
@@ -280,6 +286,7 @@ class SqpOptions(ImmutableArrayRecord):
     history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     use_lagrangian_quadratic_formulation: bool = True
     use_bfgs: bool = False
     curvature_policy: Literal["diagonal-shift", "strict"] = "diagonal-shift"
@@ -338,6 +345,10 @@ class SqpOptions(ImmutableArrayRecord):
             raise ValueError("minimum_subproblem_curvature must be finite and positive.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         for name in (
             "use_lagrangian_quadratic_formulation",
             "use_bfgs",
@@ -878,6 +889,7 @@ def sequential_quadratic_programming(
                 options.tolerance,
                 convergence_function,
                 require_feasible=False,
+                relative_tolerance=options.objective_relative_tolerance,
             )
             converged = (
                 criterion_passed

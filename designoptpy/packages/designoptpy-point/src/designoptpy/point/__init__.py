@@ -50,6 +50,7 @@ from designoptpy.point.line_search import (
     backtracking_search,
     golden_section_search,
 )
+from designoptpy.point.methods._gradient import objective_change_within_tolerance
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticProgrammingResult,
@@ -344,6 +345,7 @@ __all__ = [
     "normalize_constraint_matrix",
     "normalized_fitness",
     "objective_base_terms",
+    "objective_change_within_tolerance",
     "optimization_linear_programming",
     "optimization_quadratic_programming",
     "optimize_performance_score",

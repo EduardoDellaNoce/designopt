@@ -483,6 +483,7 @@ def modified_newton(
                     iteration,
                     options.objective_tolerance,
                     convergence_function,
+                    relative_tolerance=options.objective_relative_tolerance,
                 )
             # Record both ends of the step before advancing the current iterate.
             history.append(
