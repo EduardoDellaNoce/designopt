@@ -2,7 +2,9 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError, Result};
 use designopt_regions::{
-    BoundingBoxRegion, Region, RegionSamplingOptions, RegionSamplingTermination,
+    BoundingBoxRegion, DynamicRegion, DynamicRegionProvider, DynamicRegionSnapshot, Region,
+    RegionCapabilities, RegionClassification, RegionDescriptor, RegionResult,
+    RegionSamplingOptions, RegionSamplingTermination,
 };
 use designopt_sso::components::*;
 use ndarray::{Array2, ArrayView2, array};
@@ -111,6 +113,67 @@ fn joint_sampler_reports_limits_without_partial_rows() {
         sample_all_feasible(&regions, &partial, 10, &mut rng, &RegionSamplingOptions::default()),
         Err(DesignOptError::InvalidInput(message)) if message.contains("complete component partition")
     ));
+}
+
+/// A query-only dynamic interval `[0, 0.5]` in the domain `[0, 1]`. `permitted` sets its `rejection_sampling`
+/// capability; it declares no other capability.
+#[derive(Clone)]
+struct QueryInterval {
+    permitted: bool,
+}
+
+impl DynamicRegionProvider for QueryInterval {
+    /// Return an independent copy.
+    fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+        Ok(Box::new(self.clone()))
+    }
+    /// Export the interval, its support, and the one optional capability.
+    fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
+        let support = DesignBox::new(array![0.0], array![0.5])?;
+        DynamicRegionSnapshot::new(
+            RegionDescriptor::new("test.query-interval", 1, serde_json::json!({}))?,
+            DesignBox::new(array![0.0], array![1.0])?,
+            support.clone(),
+            Some(support),
+            None,
+            RegionCapabilities {
+                rejection_sampling: self.permitted,
+                ..Default::default()
+            },
+        )
+    }
+    /// Classify by the closed interval `[0, 0.5]`.
+    fn classify(&mut self, rows: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
+        let score = rows.column(0).mapv(|x| (-x).max(x - 0.5));
+        Ok(RegionClassification {
+            is_inside: score.mapv(|value| value <= 0.0),
+            score,
+        })
+    }
+}
+
+/// The joint sampler refuses a dynamic region whose provider does not permit uniform proposal rejection, as the
+/// per-component sampler does, and samples the same region once the provider permits it.
+///
+/// Regression: the joint sampler must not draw rejection samples from a region that forbids them.
+#[test]
+fn joint_sampler_requires_the_rejection_sampling_capability() {
+    let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2).unwrap();
+    let options = RegionSamplingOptions::default();
+    let mut rng = ChaCha8Rng::seed_from_u64(11);
+    let dynamic = |permitted: bool| {
+        Region::Dynamic(DynamicRegion::new(Box::new(QueryInterval { permitted })).unwrap())
+    };
+    let forbidden = [interval(0.0, 0.5), dynamic(false)];
+    assert!(matches!(
+        sample_all_feasible(&forbidden, &layout, 5, &mut rng, &options),
+        Err(DesignOptError::Numerical(message))
+            if message.contains("CapabilityUnavailable") && message.contains("rejection sampling")
+    ));
+    let permitted = [interval(0.0, 0.5), dynamic(true)];
+    let result = sample_all_feasible(&permitted, &layout, 5, &mut rng, &options).unwrap();
+    assert_eq!(result.termination, RegionSamplingTermination::Complete);
+    assert_eq!(result.samples.nrows(), 5);
 }
 
 /// The per-component cap stops a component that the total cap alone would let fill.

@@ -949,8 +949,10 @@ pub fn sample_all_feasible(
 /// has no such precheck: it spends the allowance and raises a sampling-limit error; only its component SSO checks first.
 ///
 /// Errors: a region count or width that differs from the layout, a layout from `ComponentLayout::new_partial`
-/// (`InvalidInput("all-feasible sampling requires a complete component partition")`), `batch_size == Some(0)`,
-/// base sampler errors and invalid output, and region membership errors.
+/// (`InvalidInput("all-feasible sampling requires a complete component partition")`), a dynamic region without
+/// the `rejection_sampling` capability (a `Numerical` error that holds the unavailable-geometry status
+/// `CapabilityUnavailable`, before any proposal), `batch_size == Some(0)`, base sampler errors and invalid output,
+/// and region membership errors.
 ///
 /// Component SSO can use this sampler through `ComponentSsoCallbacks::sampler` with a closure. Component SSO checks
 /// that the padding lies inside the combined sampling boxes, so keep `sample_design_space` false there when the run
@@ -992,6 +994,19 @@ pub fn sample_all_feasible_with(
         return Err(DesignOptError::InvalidInput(
             "all-feasible sampling requires a complete component partition".into(),
         ));
+    }
+    // Uniform proposals are valid for a dynamic region only when its provider permits them,
+    // as in `sample_component_rejection`.
+    if regions.iter().any(|region| {
+        region
+            .as_dynamic()
+            .is_some_and(|dynamic| !dynamic.capabilities().rejection_sampling)
+    }) {
+        return Err(region_error(RegionError::GeometryUnavailable {
+            status: GeometryStatus::CapabilityUnavailable,
+            message: "dynamic region does not declare proposal-restricted rejection sampling"
+                .into(),
+        }));
     }
     if options.batch_size == Some(0) {
         return Err(DesignOptError::InvalidInput(

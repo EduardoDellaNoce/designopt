@@ -143,6 +143,7 @@ Two samplers draw designs from the product of the component regions. Both report
   component region accepts it. One proposed design costs one membership test per component. The accepted designs are
   joint uniform draws in the product, so the sampler serves as an independent validation sampler. Its acceptance rate
   is the product of the component rates, so it needs more proposals than the independent sampler.
+  It refuses a dynamic component region without the `rejection_sampling` capability, because it uses uniform proposals.
   `RegionSamplingOptions::batch_size` caps each refill. `sample_all_feasible_with` adds `JointSamplingOptions`
   (`sample_design_space`) and a `base_sampler`. A closure around it can replace the component SSO sampler through
   `ComponentSsoCallbacks::sampler`.
