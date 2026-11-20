@@ -25,6 +25,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Color, PatternFill
 
 from designoptpy.core import DesignEvaluation, InputLimits
+from designoptpy.sso.models import StoredProjectionEvaluation
 from designoptpy.sso.xray import (
     DesignVariable,
     XRayDomain,
@@ -909,6 +910,52 @@ def test_workbook_sets_the_evaluation_batch_size(tmp_path: Path) -> None:
     _append_option(short, "batch_size", 2)
     with pytest.raises(ValueError, match="batch_size"):
         parse_xray_workbook(short)
+
+
+def test_workbook_vector_physical_limits_apply_per_physical_measure(tmp_path: Path) -> None:
+    """Vector physical-limit rows give one limit per stored physical measure column.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The rows ``physical_lower`` = ``[-1 -2]`` (one row) and ``physical_upper`` = ``[0;0]`` (one
+    column) give the limits ``[-1, 0]`` for ``p1`` and ``[-2, 0]`` for ``p2``. The first stored
+    row has the physical measures ``(-1.5, -1.5)``: ``p1`` lies below its lower limit -1, so the
+    row is physically infeasible. The second row has ``(-0.5, -1.5)``: both lie inside their
+    limits, so it is physically feasible. A swapped vector would give the opposite labels.
+
+    Regression: a workbook vector limit is rejected, or a vector entry applies to the wrong column.
+    """
+    path = tmp_path / "physical_vector.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["x", "y", "q", "p1", "p2"])
+        sheet.append([3, 0.1, 0.5, -1.5, -1.5])
+        sheet.append([4, 0.2, 0.5, -0.5, -1.5])
+        options = workbook["Other Options"]
+        options.append(["physical_feasibility_columns", "{'p1','p2'}"])
+        options.append(["physical_lower", "[-1 -2]"])
+        options.append(["physical_upper", "[0;0]"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, session = parse_xray_workbook(path)
+    np.testing.assert_array_equal(domain.physical_lower, [-1.0, -2.0])
+    np.testing.assert_array_equal(domain.physical_upper, [0.0, 0.0])
+    projection = session.evaluate_projections()[0]
+    assert isinstance(projection, StoredProjectionEvaluation)
+    np.testing.assert_array_equal(projection.rows.is_feasible, [False, True])
 
 
 @pytest.mark.parametrize(

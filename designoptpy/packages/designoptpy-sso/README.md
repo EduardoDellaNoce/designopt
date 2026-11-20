@@ -1782,6 +1782,7 @@ Their keys include `markersize`, the marker diameter in points, `markerfacecolor
 `axis_labels_options` takes `Text` keys, such as `fontsize`, `fontweight`, `fontfamily`, and `fontstyle`.
 `legend_options` takes `Axes.legend` keys, and `patch_options` takes `Patch` keys, such as `facecolor`, `edgecolor`, and `linewidth`.
 Matplotlib checks the keys when it draws, so an unknown key raises then. It also accepts its own short aliases, such as `lw`.
+DesignOptRs honors a portable subset of these keys; see its X-Ray README.
 `marker_colors_criterion` selects the violated requirement that colors each bad sample:
 
 - `"worst"` (default) selects the largest deficit.
@@ -1851,6 +1852,7 @@ Values use bounded literal parsing, which executes nothing. A blank value or `[]
 The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers. An Excel error cell in `Value` fails.
 The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `maximum_evaluation_batch_size`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
 A comma is always a decimal separator, so `1,000` is 1. Text that starts with `[` stays a literal matrix, in which a comma separates entries.
+`physical_lower` and `physical_upper` also accept a one-row or one-column matrix, such as `[-1 -2]`, one entry per physical measure column.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
 `optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
 Unset names keep the source defaults: the `BoxSsoOptions` defaults for a model, and reduced trimming passes with a 200-pass cap for stored samples. A cell value replaces these defaults, for example `[]` or `Inf` for no pass cap.

@@ -328,7 +328,9 @@ def parse_xray_workbook(
         ``physical_upper``) reads a decimal comma, as the numeric sheets do: ``2,0`` is 2
         and ``0,5`` is 0.5. A comma is always a decimal
         separator, so ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in
-        which a comma separates entries.
+        which a comma separates entries. ``physical_lower`` and ``physical_upper`` also accept
+        a one-row or one-column matrix, such as ``[-1 -2]``, one entry per physical measure
+        column.
 
         ``optimization_options`` is a name-value cell: one row of alternating names and
         values, such as ``{'trimming_slack',0.25,'maximum_trimming_passes',Inf}``, or rows of
@@ -1412,6 +1414,10 @@ def _options_from_rows(
     rejects it. Text that starts with ``[`` stays a literal matrix. The numeric sheets apply
     the same comma rule, and DesignOptRs applies it to these options too.
 
+    ``physical_lower`` and ``physical_upper`` also accept a one-row or one-column numeric
+    matrix, such as ``[-1 -2]`` or ``[0;0]``. The function stores it as a one-dimensional
+    float vector, one entry per physical measure column, the vector form of the domain field.
+
     The literal parser reads every number as a float. The values inside ``sampling_options``
     therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the
     sampler as the integer ``5``. Plot-option values stay unchanged, because Matplotlib
@@ -1458,6 +1464,14 @@ def _options_from_rows(
             continue
         if name == "sampling_options":
             value = _table_value(value)
+        if (
+            name in {"physical_lower", "physical_upper"}
+            and isinstance(value, np.ndarray)
+            and value.ndim == 2
+            and 1 in value.shape
+        ):
+            # A one-row or one-column literal holds one limit per physical measure column.
+            value = value.astype(float).reshape(-1)
         output[name] = value
     return output
 
