@@ -9,6 +9,13 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
+- G180-probe-geometry.json: the resolved probe geometry (center, scale, free
+  coordinates, and declared bounds) and the probe row counts of affine and
+  quadratic coefficient recovery. The tests in coefficient_recovery_behavior.rs
+  read it.
+- G180-max-evaluations.json: the row-cap decision, the required rows, and the
+  error text of coefficient recovery and model validation. The tests in
+  coefficient_recovery_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

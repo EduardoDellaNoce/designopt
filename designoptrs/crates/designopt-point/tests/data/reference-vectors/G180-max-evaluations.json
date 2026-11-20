@@ -1,0 +1,149 @@
+{
+  "description": "Row-cap decision of coefficient recovery and program validation. required_rows is the design rows of the capped operation alone, counted from a callback: the probe rows of one recovery, or the four rows of one validation. A cap below required_rows rejects the operation with the given message before any callback runs; a null max_evaluations sets no cap. The validation cases come from linear program extraction with an affine objective; its accepted call also evaluates 2 recovery rows before the 4 validation rows.",
+  "cases": [
+    {
+      "name": "quadratic-cap-below-stencil",
+      "route": "quadratic-recovery",
+      "n_dimension": 2,
+      "options": {
+        "bounds": null,
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 5,
+      "required_rows": 6,
+      "accepted": false,
+      "message": "coefficient recovery needs 6 probe rows, which exceeds max_evaluations (5)"
+    },
+    {
+      "name": "quadratic-cap-equal-to-stencil",
+      "route": "quadratic-recovery",
+      "n_dimension": 2,
+      "options": {
+        "bounds": null,
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 6,
+      "required_rows": 6,
+      "accepted": true,
+      "message": null
+    },
+    {
+      "name": "quadratic-no-cap",
+      "route": "quadratic-recovery",
+      "n_dimension": 2,
+      "options": {
+        "bounds": null,
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": null,
+      "required_rows": 6,
+      "accepted": true,
+      "message": null
+    },
+    {
+      "name": "affine-fixed-coordinate",
+      "route": "affine-recovery",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            2.0,
+            0.0
+          ],
+          "upper": [
+            2.0,
+            4.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 2,
+      "required_rows": 2,
+      "accepted": true,
+      "message": null
+    },
+    {
+      "name": "quadratic-fixed-coordinate",
+      "route": "quadratic-recovery",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            2.0,
+            0.0
+          ],
+          "upper": [
+            2.0,
+            4.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 2,
+      "required_rows": 3,
+      "accepted": false,
+      "message": "coefficient recovery needs 3 probe rows, which exceeds max_evaluations (2)"
+    },
+    {
+      "name": "zero-cap",
+      "route": "affine-recovery",
+      "n_dimension": 1,
+      "options": {
+        "bounds": null,
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 0,
+      "required_rows": 2,
+      "accepted": false,
+      "message": "coefficient recovery needs 2 probe rows, which exceeds max_evaluations (0)"
+    },
+    {
+      "name": "validation-cap-below-four",
+      "route": "validation",
+      "n_dimension": 1,
+      "options": {
+        "bounds": {
+          "lower": [
+            0.0
+          ],
+          "upper": [
+            1.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 3,
+      "required_rows": 4,
+      "accepted": false,
+      "message": "coefficient validation needs 4 rows, which exceeds max_evaluations (3)"
+    },
+    {
+      "name": "validation-cap-four",
+      "route": "validation",
+      "n_dimension": 1,
+      "options": {
+        "bounds": {
+          "lower": [
+            0.0
+          ],
+          "upper": [
+            1.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "max_evaluations": 4,
+      "required_rows": 4,
+      "accepted": true,
+      "message": null
+    }
+  ]
+}

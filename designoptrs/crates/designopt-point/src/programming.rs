@@ -17,9 +17,9 @@ use ndarray::{Array1, Array2, ArrayView1, Axis};
 use crate::OptimizationStatus;
 use crate::coefficients::{
     AffineCoefficients, CoefficientEvaluationCounts, CoefficientFunction, CoefficientProbeOptions,
-    CoefficientRecovery, CoefficientRecoveryEvidence, CoefficientValidationEvidence,
-    extract_affine_coefficients, extract_quadratic_coefficients, validate_affine_coefficients,
-    validate_quadratic_coefficients,
+    CoefficientRecovery, CoefficientRecoveryEvidence, CoefficientValidationEvidence, RowOperation,
+    VALIDATION_ROWS, extract_affine_coefficients, extract_quadratic_coefficients,
+    require_row_budget, validate_affine_coefficients, validate_quadratic_coefficients,
 };
 
 /// Store nonempty ordered variable bounds, including outward infinite endpoints.
@@ -3955,8 +3955,11 @@ fn retain_program_iteration(
 /// Configure bounded callback coefficient recovery and independent sampled model validation.
 #[derive(Clone, Debug)]
 pub struct CallbackProgramOptions {
-    /// Physical probe geometry, callback batch size, and optional evidence retention.
-    /// Missing probe bounds inherit the solver bounds.
+    /// Physical probe geometry, callback batch size, row cap, and optional evidence retention.
+    /// Missing probe bounds inherit the solver bounds, so the recovery evidence reports them as its `bounds`.
+    /// `probes.max_evaluations` caps each recovery and each validation operation. With `validate_model`, a cap
+    /// below the 4 validation rows returns `InvalidInput` before any callback. The final constraint check row
+    /// is not capped; any cap that admits a recovery is at least 1, so it admits that row.
     pub probes: CoefficientProbeOptions,
     /// Check independent callback samples before solving the recovered model when true.
     pub validate_model: bool,
@@ -4038,6 +4041,12 @@ pub struct CallbackProgramQualification {
 /// ordered as inequality residuals `<= 0` and equality residuals `= 0`. Empty groups have zero columns.
 /// Return the native coefficient model, actual recovery counts, and separate optional validation evidence.
 /// A sampled mismatch is retained with `validation.passed = false`; no polynomial identity is asserted.
+///
+/// Row cap: `options.probes.max_evaluations` caps each recovery and each validation operation. With
+/// `validate_model`, a cap below the 4 validation rows returns `InvalidInput` with the text `coefficient validation
+/// needs 4 rows, which exceeds max_evaluations ({maximum})` before any callback. The objective recovery runs first
+/// and needs at least as many rows as the constraint recovery, so any other cap rejection also precedes every
+/// callback. A solver's final constraint check row is not capped; any cap that admits a recovery admits it.
 pub fn recover_linear_program(
     objective: &mut dyn CoefficientFunction,
     mut constraints: Option<&mut dyn CoefficientFunction>,
@@ -4109,6 +4118,10 @@ pub fn recover_linear_program(
 /// Supply the same grouped callback convention as `recover_linear_program`. Return `x^T Q x + c^T x + constant`.
 /// Separate recovery and validation records retain their actual callback work. Failed sampled validation is retained.
 /// Convexity and all original-model optimality or recession certificates remain the coefficient solver's responsibility.
+///
+/// Row cap: the same as [`recover_linear_program`]. The quadratic objective recovery needs
+/// `(n_free + 1) * (n_free + 2) / 2` rows and runs before the affine constraint recovery, so a cap rejection
+/// precedes every callback.
 pub fn recover_quadratic_program(
     objective: &mut dyn CoefficientFunction,
     mut constraints: Option<&mut dyn CoefficientFunction>,
@@ -4187,6 +4200,8 @@ pub fn recover_quadratic_program(
 /// One final constraint callback checks the returned design. Its residuals and all actual callback counts are retained.
 /// That linear callback check uses the same coordinate-scale allowance as native simplex.
 /// A violated callback withdraws success and feasibility, and changes an optimal status to infeasible.
+/// `callback_options.probes.max_evaluations` caps recovery and validation as in [`recover_linear_program`],
+/// before any callback. The final constraint check row is not capped; any cap that admits a recovery admits it.
 pub fn solve_linear_program_callbacks(
     objective: &mut dyn CoefficientFunction,
     mut constraints: Option<&mut dyn CoefficientFunction>,
@@ -4244,6 +4259,8 @@ pub fn solve_linear_program_callbacks(
 /// The native convexity, exact feasible-origin, affine recession, and curvature checks remain unchanged.
 /// A final constraint observation checks the returned design without claiming global polynomial identity.
 /// Return that observation and separate objective/constraint row and batch totals across every callback phase.
+/// `callback_options.probes.max_evaluations` caps recovery and validation as in [`recover_quadratic_program`],
+/// before any callback. The final constraint check row is not capped; any cap that admits a recovery admits it.
 pub fn solve_quadratic_program_callbacks(
     objective: &mut dyn CoefficientFunction,
     mut constraints: Option<&mut dyn CoefficientFunction>,
@@ -4424,6 +4441,10 @@ fn callback_work<P>(
 }
 
 /// Validate callback workflow controls and inherit solver bounds when no narrower physical probe domain is supplied.
+///
+/// The check order is: program bounds, validation tolerance, probe bounds, then the validation rows. When
+/// `options.validate_model` is true, the 4 rows of each validation must fit `probes.max_evaluations`. This check
+/// runs before any callback, so a program route never stops after recovery callbacks because of the row cap.
 fn callback_probe_options(
     bounds: &ProgramBounds,
     options: &CallbackProgramOptions,
@@ -4445,6 +4466,9 @@ fn callback_probe_options(
         }
     } else {
         probes.bounds = Some(bounds.clone());
+    }
+    if options.validate_model {
+        require_row_budget(VALIDATION_ROWS, &probes, RowOperation::Validation)?;
     }
     Ok(probes)
 }

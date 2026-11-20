@@ -52,7 +52,7 @@ where
     }
 }
 
-/// Select the physical probe domain, bounded callback batch size, and evidence retention.
+/// Select the physical probe domain, bounded callback batch size, row cap, and evidence retention.
 #[derive(Clone, Debug)]
 pub struct CoefficientProbeOptions {
     /// Optional physical callback bounds. Omission uses origin/unit low-level probes.
@@ -65,10 +65,24 @@ pub struct CoefficientProbeOptions {
     pub batch_size: usize,
     /// Retain physical points, callback groups, and per-batch metadata when true.
     pub retain_probes: bool,
+    /// Optional cap on the design rows of one operation: the probe rows of one recovery, or the four designs of one validation.
+    ///
+    /// Let `n_free` count the coordinates with a positive scale. Affine recovery needs `n_free + 1` rows.
+    /// Quadratic recovery needs `(n_free + 1) * (n_free + 2) / 2` rows. Validation needs 4 rows.
+    /// The operation compares these rows with the cap after the probe geometry checks and before any callback runs.
+    /// It returns `DesignOptError::InvalidInput` when they exceed the cap.
+    /// `None` (default) sets no cap. `Some(0)` rejects every operation with a callback.
+    /// Rows count once per operation: batching and output columns do not change the count.
+    /// Fixed coordinates add no probe rows. An absent recovery callback returns before the check.
+    ///
+    /// A partial probe set cannot determine the interpolation equations, so the operation refuses before it
+    /// evaluates any row instead of returning an incomplete model. To recover a model with fewer rows,
+    /// fix coordinates with a zero scale or use the affine model.
+    pub max_evaluations: Option<usize>,
 }
 
 impl Default for CoefficientProbeOptions {
-    /// Use origin/unit probes unless bounds are supplied, batches of 256 rows, and retained evidence.
+    /// Use origin/unit probes unless bounds are supplied, batches of 256 rows, retained evidence, and no row cap.
     fn default() -> Self {
         Self {
             bounds: None,
@@ -76,6 +90,7 @@ impl Default for CoefficientProbeOptions {
             scale: None,
             batch_size: 256,
             retain_probes: true,
+            max_evaluations: None,
         }
     }
 }
@@ -101,6 +116,9 @@ pub struct CoefficientEvaluation {
 }
 
 /// Describe probe geometry and observed callback work independently from model validation.
+///
+/// The geometry fields `center`, `scale`, and `bounds` hold `4 * dimension` floats: center, scale, and the two
+/// bound vectors. They do not depend on `retain_probes`.
 #[derive(Clone, Debug)]
 pub struct CoefficientRecoveryEvidence {
     /// Physical center used for recovery.
@@ -109,6 +127,14 @@ pub struct CoefficientRecoveryEvidence {
     pub scale: Array1<f64>,
     /// Coordinates whose positive half-step is nonzero and representable.
     pub free_coordinates: Vec<usize>,
+    /// Declared probe domain. Absent probe bounds appear as negative and positive infinity in every coordinate.
+    ///
+    /// In evidence that an extractor returns, every probe `center ± scale` lies inside `bounds` up to rounding,
+    /// so a caller can place independent designs in the same domain. Probe options with `bounds: Some(e.bounds)`,
+    /// `center: Some(e.center)`, and `scale: Some(e.scale)` reproduce the same probe rows, because an explicit
+    /// center and scale take precedence and infinite bounds clamp nothing. The fields are public, so evidence
+    /// that a caller builds by hand carries no such guarantee.
+    pub bounds: ProgramBounds,
     /// Output indices whose zero coefficients are unresolved at the center value's spacing, per group.
     /// The finite model remains available. An empty group entry means no resolution warning.
     pub unresolved_outputs: Vec<Vec<usize>>,
@@ -195,6 +221,15 @@ pub struct CoefficientValidationEvidence {
 /// Supply a positive dimension and optional batched callback. Return original-coordinate models and probe evidence.
 /// Fixed coordinates receive zero coefficients because their separate effects cannot be identified in the restricted domain.
 /// For a non-affine callback, these samples define an interpolant. Call validation separately to check independent samples.
+/// The recovery needs `n_free + 1` probe rows, where `n_free` counts the coordinates with a positive scale.
+/// The evidence reports the resolved center, scale, free coordinates, and declared probe bounds.
+/// An absent callback returns the zero-width model and this evidence without callback work and without the row-cap check.
+///
+/// Errors: `InvalidInput` for invalid probe geometry, including a probe offset that rounding materially changes.
+/// `InvalidInput` with the text `coefficient recovery needs {required} probe rows, which exceeds max_evaluations
+/// ({maximum})` when the probe rows exceed `options.max_evaluations`. The geometry errors take precedence,
+/// and both errors return before any callback runs. `Evaluation` for a callback failure or a changed output schema.
+/// `Numerical` for nonfinite coefficient arithmetic.
 pub fn extract_affine_coefficients(
     function: Option<&mut dyn CoefficientFunction>,
     dimension: usize,
@@ -202,7 +237,6 @@ pub fn extract_affine_coefficients(
 ) -> Result<CoefficientRecovery<AffineCoefficients>> {
     let started = Instant::now();
     let geometry = probe_geometry(dimension, options, &[1.0])?;
-    let descriptors = affine_descriptors(&geometry.free);
     let Some(function) = function else {
         return Ok(CoefficientRecovery {
             models: vec![AffineCoefficients {
@@ -212,6 +246,10 @@ pub fn extract_affine_coefficients(
             evidence: recovery_evidence(geometry, None, vec![Vec::new()], started),
         });
     };
+    // The center row and one positive row per free coordinate; check the cap before any callback.
+    let free_count = geometry.free.len() as u128;
+    require_row_budget(free_count + 1, options, RowOperation::Recovery)?;
+    let descriptors = affine_descriptors(&geometry.free);
     let points = physical_points(&geometry, &descriptors)?;
     let evaluated = evaluate_batches(function, points.view(), options)?;
     let mut models = Vec::with_capacity(evaluated.values.len());
@@ -246,6 +284,15 @@ pub fn extract_affine_coefficients(
 /// Supply a positive dimension and optional callback. Return one model per stable output group and recovery evidence.
 /// Probe the center, both coordinate directions, and each positive coordinate pair. Fixed coordinates stay unchanged.
 /// The model uses `x^T Q x`, without a one-half factor. Independent validation remains a separate optional operation.
+/// The recovery needs `(n_free + 1) * (n_free + 2) / 2` probe rows, where `n_free` counts the coordinates with a
+/// positive scale. The evidence reports the resolved center, scale, free coordinates, and declared probe bounds.
+/// An absent callback returns the zero-width model and this evidence without callback work and without the row-cap check.
+///
+/// Errors: `InvalidInput` for invalid probe geometry, including a positive or negative probe offset that rounding
+/// materially changes. `InvalidInput` with the text `coefficient recovery needs {required} probe rows, which exceeds
+/// max_evaluations ({maximum})` when the probe rows exceed `options.max_evaluations`. The geometry errors take
+/// precedence, and both errors return before any callback runs. `Evaluation` for a callback failure or a changed
+/// output schema. `Numerical` for nonfinite coefficient arithmetic.
 pub fn extract_quadratic_coefficients(
     function: Option<&mut dyn CoefficientFunction>,
     dimension: usize,
@@ -263,6 +310,15 @@ pub fn extract_quadratic_coefficients(
             evidence: recovery_evidence(geometry, None, vec![Vec::new()], started),
         });
     };
+    // The center row, the rows +e_j and -e_j per free coordinate, and one row per pair j < k:
+    // 1 + 2n + n(n - 1)/2 = (n + 1)(n + 2)/2. The product uses u128, so it cannot overflow for any
+    // dimension whose center vector fits in memory. Check the cap before any callback.
+    let free_count = geometry.free.len() as u128;
+    require_row_budget(
+        (free_count + 1) * (free_count + 2) / 2,
+        options,
+        RowOperation::Recovery,
+    )?;
     let mut descriptors = vec![Vec::new()];
     for &j in &geometry.free {
         descriptors.push(vec![(j, 1.0)]);
@@ -365,6 +421,14 @@ pub fn extract_quadratic_coefficients(
 ///
 /// Supply one model per callback group, the original probe controls, and a finite nonnegative tolerance.
 /// Return separate validation counts and optional values. A sampled mismatch returns `passed = false`, not solver success.
+/// The validation evaluates 4 design rows: the center and three off-center patterns.
+///
+/// Errors: `InvalidInput` for an invalid tolerance, no models, or invalid probe geometry. `InvalidInput` with the
+/// text `coefficient validation needs 4 rows, which exceeds max_evaluations ({maximum})` when
+/// `options.max_evaluations` is below 4. These errors return before any callback runs, in this order.
+/// `InvalidInput` for model shapes that disagree with the design dimension, also before any callback.
+/// `Evaluation` for a callback failure or an output schema that differs from the models.
+/// `Numerical` for nonfinite prediction or change arithmetic.
 pub fn validate_affine_coefficients(
     function: &mut dyn CoefficientFunction,
     models: &[AffineCoefficients],
@@ -382,6 +446,11 @@ pub fn validate_affine_coefficients(
 ///
 /// Supply stable grouped models, original probe controls, and a finite nonnegative tolerance.
 /// Return sampled evidence only. Agreement at finitely many designs cannot prove global quadratic dependence.
+/// The validation evaluates 4 design rows: the center and three off-center patterns.
+///
+/// Errors: the same as [`validate_affine_coefficients`]. The 4 validation rows must fit `options.max_evaluations`,
+/// or the function returns `InvalidInput` with the text `coefficient validation needs 4 rows, which exceeds
+/// max_evaluations ({maximum})` before any callback runs.
 pub fn validate_quadratic_coefficients(
     function: &mut dyn CoefficientFunction,
     models: &[QuadraticCoefficients],
@@ -627,7 +696,55 @@ fn evaluate_batches(
     })
 }
 
+/// Name the operation whose planned design rows a row cap checks, so the error states what needed the rows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RowOperation {
+    /// The probe rows of one affine or quadratic coefficient recovery.
+    Recovery,
+    /// The four designs of one sampled model validation.
+    Validation,
+}
+
+/// Design rows of one model validation: the center and the three off-center patterns of `validate_models`.
+pub(crate) const VALIDATION_ROWS: u128 = 4;
+
+/// Reject an operation whose planned design rows exceed `options.max_evaluations`.
+///
+/// Inputs: the nonnegative number of rows that the operation evaluates once, the probe options that hold the cap,
+/// and the operation kind. Output: `Ok(())` when the cap is `None` or at least `required`.
+/// Errors: `InvalidInput` with `coefficient recovery needs {required} probe rows, which exceeds max_evaluations
+/// ({maximum})` or `coefficient validation needs {required} rows, which exceeds max_evaluations ({maximum})`.
+///
+/// The callers check before they build or evaluate any row, so a rejected operation calls no callback.
+/// The required rows are fixed by the inputs before any work. A partial probe set cannot define any model,
+/// because every interpolation equation needs every probe row. A cap below the required rows is therefore an
+/// input conflict, not a budget stop with a partial result.
+pub(crate) fn require_row_budget(
+    required: u128,
+    options: &CoefficientProbeOptions,
+    operation: RowOperation,
+) -> Result<()> {
+    let Some(maximum) = options.max_evaluations else {
+        return Ok(());
+    };
+    // A usize value always fits in u128, so this widening comparison is exact.
+    if required <= maximum as u128 {
+        return Ok(());
+    }
+    let message = match operation {
+        RowOperation::Recovery => format!(
+            "coefficient recovery needs {required} probe rows, which exceeds max_evaluations ({maximum})"
+        ),
+        RowOperation::Validation => format!(
+            "coefficient validation needs {required} rows, which exceeds max_evaluations ({maximum})"
+        ),
+    };
+    Err(DesignOptError::InvalidInput(message))
+}
+
 /// Move geometry and optional evaluated samples into recovery diagnostics, retaining actual phase-local work counts.
+///
+/// Absent probe bounds become negative and positive infinity in every coordinate of the reported `bounds`.
 fn recovery_evidence(
     geometry: ProbeGeometry,
     evaluated: Option<BatchEvaluation>,
@@ -638,10 +755,16 @@ fn recovery_evidence(
         .map_or((CoefficientEvaluationCounts::default(), None), |v| {
             (v.counts, v.evaluation)
         });
+    let dimension = geometry.center.len();
+    let bounds = geometry.bounds.unwrap_or_else(|| ProgramBounds {
+        lower: Array1::from_elem(dimension, f64::NEG_INFINITY),
+        upper: Array1::from_elem(dimension, f64::INFINITY),
+    });
     CoefficientRecoveryEvidence {
         center: geometry.center,
         scale: geometry.scale,
         free_coordinates: geometry.free,
+        bounds,
         unresolved_outputs,
         counts,
         evaluation,
@@ -731,6 +854,8 @@ fn validate_models(
         return invalid("validation needs output models and a finite nonnegative tolerance");
     }
     let geometry = probe_geometry(models[0].0.ncols(), options, &[1.0])?;
+    // Check the cap after the geometry and before the predictions, so a model-shape error follows it.
+    require_row_budget(VALIDATION_ROWS, options, RowOperation::Validation)?;
     let n = geometry.center.len();
     let mut points = Array2::zeros((4, n));
     for j in 0..n {
