@@ -791,3 +791,50 @@ def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> 
             performance_model=_RangeLimitedPredictor(),
             performance_trusted_range=np.array([[0.0, 0.0], [1.0, 1.0]]),
         ).evaluate(np.array([[0.5]]))
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        (
+            {
+                "performance_trusted_range": np.array([[0.0], [1.0]]),
+                "performance_default_deficit": np.array([-1.0]),
+            },
+            "performance_trusted_range requires a performance model",
+        ),
+        (
+            {
+                "physical_trusted_range": np.array([[0.0], [1.0]]),
+                "physical_default_deficit": np.array([-1.0]),
+            },
+            "physical_trusted_range requires a physical model",
+        ),
+    ],
+)
+def test_fast_forward_trusted_range_without_its_model_raises(
+    settings: dict[str, FloatArray], message: str
+) -> None:
+    """A trusted range without the model of its response group is an input error.
+
+    Parameters
+    ----------
+    settings : dict[str, FloatArray]
+        One trusted range and the default deficit of the same group, without its model.
+    message : str
+        Expected error message, which names the evaluator field.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A trusted range restricts which designs reach a model. A default deficit has no
+    prediction, so the range would change nothing.
+
+    Regression: A trusted range without its model is silently accepted.
+    """
+    with pytest.raises(ValueError, match=message):
+        FastForwardEvaluator(**settings)  # type: ignore[arg-type]

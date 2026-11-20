@@ -782,19 +782,37 @@ class SurrogateMapping:
         applies. Only designs inside the box, bounds included, reach that model. Infinite
         bounds are allowed; NaN is not. A box with a lower bound above its upper bound, such
         as ``[inf; -inf]``, contains no design. ``None`` (default) predicts every design.
-        The range applies only to a measure matrix that has a model.
+        A range needs the model of its group: a default row has no prediction to restrict.
+    performance_measure_index, feasibility_measure_index : array_like or None, optional
+        Zero-based prediction columns to keep, in the given order, as a nonempty vector of
+        nonnegative integers; a repeated index repeats its column. The mapping validates the
+        whole prediction first and then selects; a design outside the trusted range gets
+        ``+inf`` in every selected column. ``None`` (default) keeps every column. An index needs
+        the model of its group: a default row already describes the selected response, so no
+        index applies to it.
 
     Raises
     ------
     ValueError
-        If a trusted range is not a real ``(2, n)`` matrix without NaN.
+        If a trusted range is not a real ``(2, n)`` matrix without NaN, a measure index is not
+        a nonempty vector of nonnegative integers or has an entry above the ``int64`` range, or
+        a trusted range or a measure index is given without the model of its group. The model
+        checks come after the format checks, in this order:
+        ``"performance_trusted_range requires a performance model"``,
+        ``"feasibility_trusted_range requires a feasibility model"``,
+        ``"performance_measure_index requires a performance model"``, and
+        ``"feasibility_measure_index requires a feasibility model"``.
 
     Notes
     -----
     The mapping is frozen: assigning a field after construction raises
     ``dataclasses.FrozenInstanceError``. It does not copy the models or defaults, so a model
-    that is refitted in place changes later predictions. Each trusted range is stored as a
-    read-only copy.
+    that is refitted in place changes later predictions. Each trusted range and measure index
+    is stored as a read-only copy, so the model checks at construction hold for every call.
+
+    Column selection keeps a subset of a model's outputs, for example the measures of one
+    requirement set. For the model ``[x0, 2 * x0, 3 * x0 + x1]``, the index ``[2, 0, 0]`` maps the
+    design ``[1, 0]`` to ``[3, 1, 1]``.
 
     A surrogate fitted to observations is supported only near them. The trusted range records
     where the caller accepts that support. A common choice is the bounding box of the
@@ -818,42 +836,68 @@ class SurrogateMapping:
     default_feasibility: ArrayLike | None = None
     performance_trusted_range: FloatArray | None = None
     feasibility_trusted_range: FloatArray | None = None
+    performance_measure_index: IntArray | None = None
+    feasibility_measure_index: IntArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate trusted ranges and store independent, read-only range arrays.
+        """Validate trusted ranges and measure indices and store read-only copies of them.
 
-        No input arguments. The method reads optional ``performance_trusted_range`` and
-        ``feasibility_trusted_range`` from this mapping.
+        No input arguments. The method reads the optional trusted ranges and measure indices,
+        and whether each model is present, from this mapping.
 
         Returns
         -------
         None
             The method stores each supplied range as a real ``(2, n_dimensions)`` matrix
-            without NaN. Invalid shapes or complex values raise ``ValueError``. Absent ranges
+            without NaN and each supplied index as a read-only ``int64`` vector. Absent values
             stay None.
+
+        Raises
+        ------
+        ValueError
+            If a range has an invalid shape or value, an index is empty, not one-dimensional,
+            not integer, Boolean, or negative, or a range or an index has no model of its group.
 
         Notes
         -----
         Rows contain lower and upper bounds. Infinite bounds are allowed. Reversed bounds
         define an empty range. Response-time range checks select which designs reach each
-        model; this method does not certify prediction accuracy.
+        model; this method does not certify prediction accuracy. An index against the
+        prediction width can only be checked at response time, when the model declares its
+        width. A range or an index without its model would change nothing, so it is an input
+        error: the four model requirements follow the format checks, in the documented order.
         """
         for name in ("performance_trusted_range", "feasibility_trusted_range"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, _trusted_range(value, name))
+        for name in ("performance_measure_index", "feasibility_measure_index"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _measure_index(value, name))
+        requirements = (
+            ("performance_trusted_range", self.performance_model, "performance"),
+            ("feasibility_trusted_range", self.feasibility_model, "feasibility"),
+            ("performance_measure_index", self.performance_model, "performance"),
+            ("feasibility_measure_index", self.feasibility_model, "feasibility"),
+        )
+        for name, model, group in requirements:
+            if getattr(self, name) is not None and model is None:
+                raise ValueError(f"{name} requires a {group} model")
 
     def response(self, design_sample: FloatArray) -> MappingResult:
         """Return predicted or default performance and feasibility measures for each design sample.
 
-        For each measure matrix with a model, the mapping runs four steps:
+        For each measure matrix with a model, the mapping runs five steps:
 
         1. It marks the designs inside the trusted range of the model, or every design without
            a range. This step uses only the design coordinates.
         2. It predicts the marked designs only. When none is marked, it predicts a zero-row
            query, so that the model declares its measure width.
         3. It requires finite real predictions with one row per predicted design.
-        4. It gives each design outside the range ``+inf`` in every measure column.
+        4. It keeps the columns of the measure index, in index order, or every column without
+           an index.
+        5. It gives each design outside the range ``+inf`` in every kept measure column.
 
         Parameters
         ----------
@@ -873,7 +917,7 @@ class SurrogateMapping:
         ValueError
             If prediction values are nonreal or nonfinite, or row counts differ from the
             predicted designs. Also if a trusted range does not have one column per design
-            variable.
+            variable, or a measure index selects a column at or above the prediction width.
 
         Notes
         -----
@@ -890,8 +934,10 @@ class SurrogateMapping:
                 self.performance_model,
                 self.default_performance,
                 self.performance_trusted_range,
+                self.performance_measure_index,
                 samples,
                 "performance",
+                "performance_measure_index",
             )
         )
         feasibility, physical_feasibility_prediction_metadata, feasibility_skipped = (
@@ -899,8 +945,10 @@ class SurrogateMapping:
                 self.feasibility_model,
                 self.default_feasibility,
                 self.feasibility_trusted_range,
+                self.feasibility_measure_index,
                 samples,
                 "physical_feasibility",
+                "feasibility_measure_index",
             )
         )
         return MappingResult(
@@ -919,8 +967,10 @@ class SurrogateMapping:
         model: Predictor | Callable[[FloatArray], object] | None,
         default: ArrayLike | None,
         trusted_range: FloatArray | None,
+        measure_index: IntArray | None,
         samples: FloatArray,
         name: str,
+        index_name: str,
     ) -> tuple[FloatArray | None, object | None, BoolArray | None]:
         """Predict one measure matrix inside its trusted range, or repeat its default.
 
@@ -934,10 +984,15 @@ class SurrogateMapping:
         trusted_range : numpy.ndarray or None
             Validated ``(2, n_dimensions)`` box ``[lower; upper]``, or None to predict every
             design.
+        measure_index : numpy.ndarray or None
+            Validated zero-based prediction columns to keep, in order, or None to keep every
+            column. Construction ensures that a range or an index comes with its model.
         samples : numpy.ndarray
             Validated design matrix with one sample per row.
         name : str
             Measure-group name used in validation errors.
+        index_name : str
+            Name of the measure-index field, used in its error message.
 
         Returns
         -------
@@ -954,8 +1009,9 @@ class SurrogateMapping:
         Raises
         ------
         ValueError
-            If a prediction tuple has the wrong length, numeric values or rows are invalid, or
-            the range width differs from the design width.
+            If a prediction tuple has the wrong length, numeric values or rows are invalid,
+            the range width differs from the design width, or the index selects a column at or
+            above the prediction width.
 
         Notes
         -----
@@ -986,14 +1042,68 @@ class SurrogateMapping:
         if mean_value is not None and not callable(mean_value):
             prediction = mean_value
         predicted_measure = as_output_group(prediction, query.shape[0], name=name, finite=True)
+        # Step 4: keep the indexed columns of the validated prediction. A zero-row prediction
+        # still declares its width, so the index check also holds when every design is skipped.
+        if measure_index is not None:
+            if np.any(measure_index >= predicted_measure.shape[1]):
+                raise ValueError(f"{index_name} selects a column outside the prediction width")
+            predicted_measure = predicted_measure[:, measure_index]
         if trusted_range is None:
             return predicted_measure, prediction_output, ~is_predicted
-        # Step 4: a design outside the range keeps the +inf rejection signal.
+        # Step 5: a design outside the range keeps the +inf rejection signal.
         measure = np.full((samples.shape[0], predicted_measure.shape[1]), np.inf)
         measure[is_predicted] = predicted_measure
         if not np.any(is_predicted):
             prediction_output = None
         return measure, prediction_output, ~is_predicted
+
+
+def _measure_index(value: ArrayLike, name: str) -> IntArray:
+    """Validate a measure index and return a read-only ``int64`` copy.
+
+    Parameters
+    ----------
+    value : array_like
+        Candidate zero-based column indices: a nonempty one-dimensional array of nonnegative
+        integers. Repeated entries are allowed.
+    name : str
+        Field name used in errors.
+
+    Returns
+    -------
+    numpy.ndarray
+        Read-only ``int64`` vector with the indices in the given order.
+
+    Raises
+    ------
+    ValueError
+        If the value is not one-dimensional, is empty, has a non-integer or Boolean entry, or has
+        a negative entry. Also if an unsigned entry is above the largest ``int64`` value.
+
+    Notes
+    -----
+    ``None`` already means "every column", so an empty index would give the same request a second
+    spelling; it is rejected. A Boolean is not an integer index, also inside a list.
+    The conversion of a ``uint64`` entry above the ``int64`` range wraps it to a negative value,
+    which selects a column from the end. No prediction has that many columns, so the check
+    rejects the entry before the conversion.
+    """
+    entries = np.asarray(value, dtype=object).reshape(-1)
+    index = np.asarray(value)
+    if (
+        index.ndim != 1
+        or index.size == 0
+        or index.dtype.kind not in "iu"
+        or any(isinstance(entry, (bool, np.bool_)) for entry in entries)
+        or np.any(index < 0)
+    ):
+        raise ValueError(f"{name} must be None or a nonempty vector of nonnegative integers")
+    if index.dtype.kind == "u" and np.any(index > np.uint64(np.iinfo(np.int64).max)):
+        raise ValueError(
+            f"{name} has an entry above the largest int64 value; "
+            "no prediction has that many columns"
+        )
+    return cast(IntArray, read_only_array(index, dtype=np.int64))
 
 
 def _trusted_range(value: ArrayLike, name: str) -> FloatArray:
@@ -1633,12 +1743,19 @@ class ContinuousVariableMapping:
         *,
         component_indices: Sequence[object] = (),
         number_of_free_interpolation_nodes: int | Sequence[int] = 1,
+        free_interpolation_nodes: Sequence[ArrayLike] | None = None,
         fixed_point_locations: ArrayLike | None = None,
         fixed_point_values: ArrayLike | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
         interpolation_options: Mapping[str, object] | None = None,
     ) -> ContinuousMappingSetup:
         """Construct a functional-variable mapping and expand design data over its nodes.
+
+        The free interpolation nodes of each functional variable come from a uniform grid of
+        ``number_of_free_interpolation_nodes`` nodes, or from the explicit coordinates of
+        ``free_interpolation_nodes``. Fixed points then replace coincident free nodes, and the
+        value bounds, the initial values, and the component indices expand over the remaining
+        free nodes in both cases.
 
         Parameters
         ----------
@@ -1661,6 +1778,11 @@ class ContinuousVariableMapping:
         number_of_free_interpolation_nodes : int or sequence of int, default=1
             Positive grid-node count per functional variable before fixed-node replacement.
             A count of one places the sole node at the midpoint.
+        free_interpolation_nodes : sequence of array_like or None, default=None
+            Explicit free node coordinates: one nonempty, strictly increasing, finite vector per
+            functional variable, inside the base-variable bounds (bounds included). They replace
+            the uniform grid. ``None`` uses the grid. They cannot be combined with a node count
+            other than one; the default count one is indistinguishable from an omitted count.
         fixed_point_locations, fixed_point_values : array_like, optional
             Equal row-by-variable matrices. NaN locations mark absent fixed points; values
             at present locations must be finite.
@@ -1680,7 +1802,11 @@ class ContinuousVariableMapping:
             domain requests more than one free node. Also if the value bounds are reversed or
             contain NaN, or the initial design lies outside the value bounds. Also if a node
             count is not a positive integer or the fixed points are invalid. Also if a
-            component index lies outside the functional variables.
+            component index lies outside the functional variables. Also if
+            ``free_interpolation_nodes`` has not one vector per functional variable (``"...must
+            contain one node vector per functional variable"``), a vector is not nonempty,
+            one-dimensional, finite, strictly increasing, and inside its bounds, or a node count
+            other than one is also given (``"...cannot be combined..."``).
 
         Notes
         -----
@@ -1691,6 +1817,11 @@ class ContinuousVariableMapping:
         More nodes would coincide there, so that case raises. A fixed point at a node location
         replaces that free node. The value bounds and the initial value of a variable are
         repeated at each of its remaining free nodes.
+
+        Explicit nodes place the free values where the design needs resolution, for example
+        denser near a load. Example: nodes ``([0, 0.25, 1], [15])`` with a fixed point at
+        ``0.25`` for the first variable leave the free nodes ``([0, 1], [15])``, so its value
+        bounds and initial value appear twice and those of the second variable once.
         """
 
         base_bounds = _as_two_by_n(base_variable_bounds, "base_variable_bounds")
@@ -1708,23 +1839,35 @@ class ContinuousVariableMapping:
             number_of_free_interpolation_nodes,
             base_bounds.shape[1],
         )
-        # An equal-endpoint location domain holds one distinct node: its midpoint is the endpoint.
-        # Two or more nodes would coincide, so the interpolation grid would be degenerate.
-        degenerate_domain = base_bounds[0] == base_bounds[1]
-        if np.any(degenerate_domain & (np.asarray(free_node_count) > 1)):
-            raise ValueError(
-                "an equal-endpoint base-variable domain accepts only one free interpolation node"
+        parameter_points: tuple[FloatArray, ...]
+        if free_interpolation_nodes is not None:
+            # A count other than one asks for a grid, which explicit nodes replace.
+            if np.any(free_node_count != 1):
+                raise ValueError(
+                    "free_interpolation_nodes and number_of_free_interpolation_nodes cannot be "
+                    "combined"
+                )
+            parameter_points = _explicit_free_nodes(free_interpolation_nodes, base_bounds)
+        else:
+            # An equal-endpoint location domain holds one distinct node: its midpoint is the
+            # endpoint. Two or more nodes would coincide, so the interpolation grid would be
+            # degenerate.
+            degenerate_domain = base_bounds[0] == base_bounds[1]
+            if np.any(degenerate_domain & (np.asarray(free_node_count) > 1)):
+                raise ValueError(
+                    "an equal-endpoint base-variable domain accepts only one free "
+                    "interpolation node"
+                )
+            parameter_points = tuple(
+                Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
+                    (
+                        np.asarray([0.5])
+                        if free_node_count[index] == 1
+                        else np.linspace(0.0, 1.0, free_node_count[index])
+                    )[:, None]
+                )[:, 0]
+                for index in range(base_bounds.shape[1])
             )
-        parameter_points = tuple(
-            Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
-                (
-                    np.asarray([0.5])
-                    if free_node_count[index] == 1
-                    else np.linspace(0.0, 1.0, free_node_count[index])
-                )[:, None]
-            )[:, 0]
-            for index in range(base_bounds.shape[1])
-        )
         fixed_points = _coerce_fixed_point_matrices(
             fixed_point_locations,
             fixed_point_values,
@@ -1879,6 +2022,54 @@ def _as_two_by_n(value: ArrayLike, name: str) -> FloatArray:
     if array.ndim != 2 or array.shape[0] != 2 or array.shape[1] == 0:
         raise ValueError(f"{name} must have shape (2, n_variables)")
     return array
+
+
+def _explicit_free_nodes(
+    nodes: Sequence[ArrayLike], base_bounds: FloatArray
+) -> tuple[FloatArray, ...]:
+    """Validate explicit free node coordinates, one vector per functional variable.
+
+    Parameters
+    ----------
+    nodes : sequence of array_like
+        One candidate node vector per functional variable.
+    base_bounds : numpy.ndarray
+        Validated finite, ordered location bounds of shape ``(2, n_functional_variables)``.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        One ``float64`` node vector per functional variable, in variable order.
+
+    Raises
+    ------
+    ValueError
+        If the number of vectors differs from the number of functional variables, or a vector is
+        empty, not one-dimensional, not real, not finite, not strictly increasing, or outside the
+        bounds of its variable.
+    """
+    if isinstance(nodes, (str, bytes)) or len(nodes) != base_bounds.shape[1]:
+        raise ValueError(
+            "free_interpolation_nodes must contain one node vector per functional variable"
+        )
+    vectors: list[FloatArray] = []
+    for index, value in enumerate(nodes):
+        vector = np.asarray(value)
+        if (
+            vector.ndim != 1
+            or vector.size == 0
+            or vector.dtype.kind not in "iuf"
+            or not np.all(np.isfinite(vector))
+            or np.any(np.diff(vector) <= 0)
+            or vector[0] < base_bounds[0, index]
+            or vector[-1] > base_bounds[1, index]
+        ):
+            raise ValueError(
+                "free_interpolation_nodes must be strictly increasing finite vectors inside "
+                "the base-variable bounds"
+            )
+        vectors.append(np.asarray(vector, dtype=np.float64))
+    return tuple(vectors)
 
 
 def _coerce_free_interpolation_node_count(

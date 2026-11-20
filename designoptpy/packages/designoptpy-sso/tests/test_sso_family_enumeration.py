@@ -28,6 +28,7 @@ from designoptpy.sso.family import (
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
     compute_bell_number,
+    enumerate_assignment_schemes,
     increase_binary_cardinality,
     iter_assignment_schemes,
     iter_binary_vectors,
@@ -136,7 +137,7 @@ def test_three_variant_partitions_and_order_validation() -> None:
         (0, 1, 1),
         (0, 1, 2),
     }
-    assert all_assignment_schemes(4, order="rgs") != all_assignment_schemes(4)
+    assert all_assignment_schemes(4, order="restricted-growth") != all_assignment_schemes(4)
     with pytest.raises(ValueError, match="order"):
         all_assignment_schemes(3, order="invalid")  # type: ignore[arg-type]
 
@@ -158,7 +159,9 @@ def test_assignment_stream_returns_calculated_three_variant_partitions() -> None
     Regression: Preserve the literal restricted-growth order of streamed partitions.
     """
 
-    actual = tuple(scheme.groups for scheme in iter_assignment_schemes(3, order="rgs"))
+    actual = tuple(
+        scheme.groups for scheme in iter_assignment_schemes(3, order="restricted-growth")
+    )
 
     assert actual == ((0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2))
 
@@ -206,6 +209,43 @@ def test_block_reordering_preserves_assignment_values() -> None:
     )
     assert assignment.groups == (0, 0, 1)
     np.testing.assert_allclose(arrays[0], [[10.0, 20.0, 30.0, 40.0]], rtol=1e-12, atol=1e-12)
+
+
+def test_gapped_labels_move_companion_blocks_by_label_rank() -> None:
+    """Gapped group labels own the companion blocks of their ascending rank.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The blocks of a companion array follow the ascending distinct labels. For labels
+    ``[9, 5, 9]``, label 5 has rank 0 and owns columns 0-1, and label 9 has rank 1 and owns
+    columns 2-3. Relabeling by first appearance makes 9 the group 0, so its block moves first.
+    The labels ``[7, 3, 7, 4]`` have the ranks of ``[2, 0, 2, 1]``, so both give the same result.
+
+    Regression: Gapped labels raise the former label-index error, or a block moves by label value
+    instead of label rank.
+    """
+    assignment, arrays = canonicalize_assignment_with_arrays(
+        np.array([9, 5, 9]), np.array([[50, 51, 90, 91]]), np.array([5, 9])
+    )
+    assert assignment.groups == (0, 1, 0)
+    np.testing.assert_array_equal(arrays[0], [[90, 91, 50, 51]])
+    np.testing.assert_array_equal(arrays[1], [9, 5])
+    for labels in ([7, 3, 7, 4], [2, 0, 2, 1]):
+        assignment, arrays = canonicalize_assignment_with_arrays(
+            np.array(labels), np.array([[0, 1, 10, 11, 20, 21]]), np.array([[5, 6, 7]])
+        )
+        assert assignment.groups == (0, 1, 0, 2)
+        np.testing.assert_array_equal(arrays[0], [[20, 21, 0, 1, 10, 11]])
+        np.testing.assert_array_equal(arrays[1], [[7, 5, 6]])
+    with pytest.raises(ValueError, match="divide evenly"):
+        canonicalize_assignment_with_arrays(np.array([9, 5, 9]), np.array([[50, 51, 90]]))
 
 
 def test_binary_vectors_and_patterns() -> None:
@@ -314,7 +354,7 @@ def test_lazy_enumerators_match_eager_order_and_support_prefixes() -> None:
     Regression: Preserve eager ordering while allowing partial consumption of huge spaces.
     """
 
-    for order in ("by_groups", "rgs"):
+    for order in ("by-groups", "restricted-growth"):
         assert tuple(iter_assignment_schemes(5, order=order)) == all_assignment_schemes(
             5, order=order
         )
@@ -367,13 +407,13 @@ def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:
     """
 
     width = 12
-    for order in ("rgs", "by_groups"):
+    for order in ("restricted-growth", "by-groups"):
         scheme = next(iter_assignment_schemes(width, order=order))
         assert scheme.groups == (0,) * width
     pattern = next(iter_commonality_patterns(width, sort_by_shared_count=True))
     assert pattern.shape == (width,)
     assert np.all(pattern)
-    restricted = restricted_assignment_schemes(np.eye(8, dtype=np.bool_), order="rgs")
+    restricted = restricted_assignment_schemes(np.eye(8, dtype=np.bool_), order="restricted-growth")
     assert restricted.schemes == (AssignmentScheme(tuple(range(8))),)
 
 
@@ -424,14 +464,14 @@ def test_unrepresentable_pattern_counts_raise_memory_error(n_variants: int) -> N
         all_commonality_patterns(n_variants)
 
 
-@pytest.mark.parametrize("order", ["by_groups", "rgs"])
+@pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) -> None:
     """Pairs 01 and 12 each give one partition when their remaining singleton is allowed.
 
     Parameters
     ----------
     order : str
-        Enumeration order: 'by_groups' or restricted growth string ('rgs') order.
+        Enumeration order: 'by-groups' or 'restricted-growth'.
 
     Returns
     -------
@@ -449,14 +489,14 @@ def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) ->
     assert tuple(scheme.groups for scheme in result.schemes) == ((0, 0, 1), (0, 1, 1))
 
 
-@pytest.mark.parametrize("order", ["by_groups", "rgs"])
+@pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_complete_three_variant_patterns_have_five_manual_partitions(order: str) -> None:
     """Three variants have one whole group, three pair partitions, and all singletons.
 
     Parameters
     ----------
     order : str
-        Enumeration order: 'by_groups' or restricted growth string ('rgs') order.
+        Enumeration order: 'by-groups' or 'restricted-growth'.
 
     Returns
     -------
@@ -549,14 +589,14 @@ def test_normalization_and_infeasible_inputs() -> None:
         restricted_assignment_schemes(normalized, order="invalid")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("order", ["by_groups", "rgs"])
+@pytest.mark.parametrize("order", ["by-groups", "restricted-growth"])
 def test_complete_patterns_restrict_to_every_assignment_scheme(order: str) -> None:
     """Allowing every commonality pattern leaves all fifteen four-variant partitions.
 
     Parameters
     ----------
     order : str
-        Enumeration order: 'by_groups' or restricted growth string ('rgs') order.
+        Enumeration order: 'by-groups' or 'restricted-growth'.
 
     Returns
     -------
@@ -631,6 +671,116 @@ def test_restricted_budget_stops_before_the_next_search_state() -> None:
     assert partial.visited_states == 7
     with pytest.raises(ValueError, match="evaluation_budget"):
         restricted_assignment_schemes(np.eye(8, dtype=bool), evaluation_budget=-1)
+
+
+_BY_GROUPS_THREE_PREFIX = (0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 4, 5)
+_RESTRICTED_GROWTH_THREE_PREFIX = (0, 0, 0, 1, 2, 2, 3, 4, 5)
+
+
+@pytest.mark.parametrize(
+    ("n_variants", "order", "budget", "n_schemes", "complete"),
+    [
+        *(
+            (3, "by-groups", budget, count, budget == 12)
+            for budget, count in enumerate(_BY_GROUPS_THREE_PREFIX)
+        ),
+        *(
+            (3, "restricted-growth", budget, count, budget == 8)
+            for budget, count in enumerate(_RESTRICTED_GROWTH_THREE_PREFIX)
+        ),
+        (3, "by-groups", None, 5, True),
+        (3, "restricted-growth", None, 5, True),
+        (0, "by-groups", 0, 0, False),
+        (0, "restricted-growth", None, 1, True),
+        (1, "by-groups", 0, 0, False),
+        (1, "restricted-growth", 1, 1, True),
+    ],
+)
+def test_budgeted_enumeration_returns_the_group_count_prefix_and_state_count(
+    n_variants: int,
+    order: str,
+    budget: int | None,
+    n_schemes: int,
+    complete: bool,
+) -> None:
+    """A state budget returns a prefix of the complete enumeration and counts entered states.
+
+    Parameters
+    ----------
+    n_variants : int
+        Number of product variants.
+    order : str
+        Enumeration order, ``"by-groups"`` or ``"restricted-growth"``.
+    budget : int | None
+        Visited-state budget; ``None`` means no limit.
+    n_schemes : int
+        Expected number of schemes found within the budget.
+    complete : bool
+        Whether the budget suffices for the complete search.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A search state is one partial assignment, counted when the search enters it. For three
+    variants, the restricted-growth search enters ``(0)``, ``(0, 0)``, ``(0, 0, 0)``,
+    ``(0, 0, 1)``, ``(0, 1)``, and the three completions of ``(0, 1)``: eight states. The
+    group-count search runs one pruned traversal per target count: 3, 6, and 3 states, twelve in
+    total. A budget ``b`` keeps the schemes among the first ``b`` entered states. Zero
+    variants enter one state, the empty partition.
+
+    Regression: The budget counts returned schemes instead of entered states, a budgeted prefix
+    leaves the group-count order, or an exhausted budget reports a complete search.
+    """
+    result = enumerate_assignment_schemes(
+        n_variants,
+        order=order,  # type: ignore[arg-type]
+        evaluation_budget=budget,
+    )
+    expected = all_assignment_schemes(n_variants, order=order)  # type: ignore[arg-type]
+    assert result.schemes == expected[:n_schemes]
+    assert result.complete is complete
+    assert result.stop_reason == ("completed" if complete else "evaluation-budget")
+    complete_states = {0: 1, 1: 1, 3: 12 if order == "by-groups" else 8}[n_variants]
+    assert result.visited_states == (complete_states if budget is None else budget)
+
+
+def test_assignment_order_names_are_exact() -> None:
+    """Only the hyphenated order names select an enumeration order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The names ``"by-groups"`` and ``"restricted-growth"`` are the one shared spelling of the two
+    orders. The former names ``"by_groups"`` and ``"rgs"`` are not aliases. The complete state
+    counts of four variants are 35 (group count) and ``B(1) + B(2) + B(3) + B(4) = 23``
+    (restricted growth), and both complete searches return the order of the iterator.
+
+    Regression: An alias or the former spelling survives, or the budgeted enumeration leaves
+    the iterator order.
+    """
+    for order, states in (("by-groups", 35), ("restricted-growth", 23)):
+        result = enumerate_assignment_schemes(4, order=order)  # type: ignore[arg-type]
+        assert result.schemes == tuple(iter_assignment_schemes(4, order=order))  # type: ignore[arg-type]
+        assert result.visited_states == states
+        assert restricted_assignment_schemes(np.eye(2, dtype=bool), order=order).complete  # type: ignore[arg-type]
+    for old in ("by_groups", "rgs"):
+        message = "order must be 'by-groups' or 'restricted-growth'"
+        with pytest.raises(ValueError, match=message):
+            enumerate_assignment_schemes(3, order=old)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=message):
+            all_assignment_schemes(3, order=old)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=message):
+            restricted_assignment_schemes(np.eye(2, dtype=bool), order=old)  # type: ignore[arg-type]
 
 
 def test_restricted_budget_is_shared_across_component_types() -> None:

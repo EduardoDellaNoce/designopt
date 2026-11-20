@@ -275,3 +275,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - `designoptpy.core.sampling` imports `scipy.spatial.distance.pdist` at the first maximin score of a Latin hypercube design.
   Before, the module-level import loaded `scipy.spatial` with every import of `designoptpy.sso`, which reaches this module.
   Tradeoff: an import error of SciPy now appears at the first maximin score. Results do not change.
+- Add `performance_measure_index` and `feasibility_measure_index` to `SurrogateMapping`: zero-based prediction columns to keep,
+  in the given order, with repeats allowed. The mapping validates the whole prediction first and then selects; a design outside
+  the trusted range gets `+inf` in every selected column. An index at or above the prediction width raises `ValueError` at the
+  response, and an empty, real, Boolean, or negative index raises at construction. An unsigned entry above the `int64` range
+  also raises at construction, because the `int64` conversion would wrap it to a negative column. `None` (default) keeps every
+  column, as before.
+- **Breaking:** a trusted range or a measure index of `SurrogateMapping` without the model of its group raises `ValueError` at
+  construction (`"performance_trusted_range requires a performance model"`, then the feasibility range, then the two indices).
+  Before, a range without its model was accepted and had no effect on the default row. Reason: an unused input is a defect.
+- Add `free_interpolation_nodes` to `ContinuousVariableMapping.from_design_spaces`: one strictly increasing, finite node
+  vector per functional variable, inside its location bounds, in place of the uniform grid. Fixed points, bounds, initial values,
+  and component indices then expand over the remaining free nodes, as for the grid. Before, explicit nodes needed a
+  `ContinuousVariableMapping(parameter_points=...)` and a manual expansion of the design data. A node count other than one
+  together with explicit nodes raises `ValueError`.

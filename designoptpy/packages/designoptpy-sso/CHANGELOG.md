@@ -390,6 +390,70 @@
   overlapping boxes, can therefore become feasible or certified infeasible, and grouping and family searches prune supersets of a
   certified group. New option `physical_linear_inequalities` passes an outer linear description of the physical constraint.
   `CommonDesignResult.linear_program` keeps the evidence. Groups that the numerical search already decided keep their witnesses.
+- **Breaking:** the assignment orders are spelled `"by-groups"` and `"restricted-growth"` in `iter_assignment_schemes`,
+  `all_assignment_schemes`, and `restricted_assignment_schemes`. Before, they were `"by_groups"` and `"rgs"`. The former names
+  raise `ValueError`, without an alias, so DesignOptPy and DesignOptRs share one spelling.
+- Add `enumerate_assignment_schemes(n_variants, *, order="by-groups", evaluation_budget=None)` and its record
+  `AssignmentEnumeration` (`schemes`, `complete`, `stop_reason`, `visited_states`). It enumerates every partition and stops
+  before it enters more search states than the budget allows, in the unit of `restricted_assignment_schemes` (a partial
+  assignment, counted when entered). A budget stop returns a prefix of the complete enumeration in the same order. Before, the
+  eager functions had no work bound, and a prefix of an iterator bounded only the number of returned schemes, without a
+  completion status.
+- `canonicalize_assignment_with_arrays` accepts gapped group labels, such as `[9, 5, 9]`. The blocks of each companion
+  array follow the ascending distinct labels, so a label owns the block of its rank. Before, a label at or above the number of
+  distinct labels raised `ValueError` ("group labels must index the supplied array blocks from zero"). Labels `0, ..., k - 1`
+  give the same results as before, because their rank equals their value.
+- Result-signal change: the caller rows `physical_linear_inequalities` of the linear-program test receive the allowance
+  `feasibility_tolerance` plus a rounding allowance `K * eps * (|A_row| @ reach + |b|)`, as the plane rows receive theirs. Before,
+  they had no allowance, although the physical check accepts a design that violates such a row by up to the tolerance (hull facet
+  rows, for example), so a certificate could exclude a physically feasible design. A system that is empty only by a margin below
+  the allowance is now undecided (a search miss) instead of certified infeasible. The documented contract changes accordingly:
+  physically feasible designs satisfy the rows within `feasibility_tolerance`, not exactly. `find_common_design` passes its
+  `feasibility_tolerance` to the test.
+- `polyhedral_intersection` gains `physical_equalities=(E, e)` and `feasibility_tolerance` (default `1e-6`). Equality rows hold
+  exactly in the LP, also without inequality rows, and enter the certificate with multipliers of any sign and the allowance
+  `feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)`; the rounding factor becomes `(n_rows + n_equalities + d + 3) * eps`.
+  An equality row without a free coordinate is dropped when its offset is exactly zero, and otherwise gives an undecided test
+  without an LP. An equality system without a solution in the box gives an undecided test without a point.
+  `PolyhedralIntersection.equality_count` reports the equality rows. `CommonDesignOptions` gains no equality option.
+- `PolyhedralIntersection.minimax_point` keeps the LP point of every optimum, for every decision: the design of smallest largest
+  normalized residual, clipped to the common bounds. It equals `point` for an interior decision and is `None` without an LP optimum.
+  Before, an empty or undecided test kept no point.
+- Result-signal change: `find_common_design` also checks the minimax point of an undecided linear-program test as a witness
+  candidate, with the check of every other candidate (membership-signed score at most zero, exact common bounds, and physical
+  residuals at most `feasibility_tolerance`). A subset whose test is undecided and whose point passes becomes feasible (reason
+  `"linear-program"`, `linear_program.decision == "undecided"`) instead of a search miss, for example two planar regions that touch
+  along a plane, or a system that is empty only by a margin below the caller-row allowance. `accept_linear_program_witness` takes the
+  same candidate in the early test. Grouping, commonality, and family results can change. The check costs at most one scored row
+  and one physical call per undecided test, and it trusts no LP output, so a verified witness cannot be false.
+- `CommonDesignResult` gains the keyword fields `pooled_rows` and `pooled_member_rows`: the rows that step 2 of
+  `find_common_design` scores, and those of them inside the exact common bounds with a signed score at most zero, counted before the
+  physical check. `SearchDiagnostics` gains the same two counters, summed over the common-design searches of a family call. Before,
+  the search reported only the scored rows (`evaluations`), so the size of the retained-sample step and its candidates were unknown.
+  A `known_designs` matrix with zero rows now gives an empty pool with zero counts; before, step 2 raised `ValueError` from an
+  empty ranking, although an empty known-design input is documented as allowed.
+- Add `variant_score_policy: DeficitScoringPolicy | None = None` to `component_cumulative_score`, `CommonDesignOptions`,
+  `component_product_family_constraints`, `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `optimize_component_product_family_metaheuristic_runs`. It sets the
+  weights and the good and bad rules (or custom scorers) of the variant score. Before, the family layer always used unit weights
+  and the default rules. `deficit_weight` is a scalar or one weight per region of the call (per product variant for grouping and
+  family calls); each subset search, witness check, and group coverage column uses the weights of its members, in member order.
+  Membership alone still decides feasibility. A policy with `use_variant_score=False`, with a custom `score_function`, with a
+  weight width other than one and the region count, or set on the nested options of a family optimization raises `ValueError`
+  before any model work. Default calls give the same results as before.
+- The nested-options error of the component optimizers names `variant_score_policy` too: "set constraint_function,
+  constraint_options, use_variant_score, and variant_score_policy on the family optimization; its common-design search inherits
+  them".
+- `MetaheuristicFamilyResult` gains the keyword field `final_status`: `"feasible"`, `"certified-infeasible"`, `"search-miss"`, or
+  `"empty-family"`, the outcome of the selected assignment. `"certified-infeasible"` needs the memo of the call to store the
+  selected assignment without a design. Before, a caller had to infer the outcome from the design and `assignment_results`.
+- `optimize_component_product_family_metaheuristic` and `optimize_component_product_family_metaheuristic_runs` accept
+  `regions=[]`. They check every input that needs no region and return the empty assignment without a design, zero counters, and
+  `final_status="empty-family"`, without any model callback; the runs function returns one such result per generator. Before, they
+  raised `ValueError("at least one component candidate region is required")`. The exhaustive optimizers keep that error.
+- **Breaking:** `FastForwardEvaluator` raises `ValueError("performance_trusted_range requires a performance model")` or
+  `ValueError("physical_trusted_range requires a physical model")` for a trusted range without the model of its group. Before,
+  such a range was accepted and had no effect on the default deficit. Reason: an unused input is a defect.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.

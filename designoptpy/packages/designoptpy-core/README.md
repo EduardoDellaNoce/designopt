@@ -235,6 +235,18 @@ Each function has its own parameter payload, and metadata from both calls is ret
 - The class documentation gives the recipe for the box of the training rows that meet every requirement.
 - The box screens the prediction range. It does not certify accuracy.
 
+`performance_measure_index` and `feasibility_measure_index` keep selected prediction columns, zero-based and in the given order; a repeated index repeats its column.
+
+- The mapping validates the whole prediction first, then selects. An index at or above the prediction width raises `ValueError` at the response.
+  A design outside the trusted range gets `+inf` in every selected column.
+- `None` (default) keeps every column. An index must be a nonempty vector of nonnegative integers; an empty, real, Boolean, or negative index raises `ValueError`, and so does an unsigned entry above the `int64` range.
+- For the model `[x0, 2 * x0, 3 * x0 + x1]`, the index `[2, 0, 0]` maps the design `[1, 0]` to `[3, 1, 1]`.
+
+A trusted range or a measure index needs the model of its group. A default row has no prediction to restrict, and it already describes the selected response.
+So a range or an index without its model is an input error, raised at construction after the format checks, in this order:
+`"performance_trusted_range requires a performance model"`, `"feasibility_trusted_range requires a feasibility model"`,
+`"performance_measure_index requires a performance model"`, and `"feasibility_measure_index requires a feasibility model"`.
+
 `CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.
 `FixedVariableMapping` stores read-only copies of its index and value vectors and computes its free indices once.
@@ -243,9 +255,13 @@ They do not copy supplied functions, models, or parameter objects.
 A change to such a mutable object changes later responses.
 
 `ContinuousVariableMapping.from_design_spaces` describes functional variables, such as a stiffness profile along a bar.
-It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes.
+It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes,
+or over explicit node coordinates.
 
 - Two or more free nodes are equally spaced and include both location bounds. One free node lies at the domain midpoint.
+- `free_interpolation_nodes` gives one nonempty, strictly increasing, finite vector of node coordinates per functional variable, inside its location bounds (bounds included).
+  It replaces the uniform grid, for example to place nodes densely where the design needs resolution. The expansion over the remaining free nodes is the same as for the grid.
+  It cannot be combined with a `number_of_free_interpolation_nodes` other than one; the default count one is indistinguishable from an omitted count.
 - Location bounds must be finite with lower <= upper.
   An equal-endpoint location domain accepts only one free node, which lies at that endpoint.
 - Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.

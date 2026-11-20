@@ -39,6 +39,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
     AssignmentMetaheuristic,
@@ -55,19 +56,24 @@ from designoptpy.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
     _aggregate_region_scores,
+    _check_variant_weight_width,
+    _member_policy,
     _membership_signed,
     _memberships_and_scores,
     _SubsetSearch,
+    _validate_variant_score_policy,
     component_cumulative_score,
 )
-from designoptpy.sso.family.search_adapters import (
+from designoptpy.sso.family.polyhedral import (
     DEFAULT_FEASIBILITY_TOLERANCE,
+    _validate_feasibility_tolerance,
+)
+from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _family_constraint_values,
     _inequality_values,
     _remembered,
     _solve_bounded_subproblem,
-    _validate_feasibility_tolerance,
     _validate_reuse_observations,
     scipy_bounded_optimizer,
 )
@@ -76,10 +82,12 @@ from designoptpy.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
+    FamilyFinalStatus,
     FamilyOptimizationCandidate,
     FamilyStopReason,
     MetaheuristicFamilyResult,
     PatternKey,
+    SearchDiagnostics,
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
@@ -96,6 +104,7 @@ def component_product_family_constraints(
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
+    variant_score_policy: DeficitScoringPolicy | None = None,
 ) -> FloatArray:
     """Return the region-score and user-constraint columns of component-family designs.
 
@@ -122,6 +131,11 @@ def component_product_family_constraints(
         Keyword arguments of ``constraint_function``.
     use_variant_score : bool
         Whether to apply the variant-score transform to the region scores.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score. ``deficit_weight`` is a scalar or one weight
+        per product variant (per entry of ``regions``); each group column uses the weights of
+        its members, in member order. ``None`` uses unit weights and the default rules. It
+        requires ``use_variant_score=True``.
 
     Returns
     -------
@@ -132,9 +146,18 @@ def component_product_family_constraints(
     Raises
     ------
     TypeError
-        A region lacks the required capabilities, or the constraint function returns a tuple.
+        A region lacks the required capabilities, the constraint function returns a tuple, or
+        the policy has the wrong type.
     ValueError
-        Designs, the assignment, region data, or residual shapes are invalid.
+        Designs, the assignment, region data, or residual shapes are invalid, or the policy comes
+        with ``use_variant_score=False`` or has a weight width other than one and the variant
+        count. The policy checks run before any region classification.
+
+    Notes
+    -----
+    For three variants with the weights ``[1, 2, 3]`` and the assignment ``(0, 1, 0)``, the first
+    group column scores the regions of variants 0 and 2 with the weights ``[1, 3]``, and the
+    second column the region of variant 1 with the weight ``[2]``.
     """
     values = np.asarray(designs, dtype=np.float64)
     if values.ndim == 1:
@@ -145,6 +168,8 @@ def component_product_family_constraints(
         raise ValueError("assignment width must match the number of regions")
     if assignment.number_of_groups == 0 or values.shape[1] % assignment.number_of_groups:
         raise ValueError("design width must divide evenly into assignment groups")
+    policy = _validate_variant_score_policy(variant_score_policy, use_variant_score)
+    _check_variant_weight_width(policy, len(regions))
     width = values.shape[1] // assignment.number_of_groups
     constraint_kwargs = dict(constraint_options or {})
     score_parts: list[FloatArray] = []
@@ -156,6 +181,7 @@ def component_product_family_constraints(
                 block,
                 [regions[index] for index in members],
                 use_variant_score=use_variant_score,
+                variant_score_policy=_member_policy(policy, members),
             )[:, None]
         )
         if constraint_function is not None:
@@ -187,6 +213,7 @@ def optimize_component_product_family_exhaustive(
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
+    variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
@@ -257,11 +284,21 @@ def optimize_component_product_family_exhaustive(
         Keyword arguments of ``family_constraint_function``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score (see :func:`component_cumulative_score`), for the
+        group coverage columns and the built-in common-design search. ``deficit_weight`` is a
+        scalar or one weight per product variant; each group column and each subset search uses
+        the weights of its members, in member order. Membership alone decides feasibility, so the
+        policy changes the solver guidance, witnesses, and starts, never a feasibility decision.
+        ``None`` uses unit weights and the default rules. It requires ``use_variant_score=True``.
+        A custom scorer runs once per scored batch; the observation reuse assumes that it is
+        deterministic.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Witness search of step 2: ``None`` for the default :func:`find_common_design`, its
         options, or a caller-supplied finder. The built-in search inherits ``constraint_function``,
-        ``constraint_options``, ``use_variant_score``, and ``feasibility_tolerance``. Options that
-        set those constraint or score fields raise ValueError. Options whose
+        ``constraint_options``, ``use_variant_score``, ``variant_score_policy``, and
+        ``feasibility_tolerance``. Options that set those constraint or score fields raise
+        ValueError. Options whose
         ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
         ``feasibility_tolerance`` also raise ValueError. One family run decides feasibility
         with one tolerance.
@@ -344,6 +381,7 @@ def optimize_component_product_family_exhaustive(
         family_constraint_function,
         family_constraint_options,
         use_variant_score,
+        variant_score_policy,
         common_design,
         feasibility_tolerance,
         reuse_observations,
@@ -404,6 +442,7 @@ def optimize_component_product_family_metaheuristic(
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
+    variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     rng: np.random.Generator | int | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
@@ -418,7 +457,14 @@ def optimize_component_product_family_metaheuristic(
     subproblem, as in :func:`optimize_component_product_family_exhaustive`. A group without a
     common-design witness gives the proposal positive infinity without a cost solve. A later
     proposal of the same assignment searches again, unless ``reuse_search_misses`` is set.
-    Finally, the selected assignment is solved (or read from this call's memo) and returned.
+    Finally, the selected assignment is solved (or read from this call's memo) and returned,
+    with ``final_status``, the outcome of that selected assignment.
+
+    A family without product variants (``regions=[]``) has nothing to search. The function
+    then checks every input that needs no region and returns the empty-family result: the
+    empty assignment, no design (cost ``+inf``, evidence reason ``"empty-family"``), no outer
+    output, zero counters, and ``final_status="empty-family"``. No callback runs: not the
+    cost, the metaheuristic, the constraints, or the finder.
 
     Without ``metaheuristic``, the built-in genetic algorithm runs with its default options of
     ten candidates and one hundred generations. A metaheuristic finds useful assignments within
@@ -430,7 +476,8 @@ def optimize_component_product_family_metaheuristic(
         ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
         region-width block per canonical group, in group-label order.
     regions : Sequence[RegionQuery]
-        One region per product variant, with one shared variable order and width.
+        One region per product variant, with one shared variable order and width. An empty
+        sequence gives the empty-family result.
     metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
         ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``. For ``n`` variants the
         integer bounds have ``n - 1`` entries: zeros and ``[1, 2, ..., n - 1]``. The objective and
@@ -455,10 +502,19 @@ def optimize_component_product_family_metaheuristic(
         Keyword arguments of ``family_constraint_function``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score (see :func:`component_cumulative_score`), for the
+        group coverage columns and the built-in common-design search. ``deficit_weight`` is a
+        scalar or one weight per product variant; each group column and each subset search uses
+        the weights of its members, in member order. Membership alone decides feasibility, so the
+        policy changes the solver guidance, witnesses, and starts, never a feasibility decision.
+        ``None`` uses unit weights and the default rules. It requires ``use_variant_score=True``.
+        A custom scorer runs once per scored batch; the observation reuse assumes that it is
+        deterministic.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Witness search, as in :func:`optimize_component_product_family_exhaustive`. Options that
-        set the constraint fields, ``use_variant_score=False``, or a ``feasibility_tolerance``
-        other than the default and the family value raise ValueError.
+        set the constraint fields, ``use_variant_score=False``, a ``variant_score_policy``, or a
+        ``feasibility_tolerance`` other than the default and the family value raise ValueError.
     rng : numpy.random.Generator | int | None
         Generator of the genetic algorithm. ``None`` creates an unseeded generator. An integer
         seed creates a new generator through ``numpy.random.default_rng``.
@@ -477,8 +533,12 @@ def optimize_component_product_family_metaheuristic(
     Returns
     -------
     MetaheuristicFamilyResult
-        Selected assignment and its verified design, metaheuristic output, diagnostics, and the
-        conclusive assignment and subset answers of this call.
+        Selected assignment and its verified design, metaheuristic output, diagnostics, the
+        conclusive assignment and subset answers of this call, and ``final_status``:
+        ``"feasible"`` when the selected assignment has a verified design,
+        ``"certified-infeasible"`` when the memo of the call stores it without a design (a
+        group is certified infeasible), ``"search-miss"`` otherwise, and ``"empty-family"``
+        for ``regions=[]``. ``diagnostics.elapsed_seconds`` stays ``None``.
 
     Raises
     ------
@@ -488,9 +548,22 @@ def optimize_component_product_family_metaheuristic(
     ValueError
         Regions, options, labels, residuals, or solver proposals are invalid.
     """
-    if not regions:
-        raise ValueError("at least one component candidate region is required")
     generator = np.random.default_rng(rng)
+    if not regions:
+        # Check every input that needs no region; the empty family runs no callback.
+        _family_subset_search(
+            regions,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            variant_score_policy,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
+        )
+        _genetic_options(metaheuristic, metaheuristic_options)
+        return _empty_family_result()
     problem = _ComponentFamilyProblem.start(
         regions,
         cost_function,
@@ -501,6 +574,7 @@ def optimize_component_product_family_metaheuristic(
         family_constraint_function,
         family_constraint_options,
         use_variant_score,
+        variant_score_policy,
         common_design,
         feasibility_tolerance,
         reuse_observations,
@@ -526,6 +600,7 @@ def optimize_component_product_family_metaheuristic_runs(
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
+    variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
@@ -549,7 +624,10 @@ def optimize_component_product_family_metaheuristic_runs(
         ``cost_function(design, assignment)`` returns the scalar family cost, as in
         :func:`optimize_component_product_family_metaheuristic`.
     regions : Sequence[RegionQuery]
-        One region per product variant, with one shared variable order and width.
+        One region per product variant, with one shared variable order and width. An empty
+        sequence gives one empty-family result per run, as
+        :func:`optimize_component_product_family_metaheuristic` does, without any model
+        callback; ``run_started`` is still called once per run.
     rngs : Sequence[numpy.random.Generator | int | None]
         Generator of each run, in run order; the number of entries is the number of runs.
         Each entry is converted once with ``numpy.random.default_rng``. An empty sequence
@@ -582,6 +660,15 @@ def optimize_component_product_family_metaheuristic_runs(
         Keyword arguments of ``family_constraint_function``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
+    variant_score_policy : DeficitScoringPolicy | None, default=None
+        Weights and rules of the variant score (see :func:`component_cumulative_score`), for the
+        group coverage columns and the built-in common-design search. ``deficit_weight`` is a
+        scalar or one weight per product variant; each group column and each subset search uses
+        the weights of its members, in member order. Membership alone decides feasibility, so the
+        policy changes the solver guidance, witnesses, and starts, never a feasibility decision.
+        ``None`` uses unit weights and the default rules. It requires ``use_variant_score=True``.
+        A custom scorer runs once per scored batch; the observation reuse assumes that it is
+        deterministic.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Witness search of every run, as in
         :func:`optimize_component_product_family_metaheuristic`. With
@@ -602,9 +689,9 @@ def optimize_component_product_family_metaheuristic_runs(
     Returns
     -------
     tuple[MetaheuristicFamilyResult, ...]
-        One result per generator, in run order. ``diagnostics.elapsed_seconds`` of each run
-        holds its wall-clock time in seconds, from the start of its search to its selected
-        assignment.
+        One result per generator, in run order, each with its ``final_status``.
+        ``diagnostics.elapsed_seconds`` of each run holds its wall-clock time in seconds, from
+        the start of its search to its selected assignment.
 
     Raises
     ------
@@ -652,11 +739,30 @@ def optimize_component_product_family_metaheuristic_runs(
     ``assignment_results`` instead of listed as certified infeasible. Its cost is positive
     infinity in both cases, so the genetic decisions do not change.
     """
-    if not regions:
-        raise ValueError("at least one component candidate region is required")
     if not isinstance(share_solved_assignments, bool):
         raise TypeError("share_solved_assignments must be a boolean")
     generators = [np.random.default_rng(rng) for rng in rngs]
+    if not regions:
+        # Check every input that needs no region; the empty family runs no model callback.
+        _family_subset_search(
+            regions,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            variant_score_policy,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
+        )
+        _genetic_options(metaheuristic, metaheuristic_options)
+        empty_results: list[MetaheuristicFamilyResult] = []
+        for run in range(len(generators)):
+            if run_started is not None:
+                run_started(run)
+            # As for a nonempty run, the run time starts after the progress callback.
+            empty_results.append(_empty_family_result(started=perf_counter()))
+        return tuple(empty_results)
     shared: dict[PatternKey, SubproblemResult] | None = {} if share_solved_assignments else None
 
     def start_run() -> _ComponentFamilyProblem:
@@ -680,6 +786,7 @@ def optimize_component_product_family_metaheuristic_runs(
             family_constraint_function,
             family_constraint_options,
             use_variant_score,
+            variant_score_policy,
             common_design,
             feasibility_tolerance,
             reuse_observations,
@@ -831,13 +938,164 @@ def _metaheuristic_run(
     memo = problem.search.memo
     if started is not None:
         memo.diagnostics.elapsed_seconds = perf_counter() - started
+    # The memo stores conclusive answers only: a design, or a certified-infeasible group. A
+    # selected assignment without a design that the memo does not hold is a search miss.
+    stored = memo.subproblems.get(assignment.groups)
+    final_status: FamilyFinalStatus
+    if selected.design is not None:
+        final_status = "feasible"
+    elif stored is not None and stored.design is None:
+        final_status = "certified-infeasible"
+    else:
+        final_status = "search-miss"
     return MetaheuristicFamilyResult(
         FamilyOptimizationCandidate(assignment, selected),
         outer_result.output,
         memo.diagnostics.snapshot(),
         memo.assignment_results(),
         memo.subset_results(),
+        final_status=final_status,
     )
+
+
+def _empty_family_result(*, started: float | None = None) -> MetaheuristicFamilyResult:
+    """Return the metaheuristic result of a family without product variants.
+
+    Parameters
+    ----------
+    started : float | None, default=None, keyword-only
+        ``time.perf_counter`` value at the start of the run. With a value, the diagnostics
+        record the elapsed seconds; ``None`` leaves ``elapsed_seconds`` unset.
+
+    Returns
+    -------
+    MetaheuristicFamilyResult
+        The empty assignment without a design (cost ``+inf``, evidence reason
+        ``"empty-family"``), no outer output, a read-only snapshot of zero counters, no
+        assignment or subset answers, and ``final_status="empty-family"``.
+    """
+    diagnostics = SearchDiagnostics()
+    if started is not None:
+        diagnostics.elapsed_seconds = perf_counter() - started
+    return MetaheuristicFamilyResult(
+        FamilyOptimizationCandidate(
+            AssignmentScheme(()),
+            SubproblemResult(
+                None, np.inf, evidence=SubproblemEvidence("none", reason="empty-family")
+            ),
+        ),
+        None,
+        diagnostics.snapshot(),
+        (),
+        (),
+        final_status="empty-family",
+    )
+
+
+def _family_subset_search(
+    regions: Sequence[RegionQuery],
+    constraint_function: VariantConstraint | None,
+    constraint_options: Mapping[str, object] | None,
+    use_variant_score: bool,
+    variant_score_policy: DeficitScoringPolicy | None,
+    common_design: CommonDesignOptions | CommonDesignFinder | None,
+    feasibility_tolerance: float,
+    reuse_observations: bool,
+    reuse_search_misses: bool,
+) -> tuple[_SubsetSearch, float, bool, DeficitScoringPolicy | None]:
+    """Check the region-free settings of a family call and start its witness search.
+
+    The function gives the built-in witness search the family constraints, score, and
+    tolerance. A caller-supplied finder is used as given. The built-in search reuses
+    observations only when both ``reuse_observations`` and its own option allow it. Options that
+    set their own constraint function, constraint options, ``use_variant_score=False``, or a
+    ``variant_score_policy`` raise ValueError, because the family operation defines these for the
+    witness search and for final verification alike. Options whose ``feasibility_tolerance``
+    differs from both the default ``1e-6`` and the family ``feasibility_tolerance`` raise
+    ValueError for the same reason. The default value counts as unset, because a dataclass field
+    cannot record whether the caller set it.
+
+    The witness search supplies the starts, gates the metaheuristic assignments (a group without a
+    witness costs infinity without a cost solve), and reports subset results as feasible. A second
+    tolerance there would give "feasible" two meanings in one result.
+
+    Every check here needs no region, so an empty family validates its settings with this
+    function too. No region classification and no callback runs.
+
+    Parameters
+    ----------
+    regions : Sequence[RegionQuery]
+        Candidate regions, one per product variant, with one shared dimension; can be empty.
+    constraint_function : VariantConstraint | None
+        Inequality constraint of one group design, or ``None``.
+    constraint_options : Mapping[str, object] | None
+        Keywords passed to ``constraint_function``.
+    use_variant_score : bool
+        Aggregation rule of the region scores; see :func:`component_cumulative_score`.
+    variant_score_policy : DeficitScoringPolicy | None
+        Weights and rules of the variant score, with a scalar weight or one weight per product
+        variant, or ``None``.
+    common_design : CommonDesignOptions | CommonDesignFinder | None
+        Witness-search settings, a caller finder, or ``None`` for the defaults.
+    feasibility_tolerance : float
+        Absolute residual allowance of the verification.
+    reuse_observations : bool
+        Whether the cost subproblems reuse exact observations; see
+        :func:`optimize_component_product_family_exhaustive`.
+    reuse_search_misses : bool
+        Whether repeated queries of a missed group reuse the stored miss.
+
+    Returns
+    -------
+    tuple[_SubsetSearch, float, bool, DeficitScoringPolicy | None]
+        Witness search with an empty memo, the validated tolerance, the validated observation
+        reuse flag, and the validated policy.
+
+    Raises
+    ------
+    ValueError
+        If the witness-search options set their own constraints, variant-score rule, policy, or a
+        tolerance that conflicts with the family tolerance. If the tolerance is invalid, the
+        policy comes with ``use_variant_score=False`` or with a custom score function of the
+        options, or its weight width is neither one nor the variant count. If the region
+        dimensions differ.
+    TypeError
+        If ``common_design`` has an unsupported form, a region is invalid, the policy has the
+        wrong type, or a flag is not a Boolean.
+    """
+    tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+    reuse = _validate_reuse_observations(reuse_observations)
+    policy = _validate_variant_score_policy(variant_score_policy, use_variant_score)
+    _check_variant_weight_width(policy, len(regions))
+    if common_design is None or isinstance(common_design, CommonDesignOptions):
+        settings = CommonDesignOptions() if common_design is None else common_design
+        if (
+            settings.constraint_function is not None
+            or settings.constraint_options is not None
+            or not settings.use_variant_score
+            or settings.variant_score_policy is not None
+        ):
+            raise ValueError(
+                "set constraint_function, constraint_options, use_variant_score, and "
+                "variant_score_policy on the family optimization; its common-design search "
+                "inherits them"
+            )
+        if settings.feasibility_tolerance not in (DEFAULT_FEASIBILITY_TOLERANCE, tolerance):
+            raise ValueError(
+                "set feasibility_tolerance on the family optimization; its common-design "
+                "search inherits it"
+            )
+        common_design = replace(
+            settings,
+            use_variant_score=use_variant_score,
+            variant_score_policy=policy,
+            constraint_function=constraint_function,
+            constraint_options=constraint_options,
+            feasibility_tolerance=tolerance,
+            reuse_observations=settings.reuse_observations and reuse,
+        )
+    search = _SubsetSearch.start(regions, common_design, reuse_search_misses=reuse_search_misses)
+    return search, tolerance, reuse, policy
 
 
 @dataclass(slots=True)
@@ -860,6 +1118,7 @@ class _ComponentFamilyProblem:
     family_constraint_function: FamilyConstraint | None
     family_constraint_options: Mapping[str, object] | None
     use_variant_score: bool
+    variant_score_policy: DeficitScoringPolicy | None
     feasibility_tolerance: float
     dimension: int
     reuse_observations: bool
@@ -879,30 +1138,21 @@ class _ComponentFamilyProblem:
         family_constraint_function: FamilyConstraint | None,
         family_constraint_options: Mapping[str, object] | None,
         use_variant_score: bool,
+        variant_score_policy: DeficitScoringPolicy | None,
         common_design: CommonDesignOptions | CommonDesignFinder | None,
         feasibility_tolerance: float,
         reuse_observations: bool,
         reuse_search_misses: bool,
     ) -> _ComponentFamilyProblem:
-        """Give the built-in witness search the family constraints, score, and tolerance.
+        """Check the settings of a nonempty family and prepare its problem.
 
-        A caller-supplied finder is used as given. The built-in search reuses observations only
-        when both ``reuse_observations`` and its own option allow it. Options that set their own
-        constraint function,
-        constraint options, or ``use_variant_score=False`` raise ValueError, because the family
-        operation defines these for the witness search and for final verification alike. Options
-        whose ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
-        ``feasibility_tolerance`` raise ValueError for the same reason. The default value counts
-        as unset, because a dataclass field cannot record whether the caller set it.
-
-        The witness search supplies the starts, gates the metaheuristic assignments (a group
-        without a witness costs infinity without a cost solve), and reports subset results as
-        feasible. A second tolerance there would give "feasible" two meanings in one result.
+        :func:`_family_subset_search` checks the region-free settings and starts the witness
+        search; this method adds the cost, the optimizer, and the region dimension.
 
         Parameters
         ----------
         regions : Sequence[RegionQuery]
-            Candidate regions, one per product variant, with one shared dimension.
+            Candidate regions, at least one, one per product variant, with one shared dimension.
         cost_function : FamilyCostFunction
             Family cost of a concatenated group design and its assignment.
         optimizer : BoundedOptimizer | callable
@@ -919,6 +1169,8 @@ class _ComponentFamilyProblem:
             Keywords passed to ``family_constraint_function``.
         use_variant_score : bool
             Aggregation rule of the region scores; see :func:`component_cumulative_score`.
+        variant_score_policy : DeficitScoringPolicy | None
+            Weights and rules of the variant score, or ``None``.
         common_design : CommonDesignOptions | CommonDesignFinder | None
             Witness-search settings, a caller finder, or ``None`` for the defaults.
         feasibility_tolerance : float
@@ -937,40 +1189,20 @@ class _ComponentFamilyProblem:
         Raises
         ------
         ValueError
-            If the witness-search options set their own constraints, variant-score rule, or a
-            tolerance that conflicts with the family tolerance. If the tolerance is invalid.
-            If the region dimensions differ.
+            As :func:`_family_subset_search`.
         TypeError
-            If ``common_design`` has an unsupported form or a region is invalid.
+            As :func:`_family_subset_search`.
         """
-        tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
-        reuse = _validate_reuse_observations(reuse_observations)
-        if common_design is None or isinstance(common_design, CommonDesignOptions):
-            settings = CommonDesignOptions() if common_design is None else common_design
-            if (
-                settings.constraint_function is not None
-                or settings.constraint_options is not None
-                or not settings.use_variant_score
-            ):
-                raise ValueError(
-                    "set constraint_function, constraint_options, and use_variant_score on the "
-                    "family optimization; its common-design search inherits them"
-                )
-            if settings.feasibility_tolerance not in (DEFAULT_FEASIBILITY_TOLERANCE, tolerance):
-                raise ValueError(
-                    "set feasibility_tolerance on the family optimization; its common-design "
-                    "search inherits it"
-                )
-            common_design = replace(
-                settings,
-                use_variant_score=use_variant_score,
-                constraint_function=constraint_function,
-                constraint_options=constraint_options,
-                feasibility_tolerance=tolerance,
-                reuse_observations=settings.reuse_observations and reuse,
-            )
-        search = _SubsetSearch.start(
-            regions, common_design, reuse_search_misses=reuse_search_misses
+        search, tolerance, reuse, policy = _family_subset_search(
+            regions,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            variant_score_policy,
+            common_design,
+            feasibility_tolerance,
+            reuse_observations,
+            reuse_search_misses,
         )
         return cls(
             search,
@@ -982,6 +1214,7 @@ class _ComponentFamilyProblem:
             family_constraint_function,
             family_constraint_options,
             use_variant_score,
+            policy,
             tolerance,
             regions[0].bounds.dimension,
             reuse,
@@ -1230,6 +1463,10 @@ class _ComponentFamilyProblem:
         constraint_function = self.constraint_function
         constraint_kwargs = dict(self.constraint_options or {})
         use_variant_score = self.use_variant_score
+        # Each group scores the regions of its members with the weights of its members.
+        group_policies = tuple(
+            _member_policy(self.variant_score_policy, members) for members in assignment.memberships
+        )
 
         def block_function(group: int) -> Callable[[FloatArray], tuple[float, FloatArray]]:
             """Return the function that scores one block of ``group`` and checks its residuals.
@@ -1271,7 +1508,8 @@ class _ComponentFamilyProblem:
                     group_regions[group], block[None, :], group_boxes[group]
                 )
                 score = _membership_signed(
-                    _aggregate_region_scores(scores, use_variant_score), inside
+                    _aggregate_region_scores(scores, use_variant_score, group_policies[group]),
+                    inside,
                 )
                 residual = (
                     np.empty(0, dtype=np.float64)

@@ -11,7 +11,7 @@ a certified result proves that a group is infeasible.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Never
 
 import numpy as np
@@ -19,6 +19,7 @@ import pytest
 from numpy.typing import NDArray
 
 from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.geometry import Box
 from designoptpy.sso import (
     AnalyticalRegion,
@@ -37,6 +38,7 @@ from designoptpy.sso.family import (
     CommonalityValidationResult,
     CommonDesignOptions,
     CommonDesignResult,
+    PolyhedralIntersection,
     RandomGroupingOptions,
     SearchOutcome,
     SubproblemResult,
@@ -45,10 +47,14 @@ from designoptpy.sso.family import (
     clique_compatible_groups,
     common_bounds,
     component_cumulative_score,
+    component_product_family_constraints,
     find_common_design,
     group_boxes,
     group_intervals,
     interval_commonality,
+    optimize_component_product_family_exhaustive,
+    optimize_component_product_family_metaheuristic,
+    polyhedral_intersection,
     random_compatible_groups,
     validate_component_commonality,
 )
@@ -500,6 +506,398 @@ def test_common_design() -> None:
     assert result.feasible
     assert result.design is not None
     assert 0.5 <= result.design[0] <= 1.0
+
+
+def test_common_design_reports_pooled_and_member_row_counts() -> None:
+    """The search reports its pooled rows and the rows that pass membership and the bounds.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The boxes ``[0, 2]`` and ``[1, 3]`` on the domain ``[0, 4]`` share ``[1, 2]``. Of the five
+    known designs ``0.5, 1.5, 2.5, 1.2, 3.5``, only ``1.5`` and ``1.2`` lie in both boxes, so the
+    pool has 5 rows and 2 member rows. A grouping of the two variants searches only the pair
+    (the whole group is the stored pair answer), so its diagnostics hold the same totals. An
+    empty known-design matrix gives an empty pool, so both counts are zero.
+
+    Regression: The counts are missing, they count rows outside a region, or an empty pool
+    raises.
+    """
+    domain = Box([0.0], [4.0])
+    regions = [
+        BoundingBoxRegion(domain, Box([0.0], [2.0])),
+        BoundingBoxRegion(domain, Box([1.0], [3.0])),
+    ]
+    options = CommonDesignOptions(
+        known_designs=np.array([[0.5], [1.5], [2.5], [1.2], [3.5]]),
+        check_existing_samples=False,
+        check_score_optimization=False,
+        check_with_linear_program=False,
+    )
+    result = find_common_design(regions, options)
+    assert result.feasible
+    assert (result.pooled_rows, result.pooled_member_rows) == (5, 2)
+    grouping = clique_compatible_groups(regions, common_design=options)
+    assert grouping.complete
+    diagnostics = grouping.diagnostics
+    assert (diagnostics.pooled_rows, diagnostics.pooled_member_rows) == (5, 2)
+    empty = find_common_design(regions, replace(options, known_designs=np.empty((0, 1))))
+    assert (empty.pooled_rows, empty.pooled_member_rows) == (0, 0)
+
+
+@dataclass(frozen=True)
+class _FixedScoreRegion:
+    """Region stub on ``[0, 1]`` that gives every row one fixed score and accepts it at ``<= 0``."""
+
+    score: float
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 1]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional unit box.
+        """
+        return Box([0.0], [1.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box outside which it accepts nothing.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Return the fixed score for every row, inside exactly when it is at most zero.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows; only their count is used.
+
+        Returns
+        -------
+        RegionClassification
+            Fixed membership labels and scores, one per row.
+        """
+        count = designs.shape[0]
+        return RegionClassification(
+            np.full(count, self.score <= 0.0), np.full(count, self.score, dtype=np.float64)
+        )
+
+
+@dataclass(frozen=True)
+class _ThresholdRegion:
+    """Region stub on ``[0, 10]`` that accepts ``x <= limit`` with the score ``x - limit``."""
+
+    limit: float
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 10]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional domain.
+        """
+        return Box([0.0], [10.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box outside which it accepts nothing.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Return the threshold membership and the signed distance to the limit.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows with one coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            ``x <= limit`` and ``x - limit`` per row.
+        """
+        return RegionClassification(designs[:, 0] <= self.limit, designs[:, 0] - self.limit)
+
+
+@dataclass(frozen=True)
+class _UnclassifiedRegion:
+    """Region stub on ``[0, 1]`` whose classification fails, to prove that none runs."""
+
+    @property
+    def bounds(self) -> Box:
+        """Return the declared domain ``[0, 1]``.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        Box
+            One-dimensional unit box.
+        """
+        return Box([0.0], [1.0])
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return no membership box.
+
+        No explicit arguments.
+
+        Returns
+        -------
+        None
+            The stub declares no box.
+        """
+        return None
+
+    def classify(self, designs: FloatArray) -> RegionClassification:
+        """Fail, because the test expects an input error before any classification.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows.
+
+        Returns
+        -------
+        RegionClassification
+            Never returns.
+
+        Raises
+        ------
+        AssertionError
+            Always.
+        """
+        raise AssertionError("a region was classified before the input check")
+
+
+@pytest.mark.parametrize(
+    ("scores", "policy", "use_variant_score", "expected"),
+    [
+        ((-1.0, -4.0), None, True, -2.0),
+        ((3.0, -4.0), None, True, 3.0),
+        ((-1.0, -4.0), DeficitScoringPolicy(deficit_weight=[2.0, 2.0]), True, -2.0),
+        ((3.0, -4.0), DeficitScoringPolicy(deficit_weight=[2.0, 2.0]), True, 6.0),
+        (
+            (-0.5, -1.0),
+            DeficitScoringPolicy(deficit_weight=[2.0, 1.0], score_good="worst-case"),
+            True,
+            -0.25,
+        ),
+        ((-2.0, -8.0, -np.inf), DeficitScoringPolicy(deficit_weight=[1.0, 1.0, 100.0]), True, -4.0),
+        ((-np.inf, -np.inf), None, True, -1.0),
+        (
+            (3.0, 1.0),
+            DeficitScoringPolicy(deficit_weight=[2.0, 1.0], score_bad="worst-case"),
+            True,
+            6.0,
+        ),
+        ((-1.0, -4.0), None, False, -1.0),
+    ],
+)
+def test_variant_score_policy_ranks_rows_without_changing_membership(
+    scores: tuple[float, ...],
+    policy: DeficitScoringPolicy | None,
+    use_variant_score: bool,
+    expected: float,
+) -> None:
+    """The weights and rules of the policy set the score magnitude; membership sets its sign.
+
+    Parameters
+    ----------
+    scores : tuple[float, ...]
+        Region score of one row in each region; a region accepts the row at a score ``<= 0``.
+    policy : DeficitScoringPolicy | None
+        Variant-score policy, or ``None`` for unit weights and the default rules.
+    use_variant_score : bool
+        Whether the variant-score transform applies.
+    expected : float
+        Membership-signed cumulative score.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A satisfying row scores ``-prod(|d_i| ** (w_i / sum(w_i)))``: ``[-1, -4]`` gives ``-2`` with
+    any equal weights, and ``[-2, -8, -inf]`` gives ``-4``, because the inactive ``-inf`` entry
+    and its weight drop out. A violating row scores ``norm(w_i * max(d_i, 0))``: ``[3, -4]`` gives
+    ``3``, and ``6`` with the weights ``[2, 2]``. ``"worst-case"`` takes the largest weighted
+    deficit: ``max(-0.5 / 2, -1 / 1) = -0.25`` and ``max(3 * 2, 1 * 1) = 6``. A row without an
+    active deficit scores ``-1``. Without the transform, the largest score ``-1`` remains. A row
+    inside every region is negative, any other row positive.
+
+    Regression: The weights or the rules are ignored, or a rule changes the sign of a score.
+    """
+    regions = [_FixedScoreRegion(score) for score in scores]
+    value = component_cumulative_score(
+        np.array([[0.5]]),
+        regions,
+        use_variant_score=use_variant_score,
+        variant_score_policy=policy,
+    )
+    np.testing.assert_allclose(value, [expected], rtol=1e-12, atol=0.0)
+
+
+def test_family_constraints_use_the_weights_of_each_group() -> None:
+    """Each group column of the family constraints uses the weights of its own members.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The regions accept ``x <= c_i`` for ``c = [2, 5, 3]`` and score ``x - c_i``. The weights are
+    ``[1, 2, 3]``, and the assignment ``(0, 1, 0)`` puts variants 0 and 2 in group 0. The block
+    ``x = 4`` of group 0 violates both member regions by ``[2, 1]``; with the member weights
+    ``[1, 3]``, the violation norm is ``sqrt(2**2 + 3**2) = sqrt(13)``. The block ``x = 1`` of
+    group 1 satisfies region 1 with the margin 4, so it scores ``-4``. The first weights
+    ``[1, 2]`` would give ``sqrt(8)``, and unit weights ``sqrt(5)``.
+
+    Regression: A group uses the first weights of the policy instead of its members' weights.
+    """
+    regions = [_ThresholdRegion(2.0), _ThresholdRegion(5.0), _ThresholdRegion(3.0)]
+    columns = component_product_family_constraints(
+        np.array([[4.0, 1.0]]),
+        regions,
+        AssignmentScheme((0, 1, 0)),
+        variant_score_policy=DeficitScoringPolicy(deficit_weight=[1.0, 2.0, 3.0]),
+    )
+    np.testing.assert_allclose(columns, [[np.sqrt(13.0), -4.0]], rtol=1e-12, atol=0.0)
+
+
+def _unused_cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+    """Fail when called, because the tests expect an input error before any cost evaluation.
+
+    Parameters
+    ----------
+    design : FloatArray
+        Packed group design.
+    assignment : AssignmentScheme
+        Assignment of the design.
+
+    Returns
+    -------
+    float
+        Never returns.
+
+    Raises
+    ------
+    AssertionError
+        Always.
+    """
+    raise AssertionError("the cost ran before the input check")
+
+
+@pytest.mark.parametrize(
+    ("configure", "message"),
+    [
+        (
+            lambda: CommonDesignOptions(
+                use_variant_score=False, variant_score_policy=DeficitScoringPolicy()
+            ),
+            "variant_score_policy requires use_variant_score=True",
+        ),
+        (
+            lambda: CommonDesignOptions(
+                score_function=lambda designs: np.zeros(designs.shape[0]),
+                variant_score_policy=DeficitScoringPolicy(),
+            ),
+            "variant_score_policy requires score_function=None",
+        ),
+        (
+            lambda: find_common_design(
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                CommonDesignOptions(
+                    variant_score_policy=DeficitScoringPolicy(deficit_weight=[1.0, 2.0, 3.0])
+                ),
+            ),
+            "deficit_weight must be a scalar or have one weight per region",
+        ),
+        (
+            lambda: optimize_component_product_family_exhaustive(
+                _unused_cost,
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                common_design=CommonDesignOptions(variant_score_policy=DeficitScoringPolicy()),
+            ),
+            "use_variant_score, and variant_score_policy on the family optimization",
+        ),
+        (
+            lambda: optimize_component_product_family_metaheuristic(
+                _unused_cost,
+                [_UnclassifiedRegion(), _UnclassifiedRegion()],
+                use_variant_score=False,
+                variant_score_policy=DeficitScoringPolicy(),
+            ),
+            "variant_score_policy requires use_variant_score=True",
+        ),
+    ],
+)
+def test_variant_score_policy_requires_the_default_variant_score(
+    configure: Callable[[], object], message: str
+) -> None:
+    """A policy that no score would use is an input error before any model work.
+
+    Parameters
+    ----------
+    configure : Callable[[], object]
+        Builds options or starts a search with one invalid policy configuration.
+    message : str
+        Expected part of the error message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The largest region score (``use_variant_score=False``) uses no weight and no scorer, and a
+    custom ``score_function`` replaces the variant score, so a policy would change nothing. A
+    weight vector must have one entry per region of the call. A family optimization defines the
+    score of its common-design search, so nested options must not set their own policy. The
+    regions fail when classified and the cost fails when called, so each error comes first.
+
+    Regression: A score input is silently ignored, or the check runs after model work.
+    """
+    with pytest.raises(ValueError, match=message):
+        configure()
 
 
 def test_empty_and_disjoint_regions_have_no_common_design() -> None:
@@ -3814,7 +4212,9 @@ def test_only_disjoint_regions_are_certified_infeasible() -> None:
     also with the default numerical search on. Caller rows ``x <= -0.5`` of the physical
     constraint exclude the whole square, so they prove emptiness of overlapping regions too.
     ``x + y <= 0.5`` and ``x + y >= 0.5`` share the line ``x + y = 0.5``, which has no volume:
-    the program cannot decide it, and the result must not be a certified emptiness.
+    the program cannot decide it (``s = 0``), and the result must not be a certified emptiness.
+    Its minimax point lies on that line, and both regions accept the points of the line, so the
+    check of the undecided point makes it the witness.
 
     Regression: Prevent a missing proof for separated regions and a false proof for touching
     regions.
@@ -3838,9 +4238,78 @@ def test_only_disjoint_regions_are_certified_infeasible() -> None:
     assert excluded.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
     touching = (_half_plane([0.5, 0.0], [-1.0, -1.0]), _half_plane([0.5, 0.0], [1.0, 1.0]))
     undecided = find_common_design(touching, _NO_NUMERICAL_SEARCH)
-    assert undecided.outcome is SearchOutcome.SEARCH_MISS
+    assert undecided.outcome is SearchOutcome.FEASIBLE
+    assert undecided.reason == "linear-program"
     assert undecided.linear_program is not None
     assert undecided.linear_program.decision == "undecided"
+    assert undecided.design is not None
+    np.testing.assert_allclose(np.sum(undecided.design), 0.5, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("constraint", "outcome", "reason"),
+    [
+        (
+            lambda x: np.array([x[0] - 0.4, 0.4 + 5e-7 - x[0]]),
+            SearchOutcome.FEASIBLE,
+            "linear-program",
+        ),
+        (lambda x: np.array([1.0]), SearchOutcome.SEARCH_MISS, "score-search-disabled"),
+    ],
+)
+def test_common_design_checks_the_point_of_an_undecided_linear_program(
+    constraint: Callable[[FloatArray], FloatArray],
+    outcome: SearchOutcome,
+    reason: str,
+) -> None:
+    """The minimax point of an undecided test becomes the witness only when it passes the check.
+
+    Parameters
+    ----------
+    constraint : Callable[[FloatArray], FloatArray]
+        Physical inequality residuals of one design.
+    outcome : SearchOutcome
+        Expected outcome of the search.
+    reason : str
+        Expected reason of the result.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The caller rows ``x0 <= 0.4`` and ``x0 >= 0.4 + 5e-7`` exclude each other by ``5e-7``,
+    below the allowance ``feasibility_tolerance = 1e-6``, so the test is undecided. Its minimax
+    point is ``0.4 + 2.5e-7``. (a) The physical constraint is the pair of rows itself: both
+    residuals are ``2.5e-7 <= 1e-6`` at that point, so it is a physically feasible witness.
+    (b) The physical constraint rejects every design, so the point fails the check, and the
+    search miss stands with the test evidence.
+
+    Regression: The point of an undecided test is ignored, or a point that fails the check
+    becomes a witness.
+    """
+    box = Box([0.0], [1.0])
+    result = find_common_design(
+        [BoundingBoxRegion(box, box)],
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            constraint_function=constraint,
+            feasibility_tolerance=1e-6,
+            physical_linear_inequalities=(
+                np.array([[1.0], [-1.0]]),
+                np.array([0.4, -(0.4 + 5e-7)]),
+            ),
+        ),
+    )
+    assert result.outcome is outcome and result.reason == reason
+    assert result.linear_program is not None
+    assert result.linear_program.decision == "undecided"
+    if outcome is SearchOutcome.FEASIBLE:
+        assert result.design is not None
+        np.testing.assert_allclose(result.design, [0.4 + 2.5e-7], rtol=0.0, atol=1e-9)
 
 
 def test_extreme_row_coefficients_give_no_false_decision() -> None:
@@ -3910,3 +4379,147 @@ def test_unsupported_region_class_skips_the_linear_program() -> None:
     assert result.outcome is SearchOutcome.SEARCH_MISS
     assert result.linear_program is not None
     assert result.linear_program.decision == "not-applicable"
+
+
+def _unit_interval_test(
+    dimension: int,
+    *,
+    inequalities: tuple[list[list[float]], list[float]] | None = None,
+    equalities: tuple[list[list[float]], list[float]] | None = None,
+    feasibility_tolerance: float = 1e-6,
+) -> PolyhedralIntersection:
+    """Run the linear-program test of one box region on the unit box with caller rows.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables; the region domain and box are ``[0, 1]**dimension``.
+    inequalities, equalities : tuple[list[list[float]], list[float]] | None
+        Caller rows ``(A, b)`` of ``A @ x <= b`` and ``(E, e)`` of ``E @ x = e``.
+    feasibility_tolerance : float, default=1e-6
+        Allowance of the caller rows.
+
+    Returns
+    -------
+    PolyhedralIntersection
+        Decision and evidence of the test.
+    """
+    box = Box(np.zeros(dimension), np.ones(dimension))
+    return polyhedral_intersection(
+        [BoundingBoxRegion(box, box)],
+        np.zeros(dimension),
+        np.ones(dimension),
+        physical_inequalities=None
+        if inequalities is None
+        else (np.asarray(inequalities[0]), np.asarray(inequalities[1])),
+        physical_equalities=None
+        if equalities is None
+        else (np.asarray(equalities[0]), np.asarray(equalities[1])),
+        feasibility_tolerance=feasibility_tolerance,
+    )
+
+
+def test_linear_program_accepts_caller_equality_rows() -> None:
+    """Caller equality rows hold exactly in the program and enter the emptiness certificate.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A. In ``[0, 1]**2`` with ``x0 + x1 = 0.5``, the point of the line farthest from the box faces
+    is ``[0.25, 0.25]``, at distance ``0.25``: ``s = -0.25`` and the decision is interior.
+    B. In ``[0, 1]`` with ``x0 <= 0.1`` and ``x0 = 0.6``, the equality fixes ``x0 = 0.6``, which
+    violates the inequality by ``0.5``: ``s = 0.5``. The multipliers ``y = 1`` and ``z = -1``
+    give ``g = 0`` and ``R = 0.1 - 0.6`` plus the allowances, so the certificate residual is
+    about ``-0.5`` and proves emptiness. The minimax point is ``[0.6]``.
+    C. ``x0 = 3`` has no solution in ``[0, 1]``: the program is infeasible, so the decision is
+    undecided without a point.
+
+    Regression: Equality rows are ignored, their multipliers are missing from the certificate,
+    or an infeasible program is reported as empty.
+    """
+    interior = _unit_interval_test(2, equalities=([[1.0, 1.0]], [0.5]))
+    assert interior.decision == "interior" and interior.equality_count == 1
+    assert interior.point is not None and interior.largest_normalized_residual is not None
+    np.testing.assert_allclose(interior.point, [0.25, 0.25], rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(interior.largest_normalized_residual, -0.25, rtol=0.0, atol=1e-9)
+    empty = _unit_interval_test(1, inequalities=([[1.0]], [0.1]), equalities=([[1.0]], [0.6]))
+    assert empty.decision == "empty" and empty.point is None
+    assert empty.minimax_point is not None and empty.largest_normalized_residual is not None
+    np.testing.assert_allclose(empty.minimax_point, [0.6], rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(empty.largest_normalized_residual, 0.5, rtol=0.0, atol=1e-9)
+    assert empty.certificate_residual is not None
+    np.testing.assert_allclose(empty.certificate_residual, -0.5, rtol=0.0, atol=1e-5)
+    infeasible = _unit_interval_test(1, equalities=([[1.0]], [3.0]))
+    assert infeasible.decision == "undecided"
+    assert infeasible.point is None and infeasible.minimax_point is None
+    with pytest.raises(ValueError, match="physical equality rows must have shape"):
+        _unit_interval_test(1, equalities=([[1.0, 1.0]], [0.5]))
+
+
+def test_caller_rows_receive_the_feasibility_allowance() -> None:
+    """A gap below the caller-row allowance is undecided; the same gap without it is empty.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Case D: ``x0 <= 0.4`` and ``x0 >= 0.4 + 5e-7`` exclude each other by ``5e-7``. The minimax
+    point is the middle of the gap, ``0.4 + 2.5e-7``, with ``s = 2.5e-7``. The physical check
+    accepts a residual up to ``feasibility_tolerance``, so with ``1e-6`` that point is a
+    physically feasible design, and no certificate may exclude it. With ``0`` the rows have only
+    their rounding allowance, and the certificate proves emptiness.
+
+    Regression: A certificate excludes a design that the physical check accepts within the
+    tolerance.
+    """
+    rows = ([[1.0], [-1.0]], [0.4, -(0.4 + 5e-7)])
+    allowed = _unit_interval_test(1, inequalities=rows)
+    exact = _unit_interval_test(1, inequalities=rows, feasibility_tolerance=0.0)
+    assert allowed.decision == "undecided" and exact.decision == "empty"
+    for test in (allowed, exact):
+        assert test.minimax_point is not None and test.largest_normalized_residual is not None
+        np.testing.assert_allclose(test.minimax_point, [0.4 + 2.5e-7], rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(test.largest_normalized_residual, 2.5e-7, rtol=0.0, atol=1e-9)
+    assert allowed.certificate_residual is not None and allowed.certificate_residual >= 0.0
+    assert exact.certificate_residual is not None and exact.certificate_residual < 0.0
+
+
+def test_linear_program_reports_the_minimax_point_of_empty_and_undecided_tests() -> None:
+    """The program point is kept as evidence of empty and undecided tests, not as a witness.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Case E: ``x0 <= 0.2`` and ``x0 >= 0.6`` violate each other by ``0.4``; the point of smallest
+    largest residual is the middle ``0.4`` with ``s = 0.2``, and the certificate proves
+    emptiness. Case F: ``x0 <= 0.4`` and ``x0 >= 0.4`` touch at ``0.4``, so ``s = 0`` and the test
+    cannot decide. In both cases ``point``, the Chebyshev center of an interior test, stays
+    ``None``.
+
+    Regression: The diagnostic point is dropped, or it is reported as an interior center.
+    """
+    empty = _unit_interval_test(1, inequalities=([[1.0], [-1.0]], [0.2, -0.6]))
+    touching = _unit_interval_test(1, inequalities=([[1.0], [-1.0]], [0.4, -0.4]))
+    assert empty.decision == "empty" and touching.decision == "undecided"
+    for test, residual in ((empty, 0.2), (touching, 0.0)):
+        assert test.point is None
+        assert test.minimax_point is not None and test.largest_normalized_residual is not None
+        np.testing.assert_allclose(test.minimax_point, [0.4], rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(test.largest_normalized_residual, residual, rtol=0.0, atol=1e-9)

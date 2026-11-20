@@ -32,6 +32,9 @@ type PatternKey = tuple[int, ...]
 # One completion vocabulary for the family searches: the run finished, the evaluation budget
 # stopped it, or the caller's cancellation predicate stopped it.
 type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
+# Outcome of the assignment that a metaheuristic family search selected: the vocabulary of
+# SearchOutcome, plus the family without product variants.
+type FamilyFinalStatus = Literal["feasible", "certified-infeasible", "search-miss", "empty-family"]
 type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
     "invalid-design",
@@ -233,13 +236,24 @@ class CommonDesignResult(ImmutableArrayRecord):
         Evidence of the linear-program intersection test of
         :func:`~designoptpy.sso.family.find_common_design` (step 5), or ``None`` when it did not
         run.
+    pooled_rows : int, default=0, keyword-only
+        Rows that step 2 of :func:`~designoptpy.sso.family.find_common_design` scored: the
+        known designs plus the retained inside samples. Zero when step 2 scored nothing (no
+        regions, disjoint bounds, an empty pool, or cancellation before the scoring). A
+        caller-supplied finder reports its own count.
+    pooled_member_rows : int, default=0, keyword-only
+        Pooled rows inside the exact common bounds whose signed score is at most zero, counted
+        before the physical check. With the default score, every region accepts such a row; a
+        custom ``score_function`` must also be at most zero. They are the candidates of the
+        physical check, so without a physical constraint each of them is a verified witness.
+        At most ``pooled_rows``.
 
     Raises
     ------
     TypeError
         outcome is neither a SearchOutcome nor None.
     ValueError
-        The outcome, design, bounds, or evaluations fields are inconsistent.
+        The outcome, design, bounds, evaluations, or pooled-row fields are inconsistent.
     """
 
     feasible: bool
@@ -253,19 +267,21 @@ class CommonDesignResult(ImmutableArrayRecord):
     certificate: object | None = None
     evidence: SubproblemEvidence | None = None
     linear_program: PolyhedralIntersection | None = None
+    pooled_rows: int = field(default=0, kw_only=True)
+    pooled_member_rows: int = field(default=0, kw_only=True)
 
     def __post_init__(self) -> None:
         """Check outcome consistency, then store read-only copies of the design and bounds.
 
         No call-time inputs.
 
-        The method reads ``evaluations``, ``feasible``, ``outcome``, optional ``design``, and
-        optional paired bounds. Evaluations are nonnegative. The method infers an absent
-        outcome from feasibility; a supplied outcome must agree with it. Feasibility requires
-        a finite design. Bounds are ordered equal-width finite vectors and match a retained
-        design. The method stores independent read-only evidence. This validates
-        representation; it does not establish the truth of a caller-supplied infeasibility
-        certificate.
+        The method reads ``evaluations``, the pooled-row counts, ``feasible``, ``outcome``,
+        optional ``design``, and optional paired bounds. Evaluations are nonnegative, and
+        ``0 <= pooled_member_rows <= pooled_rows``. The method infers an absent outcome from
+        feasibility; a supplied outcome must agree with it. Feasibility requires a finite
+        design. Bounds are ordered equal-width finite vectors and match a retained design. The
+        method stores independent read-only evidence. This validates representation; it does
+        not establish the truth of a caller-supplied infeasibility certificate.
 
         Returns
         -------
@@ -274,6 +290,8 @@ class CommonDesignResult(ImmutableArrayRecord):
         """
         if self.evaluations < 0:
             raise ValueError("evaluations must be nonnegative")
+        if not 0 <= self.pooled_member_rows <= self.pooled_rows:
+            raise ValueError("pooled_member_rows must lie in [0, pooled_rows]")
         outcome = self.outcome
         if outcome is None:
             outcome = SearchOutcome.FEASIBLE if self.feasible else SearchOutcome.SEARCH_MISS
@@ -459,6 +477,9 @@ class SearchDiagnostics:
     design_point_evaluations : int
         Scored design rows in common-design searches. Random grouping instead counts row-region
         classification cells.
+    pooled_rows, pooled_member_rows : int
+        Sums of ``CommonDesignResult.pooled_rows`` and ``CommonDesignResult.pooled_member_rows``
+        over the common-design searches performed. Reused stored answers add nothing.
     cache_hits : int
         Conclusive answers reused from the per-call memo, or from the solved assignments of
         earlier runs when runs share them.
@@ -482,6 +503,8 @@ class SearchDiagnostics:
     assignment_evaluations: int = 0
     common_design_evaluations: int = 0
     design_point_evaluations: int = 0
+    pooled_rows: int = 0
+    pooled_member_rows: int = 0
     cache_hits: int = 0
     failed_superset_prunes: int = 0
     backtracking_steps: int = 0
@@ -911,6 +934,16 @@ class MetaheuristicFamilyResult:
         assignments. Assignments whose group search missed are not listed.
     subset_results : tuple[SubsetResult, ...]
         Conclusive common-design answers of this run.
+    final_status : {"feasible", "certified-infeasible", "search-miss", "empty-family"}
+        Outcome of the selected assignment, keyword-only. ``"feasible"``: the selected
+        candidate has a verified design. ``"certified-infeasible"``: the memo of the run stores
+        the selected assignment without a design, because one of its groups is certified
+        infeasible (its ``assignment_results`` entry is ``CERTIFIED_INFEASIBLE``).
+        ``"search-miss"``: neither, for example a group whose witness search missed, or a cost
+        solve whose points all failed verification; this proves nothing about the assignment.
+        ``"empty-family"``: the family has no product variant, so the search ran no model
+        callback. The status describes the selected assignment only, not the best assignment
+        that the search evaluated.
     """
 
     candidate: FamilyOptimizationCandidate
@@ -918,6 +951,7 @@ class MetaheuristicFamilyResult:
     diagnostics: SearchDiagnostics
     assignment_results: tuple[AssignmentResult, ...] = ()
     subset_results: tuple[SubsetResult, ...] = ()
+    final_status: FamilyFinalStatus = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

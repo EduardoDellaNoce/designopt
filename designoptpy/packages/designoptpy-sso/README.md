@@ -157,6 +157,8 @@ These adapters implement the protocol:
   Such a row gets `+inf` in every deficit column of its group, and `*_prediction_range_valid` in the metadata marks the in-range rows.
   The `SurrogateMapping` documentation gives the recipe for the box of the training designs that satisfy the limits.
   The box screens prediction range; it does not certify accuracy.
+  A range needs the model of its group, because a default deficit has no prediction to restrict:
+  a range without its model raises `ValueError("performance_trusted_range requires a performance model")` or `ValueError("physical_trusted_range requires a physical model")` at construction.
 - `MultiFidelityEvaluator` evaluates a fast model and sends selected rows to an expensive model.
 - `CompensationEvaluator` optimizes compensating variables for each fixed design.
 
@@ -1344,7 +1346,12 @@ The example [`product_family_design.py`](../../examples/simple_examples/product_
 `iter_assignment_schemes`, `iter_binary_vectors`, and `iter_commonality_patterns` yield results one at a time in the order of the eager functions.
 The eager functions `all_assignment_schemes`, `all_binary_vectors`, and `all_commonality_patterns` have no item cap.
 They cost time and memory proportional to the result size, for example `bell_number(n) * n` entries for assignments, and raise `MemoryError` when the result does not fit.
-Estimate the count first, or consume a prefix of an iterator with `itertools.islice`.
+Estimate the count first.
+`enumerate_assignment_schemes(n, order="by-groups", evaluation_budget=None)` bounds the work instead.
+Its `evaluation_budget` limits the visited search states, the unit of `restricted_assignment_schemes`: a search state is one partial assignment, counted when the search enters it.
+It returns an `AssignmentEnumeration` with `schemes`, `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and `visited_states`.
+A budget stop returns a prefix of the complete enumeration in the same order, without a checkpoint for resumption.
+A prefix of an iterator, taken with `itertools.islice`, bounds only the number of returned items.
 
 Common-design search records a `SearchOutcome` on `CommonDesignResult`:
 
@@ -1365,12 +1372,24 @@ Certificates of `find_common_design`:
   with each row scaled by its largest coefficient and then by its norm: minimize `s` subject to every normalized row residual and every box-face distance at most `s`.
   Its solution is the Chebyshev center, the center of the largest inscribed ball. `s < 0` gives a point far from every boundary, which is verified like any witness (reason `linear-program`).
   Otherwise the LP multipliers `y >= 0` are checked as a Farkas certificate in design units: for the rows `P @ x <= q`, `M = sum(min(g * lower, g * upper))` with `g = y @ P` bounds `g @ x` from below over the box,
-  so `M > y @ q` proves that no design satisfies every row. Each plane row is relaxed by the largest rounding allowance of its membership test,
-  and the check adds a rounding allowance of `(n_rows + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
-- An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
+  so `M > y @ (q + delta)` proves that no accepted design satisfies every row. Each plane row is relaxed by the largest rounding allowance of its membership test,
+  and each caller row by `feasibility_tolerance` plus the rounding allowance `K * eps * (|A_row| @ reach + |b|)`, with `K = max(10, d + 2)` and `reach = max(|lower|, |upper|)`.
+  The check adds a rounding allowance of `(n_rows + n_equalities + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
+  The LP point of every optimum is kept as `minimax_point`: the design whose largest normalized residual `s` is smallest. It equals the center for an interior decision.
+- An intersection of zero volume, such as two regions that touch along one plane, is undecided (`s = 0`).
+  The minimax point of an undecided test is checked like any witness: a membership-signed score at most zero, the exact common bounds, and physical residuals at most `feasibility_tolerance`.
+  So a point on a shared plane that every region accepts becomes the witness (reason `linear-program`, `linear_program.decision == "undecided"`); otherwise the search miss stands.
+  The same holds for a system that is empty only by a margin below the allowance of its caller rows: its point can be a physically feasible design.
+  The check trusts no LP output, so a verified point cannot be false. It costs at most one scored row and one physical call per undecided test.
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
-  `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
-  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, the certificate residual,
+  `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies within `feasibility_tolerance` (`A @ x - b <= feasibility_tolerance`),
+  for example component hull facets, whose physical residual is the facet residual.
+  A system that is empty only by a margin below this allowance is undecided, because the physical check accepts a design that violates a row by up to the tolerance.
+  `polyhedral_intersection` itself also accepts caller equality rows `physical_equalities=(E, e)`. They hold exactly in the LP, and the certificate adds `z @ E` to `g` and `z @ e + |z| @ delta_e` to its bound,
+  with multipliers `z` of any sign and the allowance `delta_e = feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)`.
+  An equality system without a solution in the box gives an undecided test without a point. An interior point meets the equality rows only up to the LP solver tolerance,
+  so check `|E @ x - e| <= feasibility_tolerance` before you use it. `find_common_design` passes no equality rows.
+  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, equality count, LP status, the optimal `s`, the minimax point, the certificate residual,
   and for an empty decision the candidate infeasible `core`: the regions that own a row with a positive multiplier or set a bound that the check uses.
 - `store_certificate_core` (default `False`) makes a family subset search prove that core again with its own common bounds.
   A checked core certificate is stored, so it prunes every later superset of the core, for example in the top-down exhaustive traversal.
@@ -1380,8 +1399,9 @@ Certificates of `find_common_design`:
   A certificate then ends the search without the score solve; other decisions continue as before, and step 5 reuses the test.
   It needs the default `score_optimizer` and no `cancellation`. Certified outcomes stay the same, but `evaluations` fall and `evidence` is `None`.
   Caller rows that wrongly exclude a physically feasible design make the early certificate win where the score search could find a witness.
-- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified Chebyshev center instead of running the score search.
-  This reduces search thoroughness: the center is not the design with the best score, so witnesses and the starts of later cost solves change.
+- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified point of the test instead of running the score search:
+  the Chebyshev center of an interior test or the minimax point of an undecided test. A point that fails the check continues with the score search.
+  This reduces search thoroughness: the point is not the design with the best score, so witnesses and the starts of later cost solves change.
 
 The score search of `find_common_design` runs one local solve.
 
@@ -1391,6 +1411,9 @@ Start and objective:
 - The selected pooled row is the best verified known design or retained sample. When no row passes, it is the first pooled row.
   The physical check of the pooled rows visits the membership-valid rows in ranking order and stops at the first pass,
   because no later row can be selected. `constraint_function` therefore does not run on the later rows, and their errors do not surface.
+- `CommonDesignResult.pooled_rows` counts the scored pooled rows (known designs plus retained inside samples), and `pooled_member_rows` the pooled rows inside the exact common bounds with a signed score at most zero, before the physical check.
+  These are the candidates of the physical check; without a physical constraint each of them is a verified witness. Both are zero when the search scores no pool.
+  The count of physically passing rows does not exist, because the check stops at the first pass. `SearchDiagnostics` sums both counts over the searches of a family call; reused answers add nothing.
 - The objective is the membership-signed cumulative score: `-|s|` inside every region and `max(|s|, tiny)` outside.
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.
@@ -1429,10 +1452,26 @@ Passing the common-design search:
   - `None` selects `find_common_design` with default options.
   - A `CommonDesignOptions` record selects `find_common_design` with those options.
   - A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
-- The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, and `feasibility_tolerance` for the whole family problem.
+- The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, `variant_score_policy`, and `feasibility_tolerance` for the whole family problem.
   Their built-in common-design search inherits these values.
   It reuses observations only when both the family `reuse_observations` and its own option allow it.
-- Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
+- Options that set the constraint fields, `use_variant_score=False`, or a `variant_score_policy` therefore raise `ValueError`.
+
+Variant-score weights and rules:
+
+- `variant_score_policy` (a `designoptpy.core.DeficitScoringPolicy`, default `None`) sets the weights and the good and bad rules of the variant score.
+  `component_cumulative_score`, `CommonDesignOptions`, `component_product_family_constraints`, and the three component optimizers take it.
+  With region scores `d_i` (inactive `-inf` entries dropped) and weights `w_i`, a satisfying row scores `-prod(|d_i| ** (w_i / sum(w_i)))` (`"geometric-mean"`, the default) and a violating row `norm(w_i * max(d_i, 0))` (`"euclidean-norm"`, the default).
+  `"worst-case"` takes the largest weighted deficit. A custom scorer runs once per scored batch.
+- Membership alone decides feasibility: the sign of the score follows region membership, whatever the policy. The policy changes rankings, solver guidance, starts, and witnesses.
+  The good score is invariant to a common factor of the weights; the violation norm is not.
+- `deficit_weight` is a scalar or one weight per region of the call: the supplied regions of `component_cumulative_score` and `find_common_design`, or the product variants of `clique_compatible_groups`, `validate_component_commonality`, and the family optimizers.
+  Each subset search, witness check, and group coverage column uses the weights of its members, in member order. A scalar applies unchanged to every subset.
+  For example, weights `[1, 2, 3]` and the assignment `(0, 1, 0)` give the group of variants 0 and 2 the weights `[1, 3]`.
+- In `find_common_design`, the policy reaches the solver objective, the membership inequality, the `"cumulative"` ranking of the pooled rows, and the comparison of the refinement with the retained witness.
+- A policy together with `use_variant_score=False` or a custom `score_function`, or with a weight width other than one and the region count, raises `ValueError` before any region classification.
+  The observation reuse of the searches assumes deterministic scorers.
+- `random_compatible_groups` keeps its fixed default cumulative score and takes no policy.
   Options whose `feasibility_tolerance` differs from both the default `1e-6` and the family `feasibility_tolerance` raise `ValueError` too. The default counts as unset.
 - One family run decides feasibility with one tolerance: the witness search supplies the starts, gates metaheuristic assignments, and reports subset results as feasible.
 
@@ -1458,6 +1497,14 @@ Memoization:
   After a cancellation request through `CommonDesignOptions.cancellation`, a run reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).
+- `MetaheuristicFamilyResult.final_status` names the outcome of the selected assignment: `"feasible"` (it has a verified design),
+  `"certified-infeasible"` (the memo of the call stores it without a design, because one of its groups is certified infeasible), `"search-miss"` (neither; this proves nothing),
+  or `"empty-family"`. The status describes the selected assignment only, not the best assignment that the search evaluated.
+- A family without product variants (`regions=[]`) is valid for the two metaheuristic functions.
+  They check every input that needs no region (tolerance, flags, the `common_design` form and its nested rules, `variant_score_policy`, the outer-search options, and `rng`),
+  then return the empty assignment without a design (cost `+inf`, evidence reason `"empty-family"`), zero counters, and `final_status="empty-family"`.
+  No cost, metaheuristic, constraint, or finder callback runs. The runs function returns one such result per generator and still calls `run_started` per run.
+  The exhaustive optimizers keep their `ValueError` for zero regions.
 
 Constraint functions:
 
@@ -1527,6 +1574,7 @@ Commonality validation and restricted assignments:
   After a budget stop, `complete` is false, `stop_reason` is `"evaluation-budget"`, and `next_pattern` names the next check.
 - `restricted_assignment_schemes` returns only assignments whose groups match allowed pattern rows exactly.
   Its `evaluation_budget` limits the visited search states, shared across component types.
+  Its `order` is `"by-groups"` (default: increasing group count, then labels) or `"restricted-growth"` (depth-first generation order), as for `iter_assignment_schemes`, `all_assignment_schemes`, and `enumerate_assignment_schemes`. Other spellings raise `ValueError`.
   It returns a `RestrictedAssignmentEnumeration` with `schemes`, `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and `visited_states`. Component types after a stop receive empty scheme tuples.
   An empty pattern matrix returns no assignment schemes.
 - The genetic assignment trace starts with the initial population at index zero.

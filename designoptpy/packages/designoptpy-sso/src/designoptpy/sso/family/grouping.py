@@ -53,10 +53,12 @@ from designoptpy.sso.family.common_design import (
     all_inclusive_bounds,
     common_bounds,
 )
-from designoptpy.sso.family.search_adapters import (
+from designoptpy.sso.family.polyhedral import (
     DEFAULT_FEASIBILITY_TOLERANCE,
-    _inequality_values,
     _validate_feasibility_tolerance,
+)
+from designoptpy.sso.family.search_adapters import (
+    _inequality_values,
 )
 from designoptpy.sso.family.search_state import (
     CliqueGroupingResult,
@@ -311,7 +313,9 @@ def clique_compatible_groups(
     regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default, options, or a finder.
+        Common-design search: ``None`` for the default, options, or a finder. The
+        ``variant_score_policy`` of the options takes a scalar weight or one weight per product
+        variant; each subset search uses the weights of its members.
     options : CliqueSearchOptions | None
         Method, automatic thresholds, evaluation budget, and cancellation.
 
@@ -330,7 +334,8 @@ def clique_compatible_groups(
     TypeError
         A region or ``common_design`` lacks the required capability.
     ValueError
-        Region data or a claimed witness is invalid, or no singleton witness exists.
+        Region data or a claimed witness is invalid, no singleton witness exists, or the
+        weight width of the variant-score policy matches neither one nor the variant count.
 
     Notes
     -----
@@ -950,7 +955,9 @@ def validate_component_commonality(
     regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
-        Common-design search: ``None`` for the default, options, or a finder.
+        Common-design search: ``None`` for the default, options, or a finder. The
+        ``variant_score_policy`` of the options takes a scalar weight or one weight per product
+        variant; each subset search uses the weights of its members.
     evaluation_budget : int | None, default=None
         Maximum number of explicit pattern checks. Pruned patterns are free. ``None`` means
         no limit.
@@ -969,7 +976,8 @@ def validate_component_commonality(
         A region or ``common_design`` lacks the required capability, or the budget is not an
         integer.
     ValueError
-        Region data, a claimed witness, or the budget is invalid.
+        Region data, a claimed witness, or the budget is invalid, or the weight width of the
+        variant-score policy matches neither one nor the variant count.
 
     Notes
     -----

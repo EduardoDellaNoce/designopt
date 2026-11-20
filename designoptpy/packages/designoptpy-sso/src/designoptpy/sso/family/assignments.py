@@ -8,7 +8,7 @@ component design. Mathematically, an assignment is a set partition of the varian
 This module covers the complete discrete assignment space:
 
 - counting partitions with Stirling and Bell numbers;
-- enumerating every partition, eagerly or one at a time;
+- enumerating every partition, eagerly, one at a time, or within a budget of search states;
 - enumerating binary vectors and commonality patterns;
 - restricting partitions to allowed commonality patterns;
 - relabeling arbitrary group labels in canonical order;
@@ -22,11 +22,16 @@ an existing label or the next unused label. Each partition therefore has exactly
 The number of partitions of ``n`` variants is the Bell number ``B(n)``. It grows faster than
 exponentially: ``B(10) = 115975`` and ``B(15) = 1382958545``. A complete eager enumeration has no
 item cap: it costs time and memory proportional to ``B(n) * n`` and raises ``MemoryError`` when the
-result does not fit. Estimate the count with :func:`bell_number` first, or consume a prefix of an
-``iter_*`` generator with :func:`itertools.islice`. Restricted searches prune a partial assignment
-as soon as one of its groups cannot become an allowed pattern. They can therefore solve cases
-whose Bell number is far too large to enumerate. Their ``evaluation_budget`` limits the
-visited search states and returns the schemes found so far with an explicit completion flag.
+result does not fit. Estimate the count with :func:`bell_number` first.
+:func:`enumerate_assignment_schemes` bounds the work instead: its ``evaluation_budget`` limits the
+visited search states, and its result says whether the enumeration is complete. A prefix of an
+``iter_*`` generator, taken with :func:`itertools.islice`, bounds only the number of returned
+items. Restricted searches prune a partial assignment as soon as one of its groups cannot become
+an allowed pattern. They can therefore solve cases whose Bell number is far too large to
+enumerate. Their ``evaluation_budget`` limits the visited search states, in the same unit, and
+returns the schemes found so far with an explicit completion flag. The two enumeration orders are
+``"by-groups"`` (increasing group count, then labels) and ``"restricted-growth"`` (depth-first
+generation order).
 
 Functions that accept a single pattern matrix describe one component type. A sequence of matrices
 describes independent component types, which share one evaluation budget.
@@ -46,7 +51,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.arrays import BoolArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.validation import validate_integer
 
-type OrderMode = Literal["by_groups", "rgs"]
+type OrderMode = Literal["by-groups", "restricted-growth"]
 type EnumerationStopReason = Literal["completed", "evaluation-budget"]
 
 
@@ -242,6 +247,34 @@ class RestrictedAssignmentEnumeration[SchemesT]:
     visited_states: int
 
 
+@dataclass(frozen=True, slots=True)
+class AssignmentEnumeration:
+    """Schemes of a budgeted unrestricted enumeration and the completion status of that search.
+
+    :func:`enumerate_assignment_schemes` returns this record. A finite evaluation budget can stop
+    the search before it visits every search state. The schemes found until then are a prefix
+    of the complete enumeration in the requested order.
+
+    Attributes
+    ----------
+    schemes : tuple[AssignmentScheme, ...]
+        Canonical schemes found, in the order of :func:`iter_assignment_schemes`.
+    complete : bool
+        Whether the search visited every state, so that ``schemes`` holds every partition. It
+        describes the requested work only.
+    stop_reason : {"completed", "evaluation-budget"}
+        Why the search ended.
+    visited_states : int
+        Search states entered. A search state is one partial assignment: a restricted-growth
+        prefix of length one or more. The empty partition of zero variants is one state.
+    """
+
+    schemes: tuple[AssignmentScheme, ...]
+    complete: bool
+    stop_reason: EnumerationStopReason
+    visited_states: int
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class AssignmentVectorization(ImmutableArrayRecord):
     """Packed pattern-row values for one or more assignment schemes of one component type.
@@ -320,10 +353,10 @@ def _validate_evaluation_budget(value: int | None, name: str) -> int | None:
 
 
 def _normalize_order_mode(order: str) -> OrderMode:
-    """Return ``"by_groups"`` or ``"rgs"``; reject every other spelling.
+    """Return ``"by-groups"`` or ``"restricted-growth"``; reject every other spelling.
 
-    ``"by_groups"`` sorts assignments by group count, then by labels.
-    ``"rgs"`` keeps the depth-first restricted-growth generation order.
+    ``"by-groups"`` sorts assignments by group count, then by labels.
+    ``"restricted-growth"`` keeps the depth-first restricted-growth generation order.
     Both orders contain the same assignments.
 
     Parameters
@@ -334,18 +367,18 @@ def _normalize_order_mode(order: str) -> OrderMode:
     Returns
     -------
     OrderMode
-        ``"by_groups"`` or ``"rgs"``.
+        ``"by-groups"`` or ``"restricted-growth"``.
 
     Raises
     ------
     ValueError
         If ``order`` is another value.
     """
-    if order == "by_groups":
-        return "by_groups"
-    if order == "rgs":
-        return "rgs"
-    raise ValueError("order must be 'by_groups' or 'rgs'")
+    if order == "by-groups":
+        return "by-groups"
+    if order == "restricted-growth":
+        return "restricted-growth"
+    raise ValueError("order must be 'by-groups' or 'restricted-growth'")
 
 
 def _pattern_matrix(value: object, name: str = "patterns") -> BoolArray:
@@ -664,12 +697,12 @@ def _restricted_growth_strings(
 def iter_assignment_schemes(
     n_variants: int,
     *,
-    order: OrderMode = "by_groups",
+    order: OrderMode = "by-groups",
 ) -> Iterator[AssignmentScheme]:
     """Yield every set partition once, without storing the complete collection.
 
     Generate restricted-growth strings by depth-first search and yield one canonical assignment at
-    a time. ``"by_groups"`` runs one pruned search per group count, from one group to
+    a time. ``"by-groups"`` runs one pruned search per group count, from one group to
     ``n_variants`` groups. The iterator does not compute a Bell number first, so a caller can
     consume a short prefix of a huge space, for example with :func:`itertools.islice`.
 
@@ -677,9 +710,9 @@ def iter_assignment_schemes(
     ----------
     n_variants : int
         Number of product variants in each assignment.
-    order : {"by_groups", "rgs"}
-        ``"by_groups"`` yields increasing group count, then label order. ``"rgs"`` yields
-        restricted-growth generation order.
+    order : {"by-groups", "restricted-growth"}
+        ``"by-groups"`` yields increasing group count, then label order.
+        ``"restricted-growth"`` yields restricted-growth generation order.
 
     Yields
     ------
@@ -703,7 +736,7 @@ def iter_assignment_schemes(
     strings: Iterator[tuple[int, ...]]
     if n_variants == 0:
         strings = iter(((),))
-    elif normalized_order == "rgs":
+    elif normalized_order == "restricted-growth":
         strings = _restricted_growth_strings(n_variants)
     else:
         strings = (
@@ -718,7 +751,7 @@ def iter_assignment_schemes(
 def all_assignment_schemes(
     n_variants: int,
     *,
-    order: OrderMode = "by_groups",
+    order: OrderMode = "by-groups",
 ) -> tuple[AssignmentScheme, ...]:
     """Return every set partition of ``n_variants`` as restricted-growth strings.
 
@@ -729,8 +762,9 @@ def all_assignment_schemes(
     ----------
     n_variants : int
         Number of product variants in each assignment.
-    order : {"by_groups", "rgs"}
-        ``"by_groups"`` sorts by group count, then labels. ``"rgs"`` keeps generation order.
+    order : {"by-groups", "restricted-growth"}
+        ``"by-groups"`` sorts by group count, then labels. ``"restricted-growth"`` keeps
+        generation order.
 
     Returns
     -------
@@ -749,12 +783,112 @@ def all_assignment_schemes(
     Notes
     -----
     Time and memory grow as ``B(n_variants) * n_variants``: ``B(10) = 115975``, ``B(13)`` is
-    about 2.8e7, and ``B(15)`` about 1.4e9. Check :func:`bell_number` before a large request, or
-    consume a prefix of :func:`iter_assignment_schemes`.
+    about 2.8e7, and ``B(15)`` about 1.4e9. Check :func:`bell_number` before a large request.
+    :func:`enumerate_assignment_schemes` bounds the work with a state budget and reports
+    whether the result is complete; a prefix of :func:`iter_assignment_schemes` bounds only the
+    number of returned schemes.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
     order = _normalize_order_mode(order)
     return tuple(iter_assignment_schemes(n_variants, order=order))
+
+
+def enumerate_assignment_schemes(
+    n_variants: int,
+    *,
+    order: OrderMode = "by-groups",
+    evaluation_budget: int | None = None,
+) -> AssignmentEnumeration:
+    """Enumerate every set partition within a budget of visited search states.
+
+    The function builds restricted-growth strings by depth-first search and counts each search
+    state once, when the search enters it. A search state is one partial assignment, a prefix
+    of length ``L >= 1``. Resuming a state to try its next label costs nothing. A state of
+    length ``n_variants`` yields its scheme when the search enters it.
+
+    - ``"restricted-growth"`` runs one traversal from the root state ``(0,)``. A state of length
+      ``L < n_variants`` with largest label ``m`` has the children labels ``0, ..., m + 1``, in
+      increasing order. The complete traversal visits ``B(1) + ... + B(n_variants)`` states.
+    - ``"by-groups"`` runs one traversal per target group count ``t = 1, ..., n_variants``,
+      each from the root. The search enters a child of length ``L`` with ``g`` groups only when
+      ``g <= t`` and ``g + (n_variants - L) >= t``; the other positions could not reach ``t``
+      groups otherwise. A skipped child costs nothing. The counts add over the targets.
+
+    Immediately before the search enters a state, it stops when ``visited_states`` equals
+    ``evaluation_budget``. A search that needs exactly ``evaluation_budget`` states completes.
+
+    Parameters
+    ----------
+    n_variants : int
+        Nonnegative number of product variants in each assignment.
+    order : {"by-groups", "restricted-growth"}, default="by-groups"
+        ``"by-groups"`` yields increasing group count, then label order.
+        ``"restricted-growth"`` yields restricted-growth generation order. Both orders equal
+        the order of :func:`iter_assignment_schemes`.
+    evaluation_budget : int | None, default=None
+        Maximum number of entered search states. ``None`` means no limit; ``0`` enters no
+        state and returns no scheme.
+
+    Returns
+    -------
+    AssignmentEnumeration
+        The schemes found, ``complete``, ``stop_reason`` (``"completed"`` or
+        ``"evaluation-budget"``), and ``visited_states``. A budget stop returns a prefix of the
+        complete enumeration in the same order. ``n_variants = 0`` enters one state, the empty
+        partition: it gives ``((),)`` with a budget of at least one, and no scheme with a
+        budget of zero.
+
+    Raises
+    ------
+    TypeError
+        The count or the budget is a Boolean or not an integer.
+    ValueError
+        The count or the budget is negative, or the order is another value.
+
+    Notes
+    -----
+    The complete counts are ``1, 4, 12, 35, 110`` states (``"by-groups"``) and
+    ``1, 3, 8, 23, 75`` states (``"restricted-growth"``) for one to five variants. The
+    group-count traversals visit more states, because each target repeats the shared prefixes.
+    A partial result holds no checkpoint, so a later call cannot resume it. The search stack
+    holds ``O(n_variants**2)`` entries; the returned tuple grows with the schemes found.
+    """
+    n_variants = validate_integer(n_variants, "n_variants", minimum=0)
+    evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
+    normalized_order = _normalize_order_mode(order)
+    if n_variants == 0:
+        if evaluation_budget == 0:
+            return AssignmentEnumeration((), False, "evaluation-budget", 0)
+        return AssignmentEnumeration((AssignmentScheme(()),), True, "completed", 1)
+    targets: tuple[int | None, ...] = (
+        (None,) if normalized_order == "restricted-growth" else tuple(range(1, n_variants + 1))
+    )
+    schemes: list[AssignmentScheme] = []
+    labels = [0] * n_variants
+    visited = 0
+    for target in targets:
+        # Each frame (length, maximum, label) is one state to enter: write ``label`` at position
+        # ``length - 1``. Children are pushed in decreasing label order, so they are entered in
+        # increasing order, and a state's subtree is complete before its next sibling.
+        stack = [(1, 0, 0)]
+        while stack:
+            length, maximum, label = stack.pop()
+            if evaluation_budget is not None and visited == evaluation_budget:
+                return AssignmentEnumeration(tuple(schemes), False, "evaluation-budget", visited)
+            visited += 1
+            labels[length - 1] = label
+            if length == n_variants:
+                schemes.append(AssignmentScheme(tuple(labels)))
+                continue
+            for child in range(maximum + 1, -1, -1):
+                child_maximum = max(maximum, child)
+                groups = child_maximum + 1
+                if target is not None and (
+                    groups > target or groups + n_variants - (length + 1) < target
+                ):
+                    continue
+                stack.append((length + 1, child_maximum, child))
+    return AssignmentEnumeration(tuple(schemes), True, "completed", visited)
 
 
 def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
@@ -796,26 +930,39 @@ def canonicalize_assignment_with_arrays(
 ) -> tuple[AssignmentScheme, tuple[np.ndarray, ...]]:
     """Canonicalize group labels and reorder the matching final-axis blocks of each array.
 
-    Each array holds equal-width blocks along its final axis, one block per original group label.
-    The returned blocks follow first-appearance order, so each group keeps its own values.
-    Leading array dimensions are preserved.
+    Each array holds equal-width blocks along its final axis, one block per distinct original
+    label. The blocks follow the ascending order of the distinct labels: for ``N`` distinct labels
+    and ``K`` columns per block, the label of rank ``j`` (zero-based, ascending) owns the columns
+    ``j * K`` to ``(j + 1) * K - 1``. The label values themselves need not be consecutive, so
+    gapped labels such as ``[9, 5, 9]`` need no array columns for the unused values. The function
+    relabels the groups by first appearance (see :func:`canonicalize_assignment`) and moves each
+    block to the position of its new label, so each group keeps its own values. Leading array
+    dimensions are preserved.
+
+    Example: labels ``[9, 5, 9]`` with the array ``[[50, 51, 90, 91]]`` (label 5 owns columns 0-1,
+    label 9 owns columns 2-3) give the labels ``(0, 1, 0)`` and ``[[90, 91, 50, 51]]``. For the
+    labels ``0, ..., N - 1``, the rank of a label equals its value.
 
     Parameters
     ----------
     groups : array_like
-        Nonnegative integer group labels in variant order; labels must index the blocks from zero.
+        Nonempty one-dimensional array of finite nonnegative integer group labels in variant
+        order.
     *grouped_arrays : array_like
-        Arrays whose final-axis length is a multiple of the group count.
+        Arrays with at least one dimension, whose final-axis length is a multiple of the number
+        of distinct labels. A one-dimensional array is one row of blocks.
 
     Returns
     -------
     tuple[AssignmentScheme, tuple[np.ndarray, ...]]
-        Canonical scheme and the reordered arrays.
+        Canonical scheme and the reordered arrays, with the shapes and data types of the inputs.
 
     Raises
     ------
     ValueError
-        Labels or final-axis blocks cannot represent the same groups.
+        The labels are not a nonempty one-dimensional real array, are not finite integers, or are
+        negative. An array is zero-dimensional or its final-axis length does not divide evenly by
+        the number of distinct labels.
     """
     values = np.asarray(groups)
     if values.ndim != 1 or values.size == 0 or np.iscomplexobj(values):
@@ -824,8 +971,12 @@ def canonicalize_assignment_with_arrays(
     if np.any(~np.isfinite(numeric)) or not np.array_equal(numeric, np.rint(numeric)):
         raise ValueError("groups must contain finite integer labels")
     integer = np.asarray(numeric, dtype=np.int64)
+    # Distinct labels in first-appearance order: entry ``g`` becomes canonical label ``g``.
     unique = tuple(dict.fromkeys(integer.tolist()))
     assignment = canonicalize_assignment(integer)
+    # The blocks of an array follow the ascending distinct labels, so a label owns the block of
+    # its rank, not of its value.
+    rank = {label: position for position, label in enumerate(sorted(unique))}
     reordered: list[np.ndarray] = []
     for value in grouped_arrays:
         array = np.asarray(value)
@@ -834,9 +985,8 @@ def canonicalize_assignment_with_arrays(
         width = array.shape[-1] // len(unique)
         output = np.empty_like(array)
         for new_group, old_group in enumerate(unique):
-            if old_group < 0 or old_group >= len(unique):
-                raise ValueError("group labels must index the supplied array blocks from zero")
-            old_slice = slice(old_group * width, (old_group + 1) * width)
+            old_block = rank[old_group]
+            old_slice = slice(old_block * width, (old_block + 1) * width)
             new_slice = slice(new_group * width, (new_group + 1) * width)
             output[..., new_slice] = array[..., old_slice]
         reordered.append(output)
@@ -1100,7 +1250,7 @@ def increase_binary_cardinality(binary_vectors: ArrayLike) -> BoolArray:
 def restricted_assignment_schemes(
     allowed_patterns: BoolArray,
     *,
-    order: OrderMode = "by_groups",
+    order: OrderMode = "by-groups",
     evaluation_budget: int | None = None,
 ) -> RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]:
     """Enumerate canonical assignments allowed by one Boolean pattern matrix.
@@ -1109,7 +1259,7 @@ def restricted_assignment_schemes(
     ----------
     allowed_patterns : ndarray of bool, shape (n_patterns, n_variants)
         Allowed group memberships. Empty and duplicate rows are discarded.
-    order : {"by_groups", "rgs"}, default="by_groups"
+    order : {"by-groups", "restricted-growth"}, default="by-groups"
         Sort by group count then labels, or retain restricted-growth generation order.
     evaluation_budget : int or None, default=None
         Nonnegative visited-state cap. None leaves the search uncapped; zero visits no state.
@@ -1133,7 +1283,7 @@ def restricted_assignment_schemes(
 def restricted_assignment_schemes(
     allowed_patterns: Sequence[object],
     *,
-    order: OrderMode = "by_groups",
+    order: OrderMode = "by-groups",
     evaluation_budget: int | None = None,
 ) -> RestrictedAssignmentEnumeration[ComponentAssignmentSchemes]:
     """Enumerate allowed assignments separately for several component types.
@@ -1143,7 +1293,7 @@ def restricted_assignment_schemes(
     allowed_patterns : Sequence of Boolean matrices
         One (n_patterns, n_variants) matrix per independent component type.
         Empty and duplicate rows of each matrix are discarded.
-    order : {"by_groups", "rgs"}, default="by_groups"
+    order : {"by-groups", "restricted-growth"}, default="by-groups"
         Sort each component by group count then labels, or retain generation order.
     evaluation_budget : int or None, default=None
         Nonnegative visited-state cap shared across components. None leaves it uncapped.
@@ -1166,7 +1316,7 @@ def restricted_assignment_schemes(
 def restricted_assignment_schemes(
     allowed_patterns: object,
     *,
-    order: OrderMode = "by_groups",
+    order: OrderMode = "by-groups",
     evaluation_budget: int | None = None,
 ) -> (
     RestrictedAssignmentEnumeration[tuple[AssignmentScheme, ...]]
@@ -1185,8 +1335,9 @@ def restricted_assignment_schemes(
     allowed_patterns : object
         Boolean pattern matrix with one column per variant, or a sequence of such matrices, one per
         independent component type.
-    order : {"by_groups", "rgs"}
-        ``"by_groups"`` sorts by group count, then labels. ``"rgs"`` keeps generation order.
+    order : {"by-groups", "restricted-growth"}
+        ``"by-groups"`` sorts by group count, then labels. ``"restricted-growth"`` keeps
+        generation order.
     evaluation_budget : int | None, default=None
         Maximum number of visited search states, shared across all component types. A search
         state is one partial assignment. ``None`` means no limit; ``0`` visits no state.
@@ -1256,7 +1407,7 @@ def _restricted_assignment_schemes_single(
     ----------
     allowed_patterns : object
         Binary matrix with one row per allowed group pattern and one column per variant.
-    order : {"by_groups", "rgs"}
+    order : {"by-groups", "restricted-growth"}
         Group-count order or restricted-growth generation order.
     evaluation_budget : int | None
         Nonnegative limit on visited search states, or ``None``.
@@ -1279,7 +1430,7 @@ def _restricted_assignment_schemes_single(
     groups, complete, visited = _generate_allowed_assignment_schemes(
         patterns.shape[1], allowed, evaluation_budget
     )
-    if order == "by_groups":
+    if order == "by-groups":
         groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))
     return tuple(AssignmentScheme(labels) for labels in groups), complete, visited
 
@@ -1345,8 +1496,8 @@ def _generate_allowed_assignment_schemes(
     Returns
     -------
     tuple[list[tuple[int, ...]], bool, int]
-        Zero-based restricted-growth strings found, in generation (``"rgs"``) order; whether the
-        search completed; and the entered states.
+        Zero-based restricted-growth strings found, in generation (``"restricted-growth"``)
+        order; whether the search completed; and the entered states.
     """
     if n_variants == 0:
         if evaluation_budget == 0:
@@ -1831,7 +1982,7 @@ def vectors_for_assignment_schemes(
 
     Notes
     -----
-    Generated schemes use a complete uncapped restricted search in by_groups order.
+    Generated schemes use a complete uncapped restricted search in "by-groups" order.
     The partition count can grow rapidly. To bound enumeration, first call
     restricted_assignment_schemes with evaluation_budget and pass its found schemes.
     """
@@ -1885,7 +2036,7 @@ def vectors_for_assignment_schemes(
 
     Without assignments, the function runs the complete restricted search of
     :func:`restricted_assignment_schemes`. It takes every scheme whose groups match pattern rows
-    exactly, in ``"by_groups"`` order. It then packs each value input for every scheme as
+    exactly, in ``"by-groups"`` order. It then packs each value input for every scheme as
     :func:`vectors_for_assignment_scheme` does. To bound the search, run
     :func:`restricted_assignment_schemes` with an ``evaluation_budget`` and pass its schemes.
 
@@ -1951,7 +2102,7 @@ def _vectors_for_assignment_schemes_single(
         Value matrices with one row per pattern row.
     assignments : Sequence[AssignmentScheme] | None
         Schemes to pack. ``None`` or an empty sequence generates every restricted scheme in
-        ``"by_groups"`` order.
+        ``"by-groups"`` order.
 
     Returns
     -------
@@ -1965,7 +2116,7 @@ def _vectors_for_assignment_schemes_single(
     """
     normalized = _pattern_matrix(patterns)
     selected = (
-        _restricted_assignment_schemes_single(normalized, "by_groups", None)[0]
+        _restricted_assignment_schemes_single(normalized, "by-groups", None)[0]
         if assignments is None or len(assignments) == 0
         else tuple(assignments)
     )

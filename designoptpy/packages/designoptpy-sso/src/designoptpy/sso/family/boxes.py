@@ -30,14 +30,16 @@ from designoptpy.sso.family.assignments import (
     canonicalize_assignment,
     iter_assignment_schemes,
 )
-from designoptpy.sso.family.search_adapters import (
+from designoptpy.sso.family.polyhedral import (
     DEFAULT_FEASIBILITY_TOLERANCE,
+    _validate_feasibility_tolerance,
+)
+from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _family_constraint_values,
     _inequality_values,
     _remembered,
     _solve_bounded_subproblem,
-    _validate_feasibility_tolerance,
     _validate_reuse_observations,
     scipy_bounded_optimizer,
 )
