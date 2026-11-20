@@ -238,6 +238,10 @@ Direction and curvature:
 - Quasi-Newton and modified Newton solve their curvature system on the free coordinates only, with the active coordinates fixed. This is the projected-Newton step.
 - Modified Newton adds the smallest tried multiple of the identity that makes the free Hessian block positive definite (Nocedal and Wright, Algorithm 3.3).
   `NewtonIteration.hessian_shift` records it.
+- `bfgs_inverse_update_with_record(H, s, y, include_terms=False)` returns the next inverse-Hessian approximation with a `BfgsInverseUpdateRecord`: `applied`, `curvature` (`y @ s`), `curvature_threshold` (`t * (norm(y) * norm(s))`), and `skip_reason`.
+  The checks run in this order: `"no-change"` (s or y is zero), `"nonfinite"` (the curvature overflows), `"curvature"` (`not curvature > curvature_threshold`, also for a NaN threshold), and `"nonfinite"` (the updated matrix is not finite).
+  With `include_terms=True` the record keeps `first_term` (H), `second_term` (`c * outer(u, s)`), and `third_term` (`outer(u, Hy) + outer(Hy, u)`), with `u = s / (y @ s)` and `c = 1 + (y @ H @ y) / (y @ s)`; the update is `first_term + second_term - third_term`.
+  The terms are `None` when the update arithmetic did not run. `bfgs_inverse_update` returns the same matrix and `record.applied`.
 
 Descent fallback:
 

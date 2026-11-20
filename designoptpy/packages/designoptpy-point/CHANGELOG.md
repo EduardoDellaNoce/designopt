@@ -246,6 +246,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `"rank-two"` evaluates the equal expanded formula with one matrix-vector product and outer products of the scaled step `s / (s.T y)`, so no `rho**2` is formed.
   One update of a 200-variable matrix took 0.28 ms instead of 1.6 ms.
   Tradeoff: the rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the finiteness guard and `update_applied` can differ.
+- New function `bfgs_inverse_update_with_record` (keyword `include_terms=False`) and record `BfgsInverseUpdateRecord`.
+  Before, `bfgs_inverse_update` returned only the matrix and an application flag, so a skipped update had no reason.
+  The record holds `applied`, `skip_reason` (`"no-change"`, `"curvature"`, or `"nonfinite"`), `curvature`, `curvature_threshold`, and, on request, the three terms of the rank-two formula.
+  `bfgs_inverse_update` now returns the matrix and `record.applied` of the new function. Tradeoff of `include_terms=True`: three more `n x n` matrices, and `O(n**2)` extra work for `form="product"`.
+- Result-signal change: the curvature test of `bfgs_inverse_update` is `not curvature > threshold` instead of `curvature <= threshold`, as in DesignOptRs.
+  The two tests differ only for a NaN threshold `t * (norm(y) * norm(s))`: `t = 0` with a product of norms above the float64 range, or a product `inf * 0` when one norm overflows and the other underflows to zero.
+  Before, such an input with zero curvature `y @ s` raised `ZeroDivisionError`, and with a nonzero curvature the update ran and the finiteness check decided the flag, so the update was often applied.
+  Now the update is skipped with `skip_reason="curvature"` and `applied=False`, or with `"no-change"` for a zero step, because the relative guard cannot be evaluated.
+  The norms and the curvature are computed without overflow warnings. Ordinary magnitudes give the same matrices and flags as before.
 - New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.

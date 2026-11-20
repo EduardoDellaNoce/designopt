@@ -36,7 +36,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, as_float_array, expand_row
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, expand_row
 from designoptpy.point.problem import Bounds, _as_real_scalar
 
 DEFAULT_GRADIENT_STEP = float(np.cbrt(np.finfo(np.float64).eps))
@@ -59,6 +59,13 @@ FirstDerivativeStencil = Literal["three-point", "two-point"]
 
 InverseUpdateForm = Literal["product", "rank-two"]
 """Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
+
+BfgsSkipReason = Literal["no-change", "curvature", "nonfinite"]
+"""Reason why :func:`bfgs_inverse_update_with_record` skipped an update.
+
+``"no-change"``: the step or the gradient change is zero. ``"curvature"``: the secant curvature
+is not above its threshold. ``"nonfinite"``: the curvature or the updated matrix is not finite.
+"""
 
 DEFAULT_HESSIAN_STEP = 1e-4
 """Default relative step of second derivatives, ``1e-4``.
@@ -1327,6 +1334,10 @@ def bfgs_inverse_update(
     ValueError
         ``curvature_tolerance`` is negative or not finite, or ``form`` is not a listed name.
 
+    See Also
+    --------
+    bfgs_inverse_update_with_record : The same update with the skip reason and the terms.
+
     Notes
     -----
     Rounding makes the computed update slightly unsymmetric, so the function returns
@@ -1334,21 +1345,199 @@ def bfgs_inverse_update(
     ``0.5 * (H + H.T)`` can overflow at entries near the float64 maximum. The finiteness test
     follows the symmetrization, so ``True`` always comes with a finite matrix. An update that
     leaves the float64 range is skipped like an update with too little curvature, and the run
-    keeps a finite positive definite matrix.
+    keeps a finite positive definite matrix. The function returns the matrix and
+    ``record.applied`` of :func:`bfgs_inverse_update_with_record`.
+    """
+    matrix, record = bfgs_inverse_update_with_record(
+        inverse_hessian,
+        step,
+        gradient_change,
+        curvature_tolerance=curvature_tolerance,
+        form=form,
+    )
+    return matrix, record.applied
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class BfgsInverseUpdateRecord(ImmutableArrayRecord):
+    """Describe one guarded BFGS inverse-Hessian update: the decision and its terms.
+
+    :func:`bfgs_inverse_update_with_record` returns this record with the next matrix. It names
+    why an update was skipped and, on request, keeps the three terms of the rank-two formula
+    ``H + second_term - third_term``, so a reader can see which part of the update dominates.
+
+    Attributes
+    ----------
+    applied : bool
+        True when the returned matrix is the updated one.
+    skip_reason : BfgsSkipReason | None
+        None when applied. Otherwise the first failed check, in this order: ``"no-change"``
+        (every entry of the step s, or of the gradient change y, is zero), ``"nonfinite"`` (the
+        curvature ``y @ s`` is NaN or infinite), ``"curvature"`` (``not curvature >
+        curvature_threshold``, also for a NaN threshold), and ``"nonfinite"`` (the symmetrized
+        updated matrix has a NaN or infinite entry).
+    curvature : float
+        Secant curvature ``y @ s`` as computed, also when it is not finite.
+    curvature_threshold : float
+        ``curvature_tolerance * (norm(y) * norm(s))`` as computed; NaN or positive infinity
+        when the product of the norms leaves the float64 range.
+    first_term : FloatArray | None
+        Copy of the current matrix H, shape ``(n, n)``.
+    second_term : FloatArray | None
+        ``c * outer(u, s)`` with ``u = s / curvature`` and ``c = 1 + (y @ H @ y) / curvature``.
+    third_term : FloatArray | None
+        ``outer(u, H @ y) + outer(H @ y, u)``.
+
+    Notes
+    -----
+    The three terms are present only when the caller asked for them and the update arithmetic
+    ran: for an applied update, or for a ``"nonfinite"`` skip of the updated matrix. Otherwise
+    they are None, which means unavailable, not zero. A term can hold infinity when the
+    arithmetic overflowed. The terms describe the expanded rank-two formula. They rebuild the
+    ``"rank-two"`` update bit for bit; the ``"product"`` update equals them in exact arithmetic
+    only.
     """
 
+    applied: bool
+    skip_reason: BfgsSkipReason | None
+    curvature: float
+    curvature_threshold: float
+    first_term: FloatArray | None = None
+    second_term: FloatArray | None = None
+    third_term: FloatArray | None = None
+
+
+def bfgs_inverse_update_with_record(
+    inverse_hessian: object,
+    step: object,
+    gradient_change: object,
+    *,
+    curvature_tolerance: float = 1e-12,
+    form: InverseUpdateForm = "product",
+    include_terms: bool = False,
+) -> tuple[FloatArray, BfgsInverseUpdateRecord]:
+    """Apply a guarded BFGS inverse-Hessian update and record why it was applied or skipped.
+
+    The function makes the same decision and returns the same matrix as
+    :func:`bfgs_inverse_update`. It also returns a :class:`BfgsInverseUpdateRecord` with the
+    skip reason, the curvature, its threshold, and, with ``include_terms=True``, the three
+    terms of the update. A skipped update returns an unchanged copy of the matrix.
+
+    The function tests, in this order:
+
+    1. ``"no-change"``: every entry of the step s, or of the gradient change y, is zero. Such a
+       pair carries no curvature information.
+    2. ``"nonfinite"``: the curvature ``y @ s`` is NaN or infinite. An overflow is an arithmetic
+       failure, not a curvature verdict, so this test comes before the curvature test.
+    3. ``"curvature"``: ``not curvature > t * (norm(y) * norm(s))``. The relative guard rejects
+       too little or negative curvature and nearly orthogonal secant pairs, which would make
+       the matrix indefinite or badly conditioned. The negated comparison also skips a NaN
+       threshold, which occurs for ``t = 0`` when the product of the norms overflows.
+    4. ``"nonfinite"``: the symmetrized updated matrix has a NaN or infinite entry.
+
+    The norms and the curvature are computed with overflow and invalid-value warnings off: the
+    record reports such a failure, so no ``RuntimeWarning`` is emitted.
+
+    The BFGS inverse update satisfies the inverse secant relation ``H_new @ y = s``. With
+    ``u = s / (y @ s)`` and ``c = 1 + (y @ H @ y) / (y @ s)`` it is
+    ``H_new = H + c * outer(u, s) - (outer(u, H @ y) + outer(H @ y, u))``, followed by
+    symmetrization. The record calls the three parts ``first_term`` (H), ``second_term``, and
+    ``third_term``.
+
+    Parameters
+    ----------
+    inverse_hessian : object
+        Current square inverse-Hessian approximation H, shape ``(n, n)``.
+    step : object
+        Design displacement s, n real values.
+    gradient_change : object
+        Gradient change y, n real values.
+    curvature_tolerance : float
+        Finite nonnegative relative secant-curvature threshold t; default ``1e-12``.
+    form : {"product", "rank-two"}
+        Arithmetic of the update; default ``"product"``. See :func:`bfgs_inverse_update`.
+    include_terms : bool
+        False (default) leaves the three terms None. True stores them when the update arithmetic
+        ran. Tradeoff: the record then holds three more ``n x n`` matrices, and with
+        ``form="product"`` the function computes them separately, ``O(n**2)`` extra work.
+
+    Returns
+    -------
+    matrix : FloatArray
+        Symmetric updated inverse Hessian, or an unchanged copy of H when the update is skipped.
+    record : BfgsInverseUpdateRecord
+        Decision, skip reason, curvature, threshold, and optional terms.
+
+    Raises
+    ------
+    TypeError
+        ``include_terms`` is not a boolean.
+    ValueError
+        ``curvature_tolerance`` is negative or not finite, or ``form`` is not a listed name.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> matrix, record = bfgs_inverse_update_with_record(np.eye(2), [1.0, 0.0], [-1.0, 0.0])
+    >>> record.applied, record.skip_reason, record.curvature
+    (False, 'curvature', -1.0)
+    """
     curvature_tolerance = _validated_curvature_tolerance(curvature_tolerance)
     if form not in ("product", "rank-two"):
         raise ValueError('form must be "product" or "rank-two".')
+    if not isinstance(include_terms, bool):
+        raise TypeError("include_terms must be a boolean.")
     matrix = as_float_array(inverse_hessian, name="inverse_hessian")
     step_vector = as_float_array(step, name="step").reshape(-1)
     gradient_difference = as_float_array(gradient_change, name="gradient_change").reshape(-1)
-    curvature = float(gradient_difference @ step_vector)
-    scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
-    if not np.isfinite(curvature) or curvature <= curvature_tolerance * scale:
-        return matrix.copy(), False
-    # Overflow gives a matrix that is not finite; the check below skips the update.
+    # The record reports an overflow or a NaN, so the arithmetic emits no warning.
     with np.errstate(over="ignore", invalid="ignore"):
+        curvature = float(gradient_difference @ step_vector)
+        scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
+        threshold = float(curvature_tolerance * scale)
+
+    def skipped(reason: BfgsSkipReason) -> tuple[FloatArray, BfgsInverseUpdateRecord]:
+        """Return an unchanged copy of H and the record of a skip before the arithmetic.
+
+        Parameters
+        ----------
+        reason : BfgsSkipReason
+            Failed check.
+
+        Returns
+        -------
+        tuple[FloatArray, BfgsInverseUpdateRecord]
+            Copy of H and a record without terms.
+        """
+        record = BfgsInverseUpdateRecord(
+            applied=False,
+            skip_reason=reason,
+            curvature=curvature,
+            curvature_threshold=threshold,
+        )
+        return matrix.copy(), record
+
+    if not np.any(step_vector) or not np.any(gradient_difference):
+        return skipped("no-change")
+    if not np.isfinite(curvature):
+        return skipped("nonfinite")
+    if not curvature > threshold:
+        return skipped("curvature")
+    # Here curvature > threshold >= 0, so the divisions below are defined. Overflow gives a
+    # matrix that is not finite; the check below skips the update.
+    terms: tuple[FloatArray, FloatArray, FloatArray] | None = None
+    with np.errstate(over="ignore", invalid="ignore"):
+        if form == "rank-two" or include_terms:
+            # Expand the product with Hy = H y and rho = 1 / (s.T y). The scaled vector
+            # u = rho s carries one factor rho, so no rho**2 is formed.
+            curvature_direction = matrix @ gradient_difference
+            scaled_step = step_vector / curvature
+            factor = 1.0 + float(gradient_difference @ curvature_direction) / curvature
+            second_term = factor * np.outer(scaled_step, step_vector)
+            third_term = np.outer(scaled_step, curvature_direction) + np.outer(
+                curvature_direction, scaled_step
+            )
+            terms = (matrix, second_term, third_term)
         if form == "product":
             inverse_curvature = 1.0 / curvature
             identity = np.eye(step_vector.size)
@@ -1357,23 +1546,20 @@ def bfgs_inverse_update(
                 step_vector, step_vector
             )
         else:
-            # Expand the product with Hy = H y and rho = 1 / (s.T y). The scaled vector
-            # u = rho s carries one factor rho, so no rho**2 is formed.
-            curvature_direction = matrix @ gradient_difference
-            scaled_step = step_vector / curvature
-            factor = 1.0 + float(gradient_difference @ curvature_direction) / curvature
-            updated = (
-                matrix
-                - (
-                    np.outer(scaled_step, curvature_direction)
-                    + np.outer(curvature_direction, scaled_step)
-                )
-                + factor * np.outer(scaled_step, step_vector)
-            )
+            updated = matrix - third_term + second_term
         symmetric = 0.5 * updated + 0.5 * updated.T
-    if not np.all(np.isfinite(symmetric)):
-        return matrix.copy(), False
-    return symmetric, True
+    applied = bool(np.all(np.isfinite(symmetric)))
+    first, second, third = terms if include_terms and terms is not None else (None, None, None)
+    record = BfgsInverseUpdateRecord(
+        applied=applied,
+        skip_reason=None if applied else "nonfinite",
+        curvature=curvature,
+        curvature_threshold=threshold,
+        first_term=first,
+        second_term=second,
+        third_term=third,
+    )
+    return (symmetric if applied else matrix.copy()), record
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

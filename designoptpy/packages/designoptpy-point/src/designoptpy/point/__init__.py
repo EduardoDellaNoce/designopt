@@ -15,9 +15,11 @@ from designoptpy.point.coefficients import (
     extract_program_coefficients_symbolic,
 )
 from designoptpy.point.differentiation import (
+    BfgsInverseUpdateRecord,
     BfgsUpdateRecord,
     DerivativePolicy,
     bfgs_inverse_update,
+    bfgs_inverse_update_with_record,
     damped_bfgs_hessian_update,
     finite_difference_gradient,
     finite_difference_gradient_and_hessian,
@@ -227,6 +229,7 @@ __all__ = [
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
+    "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
     "Bounds",
     "CoefficientProbeOptions",
@@ -311,6 +314,7 @@ __all__ = [
     "bayesian_optimization",
     "best_objective_change",
     "bfgs_inverse_update",
+    "bfgs_inverse_update_with_record",
     "boundary_mutation",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
