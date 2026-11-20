@@ -1289,7 +1289,12 @@ The example [`product_family_design.py`](../../examples/simple_examples/product_
 `iter_assignment_schemes`, `iter_binary_vectors`, and `iter_commonality_patterns` yield results one at a time in the order of the eager functions.
 The eager functions `all_assignment_schemes`, `all_binary_vectors`, and `all_commonality_patterns` have no item cap.
 They cost time and memory proportional to the result size, for example `bell_number(n) * n` entries for assignments, and raise `MemoryError` when the result does not fit.
-Estimate the count first, or consume a prefix of an iterator with `itertools.islice`.
+Estimate the count first.
+`enumerate_assignment_schemes(n, order="by-groups", evaluation_budget=None)` bounds the work instead.
+Its `evaluation_budget` limits the visited search states, the unit of `restricted_assignment_schemes`: a search state is one partial assignment, counted when the search enters it.
+It returns an `AssignmentEnumeration` with `schemes`, `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and `visited_states`.
+A budget stop returns a prefix of the complete enumeration in the same order, without a checkpoint for resumption.
+A prefix of an iterator, taken with `itertools.islice`, bounds only the number of returned items.
 
 Common-design search records a `SearchOutcome` on `CommonDesignResult`:
 
@@ -1472,6 +1477,7 @@ Commonality validation and restricted assignments:
   After a budget stop, `complete` is false, `stop_reason` is `"evaluation-budget"`, and `next_pattern` names the next check.
 - `restricted_assignment_schemes` returns only assignments whose groups match allowed pattern rows exactly.
   Its `evaluation_budget` limits the visited search states, shared across component types.
+  Its `order` is `"by-groups"` (default: increasing group count, then labels) or `"restricted-growth"` (depth-first generation order), as for `iter_assignment_schemes`, `all_assignment_schemes`, and `enumerate_assignment_schemes`. Other spellings raise `ValueError`.
   It returns a `RestrictedAssignmentEnumeration` with `schemes`, `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and `visited_states`. Component types after a stop receive empty scheme tuples.
   An empty pattern matrix returns no assignment schemes.
 - The genetic assignment trace starts with the initial population at index zero.

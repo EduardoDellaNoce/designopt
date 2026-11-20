@@ -52,6 +52,7 @@ from designoptpy.sso.family.assignment_genetic import (
     genetic_assignment_metaheuristic,
 )
 from designoptpy.sso.family.assignments import (
+    AssignmentEnumeration,
     AssignmentScheme,
     AssignmentVectorization,
     BellNumberResult,
@@ -65,6 +66,7 @@ from designoptpy.sso.family.assignments import (
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
     compute_bell_number,
+    enumerate_assignment_schemes,
     increase_binary_cardinality,
     iter_assignment_schemes,
     iter_binary_vectors,
@@ -128,6 +130,7 @@ from designoptpy.sso.family.search_state import (
 )
 
 __all__: list[str] = [
+    "AssignmentEnumeration",
     "AssignmentGeneticOptions",
     "AssignmentGeneticOutput",
     "AssignmentMetaheuristic",
@@ -176,6 +179,7 @@ __all__: list[str] = [
     "component_cumulative_score",
     "component_product_family_constraints",
     "compute_bell_number",
+    "enumerate_assignment_schemes",
     "find_common_design",
     "genetic_assignment_metaheuristic",
     "group_boxes",

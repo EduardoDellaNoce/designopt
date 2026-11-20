@@ -385,6 +385,15 @@
   overlapping boxes, can therefore become feasible or certified infeasible, and grouping and family searches prune supersets of a
   certified group. New option `physical_linear_inequalities` passes an outer linear description of the physical constraint.
   `CommonDesignResult.linear_program` keeps the evidence. Groups that the numerical search already decided keep their witnesses.
+- **Breaking:** the assignment orders are spelled `"by-groups"` and `"restricted-growth"` in `iter_assignment_schemes`,
+  `all_assignment_schemes`, and `restricted_assignment_schemes`. Before, they were `"by_groups"` and `"rgs"`. The former names
+  raise `ValueError`, without an alias, so DesignOptPy and DesignOptRs share one spelling.
+- Add `enumerate_assignment_schemes(n_variants, *, order="by-groups", evaluation_budget=None)` and its record
+  `AssignmentEnumeration` (`schemes`, `complete`, `stop_reason`, `visited_states`). It enumerates every partition and stops
+  before it enters more search states than the budget allows, in the unit of `restricted_assignment_schemes` (a partial
+  assignment, counted when entered). A budget stop returns a prefix of the complete enumeration in the same order. Before, the
+  eager functions had no work bound, and a prefix of an iterator bounded only the number of returned schemes, without a
+  completion status.
 - Result-signal change: `estimate_solution_space_purity` samples component regions one component at a time inside each region,
   so every one of the `sample_count` evaluated designs lies inside the region. Before, it drew complete designs from the joint
   sampling box and kept the few inside every component, so a planar or corner component region got few evaluated designs.
