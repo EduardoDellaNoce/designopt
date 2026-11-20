@@ -9,6 +9,7 @@ use designopt_core::{
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::RngCore;
+use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
@@ -853,6 +854,24 @@ pub struct BoxOptimizationResult {
     pub elapsed_seconds: f64,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
     pub random_provenance: Option<RandomProvenance>,
+    /// Copy of the run generator after option and input validation and before the first draw.
+    /// `None` when the generator is not a `ChaCha8Rng`: the run cannot copy the state of an unknown generator type.
+    /// The copy holds values (key, stream, and word position), not a reference, so later draws do not change it.
+    /// It also works for a generator that the caller advanced before the run. Replay: passing
+    /// `result.initial_rng_state.clone()` as the generator, with the same inputs, options, callbacks, and a
+    /// deterministic evaluator, repeats the run. The seeded entry point records `ChaCha8Rng::seed_from_u64(seed)`.
+    pub initial_rng_state: Option<ChaCha8Rng>,
+}
+
+/// Copy the state of a run generator when it is a `ChaCha8Rng`, or return `None` for another generator type.
+///
+/// Input: the caller-owned generator of a run. Output: an independent copy of its current state.
+/// The run calls this after its checks and before its first draw. Type erasure (`std::any::Any`) finds the
+/// concrete generator type at run time; it needs a generator type that owns its state (`'static`).
+pub(crate) fn initial_generator_state<R: rand::Rng + 'static>(rng: &R) -> Option<ChaCha8Rng> {
+    (rng as &dyn std::any::Any)
+        .downcast_ref::<ChaCha8Rng>()
+        .cloned()
 }
 
 /// Custom finite nonnegative box measure from geometry and a useful fraction in [0, 1].

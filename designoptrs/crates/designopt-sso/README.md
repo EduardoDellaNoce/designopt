@@ -57,6 +57,12 @@ An independent `leanness_ordering` callback returns one permutation for leanness
 Progress receives every completed iteration, including when `retain_history` is false.
 A progress callback returns true to request a normal `Stopped` result.
 The seeded entry point records the ChaCha8 algorithm and initial seed.
+Every run also records `initial_rng_state`: a copy of its `ChaCha8Rng` after the input checks and before the first draw.
+It holds values, so later draws do not change it, and it also records a generator that the caller advanced before the run.
+Passing a clone of it as the generator, with the same inputs, options, callbacks, and a deterministic evaluator, repeats
+the run. A generator of another type gives `None`, because the run cannot copy an unknown state. The entry points
+therefore take a generator type that owns its state (`'static`). One generator drives every draw of a run, so no
+callback has its own stream; the component measure estimates use the seed of their `MeasureOptions`.
 Equal native seeds do not reproduce NumPy samples.
 
 ## Algorithm and evidence

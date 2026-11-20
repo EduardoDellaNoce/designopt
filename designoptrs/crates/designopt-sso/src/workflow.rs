@@ -226,7 +226,9 @@ fn adapt_growth(
 /// The caller owns the random generator. A mutable evaluator receives one design per matrix row.
 /// Return candidate geometry, truthful termination, actual row counts and optional diagnostic history.
 /// Exploration grows before sampling. Consolidation repeats sampling/trimming without growth.
-pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng>(
+/// The generator type must own its state (`'static`), so the run can record a `ChaCha8Rng` start state in
+/// `initial_rng_state`.
+pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -246,6 +248,7 @@ pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng>(
 /// Run the native box workflow with a reproducible ChaCha8 seed and recorded algorithm provenance.
 /// Equal seeds replay the native workflow for identical options, callbacks and dependency versions.
 /// Native seed values do not reproduce NumPy's random samples.
+/// `initial_rng_state` holds `ChaCha8Rng::seed_from_u64(seed)`.
 pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -270,7 +273,9 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 /// `options.trimming.workers` above one runs the anchored trimming passes of Full mode on threads, with the
 /// same results. It needs the built-in measure or a custom trimmer: a custom measure runs on the calling
 /// thread, so that combination is an input error before any evaluation.
-pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
+/// After these checks and before its first draw, the run copies a `ChaCha8Rng` generator into
+/// `initial_rng_state`. Another generator type gives `None`. The generator type must own its state (`'static`).
+pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -303,6 +308,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             "initial box must have the domain dimension and lie inside the domain".into(),
         ));
     }
+    let initial_rng_state = initial_generator_state(rng);
     let start_run = Instant::now();
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&default_box_measure);
     let mut current = initial.clone();
@@ -815,6 +821,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
         domain_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
         random_provenance: None,
+        initial_rng_state,
     })
 }
 

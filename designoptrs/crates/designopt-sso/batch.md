@@ -38,6 +38,8 @@ Algorithms that consume different numbers of draws can diverge later.
 The generator's `Clone` implementation must copy independent state.
 The standard `ChaCha8Rng` implementation satisfies this requirement.
 Custom generators with shared mutable clone state do not satisfy the batch contract.
+The native SSO runners also need a generator type that owns its state (`'static`), because each run records its
+`ChaCha8Rng` start state in `initial_rng_state`.
 The caller's independently cloned baseline does not advance.
 Pass a seeded generator to reproduce native starts across invocations.
 Native seeds do not reproduce NumPy's generator sequences.

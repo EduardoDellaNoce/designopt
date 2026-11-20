@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Generators of the product-family helpers own their state (breaking)
+
+- The `rng` parameters of `uav_product_family::box_solution_space`, `component_solution_space`, and
+  `compensation_study` need a generator type that owns its state (`impl Rng + 'static`). They pass the generator to the
+  SSO entry points, which now record a `ChaCha8Rng` start state in `initial_rng_state`. Every caller passes a
+  `ChaCha8Rng`, so binaries and results do not change.
+
 ### Named categories in the product-family figures
 
 - The scatter figures of `application_uav_product_family` name their colors in a legend with

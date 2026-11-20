@@ -26,6 +26,16 @@
 - Add `trimming_bounding_box(samples)` and `leanness_bounding_box(samples, keep)`. They return the start boxes that
   DesignOptPy `trim_box` and `make_box_lean` use without `candidate_box`: the strict box of all rows, and the relaxed box
   of the kept rows. Pass them as the `candidate` of the trimming functions. Every trimming signature is unchanged.
+- Add `BoxOptimizationResult::initial_rng_state` and `ComponentOptimizationResult::initial_rng_state`
+  (`Option<ChaCha8Rng>`). Each run copies a `ChaCha8Rng` generator after its input checks and before its first draw, also a
+  generator that the caller advanced. A clone of the copy replays the run. Another generator type gives `None`.
+  The seeded entry points record `ChaCha8Rng::seed_from_u64(seed)`. `RandomProvenance` is unchanged.
+- **Breaking:** the generator type must be `'static` in `optimize_box`, `optimize_box_with`, `optimize_components`,
+  `optimize_components_with`, `optimize_components_with_callbacks`, and `optimize_components_from_box`, and the `R` of
+  `batch::iter_batch_box`, `batch::run_batch_box_parallel`, `batch::iter_batch_components`, and
+  `batch::run_batch_components_parallel` gains `'static`. The run needs it to find a `ChaCha8Rng` by type. Every
+  generator that owns its state, such as `ChaCha8Rng`, satisfies it. The generic `iter_batch`, `run_batch`, and
+  `run_batch_parallel` keep their bounds.
 
 ### Performance work from the audit of 2026-11-11
 

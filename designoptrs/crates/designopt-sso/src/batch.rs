@@ -2028,7 +2028,8 @@ pub struct BatchBoxRun {
 /// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
 /// Use `run_batch_box_parallel` to run the cases on several threads with one evaluator per case.
 /// The returned value iterates the runs and holds the limit diagnostics.
-pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
+/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
+pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     cases: &[BatchCase<BoxSsoOptions>],
     evaluator: &'a mut E,
     initial: &'a DesignBox,
@@ -2105,7 +2106,7 @@ fn validate_batch_box(initial: &DesignBox, domain: &DesignBox) -> Result<()> {
 /// Inputs: the case evaluator, the common initial box and domain, the executed options of the case,
 /// the common generator start, and the retention choice. Output: the final box, the metrics, the
 /// executed options, and the complete result when `retain_optimization_results` is true.
-fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone>(
+fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -2160,7 +2161,7 @@ pub fn run_batch_box_parallel<E, R>(
 ) -> Result<CollectedBatchRuns<BatchRun<BoxSsoOptions, BatchBoxRun>>>
 where
     E: DesignEvaluator,
-    R: Rng + Clone + Sync,
+    R: Rng + Clone + Sync + 'static,
 {
     validate_batch_box(initial, domain)?;
     let prepared = prepare_box_case_limits(cases, case_limits)?;
@@ -2467,11 +2468,12 @@ pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Val
 /// Validate all case options before model work. The component optimizer validates common geometry before its first sample.
 /// Metrics-only retention changes stored evidence only. It preserves actual search settings and measurement diagnostics.
 /// Use `run_batch_components_parallel` to run metrics-only cases of native regions on several threads.
+/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
 #[allow(
     clippy::too_many_arguments,
     reason = "Cases, evaluator, geometry, generator, retention, and case limits are independent public controls."
 )]
-pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
+pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'static>(
     cases: &[BatchCase<ComponentSsoOptions>],
     evaluator: &'a mut E,
     initial_regions: &'a [Region],
@@ -2536,7 +2538,7 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
     clippy::too_many_arguments,
     reason = "The case evaluator, geometry, options, generator, and retention are independent inputs."
 )]
-fn run_component_case<E: DesignEvaluator, R: Rng + Clone>(
+fn run_component_case<E: DesignEvaluator, R: Rng + Clone + 'static>(
     evaluator: &mut E,
     initial_regions: &[Region],
     domain: &DesignBox,
@@ -2646,7 +2648,7 @@ pub fn run_batch_components_parallel<E, R>(
 ) -> Result<CollectedBatchRuns<BatchRun<ComponentSsoOptions, BatchComponentRun>>>
 where
     E: DesignEvaluator,
-    R: Rng + Clone + Sync,
+    R: Rng + Clone + Sync + 'static,
 {
     let prepared = prepare_component_case_limits(cases, case_limits)?;
     let native = initial_regions

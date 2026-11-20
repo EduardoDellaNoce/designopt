@@ -2182,6 +2182,12 @@ pub struct ComponentOptimizationResult {
     pub elapsed_seconds: f64,
     /// Explicit generator seed/algorithm for the seeded entry point, otherwise None.
     pub random_provenance: Option<RandomProvenance>,
+    /// Copy of the run generator after option and input validation and before the first draw.
+    /// `None` when the generator is not a `ChaCha8Rng`, because the run cannot copy an unknown generator's state.
+    /// Replay: passing `result.initial_rng_state.clone()` as the generator, with the same inputs, options,
+    /// callbacks, and a deterministic evaluator, repeats the run. The component measure estimates draw from
+    /// their own seed in `trimming.measure`, which the copied options record.
+    pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
 /// Replace full-design candidate sampling while keeping row alignment, membership, and bounded work explicit.
@@ -2426,13 +2432,15 @@ pub type ComponentProgress<'a> = dyn FnMut(&ComponentIterationRecord) -> bool + 
 /// Inputs require complete ordered layout, matching positive-width region domains, and a mutable evaluator.
 /// Return the last accepted regions, ordinary termination signals, work counts, and requested diagnostics.
 /// Exploration grows before sampling. Consolidation samples without growth and can accept its purity threshold before trimming.
+/// The generator type must own its state (`'static`). After the input checks and before the first draw, the run
+/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`.
 pub fn optimize_components(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
     design_space: &DesignBox,
     layout: &ComponentLayout,
     options: &ComponentSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
 ) -> Result<ComponentOptimizationResult> {
     optimize_components_with(
         evaluator,
@@ -2447,6 +2455,7 @@ pub fn optimize_components(
 
 /// Optimize native component regions with a reproducible local ChaCha8 generator.
 /// The seed gives reproducible native samples; it does not imply NumPy sequence equality.
+/// `initial_rng_state` holds `ChaCha8Rng::seed_from_u64(seed)`.
 pub fn optimize_components_seeded(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -2481,7 +2490,7 @@ pub fn optimize_components_with(
     design_space: &DesignBox,
     layout: &ComponentLayout,
     options: &ComponentSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     mut progress: Option<&mut ComponentProgress<'_>>,
 ) -> Result<ComponentOptimizationResult> {
     let mut observe = |record: &ComponentIterationRecord| {
@@ -2510,7 +2519,7 @@ pub fn optimize_components_with_callbacks(
     design_space: &DesignBox,
     layout: &ComponentLayout,
     options: &ComponentSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     callbacks: &mut ComponentSsoCallbacks<'_>,
 ) -> Result<ComponentOptimizationResult> {
     run_components(
@@ -2542,7 +2551,7 @@ pub fn optimize_components_from_box(
     layout: &ComponentLayout,
     kinds: &[ComponentRegionKind],
     options: &ComponentSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     callbacks: &mut ComponentSsoCallbacks<'_>,
 ) -> Result<ComponentOptimizationResult> {
     options.validate_numeric_seed(initial)?;
@@ -2577,7 +2586,7 @@ fn run_components(
     design_space: &DesignBox,
     layout: &ComponentLayout,
     options: &ComponentSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     callbacks: &mut ComponentSsoCallbacks<'_>,
 ) -> Result<ComponentOptimizationResult> {
     options.validate()?;
@@ -2603,6 +2612,8 @@ fn run_components(
             }
         }
     }
+    // The checks above draw nothing, so this copy is the state before the first draw of the run.
+    let initial_rng_state = crate::models::initial_generator_state(rng);
     let start = Instant::now();
     let mut regions = initial_regions.to_vec();
     let mut iterations = Vec::new();
@@ -2648,6 +2659,7 @@ fn run_components(
                 final_component_measures: Vec::new(),
                 elapsed_seconds: start.elapsed().as_secs_f64(),
                 random_provenance: None,
+                initial_rng_state,
             });
         }
         Err(error) => return Err(region_error(error)),
@@ -3436,6 +3448,7 @@ fn run_components(
         final_component_measures: measures,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         random_provenance: None,
+        initial_rng_state,
     })
 }
 
