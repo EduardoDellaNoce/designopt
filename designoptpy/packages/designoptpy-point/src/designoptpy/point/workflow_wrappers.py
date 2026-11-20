@@ -14,6 +14,8 @@ and adds one policy before or after it:
   When it returns an earlier design, the status describes that design and ``solver_status`` keeps
   the termination of the solver run.
 - Refinement starts a second scalar solver from the design that the first solver returns.
+- A returned-design tolerance judges every returned design of the workflow with one residual
+  tolerance.
 
 Evaluation logs only record callback calls. They do not change the returned design or the counts.
 When a workflow returns, ``solve`` gives its retained phase and recovery results the caller's
@@ -309,15 +311,16 @@ def _run_scalar_workflow(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    return_constraint_tolerance: float | None = None,
 ) -> OptimizationResult:
     """Run one scalar solver with the requested logging, recovery, and selection policies.
 
-    Without recovery and selection, the function wraps only the callbacks with loggers and calls
-    the solver. The solver counts its own callback work at the logged callbacks. The loggers keep
-    the callback layout: each logged callback runs its user callback once per call. Thus the
-    counts equal the user-callback rows, and a logged run reports the same design and counts as a
-    plain solver call. With recovery or selection, the function counts recovery, the main solve,
-    and selection as one solver call.
+    Without recovery, selection, and a returned-design tolerance, the function wraps only the
+    callbacks with loggers and calls the solver. The solver counts its own callback work at the
+    logged callbacks. The loggers keep the callback layout: each logged callback runs its user
+    callback once per call. Thus the counts equal the user-callback rows, and a logged run reports
+    the same design and counts as a plain solver call. Otherwise the function counts recovery,
+    the main solve, selection, and the final check as one solver call (the policy path).
 
     Parameters
     ----------
@@ -342,13 +345,17 @@ def _run_scalar_workflow(
         Merit policy of the solver options: their ``evaluation`` field, or the default policy
         when the options have none. A result that records no policy (a custom solver) receives
         it, as the final check of a direct solver call records it.
+    return_constraint_tolerance : float | None
+        Residual tolerance of the returned-design decisions, or None (default) for the source
+        tolerances. A value selects the policy path, whose accounting boundary judges the
+        returned design with it.
 
     Returns
     -------
     OptimizationResult
         Solver result with ``problem`` set to the caller's problem and the requested logs.
     """
-    if feasible_start is None and not return_best_feasible:
+    if feasible_start is None and not return_best_feasible and return_constraint_tolerance is None:
         logged, objective_logger, constraint_logger = _logged_problem(
             problem, enabled=log_evaluations, history_limit=log_history_limit
         )
@@ -370,6 +377,7 @@ def _run_scalar_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=recovery_generator,
         evaluation_policy=evaluation_policy,
+        return_constraint_tolerance=return_constraint_tolerance,
     )
 
 
@@ -405,11 +413,13 @@ def _run_scalar_policies(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    return_constraint_tolerance: float | None = None,
 ) -> OptimizationResult:
     """Recover a feasible start, run the solver, and select the best retained feasible design.
 
     The accounting decorator counts every callback row of these steps and qualifies the returned
-    design. The loggers wrap the counted callbacks inside this call. Thus the logs record the
+    design, with ``return_constraint_tolerance`` when it is set (the decorator reads the keyword).
+    The loggers wrap the counted callbacks inside this call. Thus the logs record the
     recovery and main-solver calls but not the selection and final-check calls.
     Recovery evidence stays on the result. ``feasible_start=None`` skips recovery.
 
@@ -436,6 +446,9 @@ def _run_scalar_policies(
         Merit policy of the solver options: their ``evaluation`` field, or the default policy
         when the options have none. A result that records no policy (a custom solver) receives
         it, as the final check of a direct solver call records it.
+    return_constraint_tolerance : float | None
+        Residual tolerance of the best-feasible candidates and of the final check, or None
+        (default) for the source tolerances. Recovery keeps the source tolerances.
 
     Returns
     -------
@@ -463,7 +476,12 @@ def _run_scalar_policies(
     )
     if not return_best_feasible:
         return result
-    return _return_best_feasible(problem, result, reuse_history_residuals=reuse_history_residuals)
+    return _return_best_feasible(
+        problem,
+        result,
+        reuse_history_residuals=reuse_history_residuals,
+        tolerance=return_constraint_tolerance,
+    )
 
 
 @account_evaluations
@@ -481,6 +499,7 @@ def _run_sequential_workflow(
     refinement_generator: np.random.Generator | None,
     search_policy: EvaluationOptions,
     refinement_policy: EvaluationOptions,
+    return_constraint_tolerance: float | None = None,
 ) -> SequentialOptimizationResult:
     """Run a search solver, then refine its returned design with a second scalar solver.
 
@@ -494,9 +513,13 @@ def _run_sequential_workflow(
     ``evaluation_options`` come from one phase, which ``returned_phase`` names. The rule of
     :func:`_refinement_is_returned` selects it from the final checks of the two phases: the
     refinement design is returned only when it qualifies and costs no more than a qualified
-    search design. Both phases are judged with the same constraint tolerances of the problem,
-    so the selection uses one acceptance rule. A phase whose solver reports its final check
-    costs the selection no callback row. A phase whose custom solver leaves ``feasible`` unset
+    search design. Both phases are judged with one acceptance rule: the constraint tolerances of
+    the problem, or ``return_constraint_tolerance`` when it is set. Without that value, a phase
+    whose solver reports its final check costs the selection no callback row. With it, each phase
+    runs on the policy path, whose accounting boundary judges the phase design with the value:
+    a sampling or Bayesian phase reads its selected row, and under a finite budget a phase reuses
+    its own record or matching verified observations; otherwise the check costs one counted
+    constraint query. A phase whose custom solver leaves ``feasible`` unset
     is checked at its design: each nonlinear constraint callback evaluates that design once, and
     linear rows and bounds cost no callback row. The workflow counts these rows, and an
     evaluation budget limits them like any other row. A refinement that fails
@@ -529,6 +552,10 @@ def _run_sequential_workflow(
         policy when the options have none). A phase result that records no policy receives
         this policy, as the final check of a direct solver call would record it, so the
         selection compares the phases on their configured policies.
+    return_constraint_tolerance : float | None
+        Residual tolerance of both phase verdicts, of the best-feasible candidates of both
+        phases, and of the final check of the returned design, or None (default) for the source
+        tolerances.
 
     Returns
     -------
@@ -548,6 +575,7 @@ def _run_sequential_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=search_generator,
         evaluation_policy=search_policy,
+        return_constraint_tolerance=return_constraint_tolerance,
     )
     refinement = _run_scalar_workflow(
         _problem_with_initial(problem, search.point),
@@ -559,12 +587,13 @@ def _run_sequential_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=refinement_generator,
         evaluation_policy=refinement_policy,
+        return_constraint_tolerance=return_constraint_tolerance,
     )
     refinement_is_returned = _refinement_is_returned(
         search,
         refinement,
-        search_feasible=_phase_feasible(problem, search),
-        refinement_feasible=_phase_feasible(problem, refinement),
+        search_feasible=_phase_feasible(problem, search, return_constraint_tolerance),
+        refinement_feasible=_phase_feasible(problem, refinement, return_constraint_tolerance),
         search_policy=_recorded_policy(search, search_policy),
         refinement_policy=_recorded_policy(refinement, refinement_policy),
     )
@@ -606,10 +635,14 @@ def _run_sequential_workflow(
     )
 
 
-def _phase_feasible(problem: OptimizationProblem, result: OptimizationResult) -> bool | None:
+def _phase_feasible(
+    problem: OptimizationProblem, result: OptimizationResult, tolerance: float | None = None
+) -> bool | None:
     """Return the final-check verdict of one phase result, checking it when the solver did not.
 
-    A bundled solver reports ``feasible`` itself. A custom solver can leave it None, because the
+    A bundled solver reports ``feasible`` itself. With a returned-design tolerance, the phase ran
+    on the policy path, so its accounting boundary already judged it with that tolerance. A
+    custom solver can leave it None, because the
     workflow boundary makes the final check only after the phase selection. This function then
     makes the same check at the phase design: the design lies in the domain, and every
     constraint residual meets its tolerance. Each nonlinear constraint callback evaluates the
@@ -621,6 +654,8 @@ def _phase_feasible(problem: OptimizationProblem, result: OptimizationResult) ->
         Problem of the workflow, with counted callbacks.
     result : OptimizationResult
         Result of one phase.
+    tolerance : float | None
+        Residual tolerance of the check, or None (default) for the source tolerances.
 
     Returns
     -------
@@ -637,7 +672,7 @@ def _phase_feasible(problem: OptimizationProblem, result: OptimizationResult) ->
     if not problem.has_constraints:
         return True
     try:
-        return bool(problem.evaluate_constraints(result.point).feasible()[0])
+        return bool(problem.evaluate_constraints(result.point).feasible(tolerance)[0])
     except EvaluationBudgetExceededError:
         return None
 
@@ -684,9 +719,9 @@ def _refinement_is_returned(
     -----
     A local refinement starts at the search design, so it usually ends at no higher cost. This
     is not guaranteed: a refinement can stop at a worse iterate, or end slightly outside a
-    constraint. The final checks of both phases use the constraint tolerances of the same
-    problem, so a design returned by this rule passes the same acceptance rule as the design it
-    replaces.
+    constraint. The final checks of both phases use one rule (the constraint tolerances of the
+    problem, or the returned-design tolerance of the workflow), so a design returned by this rule
+    passes the same acceptance rule as the design it replaces.
     """
     if refinement_feasible is not True:
         return False
@@ -951,14 +986,16 @@ def _return_best_feasible(
     result: OptimizationResult,
     *,
     reuse_history_residuals: bool = True,
+    tolerance: float | None = None,
 ) -> OptimizationResult:
     """Select the best feasible design among the start, retained history, and final result.
 
     The function compares the scalar objectives of these candidates and checks their constraints
-    and domain. A candidate is feasible when its residuals meet their tolerances and it lies in
-    the problem domain: inside the bounds, with integer values for the declared integer
-    variables. The function chooses a feasible candidate when it improves the result or replaces
-    an infeasible result. The final design counts as infeasible when it violates either rule, for
+    and domain. A candidate is feasible when its residuals meet their tolerances (the source
+    tolerances, or ``tolerance`` when it is set) and it lies in the problem domain: inside the
+    bounds, with integer values for the declared integer variables. The function chooses a
+    feasible candidate when it improves the result or replaces an infeasible result. The final
+    design counts as infeasible when it violates either rule, for
     example a sampling sweep point outside the bounds. The function evaluates the candidate
     constraints in one batch. It reuses those residuals for the final-design check and for the
     residual record of a selected design.
@@ -992,6 +1029,11 @@ def _return_best_feasible(
         Problem whose constraints, bounds, and integer variables define feasibility.
     result : OptimizationResult
         Solver result whose start, retained history, and final design are the candidates.
+    reuse_history_residuals : bool
+        True (default) reuses the residuals of gradient-method history records at the same
+        design; False evaluates every candidate again.
+    tolerance : float | None
+        Residual tolerance of every candidate, or None (default) for the source tolerances.
 
     Returns
     -------
@@ -1044,7 +1086,7 @@ def _return_best_feasible(
     residuals = ConstraintValues(
         inequality, equality, batch.inequality_tolerance, batch.equality_tolerance
     )
-    feasible = residuals.feasible() & problem.domain_contains(samples)
+    feasible = residuals.feasible(tolerance) & problem.domain_contains(samples)
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)

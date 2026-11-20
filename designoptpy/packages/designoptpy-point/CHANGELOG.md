@@ -574,3 +574,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   no nonlinear query, so its value is a lower bound. `pareto_search` reports the largest value over the returned archive rows.
   Before, a caller had to evaluate the constraints again to measure how far the returned design lies from the boundary.
   The coefficient-program and least-squares solvers keep None.
+- `solve` has the new workflow option `return_constraint_tolerance` (default None, the tolerances of the constraint sources).
+  A value `t` judges every returned design of the workflow with `c <= t` and `|h| <= t` for every residual column: the final
+  verdict, the best-feasible candidates, and both phase verdicts of a refinement; bounds and integer coordinates stay exact.
+  Before, each check used the source tolerances, so a refinement that ended slightly outside a constraint, but within the solver
+  tolerance, could replace an exactly feasible search design. `t` must not exceed the smallest source tolerance, so a converged
+  status can only change to `INFEASIBLE` and status and `feasible` stay consistent. A value selects the policy path, whose final
+  check of each judged design costs one counted constraint query unless a selected row, a witness, or a matching observation decides.
+  It applies to scalar solvers only; a Pareto solver and a custom callable raise `ValueError`.

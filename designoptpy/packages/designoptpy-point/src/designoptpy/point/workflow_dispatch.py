@@ -29,7 +29,7 @@ from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.options import FeasibleStartOptions
-from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 # Each bundled solver validates its own options class. A custom solver can accept a
@@ -353,6 +353,7 @@ def solve(
     reuse_history_residuals: bool = True,
     refinement: str | SolverSpec | None = None,
     refinement_options: SolverOptions | None = None,
+    return_constraint_tolerance: float | None = None,
 ) -> SolverResult:
     """Solve a problem through a common interface that selects the requested solver.
 
@@ -368,7 +369,7 @@ def solve(
     another parameter list needs a small adapter: a closure or a ``functools.partial`` object
     that receives the problem and calls the solver.
 
-    Four workflow options add a policy around a named scalar or Pareto solver. The solver itself
+    Five workflow options add a policy around a named scalar or Pareto solver. The solver itself
     runs unchanged:
 
     - ``log_evaluations`` records every objective and constraint callback call.
@@ -376,6 +377,8 @@ def solve(
     - ``return_best_feasible`` selects the best feasible design among the start, the retained
       history, and the final design. It applies to scalar solvers only.
     - ``refinement`` starts a second scalar solver from the design that the first solver returns.
+    - ``return_constraint_tolerance`` judges every returned design of the workflow with one
+      residual tolerance. It applies to scalar solvers only.
 
     A callable is a function or object that supports a function call.
 
@@ -435,6 +438,17 @@ def solve(
         a :class:`~designoptpy.point.results.SequentialOptimizationResult`. Default None.
     refinement_options : SolverOptions | None
         Options of the refinement solver, with the same rules as ``options``.
+    return_constraint_tolerance : float | None
+        Residual tolerance ``t`` of every returned-design decision of the workflow; default None
+        keeps the tolerances of the constraint sources. A value judges every residual column of
+        a returned design with ``c <= t`` and ``|h| <= t``, linear and nonlinear alike: the final
+        verdict (``feasible``, ``success``, and the replacement of a converged status by
+        INFEASIBLE), the best-feasible candidates, and both phase verdicts of a refinement. Bounds
+        and integer coordinates stay exact. The solvers keep searching with the source
+        tolerances. ``t`` must be finite, nonnegative, and at most ``problem.constraint_tolerance``,
+        the smallest source tolerance. Without a constraint source that is
+        ``DEFAULT_CONSTRAINT_TOLERANCE``, and ``t`` changes no verdict, because bounds and
+        integer coordinates stay exact. The value applies to scalar solvers only.
 
     Returns
     -------
@@ -447,6 +461,8 @@ def solve(
     ------
     ValueError
         The solver name is unknown, or a workflow option does not apply to the selected solver.
+        ``return_constraint_tolerance`` is negative, not finite, or larger than the smallest
+        constraint-source tolerance.
     TypeError
         The options or a workflow option has the wrong type.
 
@@ -458,8 +474,9 @@ def solve(
     wrapped solver, such as a functools.partial object, receives the same arguments as the
     original function.
 
-    With recovery or best-feasible selection, the counts include the recovery work, the selection
-    constraint checks, and one final constraint check of the returned design.
+    With recovery, best-feasible selection, or a returned-design tolerance, the counts include the
+    recovery work, the selection constraint checks, and one final constraint check of the
+    returned design.
     Recovery is an attempt, not a feasibility certificate: the solver starts from the recovered
     design even when the recovery stops without feasibility. Integer problems use SciPy
     differential evolution for recovery, with the random generator ``rng`` of ``options`` when
@@ -472,8 +489,23 @@ def solve(
     With ``refinement``, the policies apply to both phases. The top-level design, objective, and
     status describe one phase, named by ``returned_phase``. The refinement design is returned only
     when it passes its final check and costs no more than a qualified search design; otherwise
-    the search design is returned. Both checks use the constraint tolerances of the problem. The
-    history identifiers of the refinement phase continue after the completed search iterations.
+    the search design is returned. Both checks use one rule: the constraint tolerances of the
+    problem, or ``return_constraint_tolerance`` when it is set. The history identifiers of the
+    refinement phase continue after the completed search iterations.
+
+    Returned-design tolerance. Example: minimize ``x`` subject to ``0.5 - x <= 0`` with the source
+    tolerance ``1e-6``. A search returns ``0.5`` and a refinement ``0.4999995``. Judged with the
+    source tolerance, both pass, and the cheaper refinement is returned; an exact check of that
+    design would then reject it. ``return_constraint_tolerance=0.0`` judges both phases with zero
+    tolerance, so the search design is returned. Theory: one acceptance rule for every returned
+    design makes the phase comparison and the final verdict agree. The value must not exceed
+    the smallest source tolerance. Then the returned check can only be stricter than the search,
+    so a design that the search judged infeasible never becomes feasible, and a converged status
+    can only change to INFEASIBLE; status and ``feasible`` stay consistent without a second
+    nominal status. Each phase and the workflow then run the final check of their accounting
+    boundary with ``t``: a sampling or Bayesian result reads its selected row, and under a
+    finite budget a result reuses its own record or matching verified observations; otherwise
+    the check costs one counted constraint query.
 
     During a workflow run the phases call counted callbacks, which enforce the evaluation
     budget. When the workflow returns, the retained ``search_result``, ``refinement_result``, and
@@ -497,11 +529,18 @@ def solve(
         raise TypeError("refinement must be a bundled solver name or SolverSpec.")
     if refinement is None and refinement_options is not None:
         raise ValueError("refinement_options requires refinement.")
+    if return_constraint_tolerance is not None:
+        return_constraint_tolerance = _as_real_scalar(
+            return_constraint_tolerance, name="return_constraint_tolerance"
+        )
+        if not np.isfinite(return_constraint_tolerance) or return_constraint_tolerance < 0.0:
+            raise ValueError("return_constraint_tolerance must be finite and nonnegative.")
     workflow_requested = (
         log_evaluations
         or feasible_start is not None
         or return_best_feasible
         or refinement is not None
+        or return_constraint_tolerance is not None
     )
     if isinstance(problem, LeastSquaresProblem):
         if callable(solver) or workflow_requested:
@@ -529,6 +568,13 @@ def solve(
         if workflow_requested:
             raise ValueError("workflow options apply only to named solvers.")
         return _call_custom_solver(problem, solver, options=options)
+    if (
+        return_constraint_tolerance is not None
+        and return_constraint_tolerance > problem.constraint_tolerance
+    ):
+        raise ValueError(
+            "return_constraint_tolerance must not exceed the constraint tolerance of the problem."
+        )
     entry = _named_entry(solver, problem)
     function, options_type = entry.load()
     effective_options = _checked_options(options, options_type)
@@ -554,6 +600,8 @@ def solve(
     if entry.problem_family == "multiobjective":
         if return_best_feasible or refinement is not None:
             raise ValueError("return_best_feasible and refinement apply only to scalar solvers.")
+        if return_constraint_tolerance is not None:
+            raise ValueError("return_constraint_tolerance applies only to scalar solvers.")
         pareto = _run_pareto_workflow(
             problem,
             cast(Callable[[OptimizationProblem], MultiobjectiveOptimizationResult], run),
@@ -575,6 +623,7 @@ def solve(
             reuse_history_residuals=reuse_history_residuals,
             recovery_generator=recovery_generator,
             evaluation_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
+            return_constraint_tolerance=return_constraint_tolerance,
         )
         return _with_caller_callbacks(scalar, problem)
     refinement_entry = _named_entry(refinement, problem)
@@ -600,6 +649,7 @@ def solve(
         refinement_generator=refinement_generator,
         search_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
         refinement_policy=getattr(refinement_effective_options, "evaluation", EvaluationOptions()),
+        return_constraint_tolerance=return_constraint_tolerance,
     )
     return _with_caller_callbacks(sequential, problem)
 

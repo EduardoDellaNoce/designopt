@@ -2325,3 +2325,133 @@ def test_best_feasible_selection_reuses_the_residuals_of_gradient_records(solver
     assert fresh.counts.constraints - reused.counts.constraints == len(reused.history) + 1
     with pytest.raises(TypeError, match="reuse_history_residuals"):
         solve(problem, solver, reuse_history_residuals=1)  # type: ignore[arg-type]
+
+
+def _half_bound_problem(upper: float = 1.0) -> OptimizationProblem:
+    """Return ``min x`` subject to ``0.5 - x <= 0`` (tolerance 1e-6) on ``[0, upper]``.
+
+    Parameters
+    ----------
+    upper : float
+        Upper bound of the design variable; default 1.
+
+    Returns
+    -------
+    OptimizationProblem
+        One-variable problem whose constrained minimum is ``x = 0.5``, started at ``upper``.
+    """
+    return OptimizationProblem(
+        lambda points: points[:, 0],
+        [[upper]],
+        Bounds([0.0], [upper]),
+        NonlinearConstraints(inequality=lambda points: 0.5 - points[:, :1]),
+    )
+
+
+def test_return_constraint_tolerance_judges_the_returned_design() -> None:
+    """A returned-design tolerance of zero rejects a design that the source tolerance accepts.
+
+    Regression: the returned-design check ignores ``return_constraint_tolerance``.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Sampling returns 0.4999995, the cheaper point, because its residual 5e-7 lies within the
+    source tolerance 1e-6. With ``return_constraint_tolerance=0.0`` the same design fails the
+    exact check. An exhausted sweep is not a converged status, so the status stays; ``success``
+    is False in both runs, so ``feasible`` carries the check.
+    """
+    problem = _half_bound_problem()
+    options = SamplingOptions(points=np.array([[0.4999995], [0.6]]))
+    default = solve(problem, "sampling", options=options)
+    exact = solve(problem, "sampling", options=options, return_constraint_tolerance=0.0)
+    assert isinstance(default, OptimizationResult) and isinstance(exact, OptimizationResult)
+    assert_allclose(default.point, [0.4999995], atol=0.0)
+    assert default.feasible is True
+    assert_allclose(exact.point, [0.4999995], atol=0.0)
+    assert exact.feasible is False
+    assert exact.success is False
+    assert exact.status is default.status
+
+
+def test_return_constraint_tolerance_selects_the_phase_with_one_rule() -> None:
+    """One returned-design tolerance judges both phases, so the exact search design wins.
+
+    Regression: the phases are compared with the source tolerance, so a slightly infeasible
+    cheaper refinement replaces an exactly feasible search design.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The search samples 0.5 (residual 0), the refinement samples 0.4999995 (residual 5e-7). With
+    the source tolerance 1e-6 both pass, and the cheaper refinement is returned. With
+    ``return_constraint_tolerance=0.0`` only the search passes, so the search is returned.
+    """
+    problem = _half_bound_problem()
+    search = SamplingOptions(points=np.array([[0.5]]))
+    refinement = SamplingOptions(points=np.array([[0.4999995]]))
+    default = solve(
+        problem, "sampling", options=search, refinement="sampling", refinement_options=refinement
+    )
+    exact = solve(
+        problem,
+        "sampling",
+        options=search,
+        refinement="sampling",
+        refinement_options=refinement,
+        return_constraint_tolerance=0.0,
+    )
+    assert isinstance(default, SequentialOptimizationResult)
+    assert isinstance(exact, SequentialOptimizationResult)
+    assert default.returned_phase == "refinement"
+    assert exact.returned_phase == "search"
+    assert_allclose(exact.point, [0.5], atol=0.0)
+    assert exact.feasible is True
+    assert exact.refinement_result.feasible is False
+
+
+def test_return_constraint_tolerance_must_not_exceed_the_source_tolerance() -> None:
+    """A returned-design tolerance above the source tolerance fails before any callback.
+
+    Regression: a looser returned check could turn a design that the search judged infeasible
+    into a feasible one, so status and ``feasible`` could disagree.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The source tolerance is 1e-6, so 1e-3 is too large; a negative value and a Pareto solver
+    are rejected too.
+    """
+    problem = _half_bound_problem()
+    with pytest.raises(
+        ValueError,
+        match=r"^return_constraint_tolerance must not exceed the constraint tolerance of the "
+        r"problem\.$",
+    ):
+        solve(problem, "sampling", return_constraint_tolerance=1e-3)
+    with pytest.raises(
+        ValueError, match=r"^return_constraint_tolerance must be finite and nonnegative\.$"
+    ):
+        solve(problem, "sampling", return_constraint_tolerance=-1.0)
+    with pytest.raises(
+        ValueError, match=r"^return_constraint_tolerance applies only to scalar solvers\.$"
+    ):
+        solve(problem, "pareto-search", return_constraint_tolerance=0.0)

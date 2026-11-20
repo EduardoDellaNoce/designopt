@@ -724,7 +724,7 @@ Stationarity test of both methods:
 
 ## Workflow options of solve
 
-Four independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
+Five independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
 The solver itself runs unchanged. Custom and residual solvers reject these options.
 
 - `log_evaluations=True` records every objective and nonlinear constraint call in `objective_log` and `constraint_log`.
@@ -765,16 +765,26 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Otherwise the search design is returned, also when neither phase qualifies.
   A local refinement usually ends no higher than its start, but a refinement that stops at a worse iterate,
   or slightly outside a constraint, cannot replace a better qualified search design.
-  Both checks use the constraint tolerances of the problem, so the selection costs no callback row.
+  Both checks use one rule: the constraint tolerances of the problem, or `return_constraint_tolerance` when it is set.
+  With the source tolerances, a phase whose solver reports its final check costs the selection no callback row.
   When the two phases use different merit policies, their objective values are not compared, and a qualified refinement design is returned.
   The `merit_function` of the result matches its `objective_value`.
   `log_history_limit` also caps the merged logs.
+- `return_constraint_tolerance=t` (default `None`, the source tolerances) judges every returned design of the workflow with one residual tolerance:
+  each residual column passes when `c <= t` and `|h| <= t`, and the bounds and integer coordinates stay exact.
+  It applies to the final verdict (`feasible`, `success`, and the replacement of a converged status by `INFEASIBLE`), the best-feasible candidates, and both phase verdicts of a refinement.
+  The solvers keep searching with the source tolerances, and recovery keeps them for its start check.
+  Example: for `min x` subject to `0.5 - x <= 0` with tolerance `1e-6`, a search that returns `0.5` and a refinement that returns `0.4999995` both pass the source tolerance, so the cheaper refinement wins; with `t = 0` the search design is returned.
+  `t` must be finite, nonnegative, and at most `problem.constraint_tolerance`, the smallest source tolerance.
+  Then the returned check can only be stricter than the search: a design that the search judged infeasible never becomes feasible, and a converged status can only become `INFEASIBLE`.
+  Each judged design runs the final check of its accounting boundary with `t`: a sampling or Bayesian result reads its selected row, and under a finite budget a result reuses its own record or matching observations; otherwise the check costs one counted constraint query.
+  It applies to scalar solvers only. The mapped workflows keep `constraint_tolerance` for their noisy final observation.
 
 Recovery is an attempt, not a feasibility certificate.
 The main solver continues from the recovered design even when recovery does not reach constraint feasibility.
 The retained `feasibility_result` evaluates the nonlinear violation as its objective.
 Its domain and linear feasibility do not certify the original nonlinear residual constraints.
-With recovery or best-feasible selection, the counts include recovery work, selection checks, and one final constraint check.
+With recovery, best-feasible selection, or a returned-design tolerance, the counts include recovery work, selection checks, and one final constraint check.
 `FeasibleStartOptions.evaluation_budget` limits recovery separately from the problem budget.
 `FeasibleStartOptions.stationarity` sets the first-order check after an SLSQP recovery success (default on, as in `scipy_minimize`).
 Its verdict only labels `feasibility_result` (STALLED or CONVERGED); the recovered design does not depend on it.

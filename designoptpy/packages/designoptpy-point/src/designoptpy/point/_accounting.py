@@ -109,6 +109,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       another counted constraint call: a fresh query can differ for a noisy or stateful callback.
       A finite budget that denies this query gives the budget-stop result described below.
 
+    A workflow can pass the keyword ``return_constraint_tolerance`` to the wrapped function. The
+    wrapper reads it, like ``options``, and passes it on. A float value ``t`` replaces the source
+    tolerances in every route above: each residual column of the returned design passes when
+    ``c <= t`` and ``|h| <= t``, and the bounds and integer coordinates stay exact. A verified
+    observation is then judged from its raw residual excess, which the wrapper keeps next to its
+    flags. None, the default, keeps the source tolerances.
+
+    The wrapper also reports ``constraint_violation``: the largest raw excess (tolerance zero) of
+    the returned design over its bound, integer, linear, and nonlinear requirements, from the same
+    evidence as the verdict, and None when the verdict is unavailable.
+
     A NaN objective value marks a run without an evaluated design, for example after a denied
     initial batch; then no constraint query runs and ``feasible`` is None.
     Qualification updates feasible and success together; converged infeasible results receive
@@ -414,6 +425,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         result = solver(instrumented, *args, **kwargs)
         returned_problem = problem if result.problem is instrumented else result.problem
         if isinstance(result, OptimizationResult):
+            # A workflow can pass one returned-design tolerance for every residual column; None
+            # keeps the tolerance of each constraint source.
+            tolerance = cast(float | None, kwargs.get("return_constraint_tolerance"))
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
             # Raw residual excess (tolerance zero) of the evidence that decides the verdict; it
@@ -441,14 +455,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     evidence_unavailable = True
                 elif isinstance(result, BayesianOptimizationResult):
                     captured_feasibility = bool(
-                        result.selected_constraints.feasible(result.constraint_tolerance)[0]
+                        result.selected_constraints.feasible(
+                            result.constraint_tolerance if tolerance is None else tolerance
+                        )[0]
                     )
                     evidence_excess = float(result.selected_constraints.violation(0.0)[0])
                 else:
                     # The sampling feasibility rule also requires a finite objective.
-                    captured_feasibility = bool(result.selected_constraints.feasible()[0]) and bool(
-                        np.isfinite(result.objective_value)
-                    )
+                    captured_feasibility = bool(
+                        result.selected_constraints.feasible(tolerance)[0]
+                    ) and bool(np.isfinite(result.objective_value))
                     evidence_excess = float(result.selected_constraints.violation(0.0)[0])
             elif problem.evaluation_budget is not None and not evidence_unavailable:
                 # Under a finite budget, take the constraint witness of the returned design in
@@ -463,14 +479,26 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 # these verified observations, so it needs no separate rule.
                 recorded = getattr(result, "final_constraints", None)
                 if isinstance(recorded, ConstraintValues) and recorded.sample_count == 1:
-                    captured_feasibility = bool(recorded.feasible()[0])
+                    captured_feasibility = bool(recorded.feasible(tolerance)[0])
                     evidence_excess = float(recorded.violation(0.0)[0])
                 else:
                     verdicts: set[bool] = set()
                     matching_excess: list[float] = []
+                    # With one returned-design tolerance, the stored flags (source tolerances)
+                    # do not apply; the raw excess of each row decides, together with the exact
+                    # domain check and the linear rows of the returned design.
+                    point_passes = tolerance is None or (
+                        bool(problem.domain_contains(result.point)[0])
+                        and float(_linear_excess(problem, result.point)[0]) <= tolerance
+                    )
                     for points, flags, raw_excess in verified_evidence:
                         matching = np.all(points == result.point, axis=1)
-                        verdicts.update(bool(flag) for flag in flags[matching])
+                        row_verdicts = (
+                            flags[matching]
+                            if tolerance is None
+                            else point_passes & (raw_excess[matching] <= tolerance)
+                        )
+                        verdicts.update(bool(flag) for flag in row_verdicts)
                         matching_excess.extend(raw_excess[matching].tolist())
                     if len(verdicts) == 1:
                         # One observation, or several that agree: the verdict does not depend on
@@ -488,7 +516,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     # The budget denied the final check, so feasibility is unavailable.
                     qualification_denied = True
                 else:
-                    feasible = bool(queried.feasible()[0])
+                    feasible = bool(queried.feasible(tolerance)[0])
                     evidence_excess = float(queried.violation(0.0)[0])
             # The constraint violation comes from the evidence of the verdict. Bounds, integer
             # coordinates, and linear rows need no callback, so their raw excess always enters.
