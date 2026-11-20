@@ -9,6 +9,10 @@ sources of the same repository:
   designoptpy.surrogate with a shared start and with one start per output.
 - G166-custom-kernel-candidates.json: GaussianProcessSurrogate of
   designoptpy.surrogate with two covariance callbacks in kernel_candidates.
+- G203-score-search-evidence.json: find_uncertainty_score of
+  designoptpy.surrogate with a linear model, a deterministic sampler, and two
+  evaluation budgets (the checked ranks, the error band, the score strata, and
+  the batches). The test uncertainty_score_search.rs reads it.
 - G323-start-replacement.json: the start replacement rule of the
   optimal-acquisition samplers of designoptpy.surrogate (the replacement masks
   and the trial pools). The tests in optimal_sampling.rs read it.

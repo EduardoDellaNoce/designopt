@@ -403,7 +403,17 @@ It reports the largest absolute predicted score among observed classification er
 No observed error leaves the threshold `None` with `NoErrorsObserved`.
 `find_uncertainty_score` spends a bounded physical-row budget across predicted-score ranks.
 The defaults match DesignOptPy: 100000 candidates, 500 checked rows, and batches of 64.
+`evaluation_budget: None` sets no budget, so every candidate is checked.
+`find_uncertainty_score_with` is the full form. Its evaluator returns both measure groups and optional metadata
+(`LearningEvaluation`), and `measure_choice` selects the compared group. `region: None` samples the relaxed bounding box
+of the training designs labeled good. `UncertaintyScoreSearchCallbacks` holds an optional candidate sampler and optional
+custom good and bad scorers. `deficit_weight` weights the scores. Weights and scorers change the scores, never the labels.
 Unchecked candidates retain missing observed labels and NaN observed scores.
+The result reports the checked ranks (`checked_indices`), the error band `[nearest_error_score, threshold]`,
+and `score_strata`: the absolute predicted-score range of the sorted candidates that each check represents.
+The strata partition the pool and are not certified regions.
+The result also records the requested settings and `initial_rng_state`, a copy of a `ChaCha8Rng` generator before the first draw.
+Passing a clone of it as the generator, with the same inputs and a deterministic evaluator and sampler, repeats the search.
 Both routes use one frozen normalization scale for observations and predictions.
 Direct validation uses observed validation responses as its normalization reference.
 Score search uses retained training responses as its reference.

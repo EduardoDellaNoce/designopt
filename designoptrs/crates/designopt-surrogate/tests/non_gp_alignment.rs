@@ -298,7 +298,7 @@ fn uncertainty_calibration_uses_rounded_endpoint_ranks() {
             &DeficitScoringPolicy::default(),
             &UncertaintyScoreSearchOptions {
                 candidate_count: 6,
-                evaluation_budget: budget,
+                evaluation_budget: Some(budget),
                 ..Default::default()
             },
             &mut rng,
