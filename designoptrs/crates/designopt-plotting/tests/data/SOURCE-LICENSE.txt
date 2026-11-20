@@ -1,0 +1,13 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G149-section-queries.json: the section queries that plot_surrogate_sections
+  of designoptpy.surrogate sends to a recording model. The tests in
+  surrogate_views.rs read it and state the tolerance.
+
+Each file states its tolerance in its description field or in the test that
+reads it. The native tests read these files, so DesignOptRs keeps the
+DesignOptPy behavior without a Python runtime.
+
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

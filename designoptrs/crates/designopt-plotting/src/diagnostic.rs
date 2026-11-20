@@ -92,7 +92,8 @@ pub enum ReferenceLine {
 /// Automatic x bounds retain finite coordinates even when their y values are missing.
 /// Missing records break curves and bands. Counts include series and band records once each.
 /// Reference lines do not count as samples. Coordinates retain supplied units and actual spacing.
-/// This route supports metric comparisons and surrogate sections without depending on solver types.
+/// This route supports metric comparisons and caller-supplied sections without depending on solver
+/// types; [`crate::surrogate_sections_svg`] builds the sections of a model.
 /// Legend labels longer than 60 characters are abbreviated, with their complete text in SVG titles.
 /// A legend that leaves no room for the data returns an error: increase the figure height or use a grid.
 pub fn diagnostic_svg(

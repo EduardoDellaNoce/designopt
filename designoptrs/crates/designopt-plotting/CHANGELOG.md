@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Surrogate figures and training progress (P26)
+
+- Add `surrogate_sections_svg(training_designs, training_measures, predict, options)` with
+  `SectionPlotOptions` and `SectionPrediction`, the counterpart of DesignOptPy `plot_surrogate_sections`.
+  It draws one-variable sections of a model through the mean of its training designs: one panel per
+  selected measure and design variable, with the predicted mean, the band of the mean ±2 standard
+  deviations when the prediction has deviations, the projected training data, a note with the largest
+  band half-width per measure, and one count note. The model is a prediction closure, so the crate
+  still depends only on `designopt-core`. The function calls the closure once per selected variable
+  with `interpolation_points` rows (default 100) and checks every option before the first call.
+  `plotted` counts the training points over all panels. Result signal: none for existing functions.
+- Add `serde_json` as a dev-dependency for the reference-vector test `tests/surrogate_views.rs`.
+  The source note `tests/data/SOURCE-LICENSE.txt` lists the copied file.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

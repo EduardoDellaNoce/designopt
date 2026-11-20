@@ -22,6 +22,8 @@ pub mod output;
 mod panels;
 mod scene;
 pub mod style;
+// Model-driven surrogate figures that query a prediction closure.
+mod surrogate_views;
 mod truss_diagnostic;
 
 pub use candidate::{
@@ -52,6 +54,7 @@ pub use scene::{
     Triangle3d, isosurface_scene, scene3d_svg,
 };
 use std::io::Write as _;
+pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 
 /// Linear Cartesian plot appearance and resource limits.
