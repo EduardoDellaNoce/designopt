@@ -255,8 +255,8 @@ def _trim_with_options(
     Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
     diagnostics retention choice from ``options``, and ``measure_regions``. A caller-supplied
     trimmer must return regions contained in the input regions. The function then recomputes
-    the exclusion and viable counts of its result from the samples, so its diagnostics cannot
-    overstate a trim.
+    the exclusion rows and counts and the viable counts of its result from the samples, so its
+    diagnostics cannot overstate a trim.
 
     Parameters
     ----------
@@ -350,9 +350,12 @@ def _trim_with_options(
                 for region, indices in zip(result.regions, layout.indices, strict=True)
             ]
         )
+        requested_rows = np.unique(order).astype(np.int64)
+        residual_rows = requested_rows[inside[requested_rows]]
         result = replace(
             result,
-            residual_exclusions=int(np.count_nonzero(inside[np.unique(order)])),
+            residual_exclusions=int(residual_rows.size),
+            residual_exclusion_indices=residual_rows,
             final_viable_inside=int(np.count_nonzero(inside & viable)),
             final_nonexcluded_inside=int(np.count_nonzero(inside & acceptable)),
         )
@@ -511,6 +514,9 @@ def _component_iteration_record(
         trimming_geometry_evidence=geometry_unavailable,
         trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
         residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
+        residual_exclusion_indices=(
+            trimming_result.residual_exclusion_indices if trimming_result else None
+        ),
         sampler_proposals=sampler_proposals,
         sampler_batches=sampler_batches,
         number_reused_samples=reused_samples,

@@ -446,6 +446,13 @@ The [README](README.md) states the method, the options, the result signals, and 
   check, stop classification, final measures), and `finalization_timings.leanness` times the final leanness with its removal
   order, or is `None` when it did not run. Before, no run-level time existed, and the final leanness ran untimed after the
   last iteration record.
+- Add `residual_exclusion_indices` and the property `all_requested_exclusions_removed` to `BoxTrimResult`,
+  `ComponentTrimResult`, and the iteration records. The indices are the zero-based rows of the trimming input that
+  `residual_exclusions` counts, ascending, so their length equals the count. Box SSO and component SSO compute them also for
+  a custom trimmer. Before, only the count existed, so a caller could not find which rejected rows stayed inside.
+  **Breaking:** `BoxTrimResult` now inherits `ImmutableArrayRecord`, as `ComponentTrimResult` does: it stores the index
+  array as a read-only copy, compares values exactly, and is unhashable. Positional construction and unpacking into the
+  box and measure are unchanged.
 
 ### Evaluation records and names
 

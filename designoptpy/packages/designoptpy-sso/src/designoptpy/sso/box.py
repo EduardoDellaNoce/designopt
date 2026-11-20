@@ -22,7 +22,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
-from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
@@ -66,14 +66,33 @@ _LOGGER = logging.getLogger(__name__)
 BoxMeasure = Callable[[Box, float | None], float]
 
 
-@dataclass(frozen=True, slots=True)
-class BoxTrimResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class BoxTrimResult(ImmutableArrayRecord):
     """Selected box/measure and diagnostics that report actual bounded-search work.
 
     Iteration yields the selected box and measure for geometric callers.
     Search completeness and residual requested exclusions are separate facts;
     neither establishes unsampled feasibility. Omitted configured function search
-    facts are ``None`` rather than fabricated completed work.
+    facts are ``None`` rather than fabricated completed work. The record stores its array
+    as a read-only copy and compares values exactly.
+
+    Attributes
+    ----------
+    candidate_box : Box
+        Selected box.
+    measure : float
+        Measured objective of ``candidate_box``.
+    passes_completed : int or None, default=None
+        Evaluated order and anchor passes, or ``None`` when the producer did not report them.
+    search_complete : bool or None, default=None
+        Whether every requested pass ran, or ``None`` when not reported.
+    residual_exclusions : int or None, default=None
+        Requested exclusions (rows listed in any removal order) that remain inside
+        ``candidate_box``. Box membership includes the boundary.
+    residual_exclusion_indices : IntArray or None, default=None
+        Zero-based rows of the trimming input that ``residual_exclusions`` counts, in
+        ascending order, as ``int64``. Its length equals ``residual_exclusions`` when both are
+        available. ``None`` when the producer did not report the rows.
     """
 
     candidate_box: Box
@@ -81,6 +100,23 @@ class BoxTrimResult:
     passes_completed: int | None = None
     search_complete: bool | None = None
     residual_exclusions: int | None = None
+    residual_exclusion_indices: IntArray | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether no requested exclusion remains inside the selected box.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when the count is unavailable. An empty
+            removal order requests nothing, so it gives True. Inclusive boundaries, a slack of
+            one, or rows that share coordinates with viable rows can leave an exclusion
+            inside.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
     def __iter__(self) -> Iterator[Box | float]:
         """Yield the selected geometric result and its measured objective.
@@ -838,8 +874,11 @@ def trim_box(
     Returns
     -------
     BoxTrimResult
-        Selected candidate/objective, completed-pass count, search completeness
-        and residual requested exclusions. Unpacking yields the box and measure.
+        Selected candidate/objective, completed-pass count, search completeness, and the
+        requested exclusions that remain inside the selected box: their count and their
+        zero-based rows of ``samples`` in ascending order (``residual_exclusion_indices``). A
+        requested exclusion is a row listed in any column of ``order``. An empty order gives
+        no rows. Unpacking yields the box and measure.
 
     Raises
     ------
@@ -905,8 +944,9 @@ def trim_box(
     maximum_passes = controls.maximum_passes
     initial_inside = initial.contains(points)
     if removal.size == 0:
+        # An empty order requests no exclusion, so none can remain.
         initial_measure, _ = _candidate_statistics(initial, initial_inside, viable, measure)
-        return BoxTrimResult(initial, initial_measure, 0, True, 0)
+        return BoxTrimResult(initial, initial_measure, 0, True, 0, np.empty(0, dtype=np.int64))
 
     best_box = initial
     best_measure = -np.inf
@@ -1074,8 +1114,15 @@ def trim_box(
         if uncovered.size == 0:
             break
         anchor = int(anchor_candidates[uncovered[0]])
-    residual = int(np.count_nonzero(best_box.contains(points) & requested))
-    return BoxTrimResult(best_box, float(best_measure), pass_count, search_complete, residual)
+    residual_rows = np.flatnonzero(best_box.contains(points) & requested).astype(np.int64)
+    return BoxTrimResult(
+        best_box,
+        float(best_measure),
+        pass_count,
+        search_complete,
+        int(residual_rows.size),
+        residual_rows,
+    )
 
 
 def make_box_lean(
@@ -1281,6 +1328,9 @@ def _record(
         trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
         trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
         residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
+        residual_exclusion_indices=(
+            trimming_result.residual_exclusion_indices if trimming_result else None
+        ),
         growth_rate_update=growth_rate_update,
         growth_rate_after_rollback=growth_rate_after_rollback,
         geometry_change=geometry_change,
@@ -1366,7 +1416,8 @@ def _trim_box_candidate(
     -------
     BoxTrimResult
         Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
-        count of requested exclusions still inside.
+        count and the zero-based batch rows of the requested exclusions still inside the
+        trimmed box. Iteration leanness changes the box but not these rows.
     _BoxTrimTimes
         Seconds of the removal order, the trimming function with the order and result checks,
         the leanness pass, and the lean-box measurement. A rollback reports zeros.
@@ -1428,20 +1479,29 @@ def _trim_box_candidate(
         raise ValueError("trimmer candidate must be contained within the input box")
     if not np.isfinite(measure_after) or measure_after < 0:
         raise ValueError("trimmer measure must be finite and nonnegative")
-    residual = int(np.count_nonzero(after.contains(samples)[np.unique(order)]))
-    diagnostics = replace(diagnostics, residual_exclusions=residual)
+    # Recount the requested exclusions inside the trimmed box for every trimmer, so a custom
+    # trimmer that returns (box, measure) also reports them.
+    requested_rows = np.unique(order).astype(np.int64)
+    residual_rows = requested_rows[after.contains(samples)[requested_rows]]
+    diagnostics = replace(
+        diagnostics,
+        residual_exclusions=int(residual_rows.size),
+        residual_exclusion_indices=residual_rows,
+    )
     trim_time = perf_counter() - start
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
         return diagnostics, _BoxTrimTimes(order_time, trim_time)
     after, lean_measure, lean_times = _apply_box_leanness(
         samples, labels, after, options, rng, measure, lean_orderer
     )
+    # The residual exclusions describe the trimmed box, not the lean box.
     lean_result = BoxTrimResult(
         after,
         lean_measure,
         diagnostics.passes_completed,
         diagnostics.search_complete,
         diagnostics.residual_exclusions,
+        diagnostics.residual_exclusion_indices,
     )
     return lean_result, lean_times._replace(trimming_order=order_time, trim=trim_time)
 

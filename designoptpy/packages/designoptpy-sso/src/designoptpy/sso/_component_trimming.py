@@ -74,7 +74,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
     search_complete : bool | None
         Whether all requested passes were evaluated, or unavailable for a configured function.
     residual_exclusions : int | None
-        Requested excluded rows still inside the selected product region.
+        Requested excluded rows still inside the selected product region. A row is inside the
+        product when every component region contains its coordinates.
     final_viable_inside, final_nonexcluded_inside : int | None
         Full-product population counts after the selected pass, including
         no-cut searches. The built-in pass chooser requires them and
@@ -113,6 +114,11 @@ class ComponentTrimResult(ImmutableArrayRecord):
         search skips the proposal and records no unavailable geometry, so the count does not
         make the search incomplete. A repeated trial counts again, as in ``shortcut_trials``.
         Zero when no hull trial is rank-deficient.
+    residual_exclusion_indices : IntArray | None, default=None
+        Zero-based rows of the trimming input that ``residual_exclusions`` counts, ascending,
+        as ``int64``. Its length equals ``residual_exclusions`` when both are available.
+        ``None`` when the producer did not report the rows; component SSO fills them for a
+        custom trimmer from the returned regions.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -132,6 +138,20 @@ class ComponentTrimResult(ImmutableArrayRecord):
     timings: TrimmingTimings | None = None
     shortcut_trials: int = 0
     rank_deficient_trials: int = 0
+    residual_exclusion_indices: IntArray | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether no requested exclusion remains inside the selected product region.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when the count is unavailable.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -2317,16 +2337,18 @@ def _component_trim_pass(
         result_measures = np.asarray(
             [_numeric_region_measure(region) for region in result_regions], dtype=float
         )
+    residual_rows = np.flatnonzero(combined_inside & exclude).astype(np.int64)
     candidate = ComponentTrimResult(
         result_regions,
         result_measures,
         tuple(selected_cuts),
         tuple(selected_diagnostics),
-        residual_exclusions=int(np.count_nonzero(combined_inside & exclude)),
+        residual_exclusions=int(residual_rows.size),
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
         trimming_geometry_evidence=tuple(work.trimming_unavailable),
         viable_volume=_viable_box_volume(points, combined_inside & viable),
+        residual_exclusion_indices=residual_rows,
     )
     return _PassOutcome(
         candidate, combined_inside, inside_component, tuple(current), tuple(accepted)
@@ -2570,6 +2592,8 @@ def trim_components(
                 points, np.all(initial_component_inside, axis=1) & viable
             ),
             timings=work.timings(),
+            # An empty order requests no exclusion, so none can remain.
+            residual_exclusion_indices=np.empty(0, dtype=np.int64),
         )
     initial_inside = np.all(initial_component_inside, axis=1)
     # One exclusion mask for the whole call: a row listed in any order is excluded. Every pass
@@ -2699,6 +2723,7 @@ def trim_components(
         ),
         axis=1,
     )
+    residual_rows = np.flatnonzero(inside & excluded).astype(np.int64)
     return ComponentTrimResult(
         best_regions,
         measures,
@@ -2706,7 +2731,7 @@ def trim_components(
         best_diagnostics,
         pass_count,
         search_complete and not work.trimming_unavailable,
-        int(np.count_nonzero(inside & excluded)),
+        int(residual_rows.size),
         int(np.count_nonzero(inside & viable)),
         int(np.count_nonzero(inside & ~excluded)),
         work.proposed,
@@ -2717,6 +2742,7 @@ def trim_components(
         work.timings(),
         work.shortcut_trials,
         work.rank_deficient_trials,
+        residual_rows,
     )
 
 

@@ -1211,7 +1211,14 @@ class SsoIterationRecord(ImmutableArrayRecord):
     trimming_passes_completed : int | None
         Number of evaluated order/anchor passes, when a search was performed.
     residual_exclusions : int | None
-        Requested excluded rows remaining inside the selected search result.
+        Requested excluded rows remaining inside the selected search result. The count
+        describes the trimmed geometry before iteration leanness.
+    residual_exclusion_indices : IntArray | None
+        Zero-based rows that ``residual_exclusions`` counts, ascending, as ``int64``. The rows
+        index the trimming input of the iteration: the batch rows of a box run, and the
+        trimming rows of a component run in the order that the trimmer received them (reused,
+        batch, shape, and padding rows). Its length equals ``residual_exclusions``. ``None``
+        when no trimming search ran.
     """
 
     phase: OptimizationPhase
@@ -1239,6 +1246,20 @@ class SsoIterationRecord(ImmutableArrayRecord):
     residual_exclusions: int | None = None
     growth_rate_update: GrowthRateUpdate | None = None
     growth_rate_after_rollback: float | None = None
+    residual_exclusion_indices: IntArray | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether the trimming search left no requested exclusion inside.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when no trimming search ran.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)

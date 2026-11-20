@@ -995,6 +995,11 @@ Records and exports:
 - A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
+- `residual_exclusion_indices` on both trim results and on the iteration records lists the zero-based rows that `residual_exclusions` counts, ascending.
+  The rows index the trimming input: the batch rows of a box run, and the trimming rows of a component run in the order that the trimmer received them.
+  `all_requested_exclusions_removed` is `residual_exclusions == 0`, or `None` without a count. An empty removal order requests nothing, so it gives true.
+  Inclusive boundaries, a slack of one, or a rejected row that coincides with a viable row can leave an exclusion inside.
+  In records, the rows describe the trimmed geometry before iteration leanness, as the count does.
 
 Run records:
 
