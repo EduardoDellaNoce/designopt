@@ -1362,6 +1362,9 @@ pub struct ConstrainedIteration {
     pub slp: Option<SlpDiagnostics>,
     /// Sequential quadratic-programming curvature and search evidence.
     pub sqp: Option<SqpDiagnostics>,
+    /// Augmented-Lagrangian start-of-iteration evidence: starting design, starting multipliers, and progress measure.
+    /// `Some` for every augmented-Lagrangian record and `None` for every other method.
+    pub augmented_lagrangian: Option<AugmentedLagrangianDiagnostics>,
     /// One-based completed outer iteration.
     pub iteration: usize,
     /// Retained physical design.
@@ -1394,6 +1397,40 @@ pub struct ConstrainedIteration {
     pub counts: EvaluationCounts,
     /// Wall-clock seconds since the outer solver began.
     pub elapsed_seconds: f64,
+}
+
+/// Start-of-iteration evidence of one augmented-Lagrangian outer iteration.
+///
+/// Behavior: each augmented-Lagrangian record keeps the design and the multipliers that its subproblem
+/// started from, and the progress measure that decides the penalty of the next subproblem.
+/// Together with the record's endpoint, updated multipliers, and `penalty_parameter`, these values
+/// explain each penalty decision. Progress callbacks see them also when history is off.
+///
+/// Theory: outer iteration `k` minimizes the augmented Lagrangian with the fixed multipliers
+/// `lambda_start` and `mu_start` and the penalty `p`, starting from the accepted design of iteration `k - 1`.
+/// The update then gives `lambda_next = max(0, lambda_start + p c)` and `mu_next = mu_start + p h`.
+/// The progress measure is `max(max|h|, max|max(c, -lambda_start / p)|)`. It equals the largest multiplier
+/// change per unit penalty, `|lambda_next - lambda_start| / p` and `|mu_next - mu_start| / p`.
+/// It is zero exactly when every equality holds and each inequality is either active or feasible with a
+/// zero starting multiplier, so it measures both the constraint violation and the complementarity of the
+/// starting multipliers. An empty constraint family contributes zero.
+/// When the measure exceeds `required_progress` times the measure of the previous iteration, the next
+/// subproblem uses the penalty `min(p * penalty_growth, maximum_penalty)`. Otherwise the penalty stays.
+/// Outer iteration 1 compares with positive infinity, so it never grows the penalty.
+/// The update of the multipliers is the method of multipliers. The penalty grows only when this measure
+/// shows insufficient progress, so a good multiplier estimate can converge without an ill-conditioned penalty.
+#[derive(Clone, Debug)]
+pub struct AugmentedLagrangianDiagnostics {
+    /// Accepted design at the start of this subproblem: the previous outer endpoint, or the initial design.
+    pub starting_point: Array1<f64>,
+    /// Nonnegative inequality multipliers that this subproblem held fixed, in physical residual order.
+    /// Zeros for outer iteration 1.
+    pub starting_inequality_multipliers: Array1<f64>,
+    /// Signed equality multipliers that this subproblem held fixed. Zeros for outer iteration 1.
+    pub starting_equality_multipliers: Array1<f64>,
+    /// `max(max|h|, max|max(c, -lambda_start / p)|)` at the endpoint, with the record's `penalty_parameter` as `p`.
+    /// The penalty-growth rule compares it with the value of the previous outer iteration.
+    pub progress_measure: f64,
 }
 
 /// Observe each outer endpoint and return true to stop without a convergence claim.
@@ -3124,6 +3161,7 @@ pub fn penalty_barrier_with_callbacks(
                 duality_gap: gap,
                 slp: None,
                 sqp: None,
+                augmented_lagrangian: None,
                 inner_result: Some(inner),
                 program_result: None,
                 approximation_result: None,
@@ -3419,6 +3457,13 @@ fn augmented_lagrangian_impl(
             duality_gap: None,
             slp: None,
             sqp: None,
+            // `point`, `lambda`, and `mu` still hold the start of this subproblem; they advance below.
+            augmented_lagrangian: Some(AugmentedLagrangianDiagnostics {
+                starting_point: point.clone(),
+                starting_inequality_multipliers: lambda.clone(),
+                starting_equality_multipliers: mu.clone(),
+                progress_measure: measure,
+            }),
             inner_result: Some(inner),
             program_result: None,
             approximation_result: None,
@@ -4805,6 +4850,7 @@ fn slp_impl(
             duality_gap: None,
             slp: Some(diagnostic),
             sqp: None,
+            augmented_lagrangian: None,
             inner_result: None,
             program_result: Some(program),
             approximation_result: None,
@@ -5609,6 +5655,7 @@ fn sqp_impl(
             duality_gap: None,
             slp: None,
             sqp: Some(diagnostic),
+            augmented_lagrangian: None,
             inner_result: None,
             program_result: Some(result),
             approximation_result: None,
@@ -5975,6 +6022,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 duality_gap: None,
                 slp: None,
                 sqp: None,
+                augmented_lagrangian: None,
                 inner_result: None,
                 program_result: None,
                 approximation_result: None,
@@ -6232,6 +6280,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             duality_gap: None,
             slp: None,
             sqp: None,
+            augmented_lagrangian: None,
             inner_result: None,
             program_result: None,
             approximation_result: Some(Box::new(approximation)),

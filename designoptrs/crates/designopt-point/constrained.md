@@ -211,6 +211,32 @@ After each inner solve, update `lambda=max(0,lambda+penalty*c)` and `mu=mu+penal
 Raise the penalty only when feasibility and inactive-multiplier progress are insufficient.
 The stable native multiplier arithmetic remains unchanged.
 
+The progress measure of an outer iteration is
+
+```text
+max(norm(h,infinity), norm(max(c,-lambda_start/penalty),infinity))
+```
+
+where `lambda_start` holds the inequality multipliers that the subproblem kept fixed.
+It equals the largest multiplier change divided by the penalty, so it is zero only at a feasible endpoint
+whose inactive inequalities have zero starting multipliers. An empty constraint family contributes zero.
+When the measure exceeds `required_progress` times the measure of the previous outer iteration,
+the next subproblem uses `min(penalty*penalty_growth, maximum_penalty)`.
+The first outer iteration compares with positive infinity, so it never raises the penalty.
+
+Each augmented-Lagrangian record holds `ConstrainedIteration::augmented_lagrangian`, an
+`AugmentedLagrangianDiagnostics` value with the start-of-iteration evidence:
+
+- `starting_point`: the accepted design at the start of the subproblem, which is the previous outer endpoint
+  (the initial design for the first outer iteration);
+- `starting_inequality_multipliers` and `starting_equality_multipliers`: the multipliers that the subproblem
+  kept fixed (zeros for the first outer iteration);
+- `progress_measure`: the measure above, with the record's `penalty_parameter`.
+
+With the record's endpoint, updated multipliers, and `penalty_parameter`, these fields explain each penalty decision.
+Other methods leave the field `None`. Progress callbacks see the field also when history is off.
+DesignOptPy stores the same four values in `AugmentedLagrangianIteration`.
+
 Stationarity uses the Lagrangian gradient with only bound-blocked components set to zero.
 It does not clip gradient magnitude by bound distance.
 The threshold is `stationarity_tolerance*max(1,norm(projected_initial_objective_gradient,infinity))`.
