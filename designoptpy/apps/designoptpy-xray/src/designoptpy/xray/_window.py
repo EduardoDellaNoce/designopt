@@ -272,7 +272,7 @@ _UPDATE_OPTIONS = (
         "Update Plot draws the samples of all projections first and evaluates them in batches "
         "that span projections, so the model gets fewer calls. This helps a model with a notable "
         "cost per call. Turn this on only when the result of a sample does not depend on the "
-        "other samples of its batch. With random marker colors, the markers change.",
+        "other samples of its batch.",
     ),
 )
 

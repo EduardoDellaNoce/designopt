@@ -1613,6 +1613,9 @@ def evaluate_selective_projection(
     rng : numpy.random.Generator | int | None
         Random generator used for sampling. Sampling advances its state.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
+        The marker stream of the ``"random"`` marker criterion derives from the state of
+        this generator before the first draw, without advancing it
+        (:func:`designoptpy.sso._projection.marker_generator`).
     sampling_method : Callable[..., object] | None
         Optional projection sampler, called as
         ``sampling_method(projection_box, number_samples, rng, **sampling_options)``.
@@ -1630,6 +1633,8 @@ def evaluate_selective_projection(
         Selects whether each performance-bad row receives its worst active performance
         violation or a randomly selected active violation. Model-rejected rows receive
         no ordinary violation index. This marker does not encode Omega acceptance.
+        The random selection draws from a marker stream, not from the sampling generator,
+        so the samples do not depend on this criterion.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column.
@@ -1656,12 +1661,13 @@ def evaluate_selective_projection(
         per pair to ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which
         helps an evaluator with a fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.
-        Tradeoffs: with ``marker_colors_criterion="random"``, the marker draws follow all
-        sample draws, so the random stream and the markers change. With the default
-        ``"worst"`` and a sampler that only draws from ``rng``, the samples stay the same.
-        The retained metadata of a pair is a row slice of the combined evaluation: known
-        numeric arrays are sliced, and ``source_row_indices`` gives the rows of the combined
-        batch. ``source_evaluation_metadata`` is one read-only record whose ``metadata``
+        With a sampler that draws only from ``rng``, the samples and the markers equal
+        those of the default for both marker criteria, because the random markers come
+        from a separate marker stream in pair order.
+        Tradeoffs: the retained metadata of a pair is a row slice of the combined
+        evaluation: known numeric arrays are sliced, and ``source_row_indices`` gives the
+        rows of the combined batch. ``source_evaluation_metadata`` is one read-only record
+        whose ``metadata``
         field holds the combined metadata. Every pair refers to the same record, so the
         combined metadata is retained once. The rows of all pairs are in memory at once.
         Supplied ``design_samples`` ignore this option.
@@ -1713,6 +1719,7 @@ def evaluate_selective_projection(
         classify_projection_evaluation,
         evaluate_projection_batches,
         evaluate_projection_pair,
+        marker_generator,
         projection_row_indices_by_pair,
         projection_samples,
         select_evaluation_rows,
@@ -1735,6 +1742,9 @@ def evaluate_selective_projection(
     if not isinstance(batch_across_pairs, bool):
         raise TypeError("batch_across_pairs must be bool")
     generator = np.random.default_rng(rng)
+    # The random markers draw from their own stream, derived before the first sample draw, so
+    # the samples do not depend on the marker criterion or on batch_across_pairs.
+    markers = marker_generator(generator)
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
         if desired_pairs is None
@@ -1770,7 +1780,7 @@ def evaluate_selective_projection(
         source = classify_projection_evaluation(
             supplied,
             source_evaluation,
-            generator,
+            markers,
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
@@ -1807,7 +1817,7 @@ def evaluate_selective_projection(
             projection = classify_projection_evaluation(
                 drawn[pair_index],
                 select_evaluation_rows(combined, rows, source_metadata=shared_metadata),
-                generator,
+                markers,
                 requirement_space=requirement_space,
                 performance_active=performance_active,
                 performance_scoring=performance_scoring,
@@ -1821,6 +1831,7 @@ def evaluate_selective_projection(
                 pair,
                 number_samples,
                 generator,
+                marker_rng=markers,
                 batch_size=maximum_evaluation_batch_size,
                 sampling_method=sampling_method,
                 sampling_options=sampling_options,
@@ -2344,8 +2355,7 @@ def plot_selective_projection(
         Maximum sample rows passed to an evaluator that processes one design per row per call.
     batch_across_pairs : bool, default=False
         Whether evaluator batches can span pairs; see :func:`evaluate_selective_projection`.
-        The option requires a row-independent evaluator and changes the random stream of
-        the ``"random"`` marker criterion.
+        The option requires a row-independent evaluator.
     retain_full_evidence : bool
         False retains only projected coordinates, labels and scores; raw
         arrays, deficits and configured function metadata are explicitly unavailable.

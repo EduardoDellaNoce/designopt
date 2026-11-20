@@ -817,6 +817,19 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   initial generator state repeat a batched plot. The rows of a custom sampler are copied at each call, so a sampler
   that fills one output buffer again keeps the rows of each pair. The X-Ray domain option `batch_across_pairs` is the
   session form of this keyword.
+- Result-signal change: the `"random"` marker criterion draws from a separate marker stream in
+  `evaluate_selective_projection`, `plot_selective_projection`, and the X-Ray session (`compute_projections` of model
+  and stored sources, and `compute_relabeled_projections`). Before, the random markers were drawn from the sampling
+  generator: each marker draw moved the samples of the later pairs, so the samples depended on the marker criterion,
+  and the markers depended on `batch_across_pairs`. Now the private `marker_generator` draws one seed from a copy of
+  the run generator before its first draw and starts the marker stream from that seed. The sampling generator does
+  not advance, and the recorded `initial_rng_state` (for a relabel, its relabel state) repeats the markers. With a
+  sampler that draws only from the run generator, the samples equal those of the `"worst"` criterion, and the
+  markers are the same with and without `batch_across_pairs`. Seeded random markers differ from earlier runs, and so
+  do the samples of the second and later pairs of a per-pair run with the `"random"` criterion. The `"worst"`
+  criterion is unchanged. `evaluate_projection_pair` takes the new required keyword `marker_rng`, and the third
+  parameter of `classify_projection_evaluation` is renamed `marker_rng`. Limit: a seed derived from the sampling
+  generator does not prove statistical independence of the markers from the samples.
 - Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
   `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
   `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;

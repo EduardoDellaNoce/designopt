@@ -1618,7 +1618,7 @@ Projection records:
 - `retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics. The raw measures and deficits are then unavailable.
 - `plot_selective_projection` draws them and returns a `SelectiveProjectionPlotResult`: the figure, its axes, the records, the effective options, and the generator's initial state.
 - `batch_across_pairs=True` (default `False`) draws the rows of all pairs first, evaluates them in batches that span pairs, splits the evaluated rows by pair, and classifies each pair by itself. It needs fewer evaluator calls, which helps a model with a fixed cost per call.
-  It requires a row-independent evaluator. The samples stay the same with the default `"worst"` marker; the `"random"` marker draws then follow all sample draws, so they change. The metadata of a pair is then a row slice of the combined evaluation. Every pair refers to one shared read-only record of the combined metadata, so it is retained once.
+  It requires a row-independent evaluator. With a sampler that draws only from `rng`, the samples and the markers stay the same for both marker criteria, because the `"random"` markers come from a separate marker stream in pair order. The metadata of a pair is then a row slice of the combined evaluation. Every pair refers to one shared read-only record of the combined metadata, so it is retained once.
 
 Projection colors show performance, physical feasibility, and model rejection separately. They are not the Omega acceptance set.
 For the same rows, changing Omega does not change these masks or performance scores.
@@ -1785,7 +1785,8 @@ Matplotlib checks the keys when it draws, so an unknown key raises then. It also
 `marker_colors_criterion` selects the violated requirement that colors each bad sample:
 
 - `"worst"` (default) selects the largest deficit.
-- `"random"` draws the requirement from the sampling generator.
+- `"random"` draws the requirement from a marker stream derived from the sampling generator; the samples do not depend on the criterion.
+  The stream starts from a seed that is drawn from a copy of the generator before its first draw, so the generator does not advance, and the recorded `initial_rng_state` repeats the markers.
 - `None` computes with `"worst"`, and the application draws every bad sample in one color.
 
 Each accepted change of a computation input increments the domain revision.
@@ -1901,7 +1902,7 @@ After an activation edit it labels the retained deficits again. After a limit ed
 Any other declared input edit needs `compute_projections`.
 The result keeps the samples and the generator state of the model run, and `XRayProjectionResult.relabel` records the scope, the relabel generator state, and the inputs of that run.
 The domain option `batch_across_pairs` (default `False`) evaluates the samples of all pairs that need new samples in batches that span pairs, as the keyword of `evaluate_selective_projection` does.
-It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator; with the `"random"` marker criterion the markers change.
+It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 
