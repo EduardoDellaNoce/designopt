@@ -70,61 +70,73 @@ def nonlinear_constraint_violation(
     points: ArrayLike,
     constraints: NonlinearConstraints,
     *,
-    equality_penalty_factor: float = 1.0,
+    equality_residual_weight: float = 1.0,
 ) -> FloatArray:
-    """Return the positive inequality plus squared equality violation.
+    """Return the positive inequality violation plus the weighted squared equality violation.
 
-    The function returns positive inequality residual sums plus weighted squared equality residual
-    sums for every design row. A nonnegative equality weight scales only the equality
-    contribution. Feasible inequalities contribute zero, while squared equalities measure
-    deviations of either sign.
+    For every design row, the function evaluates the nonlinear constraints once and returns
+    ``sum(max(c, 0)) + w * sum(h**2)``. Here ``c`` are the inequality residuals (satisfied when
+    ``c <= 0``), ``h`` are the equality residuals (satisfied when ``h = 0``), and
+    ``w = equality_residual_weight``. A satisfied inequality adds zero. An equality adds its
+    squared deviation of either sign. An empty constraint group adds zero.
+
+    Theory: for ``w > 0`` the measure is zero exactly when every inequality and every equality
+    holds with zero tolerance. The linear inequality term keeps a large violation large, and the
+    squared equality term is smooth at ``h = 0``. The weight sets the exchange rate between the
+    two groups, so normalize the residuals of each group before you choose it. ``w = 0`` ignores
+    the equalities; a zero measure then certifies only the inequalities.
 
     Parameters
     ----------
-    points : object
-        Design points with one sample per row to evaluate.
+    points : ArrayLike
+        Design points with one sample per row to evaluate, shape (n_samples, n_variables), or
+        one design vector.
     constraints : NonlinearConstraints
         Constraint provider whose evaluate method calculates residuals for the supplied design rows.
-    equality_penalty_factor : float
-        Nonnegative multiplier applied to the sum of squared equality residuals.
+    equality_residual_weight : float
+        Finite nonnegative multiplier ``w`` of the sum of squared equality residuals; default 1.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Sum of positive inequality residuals plus the weighted sum of squared
-        equality residuals for each sample.
+        Nonnegative violation measure of each sample. Finite residuals give a finite value
+        unless the sum overflows; an overflow gives positive infinity.
+
+    Raises
+    ------
+    ValueError
+        ``equality_residual_weight`` is negative, NaN, or infinite.
     """
 
-    if equality_penalty_factor < 0.0 or not np.isfinite(equality_penalty_factor):
-        raise ValueError("equality_penalty_factor must be finite and nonnegative.")
-    return _violation_measure(constraints.evaluate(points), equality_penalty_factor)
+    if not np.isfinite(equality_residual_weight) or equality_residual_weight < 0.0:
+        raise ValueError("equality_residual_weight must be finite and nonnegative.")
+    return _violation_measure(constraints.evaluate(points), equality_residual_weight)
 
 
-def _violation_measure(values: ConstraintValues, equality_penalty_factor: float) -> FloatArray:
+def _violation_measure(values: ConstraintValues, equality_residual_weight: float) -> FloatArray:
     """Return positive inequality residuals plus weighted squared equality residuals per row.
 
     This is the one violation measure of the workflows. :func:`nonlinear_constraint_violation`
     and feasible-start recovery apply it to the nonlinear residuals; recovery keeps the linear
     constraints as hard solver constraints. A satisfied inequality adds zero, and an equality
     adds its squared deviation of either sign. With a positive equality weight, the measure is
-    zero exactly at
-    residuals that satisfy every constraint with zero tolerance. A zero weight ignores the
-    equalities, so a zero measure then certifies only the inequalities.
+    zero exactly at residuals that satisfy every constraint with zero tolerance. A zero weight
+    ignores the equalities, so a zero measure then certifies only the inequalities.
 
     Parameters
     ----------
     values : ConstraintValues
         Evaluated finite residuals, one row per design.
-    equality_penalty_factor : float
+    equality_residual_weight : float
         Finite nonnegative weight of the squared equality residuals.
 
     Returns
     -------
     ndarray of shape (n_samples,)
-        Finite nonnegative violation of each design row.
+        Nonnegative violation of each design row; positive infinity after an overflow.
     """
     inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
-    equality = equality_penalty_factor * np.sum(values.equality**2, axis=1)
+    equality = equality_residual_weight * np.sum(values.equality**2, axis=1)
     return np.asarray(inequality + equality, dtype=np.float64)
 
 
@@ -133,10 +145,10 @@ class _RecoveryViolation:
     """Objective of feasible-start recovery: the nonlinear constraint violation of a problem.
 
     For each design row, the record returns the sum of positive nonlinear inequality residuals
-    plus the sum of squared nonlinear equality residuals of ``problem`` (:func:`_violation_measure`
-    with equality weight 1). A design that satisfies every nonlinear constraint gives zero; a
-    problem without nonlinear constraints gives zero everywhere. Recovery minimizes this value to
-    move an infeasible start toward the feasible set.
+    plus ``equality_residual_weight`` times the sum of squared nonlinear equality residuals of
+    ``problem`` (:func:`_violation_measure`). A design that satisfies every nonlinear constraint
+    gives zero; a problem without nonlinear constraints gives zero everywhere. Recovery minimizes
+    this value to move an infeasible start toward the feasible set.
 
     The linear constraints are not part of this objective. The recovery problem keeps them as
     hard solver constraints instead, which is the standard phase-one formulation: SLSQP and SciPy
@@ -151,9 +163,13 @@ class _RecoveryViolation:
     problem : OptimizationProblem
         Problem whose nonlinear constraints define the violation. During a workflow run its
         callbacks are the counted (and possibly logged) callbacks of the run.
+    equality_residual_weight : float
+        Finite positive weight of the squared equality residuals; default 1. Recovery passes
+        ``FeasibleStartOptions.equality_residual_weight``.
     """
 
     problem: OptimizationProblem
+    equality_residual_weight: float = 1.0
 
     def __call__(self, points: FloatArray) -> FloatArray:
         """Evaluate the nonlinear constraint violation at design rows.
@@ -170,7 +186,9 @@ class _RecoveryViolation:
         """
         if self.problem.constraints is None:
             return np.zeros(as_points(points).shape[0], dtype=np.float64)
-        return _violation_measure(self.problem.constraints.evaluate(points), 1.0)
+        return _violation_measure(
+            self.problem.constraints.evaluate(points), self.equality_residual_weight
+        )
 
 
 def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationResult)](
@@ -226,11 +244,21 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
         Returns
         -------
         OptimizationResult
-            Copy whose problem objective is ``_RecoveryViolation(problem)``.
+            Copy whose problem objective is the violation of the caller's constraints with the
+            equality weight of the recovery options, so that ``merit_function`` and
+            ``objective_value`` use one weight.
         """
+        weight = (
+            1.0
+            if retained.feasibility_options is None
+            else retained.feasibility_options.equality_residual_weight
+        )
         return replace(
             retained,
-            problem=replace(retained.problem, objective=_RecoveryViolation(problem)),
+            problem=replace(
+                retained.problem,
+                objective=_RecoveryViolation(problem, equality_residual_weight=weight),
+            ),
         )
 
     def phase(retained: OptimizationResult) -> OptimizationResult:
@@ -813,10 +841,10 @@ def _find_feasible_initial(
     initial-population policy. Otherwise it chooses the initial row with the smallest summed
     overall violation: positive inequalities and absolute equalities of every constraint source,
     linear rows included (:meth:`ConstraintValues.total_violation`). From that row, it minimizes
-    the nonlinear positive inequalities plus squared nonlinear equalities. It keeps the linear
-    constraints and integer variables as hard requirements of the recovery problem. This is the
-    phase-one formulation. The initial ranking and the recovery objective therefore use distinct
-    measures.
+    the nonlinear positive inequalities plus the squared nonlinear equalities, weighted by
+    ``options.equality_residual_weight``. It keeps the linear constraints and integer variables
+    as hard requirements of the recovery problem. This is the phase-one formulation. The initial
+    ranking and the recovery objective therefore use distinct measures.
 
     Continuous recovery uses Sequential Least Squares Programming (SLSQP). Integer recovery uses
     SciPy differential evolution. Both adapters pass the linear rows to SciPy as constraints.
@@ -847,8 +875,8 @@ def _find_feasible_initial(
     feasibility_result : OptimizationResult | None
         Result of the recovery solve, or None when no recovery ran. Its objective value is the
         nonnegative nonlinear violation measure (positive nonlinear inequality residuals plus
-        squared nonlinear equality residuals) at the recovered design. The measure applies no
-        tolerance, so only the original residuals with their source tolerances decide
+        weighted squared nonlinear equality residuals) at the recovered design. The measure
+        applies no tolerance, so only the original residuals with their source tolerances decide
         feasibility.
     """
 
@@ -879,7 +907,9 @@ def _find_feasible_initial(
     best_initial = int(np.argmin(initial_violation))
     # Phase one: minimize the nonlinear violation subject to the hard linear and integer rules.
     feasibility_problem = OptimizationProblem(
-        objective=_RecoveryViolation(problem),
+        objective=_RecoveryViolation(
+            problem, equality_residual_weight=controls.equality_residual_weight
+        ),
         initial_design=problem.initial_design[best_initial],
         bounds=problem.bounds,
         linear_constraints=problem.linear_constraints,

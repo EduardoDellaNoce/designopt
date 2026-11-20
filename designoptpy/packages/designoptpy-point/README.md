@@ -735,7 +735,8 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Recovery is opt-in: the default `feasible_start=None` skips it.
   A scalar solver starts from the first feasible initial row.
   Otherwise recovery starts from the row with the smallest summed overall violation of every constraint source.
-  It minimizes positive nonlinear inequalities plus squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the integer variables as hard requirements.
+  It minimizes positive nonlinear inequalities plus `FeasibleStartOptions.equality_residual_weight` (default 1) times the squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the integer variables as hard requirements.
+  The weight changes only the objective of the start preparation, not the constraints of the solver. It must be finite and positive, because a zero weight would let recovery stop at an equality-violating design.
   This is the standard phase-one formulation: linear rows are exact for SLSQP and SciPy differential evolution, so the objective measures only the nonlinear part.
   Continuous problems use SLSQP. Integer problems use SciPy differential evolution.
   The recovery uses the `rng` of the solver options when `FeasibleStartOptions` has no `rng`.
@@ -774,9 +775,9 @@ Its verdict only labels `feasibility_result` (STALLED or CONVERGED); the recover
 `StationarityOptions(verify=False)` saves about `4 * n_free` rows of each nonlinear constraint callback, but every SLSQP success then reports CONVERGED in that record.
 See [`workflow_wrappers.py`](src/designoptpy/point/workflow_wrappers.py) and [`options.py`](src/designoptpy/point/options.py) for recovery budgets and evidence.
 
-`nonlinear_constraint_violation` computes the positive inequality violation plus the squared equality violation.
-Its `equality_penalty_factor` defaults to 1, applied after the caller normalizes each constraint group.
-Explicit nonnegative factors, including zero, remain supported.
+`nonlinear_constraint_violation` computes `sum(max(c, 0)) + w * sum(h**2)` for each design row: the positive inequality violation plus the weighted squared equality violation.
+Its `equality_residual_weight` `w` defaults to 1, applied after the caller normalizes each constraint group.
+Explicit finite nonnegative weights, including zero (the inequality-only measure), remain supported.
 
 ## Solver option defaults
 

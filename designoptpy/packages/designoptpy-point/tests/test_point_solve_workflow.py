@@ -904,6 +904,56 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
     np.testing.assert_allclose(recovered.point, [0.8], atol=1e-6)
 
 
+def test_recovery_weights_squared_equality_residuals() -> None:
+    """The recovery equality weight moves the compromise start of incompatible constraints.
+
+    Regression: ``FeasibleStartOptions.equality_residual_weight`` does not reach the recovery
+    objective, or a zero weight is accepted.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The constraints ``2 - x <= 0`` and ``x - 1 = 0`` cannot hold together. Below ``x = 2`` the
+    recovery minimizes ``(2 - x) + w * (x - 1)**2``, whose derivative ``-1 + 2 w (x - 1)`` is zero
+    at ``x = 1 + 1 / (2 w)``: 1.25 for ``w = 2`` and 1.5 for ``w = 1``. A zero weight would ignore
+    the equality, so the options reject it.
+    """
+    problem = OptimizationProblem(
+        lambda x: x[:, 0],
+        [[0.0]],
+        Bounds([0.0], [3.0]),
+        NonlinearConstraints(
+            combined=lambda x: (2.0 - x[:, :1], x[:, :1] - 1.0),
+        ),
+    )
+    for weight, expected in ((2.0, 1.25), (1.0, 1.5)):
+        result = solve(
+            problem,
+            "sqp",
+            feasible_start=FeasibleStartOptions(equality_residual_weight=weight),
+        )
+        assert isinstance(result, OptimizationResult)
+        assert result.feasibility_result is not None
+        assert result.feasibility_options is not None
+        assert result.feasibility_options.equality_residual_weight == weight
+        np.testing.assert_allclose(result.feasibility_result.point, [expected], atol=1e-4)
+        np.testing.assert_allclose(result.initial_point, result.feasibility_result.point)
+        # The retained recovery problem keeps the weight of its objective value.
+        assert result.feasibility_result.problem.objective(
+            result.feasibility_result.point.reshape(1, -1)
+        )[0] == pytest.approx(result.feasibility_result.objective_value, rel=1e-12)
+    with pytest.raises(
+        ValueError, match=r"^equality_residual_weight must be finite and positive\.$"
+    ):
+        FeasibleStartOptions(equality_residual_weight=0.0)
+
+
 def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> None:
     """Turning off the recovery stationarity check saves constraint rows and keeps every design.
 

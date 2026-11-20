@@ -197,7 +197,8 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     The options set separate recovery work limits, randomness, and optional callback row limits.
     Recovery is opt-in: ``solve`` runs it only when it receives this record
     (``feasible_start=None`` is the default). The recovery phase minimizes positive
-    nonlinear inequality residuals plus squared nonlinear equality residuals. It keeps the bounds,
+    nonlinear inequality residuals plus ``equality_residual_weight`` times the squared nonlinear
+    equality residuals. It keeps the bounds,
     the linear constraints, and the integer variables as hard requirements. This is the standard
     phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
     so the objective measures only the nonlinear part. The main solver continues from the
@@ -244,6 +245,23 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         CONVERGED in ``feasibility_result``, so a stall can pass as convergence in that record.
         Under a recovery or workflow budget, the saved rows stay available, so a budget stop can
         occur later. Integer recovery does not use this field.
+    equality_residual_weight : float
+        Weight ``w`` of the squared equality term in the recovery objective
+        ``sum(max(c, 0)) + w * sum(h**2)`` (see :func:`nonlinear_constraint_violation`);
+        default 1. A finite positive real number. The weight changes only the objective of the
+        start preparation, not the constraints of the main solver. A larger weight moves a
+        compromise start of incompatible constraints toward the equalities. Zero is rejected,
+        because recovery could then stop at an equality-violating design whose measure is zero.
+
+    Raises
+    ------
+    TypeError
+        A count is not an integer, ``integer_polish`` is not a boolean, ``rng`` is of the wrong
+        kind, ``evaluation_budget`` is not an ``EvaluationBudget`` or None, ``stationarity`` is
+        not a ``StationarityOptions``, or ``equality_residual_weight`` is not a real scalar.
+    ValueError
+        A count is below its minimum, an integer seed is negative, or
+        ``equality_residual_weight`` is not finite and positive.
     """
 
     continuous_max_iterations: int = 200
@@ -253,14 +271,15 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     rng: Generator | int | None = None
     evaluation_budget: EvaluationBudget | None = None
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    equality_residual_weight: float = 1.0
 
     def __post_init__(self) -> None:
-        """Validate recovery counts, random generator, and independent callback budget.
+        """Validate recovery counts, random generator, callback budget, and equality weight.
 
         The method requires discrete work limits before model evaluation.
         It validates the random generator control; None remains allowed for it and for the
         callback budget. Recovery uses its own settings while the enclosing workflow can impose a
-        total row cap.
+        total row cap. The equality weight must be finite and positive.
 
         The method has no explicit inputs. It reads the initialized fields documented on
         :class:`FeasibleStartOptions`.
@@ -270,7 +289,15 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         None
             The method validates and initializes this FeasibleStartOptions instance in place. It
             returns no value.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A field is outside its documented domain (see the class ``Raises`` section).
         """
+        _normalize_real_fields(self)
+        if not np.isfinite(self.equality_residual_weight) or self.equality_residual_weight <= 0.0:
+            raise ValueError("equality_residual_weight must be finite and positive.")
         # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
         for name, minimum in (
             ("continuous_max_iterations", 0),

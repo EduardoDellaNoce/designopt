@@ -531,3 +531,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   steepest-descent run with 9 retained records, the constraint rows of the workflow fell from 170 to 160. The reuse assumes a
   deterministic constraint model; `reuse_history_residuals=False` restores the full evaluation. Records of other solvers hold no
   residuals and keep the batch evaluation.
+- **Breaking:** the keyword `equality_penalty_factor` of `nonlinear_constraint_violation` is renamed to `equality_residual_weight`.
+  The measure `sum(max(c, 0)) + w * sum(h**2)` and its domain (finite and nonnegative; zero gives the inequality-only measure) do not change.
+  No alias keeps the old name. Reason: the recovery option below uses the same name for the same weight.
+- `FeasibleStartOptions` has the new option `equality_residual_weight` (default 1.0, the old fixed weight), finite and positive.
+  It multiplies the squared nonlinear equality residuals in the recovery objective `sum(max(c, 0)) + w * sum(h**2)`.
+  Before, the recovery always used the weight 1. The weight changes only the start preparation, not the constraints of the main solver.
+  For the incompatible pair `2 - x <= 0` and `x - 1 = 0`, the recovered start is `1 + 1 / (2 w)`: 1.5 for `w = 1` and 1.25 for `w = 2`.
+  The retained `feasibility_result` and the Pareto field `constraint_violation_feasible` use the same weight. Zero is rejected,
+  because recovery could then stop at an equality-violating design whose measure is zero.

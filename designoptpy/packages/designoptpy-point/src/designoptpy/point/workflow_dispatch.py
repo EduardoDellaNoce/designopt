@@ -408,9 +408,10 @@ def solve(
         from the first feasible initial row. A Pareto solver keeps its initial rows only when
         all of them are feasible. Otherwise recovery starts from the initial row with the
         smallest summed overall violation of every constraint source. It minimizes positive
-        nonlinear inequalities plus squared nonlinear equalities, and it keeps the bounds, the
-        linear constraints, and the integer variables as hard requirements (phase one). The
-        solver then starts from the recovered design.
+        nonlinear inequalities plus ``FeasibleStartOptions.equality_residual_weight`` times the
+        squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the
+        integer variables as hard requirements (phase one). The solver then starts from the
+        recovered design.
     return_best_feasible : bool
         When true, the workflow returns the best feasible design among the start, the retained
         history, and the final design when it improves the result or replaces an infeasible final

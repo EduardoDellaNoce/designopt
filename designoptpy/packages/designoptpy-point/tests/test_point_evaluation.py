@@ -761,13 +761,13 @@ def test_default_equality_violation_weight_and_explicit_weight_follow_normalized
 
     Notes
     -----
-    The default gives 2 + 3**2 = 11; explicit equality factor two gives 2 + 2*3**2 = 20.
+    The default gives 2 + 3**2 = 11; explicit equality weight two gives 2 + 2*3**2 = 20.
     """
     constraints = NonlinearConstraints(
         inequality=lambda x: np.full(len(x), 2.0), equality=lambda x: np.full(len(x), 3.0)
     )
     assert nonlinear_constraint_violation([[0.0]], constraints)[0] == pytest.approx(11.0, abs=1e-9)
-    assert nonlinear_constraint_violation([[0.0]], constraints, equality_penalty_factor=2.0)[
+    assert nonlinear_constraint_violation([[0.0]], constraints, equality_residual_weight=2.0)[
         0
     ] == pytest.approx(20.0, abs=1e-9)
 
@@ -797,9 +797,64 @@ def test_nonlinear_violation_combines_positive_inequalities_and_equality_residua
     values = nonlinear_constraint_violation(
         np.array([[3.0, 5.0], [0.0, 2.0]]),
         constraints,
-        equality_penalty_factor=10.0,
+        equality_residual_weight=10.0,
     )
     assert_allclose(values, np.array([92.0, 0.0]))
+
+
+@pytest.mark.parametrize(
+    ("inequality", "equality", "weight", "expected"),
+    [
+        ([0.5, -1.0], [2.0], 1.0, 4.5),
+        ([0.5, -1.0], [2.0], 3.0, 12.5),
+        ([0.5, -1.0], [2.0], 0.0, 0.5),
+        ([], [], 1.0, 0.0),
+        ([1e154, 1e154], [], 1.0, 2e154),
+    ],
+)
+def test_nonlinear_constraint_violation_weights_squared_equalities(
+    inequality: list[float], equality: list[float], weight: float, expected: float
+) -> None:
+    """The violation measure adds positive inequalities and weighted squared equalities.
+
+    Regression: the equality weight does not scale the squared equalities, a satisfied
+    inequality adds to the measure, an empty group adds a nonzero value, or large finite
+    residuals overflow.
+
+    Parameters
+    ----------
+    inequality, equality : list[float]
+        Fixed residuals that the combined callback returns for the one design row.
+    weight : float
+        Value of ``equality_residual_weight``.
+    expected : float
+        Hand value of ``sum(max(c, 0)) + weight * sum(h**2)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    With ``c = [0.5, -1]`` and ``h = [2]``, the inequality part is 0.5 and the squared equality
+    part is 4, so the weights 1, 3, and 0 give 4.5, 12.5, and 0.5. Empty groups give 0. Two
+    inequality residuals of ``1e154`` add to ``2e154`` without squaring, so the sum stays finite.
+    These are the cases of the reference vector ``G119-nonlinear-constraint-violation.json``.
+    """
+    constraints = NonlinearConstraints(
+        combined=lambda points: (
+            np.tile(np.asarray(inequality, dtype=np.float64), (len(points), 1)),
+            np.tile(np.asarray(equality, dtype=np.float64), (len(points), 1)),
+        )
+    )
+    values = nonlinear_constraint_violation([[0.0]], constraints, equality_residual_weight=weight)
+    assert values.shape == (1,)
+    assert_allclose(values, [expected], rtol=1e-15, atol=0.0)
+    with pytest.raises(
+        ValueError, match=r"^equality_residual_weight must be finite and nonnegative\.$"
+    ):
+        nonlinear_constraint_violation([[0.0]], constraints, equality_residual_weight=-1.0)
 
 
 def test_constraint_callback_normalizes_residual_channels() -> None:

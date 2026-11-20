@@ -1404,7 +1404,9 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     constraint_log : ConstraintLog | None
         Optional exact constraint call history retained by a wrapper.
     constraint_violation_feasible : float | None
-        Optional violation objective value from initial feasibility preparation.
+        Recovery objective value at the recovered start: positive nonlinear inequality
+        residuals plus ``FeasibleStartOptions.equality_residual_weight`` times the squared
+        nonlinear equality residuals. None when no recovery ran.
     feasibility_result : OptimizationResult | None
         Optional auxiliary violation-minimization result with its termination evidence.
         Its problem uses violation as the objective; its feasible flag does not certify original
