@@ -30,6 +30,7 @@ from ._sample_contracts import _points, _trim_inputs
 from ._workflow_policy import (
     _classify_termination,
     _clip_growth_rate,
+    _operation_summary,
     _update_growth_rate,
     _validate_trimming_work,
 )
@@ -1792,6 +1793,13 @@ def optimize_box(
         OptimizationPhase.EXPLORATION: False,
         OptimizationPhase.CONSOLIDATION: False,
     }
+    # Facts of the operation summary that the termination reasons do not keep: the evaluated
+    # batches of each phase, the joint count of the latest evaluated batch, an early stop of
+    # consolidation, and a trimming search that stopped at its pass cap.
+    phase_batches = {OptimizationPhase.EXPLORATION: 0, OptimizationPhase.CONSOLIDATION: 0}
+    last_joint_count: int | None = None
+    consolidation_converged = False
+    trimming_search_incomplete = False
     # Latest accepted evaluated rows: the evidence of final leanness and of the witness check.
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     # Iteration limits come only from the iteration options; evaluation caps only cap.
@@ -1846,6 +1854,7 @@ def optimize_box(
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
+            phase_batches[phase] += 1
             start = perf_counter()
             labels = label_evaluation(
                 evaluation_data,
@@ -1860,6 +1869,7 @@ def optimize_box(
             purity = acceptable_count / requested if requested else 0.0
             useful_fraction = useful_count / requested if requested else 0.0
             count_time = perf_counter() - start
+            last_joint_count = joint_count
             if config.allows_logging(logging.DEBUG):
                 _LOGGER.debug(
                     "box SSO %s iteration %d counts: samples=%d good=%d "
@@ -2025,9 +2035,12 @@ def optimize_box(
                 invalid_consolidation_sample = True
             if converged:
                 exploration_converged = phase is OptimizationPhase.EXPLORATION
+                consolidation_converged = phase is OptimizationPhase.CONSOLIDATION
                 break
             if trimming_result is not None and trimming_result.search_complete is False:
+                # A box search is incomplete only when the pass cap stopped it.
                 incomplete_trim_reason = SsoTerminationReason.WORK_LIMIT
+                trimming_search_incomplete = True
             if invalid_consolidation_sample:
                 break
     current = _end_box_leanness(
@@ -2081,6 +2094,21 @@ def optimize_box(
         options=config,
         effective_options=effective_options,
         evaluator_snapshot=evaluator_snapshot,
+        operation_summary=_operation_summary(
+            config,
+            exploration_evaluations=phase_evaluations[OptimizationPhase.EXPLORATION],
+            consolidation_evaluations=phase_evaluations[OptimizationPhase.CONSOLIDATION],
+            exploration_iterations=phase_batches[OptimizationPhase.EXPLORATION],
+            consolidation_iterations=phase_batches[OptimizationPhase.CONSOLIDATION],
+            total_cap_refused=total_cap_refused,
+            exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
+            consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
+            consolidation_purity_satisfied=consolidation_purity_satisfied,
+            exploration_converged=exploration_converged,
+            consolidation_converged=consolidation_converged,
+            last_batch_invalid=last_joint_count == 0,
+            trimming_search_incomplete=trimming_search_incomplete,
+        ),
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),

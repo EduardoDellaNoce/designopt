@@ -435,6 +435,12 @@ The [README](README.md) states the method, the options, the result signals, and 
   (default `None`) is a function that the run calls once with the evaluator, before the first batch; the result keeps its
   value without a copy. Limit: the effective record restates only a constant common count in `number_samples`; the phase
   fields always state the executed schedules.
+- Add `SsoOperationSummary` and the result field `operation_summary`. It keeps the evaluated rows and batches of each phase
+  and ten independent flags: exhausted total and phase budgets (reached, or a refused batch), exhausted phase iteration
+  limits (a zero limit counts), the consolidation purity of the last batch, the convergence of each phase, an invalid last
+  batch, and a trimming search that stopped at a work limit. Before, a cap that refused a batch before it was reached showed
+  only in `termination_reasons`, and only when its phase could name the status. Both optimizers fill it, also without
+  retained history.
 
 ### Evaluation records and names
 

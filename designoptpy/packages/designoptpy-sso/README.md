@@ -1004,6 +1004,10 @@ Run records:
 - The effective record is a record, not a template: its explicit phase settings take precedence over a later edit of `maximum_iterations` or `number_samples`. Edit the requested options to configure a new run.
 - The option `evaluator_snapshot` (default `None`) is called once as `evaluator_snapshot(evaluator)`, before the first batch and also when no batch runs.
   `result.evaluator_snapshot` keeps its value without a copy, or `None` without the option. An error of the function propagates.
+- `result.operation_summary` (`SsoOperationSummary`) keeps the evaluated rows and batches of each phase and independent run facts, also without retained history.
+  The facts are the exhausted total and phase budgets, the exhausted phase iteration limits, the consolidation purity of the last batch, the convergence of each phase, an invalid last batch, and a trimming search that stopped at a work limit.
+  A budget is exhausted when its rows reached it or when it refused a scheduled batch. A cap of `None` is never exhausted, and a zero iteration limit is exhausted.
+  The flags do not depend on the status priority, so a fact that `termination_reasons` omits can still appear here.
 
 Incomplete trimming and unavailable geometry:
 

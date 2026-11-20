@@ -18,7 +18,12 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from .models import CommonSsoOptions, GrowthRateUpdate, SsoTerminationReason
+from .models import (
+    CommonSsoOptions,
+    GrowthRateUpdate,
+    SsoOperationSummary,
+    SsoTerminationReason,
+)
 
 
 def growth_rate_adaptation_linear(
@@ -478,6 +483,107 @@ def _classify_termination(
     if geometry_incomplete:
         reasons.append(SsoTerminationReason.GEOMETRY_INCOMPLETE)
     return tuple(reasons)
+
+
+def _operation_summary(
+    options: CommonSsoOptions,
+    *,
+    exploration_evaluations: int,
+    consolidation_evaluations: int,
+    exploration_iterations: int,
+    consolidation_iterations: int,
+    total_cap_refused: bool,
+    exploration_cap_refused: bool,
+    consolidation_cap_refused: bool,
+    consolidation_purity_satisfied: bool,
+    exploration_converged: bool,
+    consolidation_converged: bool,
+    last_batch_invalid: bool,
+    trimming_search_incomplete: bool,
+) -> SsoOperationSummary:
+    """Build the operation summary of one run from the facts that the optimizer tracked.
+
+    The function adds the phase rows to the run total and compares each total with its cap
+    and each batch count with its effective phase limit. A cap is exhausted when its rows
+    reach it or when it refused a scheduled batch: whole-batch admission can leave up to one
+    batch minus one row of a cap unused, so the row count alone does not show the stop. A cap
+    of ``None`` is never exhausted. The other facts pass through unchanged.
+
+    Parameters
+    ----------
+    options : CommonSsoOptions
+        Run options with the evaluation caps and the iteration limits; the effective phase
+        limits come from :meth:`CommonSsoOptions.phase_iterations`.
+    exploration_evaluations, consolidation_evaluations : int
+        Nonnegative evaluated design rows of each phase.
+    exploration_iterations, consolidation_iterations : int
+        Nonnegative evaluated batches of each phase.
+    total_cap_refused, exploration_cap_refused, consolidation_cap_refused : bool
+        True when ``maximum_function_evaluations``, ``maximum_exploration_evaluations``, or
+        ``maximum_consolidation_evaluations`` refused a scheduled batch.
+    consolidation_purity_satisfied : bool
+        True when the last evaluated consolidation batch met ``consolidation_purity``.
+    exploration_converged, consolidation_converged : bool
+        True when the convergence criterion of the phase stopped it.
+    last_batch_invalid : bool
+        True when the latest evaluated batch had no acceptable and useful row.
+    trimming_search_incomplete : bool
+        True when a trimming search of an iteration stopped at a work limit.
+
+    Returns
+    -------
+    SsoOperationSummary
+        Counts and independent facts of the run (see :class:`SsoOperationSummary`).
+    """
+    exploration_limit, consolidation_limit = options.phase_iterations()
+    total_evaluations = exploration_evaluations + consolidation_evaluations
+
+    def exhausted(cap: int | None, rows: int, refused: bool) -> bool:
+        """Return whether an optional row cap was reached or refused a batch.
+
+        Parameters
+        ----------
+        cap : int or None
+            Nonnegative row cap, or ``None`` for no cap.
+        rows : int
+            Evaluated rows that count against the cap.
+        refused : bool
+            Whether the cap refused a scheduled batch.
+
+        Returns
+        -------
+        bool
+            False without a cap; otherwise ``refused or rows >= cap``.
+        """
+        return cap is not None and (refused or rows >= cap)
+
+    return SsoOperationSummary(
+        total_evaluations=total_evaluations,
+        exploration_evaluations=exploration_evaluations,
+        consolidation_evaluations=consolidation_evaluations,
+        exploration_iterations=exploration_iterations,
+        consolidation_iterations=consolidation_iterations,
+        total_budget_exhausted=exhausted(
+            options.maximum_function_evaluations, total_evaluations, total_cap_refused
+        ),
+        exploration_budget_exhausted=exhausted(
+            options.maximum_exploration_evaluations,
+            exploration_evaluations,
+            exploration_cap_refused,
+        ),
+        consolidation_budget_exhausted=exhausted(
+            options.maximum_consolidation_evaluations,
+            consolidation_evaluations,
+            consolidation_cap_refused,
+        ),
+        exploration_iterations_exhausted=exploration_iterations >= exploration_limit,
+        consolidation_iterations_exhausted=consolidation_iterations >= consolidation_limit,
+        purity_satisfied=consolidation_purity_satisfied,
+        converged_exploration=exploration_converged,
+        converged_consolidation=consolidation_converged,
+        last_batch_invalid=last_batch_invalid,
+        trimming_search_incomplete=trimming_search_incomplete,
+    )
 
 
 def _primary_termination(reasons: Sequence[SsoTerminationReason]) -> SsoTerminationReason:

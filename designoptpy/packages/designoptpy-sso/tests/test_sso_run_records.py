@@ -22,6 +22,8 @@ from designoptpy.sso import (
     BoxSsoOptions,
     ComponentLayout,
     ComponentSsoOptions,
+    SsoOperationSummary,
+    SsoTerminationReason,
     optimize_box,
     optimize_components,
 )
@@ -29,6 +31,8 @@ from designoptpy.sso import (
 _DESIGN_SPACE = Box([-1.0, -1.0], [1.0, 1.0])
 _INITIAL_BOX = Box([-0.1, -0.1], [0.1, 0.1])
 _TWO_COMPONENTS = ComponentLayout((np.array([0]), np.array([1])), 2)
+_UNIT_SPACE = Box([0.0, 0.0], [1.0, 1.0])
+_CENTER_BOX = Box([0.4, 0.4], [0.6, 0.6])
 
 
 def _disk(samples: FloatArray) -> DesignEvaluation:
@@ -47,6 +51,38 @@ def _disk(samples: FloatArray) -> DesignEvaluation:
     return DesignEvaluation(
         np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
     )
+
+
+def _all_good(samples: FloatArray) -> DesignEvaluation:
+    """Return the satisfied performance deficit ``-1`` for every row, without physical deficits.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite designs, one per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance deficit of ``-1`` per row and an empty physical matrix.
+    """
+    return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+
+def _all_bad(samples: FloatArray) -> DesignEvaluation:
+    """Return the violated performance deficit ``+1`` for every row, without physical deficits.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite designs, one per row.
+
+    Returns
+    -------
+    DesignEvaluation
+        One performance deficit of ``+1`` per row and an empty physical matrix.
+    """
+    return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
 
 def test_effective_options_state_the_executed_settings() -> None:
@@ -239,3 +275,130 @@ def test_evaluator_snapshot_runs_once_before_the_first_batch(component: bool) ->
     assert run(None) is None
     with pytest.raises(RuntimeError, match="snapshot failed"):
         run(failing)
+
+
+_CAP_REFUSAL_SUMMARY = SsoOperationSummary(
+    total_evaluations=30,
+    exploration_evaluations=30,
+    consolidation_evaluations=0,
+    exploration_iterations=3,
+    consolidation_iterations=0,
+    total_budget_exhausted=True,
+    exploration_budget_exhausted=False,
+    consolidation_budget_exhausted=False,
+    exploration_iterations_exhausted=True,
+    consolidation_iterations_exhausted=False,
+    purity_satisfied=False,
+    converged_exploration=False,
+    converged_consolidation=False,
+    last_batch_invalid=False,
+    trimming_search_incomplete=False,
+)
+"""Expected summary of three exploration batches of 10 rows under a total cap of 35 rows."""
+
+
+def test_operation_summary_reports_cap_refusal_and_exhausted_iterations() -> None:
+    """A box run reports a cap that refused a batch before the cap was reached.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Three exploration batches of 10 rows use 30 of the 35 rows. The first consolidation batch
+    of 10 rows does not fit the remaining 5, so the total cap refuses it and consolidation
+    evaluates nothing. The total budget is exhausted although only 30 rows ran. Exploration
+    ran its 3 of 3 iterations; consolidation ran 0 of 2. No phase cap exists, every row is
+    good, and fixed iterations disable convergence.
+
+    Regression: a cap refusal is invisible when the cap is not reached exactly.
+    """
+    result = optimize_box(
+        _all_good,
+        _CENTER_BOX,
+        _UNIT_SPACE,
+        options=BoxSsoOptions(
+            number_samples=10,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=2,
+            maximum_function_evaluations=35,
+        ),
+        rng=0,
+    )
+    assert result.operation_summary == _CAP_REFUSAL_SUMMARY
+
+
+def test_operation_summary_marks_a_rolled_back_last_batch_invalid() -> None:
+    """A run whose last batch has no acceptable and useful row reports it invalid.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every row is bad, so both exploration batches roll back and the last batch is invalid.
+    Exploration ran 2 of 2 iterations. Consolidation has a zero limit, which counts as
+    exhausted. No witness remains, so the status is ``no-valid-sample``.
+
+    Regression: an invalid last batch or a zero iteration limit is not reported.
+    """
+    result = optimize_box(
+        _all_bad,
+        _CENTER_BOX,
+        _UNIT_SPACE,
+        options=BoxSsoOptions(
+            number_samples=5,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=0,
+        ),
+        rng=0,
+    )
+    summary = result.operation_summary
+    assert summary is not None
+    assert summary.last_batch_invalid
+    assert summary.exploration_iterations == 2
+    assert summary.exploration_iterations_exhausted
+    assert summary.consolidation_iterations_exhausted
+    assert result.termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
+
+
+def test_component_operation_summary_reports_cap_refusal() -> None:
+    """A component run reports the cap refusal of the box case with the same counts.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixture, schedule, and caps are those of the box case, with two one-variable
+    components. The component run admits batches by the same whole-batch rule, so the same
+    30 rows run and the total cap refuses the first consolidation batch.
+
+    Regression: component runs omit the operation summary or count other batches.
+    """
+    result = optimize_components(
+        _all_good,
+        _CENTER_BOX,
+        _UNIT_SPACE,
+        _TWO_COMPONENTS,
+        options=ComponentSsoOptions(
+            number_samples=10,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=2,
+            maximum_function_evaluations=35,
+        ),
+        rng=0,
+    )
+    assert result.operation_summary == _CAP_REFUSAL_SUMMARY

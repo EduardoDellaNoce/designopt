@@ -1378,6 +1378,11 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     evaluator_snapshot : object or None, default=None
         Value that ``CommonSsoOptions.evaluator_snapshot`` returned before the first batch,
         kept without a copy. ``None`` when the option is not set.
+    operation_summary : SsoOperationSummary or None, default=None
+        Evaluated rows and batches of each phase and the independent exhaustion, purity,
+        convergence, invalid-batch, and incomplete-search facts of the run. The optimizers
+        always fill it, also without retained history; ``None`` appears only in a hand-built
+        result.
     initial_rng_state : Mapping[str, Any]
         ``bit_generator.state`` of the run's random number generator (RNG) before the first
         draw. A bit generator is the NumPy object that produces the raw random bits of a
@@ -1416,6 +1421,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     evaluator_snapshot: object | None = field(
         default=None, kw_only=True, metadata={"immutable": "opaque"}
     )
+    operation_summary: SsoOperationSummary | None = field(default=None, kw_only=True)
 
 
 class SsoTerminationReason(StrEnum):
@@ -1485,6 +1491,79 @@ class SsoTerminationReason(StrEnum):
     EXPLORATION_EVALUATION_LIMIT = "exploration-evaluation-limit"
     GEOMETRY_INCOMPLETE = "geometry-incomplete"
     ITERATION_LIMIT = "iteration-limit"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SsoOperationSummary:
+    """Work counts and independent run facts of one solution space optimization (SSO) run.
+
+    An evaluated batch is a batch whose rows reached the evaluator. A batch that an
+    evaluation cap or a work limit stopped before evaluation is not an evaluated batch. A cap
+    that is ``None`` is never exhausted.
+
+    Attributes
+    ----------
+    total_evaluations, exploration_evaluations, consolidation_evaluations : int
+        Evaluated design rows of the run and of each phase.
+    exploration_iterations, consolidation_iterations : int
+        Evaluated batches of each phase.
+    total_budget_exhausted : bool
+        ``total_evaluations`` reached ``maximum_function_evaluations``, or that cap refused a
+        scheduled batch in either phase.
+    exploration_budget_exhausted : bool
+        ``exploration_evaluations`` reached ``maximum_exploration_evaluations``, or that cap
+        refused an exploration batch.
+    consolidation_budget_exhausted : bool
+        ``consolidation_evaluations`` reached ``maximum_consolidation_evaluations``, or that cap
+        refused a consolidation batch.
+    exploration_iterations_exhausted, consolidation_iterations_exhausted : bool
+        The evaluated batches of the phase reached its effective iteration limit
+        (:meth:`CommonSsoOptions.phase_iterations`). A zero limit counts as exhausted.
+    purity_satisfied : bool
+        The last evaluated consolidation batch met ``consolidation_purity``. False for an
+        invalid batch and for a run without an evaluated consolidation batch.
+    converged_exploration : bool
+        Exploration stopped at its convergence criterion.
+    converged_consolidation : bool
+        The purity test stopped consolidation early, which needs
+        ``fixed_consolidation_iterations=False``.
+    last_batch_invalid : bool
+        The latest evaluated batch of either phase had no row that is both acceptable and
+        useful. False for a run without an evaluated batch.
+    trimming_search_incomplete : bool
+        A trimming search of an iteration stopped at a work limit: the pass cap
+        ``maximum_trimming_passes``, or, in a component search, a geometry work limit
+        (evidence with status ``work-limit``). A component search counts as stopped at the pass
+        cap when it is incomplete and completed ``maximum_trimming_passes`` passes. A search
+        that is incomplete only because of unavailable geometry does not set the flag;
+        ``geometry-unavailable`` in ``termination_reasons`` records that fact. Final leanness
+        is not an iteration search, so it does not set the flag.
+
+    Notes
+    -----
+    The flags are independent facts. For example, a run with fixed consolidation iterations
+    can meet the consolidation purity in its last batch and exhaust its consolidation
+    iterations at the same time. A run status names one fact in a priority order, so
+    ``termination_reasons`` can omit a fact that this record keeps. For example, the
+    exploration cap names the run only without a consolidation phase, but
+    ``exploration_budget_exhausted`` is set whenever the cap was reached or refused a batch.
+    """
+
+    total_evaluations: int
+    exploration_evaluations: int
+    consolidation_evaluations: int
+    exploration_iterations: int
+    consolidation_iterations: int
+    total_budget_exhausted: bool
+    exploration_budget_exhausted: bool
+    consolidation_budget_exhausted: bool
+    exploration_iterations_exhausted: bool
+    consolidation_iterations_exhausted: bool
+    purity_satisfied: bool
+    converged_exploration: bool
+    converged_consolidation: bool
+    last_batch_invalid: bool
+    trimming_search_incomplete: bool
 
 
 @dataclass(frozen=True, slots=True, eq=False)
