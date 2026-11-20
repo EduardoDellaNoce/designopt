@@ -127,12 +127,11 @@ impl FigureColumn {
 /// | `Cross` | `cross` | `x` | two diagonal strokes |
 /// | `FilledPlus` | `filled-plus` | `P` | filled plus shape |
 /// | `FilledCross` | `filled-cross` | `X` | filled x shape |
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkerShape {
     /// Small filled circle.
     Dot,
     /// Circle.
-    #[default]
     Circle,
     /// Square.
     Square,

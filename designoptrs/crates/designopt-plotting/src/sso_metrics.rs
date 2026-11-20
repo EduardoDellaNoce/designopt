@@ -2457,6 +2457,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
         AxisSpec::linear(-0.6, count as f64 - 0.4, "").with_ticks(TickSpec::Fixed(ticks)),
     );
     panel.grid = false;
+    let mut widest: f64 = 0.0;
     for (index, row) in rows.iter().enumerate() {
         let y = (count - 1 - index) as f64;
         panel.marks.push(Mark::Rect {
@@ -2464,19 +2465,30 @@ fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
             y: [y - 0.325, y + 0.325],
             fill: row.fill.clone(),
         });
+        let text = time_text(row.total, run_time);
+        widest = widest.max(text_width(&crate::escape(&text), 12.0));
         panel.marks.push(Mark::Text {
             x: Pos::Data(row.total * factor),
             y: Pos::Data(y),
             dx: 4.0,
             dy: 4.5,
-            text: time_text(row.total, run_time),
+            text,
             anchor: Anchor::Start,
             color: [0x22; 3],
             size: 12.0,
-            clip: true,
+            clip: false,
         });
     }
+    // The longest bar ends at 1/1.35 of the axis; its text may reach into the right margin.
+    panel.right_room = widest;
     panel
+}
+
+/// Return the width in pixels of the widest row label of time rows.
+fn label_width(rows: &[TimeRow]) -> f64 {
+    rows.iter()
+        .map(|r| text_width(&crate::escape(&r.label.replace('\n', " ")), 14.0))
+        .fold(0.0, f64::max)
 }
 
 /// View 11, `TotalTimeElapsed`: the total time of each stage over the run, with a detail panel
@@ -2509,7 +2521,9 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                 ""
             }
         );
-        let lines = crate::sso_frame::wrap(&panel.title_left, run.width - 40.0, 14.0);
+        // The title starts at the left edge of the axes, right of the row labels.
+        let room = run.width - 50.0 - label_width(&rows.top).max(label_width(detail));
+        let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), 14.0);
         panel.title_left = lines.join("\n");
         figure.rows.push(PanelRow {
             gap: 6.0,
