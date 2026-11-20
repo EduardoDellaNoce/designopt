@@ -1286,19 +1286,44 @@ def _observation_constraints(constraints: ConstraintValues, index: int | None) -
 class ParetoIteration(ImmutableArrayRecord):
     """One multiobjective population and its current nondominated archive.
 
-    The record retains the updated population, violation values, and feasible nondominated
-    archive for one generation. A design is nondominated when no competitor is no worse in every
-    minimized objective and strictly better in at least one objective. Equal values in other
-    objectives do not prevent dominance.
+    The record retains the offspring of one generation, the updated population, violation
+    values, the feasible nondominated archive, the archive change, and the stall count. A design
+    is nondominated when no competitor is no worse in every minimized objective and strictly
+    better in at least one objective. Equal values in other objectives do not prevent dominance.
 
     The archive stores feasible tradeoffs found so far.
     Environmental selection means choosing survivors from the combined parent and offspring
     populations.
 
+    The archive change of a generation measures how far the archive objective set moved. It is
+    the Hausdorff distance between the archive objective rows before and after the generation:
+    the larger of the two largest nearest-neighbor Euclidean distances, in raw objective units.
+    The set distance does not depend on the row order. A size change of the archive, or an
+    empty previous archive, gives positive infinity, because a new or removed tradeoff is not a
+    small movement. The stall count adds one for each successive generation whose archive change
+    is at most ``front_tolerance`` and returns to zero otherwise. The stall test of
+    :func:`pareto_search` reads exactly these two values.
+
+    Memory: each retained record also keeps the offspring arrays. ``history_stride`` and
+    ``history_limit`` thin them with the other fields.
+
     Attributes
     ----------
     iteration : int
         Iteration recorded for this iteration.
+    offspring : FloatArray
+        Children evaluated in this generation after variation and projection, in generation
+        order, shape (n_offspring, n_variables).
+    offspring_objectives : FloatArray
+        Raw objective rows of ``offspring``, shape (n_offspring, n_objectives). Under
+        ``skip_infeasible_objectives`` a skipped row is NaN, and the width is zero while the run
+        has evaluated no feasible design.
+    front_change : float
+        Archive change of this generation (see above): nonnegative, ``0.0`` for an unchanged
+        archive, and ``inf`` after a size change or an empty previous archive.
+    stall_iterations : int
+        Successive generations up to this one whose archive change is at most
+        ``front_tolerance``; zero when this generation changed the archive by more.
     population : FloatArray
         Designs after environmental selection, shape (n_population, n_variables).
     population_objectives : FloatArray
@@ -1318,6 +1343,10 @@ class ParetoIteration(ImmutableArrayRecord):
     """
 
     iteration: int
+    offspring: FloatArray
+    offspring_objectives: FloatArray
+    front_change: float
+    stall_iterations: int
     population: FloatArray
     population_objectives: FloatArray
     population_violations: FloatArray
@@ -1331,7 +1360,9 @@ class ParetoStopCallback(Protocol):
     """Early-stop callback for the current Pareto search generation.
 
     The callback receives each current Pareto generation and returns a stop decision.
-    Generation records provide the archive and population state needed for a custom stopping rule.
+    Generation records provide the offspring, archive, and population state needed for a custom
+    stopping rule. The record also holds ``front_change`` and ``stall_iterations``, the values
+    that the stall test reads after the callback, so a custom rule can use or extend that test.
     The call follows the :class:`StopCallback` rule: once per completed generation, before the
     stall test.
     """

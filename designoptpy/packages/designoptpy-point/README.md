@@ -1398,6 +1398,14 @@ The test checks only that random variation found no material archive change. It 
 With a target, a stall before the target also reports `CONVERGED`. A caller that requires the target reads `OBJECTIVE_THRESHOLD`.
 `final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
 
+Each `ParetoIteration` also keeps the evidence of its generation:
+
+- `offspring` and `offspring_objectives`: the children evaluated in this generation, in generation order, and their raw objective rows. Under `skip_infeasible_objectives` a skipped row is `NaN`.
+- `front_change`: the archive change of the generation, the Hausdorff distance between the archive objective rows before and after it (the larger of the two largest nearest-neighbor Euclidean distances, in raw objective units).
+  It is `0.0` for an unchanged archive and `inf` after a size change or an empty previous archive.
+- `stall_iterations`: the successive generations up to this one with `front_change <= front_tolerance`. The stall test reads exactly this count, so a `stop_callback` sees the evidence of the next stall decision.
+- Each retained record holds its offspring arrays; `history_stride` and `history_limit` thin them.
+
 `ParetoSearchOptions(skip_infeasible_objectives=True)` evaluates the constraints first and the objective only at feasible designs (default `False`).
 Ranking, selection, and the archive read only the violation of an infeasible design, so a seeded run with a row-independent objective keeps its designs, survivors, and archive.
 The objective rows of infeasible designs are then `NaN` in the population records, and `counts.objective` counts only the evaluated rows.

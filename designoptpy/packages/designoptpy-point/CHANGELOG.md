@@ -118,6 +118,9 @@ This distribution provides point optimization: the search for one best design. I
   `SamplingResult.evaluated_points`, `evaluated_objectives`, and `evaluated_constraints` are now `| None`: None when `retain_populations=False`, zero rows when nothing was evaluated.
   `SamplingResult.selected_constraints` is a stored field instead of a property (attribute access is unchanged), so final qualification works without the arrays.
   Counts, decisions, and status do not depend on the switch.
+- `ParetoIteration` has four new required fields: `offspring` and `offspring_objectives` (the children evaluated in the generation and their raw objective rows),
+  `front_change` (the Hausdorff archive change that the stall test reads; `inf` after a size change or an empty previous archive), and `stall_iterations`.
+  Before, these values existed only inside `pareto_search`. Search results do not change. Memory: each retained record also holds its offspring arrays.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

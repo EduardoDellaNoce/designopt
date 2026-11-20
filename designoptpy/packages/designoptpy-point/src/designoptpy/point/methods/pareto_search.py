@@ -30,8 +30,10 @@ convex crossover, and Gaussian mutation produce offspring. The function ranks co
 and offspring to choose survivors. It keeps a separate feasible nondominated archive, optionally
 limited by crowding distance. The search stops when the archive hypervolume reaches an optional
 target, or after successive archive changes remain within front_tolerance. ParetoIteration
-records the post-selection population, its (n_population, n_objectives) values, violations, the
-updated archive, and its hypervolume when a target is set.
+records the evaluated offspring and their raw objectives, the post-selection population, its
+(n_population, n_objectives) values, violations, the updated archive, its hypervolume when a
+target is set, and the archive change (``front_change``) and stall count
+(``stall_iterations``) that the stall test reads.
 
 When the problem ``evaluation_budget`` denies a callback batch, the run returns MAX_EVALUATIONS
 with ``success`` False instead of raising. A denied initial population leaves no evaluated design:
@@ -627,6 +629,10 @@ def pareto_search(
                 ParetoIteration(
                     iteration=iteration,
                     # The record stores its own read-only snapshot of each array.
+                    offspring=offspring,
+                    offspring_objectives=offspring_objectives,
+                    front_change=float(front_change),
+                    stall_iterations=stall_iterations,
                     population=population,
                     population_objectives=objectives,
                     population_violations=constraints.total_violation(),
