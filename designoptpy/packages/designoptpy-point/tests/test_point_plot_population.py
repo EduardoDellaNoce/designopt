@@ -1144,3 +1144,46 @@ def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
         plot_population_progress(
             result, stage="differential_evolution", show_contour=False, selected_pairs=[(1, 1)]
         )
+
+
+@pytest.mark.parametrize(
+    "selected_pairs",
+    [[(0.7, 1)], [(True, 2)], [(0, 1, 2)], [(0,)], []],
+    ids=["float", "boolean", "three-entries", "one-entry", "empty"],
+)
+def test_stage_pair_selection_rejects_non_integer_coordinates(
+    selected_pairs: list[tuple[float | int, ...]],
+) -> None:
+    """A stage figure rejects a selection that is not a list of integer coordinate pairs.
+
+    Regression: a float or Boolean coordinate was truncated with ``int``, so another pair was
+    drawn silently, and a pair of the wrong length raised an unpacking error that did not
+    name the option.
+
+    Parameters
+    ----------
+    selected_pairs : list[tuple[float | int, ...]]
+        Invalid selection for a three-variable differential-evolution result.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    ``int(0.7)`` is 0 and ``int(True)`` is 1, so the first two cases would select the valid
+    pairs ``(0, 1)`` and ``(1, 2)``. ``(True, 1)`` would not detect the defect, because the
+    truncated pair ``(1, 1)`` is already rejected as equal. The check runs before the figure
+    is created, so no figure stays open.
+    """
+    result = population_stage_result("differential_evolution", 3)
+    before = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="selected_pairs"):
+        plot_population_progress(
+            result,
+            stage="differential_evolution",
+            show_contour=False,
+            selected_pairs=selected_pairs,  # type: ignore[arg-type]
+        )
+    assert set(plt.get_fignums()) == before

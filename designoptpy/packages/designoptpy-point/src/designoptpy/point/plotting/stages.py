@@ -1599,8 +1599,11 @@ def _stage_panels(
     number_of_rows, number_of_columns : int | None
         Particle-swarm panel grid; None derives a nearly square grid.
     selected_pairs : Sequence[tuple[int, int]] | None
-        Zero-based coordinate pairs to show, in order, or None for the first pairs. One pair
-        gives the differential-evolution and genetic-algorithm stages a two-by-two grid.
+        Zero-based coordinate pairs to show, in order, or None for the first pairs. The
+        sequence is nonempty. Each pair holds two different coordinates in
+        ``[0, dimension)``, and each coordinate is an ``int`` or a NumPy integer, not a
+        Boolean. Order, orientation, and repeated pairs are kept. One pair gives the
+        differential-evolution and genetic-algorithm stages a two-by-two grid.
     column : {"full", "single"}
         Print width: ``"full"`` (the default) or ``"single"``, one column of a two-column
         paper. Call the function inside ``figure_style(column=column)``, so the text sizes
@@ -1615,8 +1618,10 @@ def _stage_panels(
     ------
     ValueError
         A grid size is given for a stage other than particle swarm, the grid is too small,
-        a one-column particle-swarm grid has more than two columns, a selected pair is not two
-        distinct valid coordinates, or ``column`` is neither ``"full"`` nor ``"single"``.
+        a one-column particle-swarm grid has more than two columns, ``selected_pairs`` is
+        empty or holds a pair that is not two distinct in-range integer coordinates (for
+        example ``(0.7, 1)``, ``(True, 2)``, or ``(0, 1, 2)``), or ``column`` is neither
+        ``"full"`` nor ``"single"``. The check runs before the figure is created.
     """
     layout = column_layout(column)
     full_width = _is_full_width(layout)
@@ -1634,12 +1639,25 @@ def _stage_panels(
             else f", first {len(pairs)} of {len(all_pairs)} coordinate pairs"
         )
     else:
-        pairs = tuple((int(first), int(second)) for first, second in selected_pairs)
-        if not pairs or any(
-            first == second or not (0 <= first < dimension and 0 <= second < dimension)
-            for first, second in pairs
+        # Check the entries before any conversion: ``int(0.7)`` and ``int(True)`` would
+        # silently select another pair. A Boolean is an ``int`` subclass, so it is excluded
+        # by name. The rule and the message are those of ``plot_objective_value_progress_nd``.
+        selected = tuple(selected_pairs)
+        if not selected or any(
+            len(pair) != 2
+            or any(
+                isinstance(index, bool)
+                or not isinstance(index, (int, np.integer))
+                or not 0 <= index < dimension
+                for index in pair
+            )
+            or pair[0] == pair[1]
+            for pair in selected
         ):
-            raise ValueError("selected_pairs must contain distinct valid zero-based coordinates.")
+            raise ValueError(
+                "selected_pairs must contain distinct valid zero-based coordinate pairs."
+            )
+        pairs = tuple((int(first), int(second)) for first, second in selected)
         shown = (
             ""
             if len(pairs) == len(all_pairs)
