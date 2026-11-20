@@ -274,6 +274,15 @@ Results distinguish planned initial rows from evaluated rows and preserve the lo
 Denied final archive verification retains observed evidence with unavailable qualification and `success=false`.
 A small population spread or a stalled archive does not certify global optimality.
 
+`PopulationFeasibilityOptions::constraint_selection` chooses how the domain methods compare designs.
+The default `ConstraintSelection::FeasibleFirst` ranks by the largest tolerance-adjusted excess, then by the original objective.
+`ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only, in differential evolution, particle swarm, the genetic algorithm, and CMA-ES.
+Direct sampling and Pareto search reject `ScalarMerit`. Without constraints both modes give the same run.
+Under `FeasibleFirst` with the default `ContinueSearch`, no convergence test, also no custom convergence callback, stops a population with a physically infeasible member.
+The callback still runs after every generation. Under `ScalarMerit` no such gate applies.
+The constraints qualify the returned design in both modes, so a scalar-merit stop at an infeasible point reports `Infeasible`.
+See [population.md](population.md), "Feasible-first comparison".
+
 ## Constrained algorithms
 
 Constrained methods accept `PointBounds` and one total objective-plus-constraint row budget.

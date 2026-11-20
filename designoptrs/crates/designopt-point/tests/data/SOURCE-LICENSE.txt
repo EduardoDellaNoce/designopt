@@ -1,0 +1,12 @@
+The JSON files in reference-vectors are reference vectors. Each file holds the
+deterministic inputs and the expected outputs of one behavior, with a short
+description and the comparison tolerances.
+
+G118-population-constraint-selection.json was written from the DesignOptPy
+differential evolution (package designoptpy-point). It records the initial
+selection of the two constraint selection modes. The tests in
+population_constraint_selection.rs compare the native results with it, so the
+native and the Python behavior stay in agreement without the Python source tree.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is the
+rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

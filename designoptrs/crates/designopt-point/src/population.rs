@@ -17,6 +17,7 @@ use designopt_core::{DesignBox, DesignOptError, Result, sample_box, sample_latin
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore};
+use serde::{Deserialize, Serialize};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
@@ -240,7 +241,7 @@ pub enum PopulationDetails {
         /// Forced donor coordinate per target. None applies to explicit whole-vector crossover.
         forced_coordinates: Vec<Option<usize>>,
         /// Accepted target replacements. The original solver requires strict finite scalar improvement.
-        /// Domain entry points use their declared feasible-first comparison.
+        /// Domain entry points use the comparison of `PopulationFeasibilityOptions::constraint_selection`.
         accepted: Vec<bool>,
     },
     /// Swarm movement and personal memories use physical design coordinates.
@@ -2109,13 +2110,64 @@ pub enum IntegerProjection {
     TiesAwayFromZero,
 }
 
-/// Decide whether objective agreement may stop a physically infeasible population.
+/// Decide whether a passed convergence test can stop a population with a physically infeasible
+/// member under `ConstraintSelection::FeasibleFirst`.
+///
+/// The policy applies to every convergence test of every domain population method: the default
+/// spread and singleton tests, the CMA-ES sampling-spread test, and a custom convergence callback.
+/// `ConstraintSelection::ScalarMerit` does not read it, because that mode has no feasibility gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfeasibleSpreadPolicy {
-    /// Continue until every current design satisfies physical constraints. This is the default.
+    /// A passed test stops the run only while every current design satisfies its physical
+    /// constraints; otherwise the search continues. This is the default.
     ContinueSearch,
-    /// Stop on objective spread with separate feasibility evidence. Such a stop is unsuccessful.
+    /// A passed test also stops a population with a physically infeasible member. The result keeps
+    /// separate feasibility evidence, and such a stop is unsuccessful.
     StopWithEvidence,
+}
+
+/// Choose how constraints enter the comparison of two designs in the domain population methods.
+///
+/// Behavior: `FeasibleFirst` ranks two designs by the pair (largest tolerance-adjusted excess,
+/// original objective) in lexicographic order, which is known as Deb's rules. `ScalarMerit` ranks
+/// them by the merit only (`FeasiblePopulationCandidate::merit`), and no convergence test waits
+/// for a physically feasible population. The constraints qualify the returned design in both modes.
+/// Differential evolution, particle swarm, the genetic algorithm, and CMA-ES support both modes.
+/// Direct sampling and Pareto search rank feasible first only, so they reject `ScalarMerit`.
+/// A problem without constraints gives the same run in both modes.
+///
+/// Theory: feasible-first ranking needs no weight that converts constraint units into objective
+/// units, and it returns the best feasible design when one was observed. Scalar-merit ranking is
+/// the comparison in which merit terms (penalties, barriers, multipliers, weights) take effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConstraintSelection {
+    /// Rank by the largest tolerance-adjusted excess, then by the original objective (Deb's rules).
+    /// This is the default.
+    #[default]
+    FeasibleFirst,
+    /// Rank by the merit only. The constraints still qualify the returned design.
+    ScalarMerit,
+}
+
+impl ConstraintSelection {
+    /// Return the exact interface name: `feasible-first` or `scalar-merit`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FeasibleFirst => "feasible-first",
+            Self::ScalarMerit => "scalar-merit",
+        }
+    }
+
+    /// Parse an exact interface name, or return None for an unsupported name.
+    /// Accept `feasible-first` and `scalar-merit`. Do not fold case or add aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "feasible-first" => Some(Self::FeasibleFirst),
+            "scalar-merit" => Some(Self::ScalarMerit),
+            _ => None,
+        }
+    }
 }
 
 /// Decide whether the objective runs at a design whose constraint residuals violate their tolerances.
@@ -2144,8 +2196,23 @@ pub struct PopulationFeasibilityOptions {
     pub max_constraint_evaluations: Option<usize>,
     /// Round integer proposals, then clip them to ceil(lower) through floor(upper).
     pub integer_projection: IntegerProjection,
-    /// Whether physically infeasible objective agreement can stop differential evolution.
+    /// Whether a passed convergence test can stop a population with a physically infeasible member
+    /// under `ConstraintSelection::FeasibleFirst`: the default spread and singleton tests, the CMA-ES
+    /// sampling-spread test, and a custom convergence callback, in every domain population method.
+    /// `ConstraintSelection::ScalarMerit` does not read it. Default: `ContinueSearch`.
     pub infeasible_spread: InfeasibleSpreadPolicy,
+    /// How constraints enter the comparison of two designs. Default: `FeasibleFirst`.
+    ///
+    /// `FeasibleFirst` ranks two designs by the pair (largest tolerance-adjusted excess, original
+    /// objective), and a convergence test stops only a physically feasible population (see
+    /// `infeasible_spread`). `ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only; every
+    /// incumbent, the spread tests, and the genetic fitness read the merit, and no feasibility gate
+    /// applies. The constraints still qualify the returned design (`feasible`, public status).
+    /// Feasible-first needs no weight that mixes objective and constraint units.
+    /// Tradeoff of the default: a run can use more evaluations, because agreement among infeasible
+    /// designs cannot stop it. Direct sampling and Pareto search reject `ScalarMerit`, and
+    /// `ScalarMerit` requires `infeasible_objective = Evaluate`, because it reads every objective.
+    pub constraint_selection: ConstraintSelection,
     /// Whether the objective runs at a design that violates its constraints. Default: `Evaluate`.
     pub infeasible_objective: InfeasibleObjectiveEvaluation,
     /// Reuse the observation of an equal projected design instead of calling the models again.
@@ -2170,6 +2237,7 @@ impl Default for PopulationFeasibilityOptions {
             max_constraint_evaluations: None,
             integer_projection: IntegerProjection::TiesToEven,
             infeasible_spread: InfeasibleSpreadPolicy::ContinueSearch,
+            constraint_selection: ConstraintSelection::FeasibleFirst,
             infeasible_objective: InfeasibleObjectiveEvaluation::Evaluate,
             reuse_equal_designs: false,
         }
@@ -2184,6 +2252,12 @@ pub struct FeasiblePopulationCandidate {
     /// Original finite scalar. None means an invoked nonfinite objective under the Reject policy,
     /// or an objective that `objective_skipped` reports as not invoked.
     pub objective_value: Option<f64>,
+    /// Merit, the scalar that `ConstraintSelection::ScalarMerit` ranks. None when `objective_value`
+    /// is None. Positive infinity when a residual rejects the design (`violation` is positive
+    /// infinity), so a rejected design cannot win a scalar-merit ranking with a finite objective.
+    /// Equals `objective_value` without merit terms, except that a rejecting residual gives positive
+    /// infinity. `FeasibleFirst` comparisons do not read it.
+    pub merit: Option<f64>,
     /// True when `InfeasibleObjectiveEvaluation::Skip` skipped the objective at this design,
     /// because a residual violated its tolerance. False whenever the objective was invoked.
     pub objective_skipped: bool,
@@ -2204,13 +2278,15 @@ pub struct FeasiblePopulationCandidate {
 /// Exact stopping evidence for an additive constrained/integer population solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeasiblePopulationStop {
-    /// The configured finite objective-range test passed. Feasibility remains a separate result flag.
+    /// The configured finite range test of the ranked values passed: the original objectives, or
+    /// the merits under `ConstraintSelection::ScalarMerit`. Feasibility remains a separate result flag.
     PopulationSpread,
-    /// Successive finite best objectives of a one-member population changed within tolerance.
+    /// Successive finite best ranked values of a one-member population changed within tolerance.
     BestObjectiveChange,
-    /// CMA-ES passed its sampling-scale and finite objective-spread tests.
+    /// CMA-ES passed its sampling-scale test and the finite spread test of the ranked values.
     SamplingSpread,
-    /// A caller's convergence criterion passed. Physical qualification remains separate.
+    /// A caller's convergence criterion passed, and the feasibility gate of the selection mode
+    /// passed. Physical qualification of the returned point remains separate.
     CustomConvergence,
     /// The physically feasible finite Pareto archive passed its stall criterion, the convergence test of
     /// Pareto search. It checks only that the archive stopped changing; it proves neither a complete
@@ -2345,11 +2421,16 @@ pub struct FeasiblePopulationIteration {
     pub best_infeasible: Option<FeasiblePopulationCandidate>,
     /// Lowest finite original objective, regardless of physical feasibility.
     pub best_objective: Option<FeasiblePopulationCandidate>,
+    /// Lowest-merit observation so far. The first observation starts it, and only a strictly lower
+    /// merit replaces it (a finite merit before positive infinity, any merit before None). It is the
+    /// incumbent under `ConstraintSelection::ScalarMerit`.
+    pub best_merit: Option<FeasiblePopulationCandidate>,
     /// Actual original callback invocations. All derivative and subproblem fields remain zero.
     pub counts: EvaluationCounts,
     /// Invoked nonfinite objective observations accepted under Reject.
     pub invalid_objectives: usize,
-    /// True only when every current objective is finite and its configured range test passes.
+    /// True only when every current ranked value is finite and its configured range test passes.
+    /// The ranked values are the original objectives, or the merits under `ScalarMerit`.
     pub population_spread_satisfied: bool,
     /// Whether every current design satisfies its domain and original physical constraints.
     pub all_physical_feasible: bool,
@@ -2375,16 +2456,27 @@ pub struct FeasiblePopulationResult {
     pub planned_initial_population: Option<Array2<f64>>,
     /// False means the initial or required final observation was unavailable.
     pub qualification_available: bool,
-    /// Best feasible design when one exists; otherwise the lowest-violation observed design.
-    /// None means no complete objective/constraint observation could fit the budgets.
+    /// Returned design. Under `FeasibleFirst`: the best feasible design when one exists, otherwise
+    /// the lowest-violation observed design. Under `ScalarMerit`: the lowest-merit observed design
+    /// (`best_merit`). None means no complete objective/constraint observation could fit the budgets.
     pub point: Option<Array1<f64>>,
     /// Original finite scalar at point, or None for unavailable/nonfinite objective evidence.
+    /// It is the original objective in both selection modes, not the merit.
     pub objective_value: Option<f64>,
     /// True when point satisfies the declared domain policy and original residual tolerances.
     /// Read outside_points and candidate domain_feasible to distinguish an explicit continuous sweep.
     pub feasible: bool,
-    /// True only after a qualified spread, fixed-domain, or feasible-threshold stop with a finite scalar.
-    /// Infeasible-spread stops, budgets, callbacks, and sample exhaustion never report success.
+    /// True only after a qualified stop, with a physically feasible returned point and a finite
+    /// original objective at it.
+    ///
+    /// Under `FeasibleFirst`, a `PopulationSpread` stop qualifies when the final population passes
+    /// the spread test and every final member is physically feasible. A `BestObjectiveChange`,
+    /// `SamplingSpread`, or `CustomConvergence` stop qualifies when every final member is physically
+    /// feasible. Under `ScalarMerit`, a `PopulationSpread` stop qualifies when the final merits pass
+    /// the spread test, and the other three convergence stops qualify without a member condition.
+    /// `FixedDomain` and the feasible `ObjectiveThreshold` of direct sampling qualify in both modes.
+    /// Infeasible stops under `StopWithEvidence`, budgets, callbacks, and sample exhaustion never
+    /// report success.
     pub success: bool,
     /// Exact numerical or budget stopping reason, independent of physical feasibility.
     pub status: FeasiblePopulationStop,
@@ -2396,6 +2488,10 @@ pub struct FeasiblePopulationResult {
     pub best_infeasible: Option<FeasiblePopulationCandidate>,
     /// Lowest finite scalar regardless of feasibility. This is diagnostic and need not equal point.
     pub best_objective: Option<FeasiblePopulationCandidate>,
+    /// Lowest-merit observation. The first observation starts it, and only a strictly lower merit
+    /// replaces it (a finite merit before positive infinity, any merit before None), so it exists
+    /// after any observation. It selects `point` under `ScalarMerit` and is diagnostic otherwise.
+    pub best_merit: Option<FeasiblePopulationCandidate>,
     /// Invoked original objective and residual callbacks, charged separately.
     pub counts: EvaluationCounts,
     /// Number of nonfinite objective observations under Reject.
@@ -2405,7 +2501,8 @@ pub struct FeasiblePopulationResult {
     pub reused_evaluations: usize,
     /// Completed generations/batches, independent of history retention.
     pub n_iterations: usize,
-    /// Whether the final current objective population passed the configured spread test.
+    /// Whether the final current ranked values passed the configured spread test: the original
+    /// objectives, or the merits under `ScalarMerit`.
     pub population_spread_satisfied: bool,
     /// Whether every final current design passed domain and physical feasibility checks.
     pub all_physical_feasible: bool,
@@ -2429,19 +2526,23 @@ pub struct FeasiblePopulationResult {
     pub elapsed_seconds: f64,
 }
 
-/// Minimize a scalar with feasible-first differential evolution over a mixed continuous/integer box.
+/// Minimize a scalar with differential evolution over a mixed continuous/integer box, with the
+/// constraint selection of `feasibility` (feasible-first by default).
 ///
 /// `problem` supplies the original objective, box, optional physical constraints, and integer indices.
 /// `initial` supplies feasible-box real rows; integer coordinates are projected before either callback.
 /// Existing options keep the same donor, crossover, objective cap, and history defaults.
-/// `feasibility` declares a separate constraint cap, integer rounding, and spread policy.
-/// The caller owns mutable RNG state and the optional progress callback.
-/// Return evaluated best-feasible, best-violation, best-infeasible, and best-objective evidence.
+/// `feasibility` declares a separate constraint cap, integer rounding, spread policy, and
+/// constraint selection. The caller owns mutable RNG state and the optional progress callback.
+/// Return evaluated best-feasible, best-violation, best-infeasible, best-objective, and best-merit
+/// evidence.
 ///
-/// Feasible trials beat infeasible targets. Feasible pairs compare finite objectives first.
-/// Infeasible pairs compare the largest tolerance-adjusted excess, then their finite objectives.
-/// This search path differs from a scalar penalty, so results move, and a run can use more
-/// evaluations, because objective agreement alone cannot stop an infeasible population.
+/// Under `FeasibleFirst`, feasible trials beat infeasible targets. Feasible pairs compare finite
+/// objectives first. Infeasible pairs compare the largest tolerance-adjusted excess, then their
+/// finite objectives. This search path differs from a scalar penalty, so results move, and a run can
+/// use more evaluations, because objective agreement alone cannot stop an infeasible population.
+/// Under `ScalarMerit`, a trial replaces its target when its merit is strictly lower, and no
+/// feasibility condition gates the replacement or the convergence stop.
 /// Reserve both original callback slots before evaluating each selected batch. By default, evaluate
 /// the original objective first and the constraints second. `feasibility.infeasible_objective`
 /// can evaluate the constraints first and skip the objective at a design that violates them.
@@ -2449,7 +2550,8 @@ pub struct FeasiblePopulationResult {
 /// Integer projection occurs after feasible donor shortening and crossover. Repeated lattice designs
 /// remain separate population rows and, by default, consume actual callback calls;
 /// `feasibility.reuse_equal_designs` reuses their stored observations. This does not enumerate the lattice.
-/// By default, objective spread cannot stop a population containing physically infeasible members.
+/// By default (`FeasibleFirst` with `ContinueSearch`), objective spread cannot stop a population
+/// containing physically infeasible members.
 pub fn differential_evolution_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -2469,9 +2571,11 @@ pub fn differential_evolution_with_domain(
     )
 }
 
-/// Run feasible-first mixed-domain differential evolution with native initialization and convergence hooks.
-/// Inputs and outputs follow differential_evolution_with_domain. The sampler fills only missing rows.
-/// The criterion receives immutable previous/current observations. Callback failures propagate unchanged.
+/// Run mixed-domain differential evolution with native initialization and convergence hooks.
+/// Inputs and outputs follow differential_evolution_with_domain, including its constraint selection.
+/// The sampler fills only missing rows. The criterion receives immutable previous/current
+/// observations, and the feasibility gate of `PopulationCallbacks::convergence` applies to its
+/// decision. Callback failures propagate unchanged.
 #[allow(clippy::too_many_arguments)]
 pub fn differential_evolution_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
@@ -2485,6 +2589,7 @@ pub fn differential_evolution_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
+    validate_constraint_selection(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 4)?;
     positive(options.mutation_factor, "mutation_factor")?;
@@ -2574,7 +2679,7 @@ pub fn differential_evolution_with_callbacks(
                     run.evaluate_rows(problem, &domain, trials.select(Axis(0), &changed).view())?;
                 let mut accepted = vec![false; n];
                 for (&row, trial) in changed.iter().zip(observed) {
-                    if candidate_better(&trial, &state[row]) {
+                    if candidate_better(&trial, &state[row], feasibility.constraint_selection) {
                         state[row] = trial;
                         accepted[row] = true;
                     }
@@ -2645,6 +2750,7 @@ pub struct DirectSamplingOptions {
 /// preserve complete-batch stopping and can leave unused budget.
 /// A batch record keeps only the candidates of its own batch in `population`, so the records
 /// together hold every evaluated design once. Its spread and physical checks read every evaluated row.
+/// Direct sampling ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error.
 pub fn brute_force_sampling_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     points: Option<ArrayView2<'_, f64>>,
@@ -2686,6 +2792,7 @@ pub fn brute_force_sampling_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
+    validate_constraint_selection(feasibility, false)?;
 
     validate_widths(problem.bounds)?;
     validate_history(&options.history)?;
@@ -2948,6 +3055,8 @@ struct PhysicalPopulationRun<'options> {
     best_violation: Option<FeasiblePopulationCandidate>,
     best_infeasible: Option<FeasiblePopulationCandidate>,
     best_objective: Option<FeasiblePopulationCandidate>,
+    /// Lowest-merit observation; the incumbent under `ConstraintSelection::ScalarMerit`.
+    best_merit: Option<FeasiblePopulationCandidate>,
     history: VecDeque<FeasiblePopulationIteration>,
     initial_plan: Option<Array2<f64>>,
     started: Instant,
@@ -2981,6 +3090,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_violation: None,
             best_infeasible: None,
             best_objective: None,
+            best_merit: None,
             history: VecDeque::new(),
             initial_plan: None,
             started: Instant::now(),
@@ -3220,6 +3330,9 @@ impl<'options> PhysicalPopulationRun<'options> {
     /// `residuals` holds the residual record, its physical feasibility, and its violation.
     /// A nonfinite value that the policy does not accept is an evaluation error. Under
     /// `reuse_equal_designs`, `key` stores the candidate for later equal designs.
+    /// The domain options have no merit term (penalty, barrier, multiplier, or weight), so the merit
+    /// is the admitted objective value, positive infinity when a residual rejects the design, and
+    /// None without an objective value.
     fn record_candidate(
         &mut self,
         point: Array1<f64>,
@@ -3248,9 +3361,17 @@ impl<'options> PhysicalPopulationRun<'options> {
                     .then_some(scalar)
             }
         };
+        // A rejecting residual has infinite violation. Its merit is positive infinity, so a finite
+        // objective cannot carry a rejected design to the top of a scalar-merit ranking.
+        let merit = if violation == f64::INFINITY {
+            objective_value.map(|_| f64::INFINITY)
+        } else {
+            objective_value
+        };
         let candidate = FeasiblePopulationCandidate {
             point,
             objective_value,
+            merit,
             objective_skipped: scalar.is_none(),
             domain_feasible,
             physically_feasible: domain_feasible && physical,
@@ -3293,6 +3414,14 @@ impl<'options> PhysicalPopulationRun<'options> {
         {
             self.best_objective = Some(candidate.clone());
         }
+        // The first observation starts the merit incumbent; ties keep the earlier observation.
+        if self
+            .best_merit
+            .as_ref()
+            .is_none_or(|old| better(candidate.merit, old.merit))
+        {
+            self.best_merit = Some(candidate.clone());
+        }
         Ok(candidate)
     }
 
@@ -3326,14 +3455,18 @@ impl<'options> PhysicalPopulationRun<'options> {
         if !self.options.history.retain && progress.is_none() {
             return false;
         }
-        let (spread, physical) =
-            physical_population_checks(state, self.options.population_tolerance);
+        let (spread, physical) = physical_population_checks(
+            state,
+            self.options.population_tolerance,
+            self.feasibility.constraint_selection,
+        );
         let record = FeasiblePopulationIteration {
             iteration,
             best_feasible: self.best_feasible.clone(),
             best_violation: self.best_violation.clone(),
             best_infeasible: self.best_infeasible.clone(),
             best_objective: self.best_objective.clone(),
+            best_merit: self.best_merit.clone(),
             counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             population_spread_satisfied: spread,
@@ -3352,7 +3485,15 @@ impl<'options> PhysicalPopulationRun<'options> {
         stop
     }
 
-    /// Return best feasible evidence first, retaining independent physical and spread qualification.
+    /// Return the incumbent of the selection mode, retaining independent physical and spread
+    /// qualification.
+    ///
+    /// Under `FeasibleFirst` the returned point is the best feasible observation, else the
+    /// lowest-violation observation, and a convergence stop qualifies only when every final member
+    /// is physically feasible. Under `ScalarMerit` the returned point is the lowest-merit
+    /// observation, and a convergence stop qualifies without a member condition, because that mode
+    /// has no feasibility gate. In both modes, `success` also needs a physically feasible returned
+    /// point with a finite original objective.
     fn finish(
         self,
         problem: &PopulationProblem<'_, '_>,
@@ -3360,7 +3501,8 @@ impl<'options> PhysicalPopulationRun<'options> {
         state: Vec<FeasiblePopulationCandidate>,
         status: FeasiblePopulationStop,
     ) -> FeasiblePopulationResult {
-        let selected = self.best_feasible.as_ref().or(self.best_violation.as_ref());
+        let selection = self.feasibility.constraint_selection;
+        let selected = physical_incumbent(&self);
         let point = selected.map(|x| x.point.clone()).or_else(|| {
             self.initial_plan
                 .as_ref()
@@ -3369,12 +3511,14 @@ impl<'options> PhysicalPopulationRun<'options> {
         let objective_value = selected.and_then(|x| x.objective_value);
         let feasible = selected.is_some_and(|x| x.physically_feasible);
         let (spread, physical) =
-            physical_population_checks(&state, self.options.population_tolerance);
+            physical_population_checks(&state, self.options.population_tolerance, selection);
+        // Under scalar-merit no member condition gates a convergence stop.
+        let members_qualify = physical || selection == ConstraintSelection::ScalarMerit;
         let qualified = match status {
-            FeasiblePopulationStop::PopulationSpread => spread && physical,
+            FeasiblePopulationStop::PopulationSpread => spread && members_qualify,
             FeasiblePopulationStop::BestObjectiveChange
             | FeasiblePopulationStop::SamplingSpread
-            | FeasiblePopulationStop::CustomConvergence => physical,
+            | FeasiblePopulationStop::CustomConvergence => members_qualify,
             FeasiblePopulationStop::FixedDomain | FeasiblePopulationStop::ObjectiveThreshold => {
                 true
             }
@@ -3407,6 +3551,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_violation: self.best_violation,
             best_infeasible: self.best_infeasible,
             best_objective: self.best_objective,
+            best_merit: self.best_merit,
             counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             reused_evaluations: self.reused,
@@ -3622,11 +3767,21 @@ fn violation_better(
             && better(candidate.objective_value, previous.objective_value))
 }
 
-/// Compare physical feasibility first, then original scalar or largest excess as appropriate.
+/// Return true when `candidate` ranks strictly before `previous` under the selection mode.
+///
+/// `FeasibleFirst` (Deb's rules): a physically feasible design ranks before an infeasible one.
+/// Two feasible designs compare original objectives. Two infeasible designs compare the largest
+/// tolerance-adjusted excess, then the original objectives on an exact tie.
+/// `ScalarMerit`: a strictly lower merit ranks first. In both modes a finite value ranks before
+/// positive infinity, any value ranks before None, and equal values do not rank before each other.
 fn candidate_better(
     candidate: &FeasiblePopulationCandidate,
     previous: &FeasiblePopulationCandidate,
+    selection: ConstraintSelection,
 ) -> bool {
+    if selection == ConstraintSelection::ScalarMerit {
+        return better(candidate.merit, previous.merit);
+    }
     match (candidate.physically_feasible, previous.physically_feasible) {
         (true, false) => true,
         (false, true) => false,
@@ -3635,16 +3790,88 @@ fn candidate_better(
     }
 }
 
-/// Check finite objective agreement and original physical feasibility independently for observed rows.
+/// Return the scalar that the selection mode ranks: the original objective under `FeasibleFirst`,
+/// the merit under `ScalarMerit`. None marks an unavailable value.
+fn ranked_value(
+    candidate: &FeasiblePopulationCandidate,
+    selection: ConstraintSelection,
+) -> Option<f64> {
+    match selection {
+        ConstraintSelection::FeasibleFirst => candidate.objective_value,
+        ConstraintSelection::ScalarMerit => candidate.merit,
+    }
+}
+
+/// Check finite agreement of the ranked values and original physical feasibility independently.
+///
+/// Inputs: observed rows, an optional nonnegative absolute range tolerance (None disables the
+/// spread test), and the selection mode, which picks the ranked value (`ranked_value`).
+/// Output: (every ranked value is finite and their range is within the tolerance, every row is
+/// physically feasible). An empty population fails both tests.
 fn physical_population_checks(
     state: &[FeasiblePopulationCandidate],
     tolerance: Option<f64>,
+    selection: ConstraintSelection,
 ) -> (bool, bool) {
-    let values: Vec<Option<f64>> = state.iter().map(|x| x.objective_value).collect();
+    let values: Vec<Option<f64>> = state.iter().map(|x| ranked_value(x, selection)).collect();
     (
         scalar_spread(&values, tolerance),
-        !state.is_empty() && state.iter().all(|x| x.physically_feasible),
+        all_physically_feasible(state),
     )
+}
+
+/// Return true when the population is nonempty and every row is physically feasible.
+fn all_physically_feasible(state: &[FeasiblePopulationCandidate]) -> bool {
+    !state.is_empty() && state.iter().all(|x| x.physically_feasible)
+}
+
+/// Return whether a passed convergence test may stop the current population.
+///
+/// This is the one feasibility gate of every domain convergence test: the default spread and
+/// singleton tests, the CMA-ES sampling-spread test, and a custom convergence callback.
+/// Under `FeasibleFirst` the gate opens when every current member is physically feasible, or when
+/// `infeasible_spread` is `StopWithEvidence`. Under `ScalarMerit` it is always open.
+///
+/// Theory: agreement among infeasible designs, or any other verdict about them, says nothing about
+/// the constrained problem. The gate reserves the convergence stop for a population whose every
+/// member satisfies the constraints. For a projected row, `physically_feasible` is true exactly when
+/// every residual is inside its tolerance. A passed gate does not certify optimality.
+fn convergence_gate(
+    state: &[FeasiblePopulationCandidate],
+    feasibility: &PopulationFeasibilityOptions,
+) -> bool {
+    match feasibility.constraint_selection {
+        ConstraintSelection::ScalarMerit => true,
+        ConstraintSelection::FeasibleFirst => {
+            all_physically_feasible(state)
+                || feasibility.infeasible_spread == InfeasibleSpreadPolicy::StopWithEvidence
+        }
+    }
+}
+
+/// Reject a constraint selection that a domain route cannot apply, before any draw or callback.
+///
+/// `ScalarMerit` reads every objective, so it requires `InfeasibleObjectiveEvaluation::Evaluate`.
+/// `scalar_merit_supported` is false for direct sampling and Pareto search, which rank feasible
+/// first only. Errors: `InvalidInput` for either rejected combination.
+fn validate_constraint_selection(
+    feasibility: &PopulationFeasibilityOptions,
+    scalar_merit_supported: bool,
+) -> Result<()> {
+    if feasibility.constraint_selection != ConstraintSelection::ScalarMerit {
+        return Ok(());
+    }
+    if !scalar_merit_supported {
+        return input_error(
+            "constraint_selection scalar-merit is supported by differential evolution, particle swarm, the genetic algorithm, and CMA-ES",
+        );
+    }
+    if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+        return input_error(
+            "infeasible_objective skip requires constraint_selection feasible-first",
+        );
+    }
+    Ok(())
 }
 
 /// Read current and previous original-model observations without changing solver state.
@@ -3656,7 +3883,9 @@ pub struct PopulationConvergenceState<'a> {
     pub population: &'a [FeasiblePopulationCandidate],
     /// Population before this generation, when available.
     pub population_previous: Option<&'a [FeasiblePopulationCandidate]>,
-    /// Current feasible-first global incumbent.
+    /// Current global incumbent of the selection mode. Under `FeasibleFirst`: the best feasible
+    /// observation, else the lowest-violation observation. Under `ScalarMerit`: the lowest-merit
+    /// observation (`best_merit`).
     pub optimum: Option<&'a FeasiblePopulationCandidate>,
     /// Global incumbent before this generation, when available.
     pub optimum_previous: Option<&'a FeasiblePopulationCandidate>,
@@ -3670,7 +3899,14 @@ pub type PopulationSamplingCallback<'a> =
     dyn FnMut(&DesignBox, usize, &mut dyn RngCore) -> Result<Array2<f64>> + 'a;
 
 /// Return a convergence decision from immutable generation evidence. Errors propagate unchanged.
-/// A true decision does not override physical feasibility or finite-objective qualification.
+///
+/// Under `ConstraintSelection::FeasibleFirst`, a true decision stops the run only while every
+/// current member is physically feasible, unless `infeasible_spread` is `StopWithEvidence`.
+/// Under `ScalarMerit`, a true decision stops the run without a feasibility gate.
+/// The callback runs after every completed generation, so a stateful callback sees each one.
+/// A decision does not replace the final qualification of the returned point.
+/// Theory: agreement among infeasible designs, or any other verdict about them, says nothing about
+/// the constrained problem, so the gate reserves the convergence stop for a feasible population.
 pub type PopulationConvergenceCallback<'a> =
     dyn FnMut(&PopulationConvergenceState<'_>) -> Result<bool> + 'a;
 
@@ -3681,6 +3917,16 @@ pub struct PopulationCallbacks<'a> {
     /// Sample only missing initial rows. None uses the method's named sampling strategy.
     pub sampling: Option<&'a mut PopulationSamplingCallback<'a>>,
     /// Replace the default convergence criterion after each completed generation.
+    ///
+    /// Under `FeasibleFirst`, a true decision stops the run only while every current member is
+    /// physically feasible, unless `infeasible_spread` is `StopWithEvidence`; otherwise the run
+    /// continues to another stop. Under `ScalarMerit` no feasibility gate applies. The callback runs
+    /// after every generation, also while the gate is closed. A decision does not replace the final
+    /// qualification. Agreement among infeasible designs says nothing about the constrained problem,
+    /// so the gate reserves the stop for a feasible population; a passed gate does not certify
+    /// optimality. Under `InfeasibleObjectiveEvaluation::Skip` a skipped member is physically
+    /// infeasible, so the gate stays closed, but the callback still runs in every generation;
+    /// DesignOptPy makes no call then, so the stop verdict agrees and only the call count differs.
     pub convergence: Option<&'a mut PopulationConvergenceCallback<'a>>,
     /// Sample initial physical velocities for particle swarm only. Other methods reject this hook.
     pub velocity_sampling: Option<&'a mut PopulationSamplingCallback<'a>>,
@@ -3688,12 +3934,18 @@ pub struct PopulationCallbacks<'a> {
 
 /// Check finite current-population objective agreement against a nonnegative finite tolerance.
 /// Return false for empty or invalid observations. This test does not prove optimality.
+/// It reads the original objectives (`objective_value`) in both selection modes.
 pub fn population_objective_range(
     state: &PopulationConvergenceState<'_>,
     tolerance: f64,
 ) -> Result<bool> {
     nonnegative(tolerance, "population objective tolerance")?;
-    Ok(physical_population_checks(state.population, Some(tolerance)).0)
+    Ok(physical_population_checks(
+        state.population,
+        Some(tolerance),
+        ConstraintSelection::FeasibleFirst,
+    )
+    .0)
 }
 
 /// Check the absolute change of two finite incumbent scalars against a finite nonnegative tolerance.
@@ -3710,11 +3962,18 @@ pub fn best_objective_change(
         .is_some_and(|(next, old)| (next - old).abs() <= tolerance))
 }
 
-/// Return current feasible-first incumbent evidence without a new model evaluation.
+/// Return the current incumbent of the selection mode without a new model evaluation.
+/// `FeasibleFirst`: the best feasible observation, else the lowest-violation observation.
+/// `ScalarMerit`: the lowest-merit observation.
 fn physical_incumbent<'a>(
     run: &'a PhysicalPopulationRun<'_>,
 ) -> Option<&'a FeasiblePopulationCandidate> {
-    run.best_feasible.as_ref().or(run.best_violation.as_ref())
+    match run.feasibility.constraint_selection {
+        ConstraintSelection::FeasibleFirst => {
+            run.best_feasible.as_ref().or(run.best_violation.as_ref())
+        }
+        ConstraintSelection::ScalarMerit => run.best_merit.as_ref(),
+    }
 }
 
 /// Build finite physical point rows from aligned evaluated candidate records.
@@ -3792,9 +4051,19 @@ fn initialize_physical(
     Ok((state, stop))
 }
 
-/// Apply the declared convergence callback or objective spread, with separate physical qualification.
-/// `previous` is the population before this generation. Only a custom convergence callback reads it,
-/// so a solver may pass None when `callbacks.convergence` is None.
+/// Apply the declared convergence callback or the default test, then the one feasibility gate.
+///
+/// Inputs: the run, the current population, the population before this generation, the incumbent
+/// before this generation, the one-based generation, and the callbacks. `previous` is read only by
+/// a custom convergence callback, so a solver may pass None when `callbacks.convergence` is None.
+/// Output: `CustomConvergence`, `PopulationSpread`, or `BestObjectiveChange` (one member) when the
+/// test passed and `convergence_gate` is open, otherwise None.
+///
+/// The custom callback runs in every generation, before the gate, so a stateful callback sees each
+/// generation. The default test reads the ranked values of the selection mode: the range of the
+/// current values, or for one member the change of the incumbent value. Under `FeasibleFirst` the
+/// gate opens only for a physically feasible population (or `StopWithEvidence`); under
+/// `ScalarMerit` it is always open. Physical qualification of the returned point stays in `finish`.
 fn physical_convergence(
     run: &PhysicalPopulationRun<'_>,
     state: &[FeasiblePopulationCandidate],
@@ -3803,6 +4072,7 @@ fn physical_convergence(
     iteration: usize,
     callbacks: &mut PopulationCallbacks<'_>,
 ) -> Result<Option<FeasiblePopulationStop>> {
+    let gate = convergence_gate(state, run.feasibility);
     if let Some(callback) = callbacks.convergence.as_mut() {
         let converged = callback(&PopulationConvergenceState {
             iteration,
@@ -3812,30 +4082,33 @@ fn physical_convergence(
             optimum_previous: previous_best,
             counts: run.counts,
         })?;
-        return Ok(converged.then_some(FeasiblePopulationStop::CustomConvergence));
+        return Ok((converged && gate).then_some(FeasiblePopulationStop::CustomConvergence));
     }
-    let values: Vec<_> = state.iter().map(|row| row.objective_value).collect();
+    let selection = run.feasibility.constraint_selection;
+    let values: Vec<_> = state
+        .iter()
+        .map(|row| ranked_value(row, selection))
+        .collect();
     let spread = default_population_converged(
         &values,
-        previous_best.and_then(|row| row.objective_value),
-        physical_incumbent(run).and_then(|row| row.objective_value),
+        previous_best.and_then(|row| ranked_value(row, selection)),
+        physical_incumbent(run).and_then(|row| ranked_value(row, selection)),
         run.options,
     );
-    let feasible = !state.is_empty() && state.iter().all(|row| row.physically_feasible);
-    Ok((spread
-        && (feasible
-            || run.feasibility.infeasible_spread == InfeasibleSpreadPolicy::StopWithEvidence))
-        .then_some(if state.len() == 1 {
-            FeasiblePopulationStop::BestObjectiveChange
-        } else {
-            FeasiblePopulationStop::PopulationSpread
-        }))
+    Ok((spread && gate).then_some(if state.len() == 1 {
+        FeasiblePopulationStop::BestObjectiveChange
+    } else {
+        FeasiblePopulationStop::PopulationSpread
+    }))
 }
 
-/// Minimize a scalar over a mixed domain using physical feasible-first swarm memories.
+/// Minimize a scalar over a mixed domain with swarm memories ranked by the constraint selection.
 /// Inputs match the original swarm options, with PopulationProblem and explicit domain policies.
 /// Return original observations, separate hard callback counts, stop reason, and optional diagnostics.
 /// Project moved positions before both callbacks. Store actual projected displacement as velocity.
+/// Under `FeasibleFirst` (default), personal and global memories prefer physical feasibility first.
+/// Under `ScalarMerit`, a personal memory takes a strictly lower merit, and the global memory is
+/// the lowest-merit observation.
 pub fn particle_swarm_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -3868,6 +4141,7 @@ pub fn particle_swarm_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
+    validate_constraint_selection(feasibility, true)?;
     validate_population(problem.bounds, initial, &options.population, 1)?;
     nonnegative(options.inertia, "inertia")?;
     nonnegative(options.cognitive, "cognitive")?;
@@ -3959,7 +4233,7 @@ pub fn particle_swarm_with_callbacks(
         // The moved particles are independent, so they form one callback batch per channel.
         state = run.evaluate_rows(problem, &domain, moved.view())?;
         for (row, candidate) in state.iter().enumerate() {
-            if candidate_better(candidate, &personal[row]) {
+            if candidate_better(candidate, &personal[row], feasibility.constraint_selection) {
                 personal[row] = candidate.clone();
                 improved[row] = true;
             }
@@ -3993,7 +4267,9 @@ pub fn particle_swarm_with_callbacks(
     Ok(run.finish(problem, initial_state, state, status))
 }
 
-/// Convert original scalar observations to one finite fitness per population member.
+/// Convert the ranked scalar observations to one finite fitness per population member.
+/// The input holds the original objectives under `ConstraintSelection::FeasibleFirst` and the
+/// merits under `ScalarMerit`, as the DesignOptPy `fitness_function` receives them.
 /// None marks an invalid scalar. Higher fitness is preferred by native selection.
 pub type GeneticFitnessCallback<'a> = dyn FnMut(&[Option<f64>]) -> Result<Vec<f64>> + 'a;
 
@@ -4032,10 +4308,13 @@ pub struct GeneticOperators<'a> {
     pub mutation: Option<&'a mut GeneticMutationCallback<'a>>,
 }
 
-/// Minimize a scalar with mixed-domain genetic variation, feasible-first survival, and age replacement.
+/// Minimize a scalar with mixed-domain genetic variation, selection-mode survival, and age replacement.
 /// Inputs use existing genetic options plus original physical constraints and integer policies.
-/// Return separate work counts and original-model incumbent evidence. Age never replaces a feasible
-/// member with an infeasible trial. The global incumbent survives every population replacement.
+/// Return separate work counts and original-model incumbent evidence. The global incumbent
+/// survives every population replacement.
+/// Under `FeasibleFirst` (default), survival is feasible first, and age never replaces a feasible
+/// member with an infeasible trial. Under `ScalarMerit`, survival compares merits, the default
+/// fitness reads the merits, and age replaces a member without the feasibility restriction.
 pub fn genetic_algorithm_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -4058,7 +4337,8 @@ pub fn genetic_algorithm_with_domain(
 
 /// Run mixed-domain genetic search with optional sampling, convergence, and genetic operators.
 /// Inputs and outputs follow genetic_algorithm_with_domain. Custom fitness may change parent pressure;
-/// survivor and global-incumbent comparisons still use original physical feasibility first.
+/// survivor and global-incumbent comparisons still use the selection mode: original physical
+/// feasibility first under `FeasibleFirst`, the merit under `ScalarMerit`.
 /// Validate every operator's finite shape and parent indices before any trial model callback.
 #[allow(clippy::too_many_arguments)]
 pub fn genetic_algorithm_with_callbacks(
@@ -4074,6 +4354,7 @@ pub fn genetic_algorithm_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
+    validate_constraint_selection(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 1)?;
     probability(options.crossover_rate, "crossover_rate")?;
@@ -4101,16 +4382,20 @@ pub fn genetic_algorithm_with_callbacks(
     let bounds = problem.bounds;
     let d = bounds.dimension();
     let n = options.population.population_size;
+    let selection = feasibility.constraint_selection;
+    let scalar_merit = selection == ConstraintSelection::ScalarMerit;
+    // A member can be selected only with a finite ranked value: objective, or merit under scalar-merit.
+    let has_finite_member = |state: &[FeasiblePopulationCandidate]| {
+        state
+            .iter()
+            .any(|row| ranked_value(row, selection).is_some_and(f64::is_finite))
+    };
     let mut run = PhysicalPopulationRun::new(&options.population, feasibility);
     let (mut state, stop) =
         initialize_physical(problem, initial, rng, &domain, &mut run, callbacks)?;
     let initial_state = state.clone();
     if let Some(status) = stop {
-        let status = if !state.is_empty()
-            && !state
-                .iter()
-                .any(|row| row.objective_value.is_some_and(f64::is_finite))
-        {
+        let status = if !state.is_empty() && !has_finite_member(&state) {
             FeasiblePopulationStop::NoFiniteCandidate
         } else {
             status
@@ -4120,24 +4405,22 @@ pub fn genetic_algorithm_with_callbacks(
     let mut ages = vec![1usize; n];
     let mut status = FeasiblePopulationStop::MaxIterations;
     for iteration in 1..=options.population.max_iterations {
-        if !state
-            .iter()
-            .any(|row| row.objective_value.is_some_and(f64::is_finite))
-        {
+        if !has_finite_member(&state) {
             status = FeasiblePopulationStop::NoFiniteCandidate;
             break;
         }
         let previous = state.clone();
         let previous_best = physical_incumbent(&run).cloned();
-        let values: Vec<_> = state.iter().map(|x| x.objective_value).collect();
+        let values: Vec<_> = state.iter().map(|x| ranked_value(x, selection)).collect();
         let fitness = if let Some(callback) = operators.fitness.as_mut() {
             callback(&values)?
-        } else if state.iter().all(|x| x.physically_feasible) {
+        } else if scalar_merit || state.iter().all(|x| x.physically_feasible) {
+            // Scalar-merit reads only the merits, so no rank weights by feasibility apply.
             genetic_fitness(&values, options.fitness)
         } else {
             // Rank by physical comparison, avoiding penalties that mix units or overflow.
             let mut order: Vec<_> = (0..n).collect();
-            order.sort_by(|&a, &b| candidate_order(&state[a], &state[b]));
+            order.sort_by(|&a, &b| candidate_order(&state[a], &state[b], selection));
             let mut weights = vec![0.0; n];
             for (rank, index) in order.into_iter().enumerate() {
                 weights[index] = (n - rank) as f64;
@@ -4347,9 +4630,11 @@ pub fn genetic_algorithm_with_callbacks(
                 previous[row].clone()
             };
             ages[row] = ages[row].saturating_add(1);
+            // Under feasible-first, age alone cannot replace a feasible member with an infeasible
+            // trial. Scalar-merit has no feasibility restriction.
             let age_replace = ages[row] > options.maximum_population_age
-                && (trial.physically_feasible || !state[row].physically_feasible);
-            if candidate_better(&trial, &state[row]) || age_replace {
+                && (scalar_merit || trial.physically_feasible || !state[row].physically_feasible);
+            if candidate_better(&trial, &state[row], selection) || age_replace {
                 state[row] = trial;
                 if changed[row] {
                     ages[row] = 1;
@@ -4390,21 +4675,33 @@ pub fn genetic_algorithm_with_callbacks(
             break;
         }
     }
-    if run.best_objective.is_none() && !state.is_empty() {
+    // No observation had a finite ranked value. The merit incumbent is the lowest merit, so it is
+    // finite exactly when some observation had a finite merit.
+    let no_finite_observation = match selection {
+        ConstraintSelection::FeasibleFirst => run.best_objective.is_none(),
+        ConstraintSelection::ScalarMerit => !run
+            .best_merit
+            .as_ref()
+            .and_then(|x| x.merit)
+            .is_some_and(f64::is_finite),
+    };
+    if no_finite_observation && !state.is_empty() {
         status = FeasiblePopulationStop::NoFiniteCandidate;
     }
     Ok(run.finish(problem, initial_state, state, status))
 }
 
-/// Order candidates by physical feasibility, then original scalar or physical violation.
+/// Order candidates with `candidate_better` of the selection mode: physical feasibility, then
+/// original scalar or physical violation under `FeasibleFirst`; the merit under `ScalarMerit`.
 /// Equal evidence stays equal, so stable sorting retains its input order.
 fn candidate_order(
     a: &FeasiblePopulationCandidate,
     b: &FeasiblePopulationCandidate,
+    selection: ConstraintSelection,
 ) -> std::cmp::Ordering {
-    if candidate_better(a, b) {
+    if candidate_better(a, b, selection) {
         std::cmp::Ordering::Less
-    } else if candidate_better(b, a) {
+    } else if candidate_better(b, a, selection) {
         std::cmp::Ordering::Greater
     } else {
         std::cmp::Ordering::Equal
@@ -4413,8 +4710,11 @@ fn candidate_order(
 
 /// Minimize a scalar with full-covariance adaptation over a constrained mixed domain.
 /// Inputs use one finite initial mean, explicit randomness, existing CMA-ES options, and domain policies.
-/// Project every offspring before both original callbacks. Rank finite parents by physical feasibility
-/// first. Return separate work counts, original incumbents, and optional covariance diagnostics.
+/// Project every offspring before both original callbacks. Under `FeasibleFirst` (default), rank
+/// finite parents by physical feasibility first, and let the sampling-spread test stop only a
+/// physically feasible population (or `StopWithEvidence`). Under `ScalarMerit`, select, rank, and
+/// test the spread of finite merits, without a feasibility gate.
+/// Return separate work counts, original incumbents, and optional covariance diagnostics.
 /// Exclude singleton integer coordinates from adaptation. A contracted distribution can still miss
 /// other lattice points. Sampling spread does not establish discrete or global optimality.
 pub fn covariance_matrix_adaptation_with_domain(
@@ -4439,7 +4739,9 @@ pub fn covariance_matrix_adaptation_with_domain(
 /// Run mixed-domain full-covariance adaptation with an optional immutable convergence callback.
 /// Inputs and outputs follow covariance_matrix_adaptation_with_domain. Sampling remains Gaussian;
 /// callbacks.sampling is rejected because it would replace the defining Gaussian distribution.
-/// A custom convergence decision remains subject to finite-objective and physical qualification.
+/// A custom convergence decision replaces the sampling-spread test and passes the same feasibility
+/// gate (see `PopulationCallbacks::convergence`). Finite-objective and physical qualification of
+/// the returned point still decide `success`.
 #[allow(clippy::too_many_arguments)]
 pub fn covariance_matrix_adaptation_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
@@ -4453,6 +4755,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
+    validate_constraint_selection(feasibility, true)?;
 
     if callbacks.sampling.is_some() {
         return input_error(
@@ -4594,10 +4897,12 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         }
         // The sampled offspring are independent, so they form one callback batch per channel.
         state = run.evaluate_rows(problem, &domain, points.view())?;
+        // Parents come from the offspring with a finite ranked value, in selection-mode order.
+        let selection = feasibility.constraint_selection;
         let mut order: Vec<usize> = (0..n)
-            .filter(|&i| state[i].objective_value.is_some_and(f64::is_finite))
+            .filter(|&i| ranked_value(&state[i], selection).is_some_and(f64::is_finite))
             .collect();
-        order.sort_by(|&a, &b| candidate_order(&state[a], &state[b]));
+        order.sort_by(|&a, &b| candidate_order(&state[a], &state[b], selection));
         if order.len() < mu {
             run.record(iteration, &state, None, &mut progress);
             status = FeasiblePopulationStop::InsufficientValidOffspring;
@@ -4696,12 +5001,14 @@ pub fn covariance_matrix_adaptation_with_callbacks(
                 break;
             }
         } else {
-            let (spread, physical) =
-                physical_population_checks(&state, Some(options.objective_tolerance));
+            let (spread, _) = physical_population_checks(
+                &state,
+                Some(options.objective_tolerance),
+                feasibility.constraint_selection,
+            );
             if sampling_scale <= options.point_tolerance
                 && spread
-                && (physical
-                    || feasibility.infeasible_spread == InfeasibleSpreadPolicy::StopWithEvidence)
+                && convergence_gate(&state, feasibility)
             {
                 status = FeasiblePopulationStop::SamplingSpread;
                 break;
@@ -5938,6 +6245,7 @@ pub struct FeasibleParetoResult {
 /// Return original vector/residual evidence with separate hard callback caps and optional diagnostics.
 /// Project before both callbacks. By default, recheck every returned archive row's original physical
 /// constraints; `ParetoProblem::verify_final_archive` can skip this final check.
+/// Pareto search ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error.
 pub fn pareto_search_with_domain(
     problem: &mut ParetoProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -5974,6 +6282,7 @@ pub fn pareto_search_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
+    validate_constraint_selection(feasibility, false)?;
 
     if callbacks.convergence.is_some() {
         return input_error(
