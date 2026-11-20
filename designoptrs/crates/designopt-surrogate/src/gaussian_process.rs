@@ -94,10 +94,194 @@ pub struct GaussianProcessProvenance {
     pub callbacks_serializable: bool,
 }
 
+/// One kernel family of the family search: a built-in kernel or a named covariance callback.
+///
+/// A list of candidates set with [`GaussianProcessSurrogate::with_kernel_candidates`] forms the kernel axis of the
+/// search. Each output scores every kernel and basis pair and keeps its own winner, also a callback.
+/// The search identifies a callback by its name, so the names of one list must be unique.
+#[derive(Clone)]
+pub enum GaussianKernelCandidate {
+    /// A built-in kernel. Its hyperparameter settings follow the options.
+    Builtin(GaussianKernel),
+    /// A named covariance in fitting coordinates. The callback owns its signal scale, so the fit has no signal
+    /// deviation and no rational-quadratic shape for it.
+    Callback {
+        /// Nonempty name that identifies the callback in scores, diagnostics, and provenance.
+        name: String,
+        /// The covariance callback (see [`GaussianCovariance`]). Clones share it and its captured state.
+        covariance: Rc<dyn GaussianCovariance>,
+    },
+}
+
+impl GaussianKernelCandidate {
+    /// Construct a named covariance callback candidate. The surrogate builder validates the name.
+    pub fn callback(
+        name: impl Into<String>,
+        covariance: impl GaussianCovariance + 'static,
+    ) -> Self {
+        Self::Callback {
+            name: name.into(),
+            covariance: Rc::new(covariance),
+        }
+    }
+
+    /// Return the provenance of this candidate: the built-in kernel, or the callback name.
+    fn provenance(&self) -> GaussianComponentProvenance {
+        match self {
+            Self::Builtin(kernel) => GaussianComponentProvenance::BuiltinCovariance(*kernel),
+            Self::Callback { name, .. } => {
+                GaussianComponentProvenance::NativeCallback { name: name.clone() }
+            }
+        }
+    }
+
+    /// Return the callback name, or `None` for a built-in kernel.
+    fn callback_name(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Callback { name, .. } => Some(name),
+        }
+    }
+}
+
+impl std::fmt::Debug for GaussianKernelCandidate {
+    /// Print the variant and the kernel or callback name. Callback code cannot be printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(kernel) => formatter.debug_tuple("Builtin").field(kernel).finish(),
+            Self::Callback { name, .. } => formatter
+                .debug_struct("Callback")
+                .field("name", name)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// One mean-basis family of the family search: a built-in basis or a named trend callback.
+///
+/// A list of candidates set with [`GaussianProcessSurrogate::with_basis_candidates`] forms the basis axis of the
+/// search. The search identifies a callback by its name, so the names of one list must be unique.
+#[derive(Clone)]
+pub enum GaussianBasisCandidate {
+    /// A built-in mean basis.
+    Builtin(GaussianBasis),
+    /// A named mean basis in fitting coordinates.
+    Callback {
+        /// Nonempty name that identifies the callback in scores, diagnostics, and provenance.
+        name: String,
+        /// The trend callback (see [`GaussianTrend`]). Clones share it and its captured state.
+        trend: Rc<dyn GaussianTrend>,
+    },
+}
+
+impl GaussianBasisCandidate {
+    /// Construct a named trend callback candidate. The surrogate builder validates the name.
+    pub fn callback(name: impl Into<String>, trend: impl GaussianTrend + 'static) -> Self {
+        Self::Callback {
+            name: name.into(),
+            trend: Rc::new(trend),
+        }
+    }
+
+    /// Return the provenance of this candidate: the built-in basis, or the callback name.
+    fn provenance(&self) -> GaussianComponentProvenance {
+        match self {
+            Self::Builtin(basis) => GaussianComponentProvenance::BuiltinTrend(*basis),
+            Self::Callback { name, .. } => {
+                GaussianComponentProvenance::NativeCallback { name: name.clone() }
+            }
+        }
+    }
+
+    /// Return the callback name, or `None` for a built-in basis.
+    fn callback_name(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Callback { name, .. } => Some(name),
+        }
+    }
+}
+
+impl std::fmt::Debug for GaussianBasisCandidate {
+    /// Print the variant and the basis or callback name. Callback code cannot be printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(basis) => formatter.debug_tuple("Builtin").field(basis).finish(),
+            Self::Callback { name, .. } => formatter
+                .debug_struct("Callback")
+                .field("name", name)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// One kernel candidate and one basis candidate: the family of one output fit.
+#[derive(Debug, Clone)]
+struct CandidatePair {
+    kernel: GaussianKernelCandidate,
+    basis: GaussianBasisCandidate,
+}
+
+impl CandidatePair {
+    /// Return the options of a fit of this pair, with the family search disabled.
+    /// A built-in candidate sets `kernel` or `basis`. A callback candidate keeps the configured value,
+    /// which its fit does not read.
+    fn options(&self, options: &GaussianProcessOptions) -> GaussianProcessOptions {
+        let mut result = options.clone();
+        if let GaussianKernelCandidate::Builtin(kernel) = self.kernel {
+            result.kernel = kernel;
+        }
+        if let GaussianBasisCandidate::Builtin(basis) = self.basis {
+            result.basis = basis;
+        }
+        result.kernel_candidates = None;
+        result.basis_candidates = None;
+        result
+    }
+
+    /// Return the callbacks of a fit of this pair: the covariance and trend callbacks of its candidates, or none
+    /// for built-in candidates. The optimizer and the selection loss of `callbacks` stay. No candidate list stays.
+    fn callbacks(&self, callbacks: &GaussianCallbacks) -> GaussianCallbacks {
+        GaussianCallbacks {
+            covariance: match &self.kernel {
+                GaussianKernelCandidate::Builtin(_) => None,
+                GaussianKernelCandidate::Callback { name, covariance } => {
+                    Some((name.clone(), Rc::clone(covariance)))
+                }
+            },
+            trend: match &self.basis {
+                GaussianBasisCandidate::Builtin(_) => None,
+                GaussianBasisCandidate::Callback { name, trend } => {
+                    Some((name.clone(), Rc::clone(trend)))
+                }
+            },
+            kernel_candidates: None,
+            basis_candidates: None,
+            optimizer: callbacks.optimizer.clone(),
+            selection_loss: callbacks.selection_loss.clone(),
+        }
+    }
+
+    /// Return true when both pairs have the same variants and the same built-in families or callback names.
+    /// Callback handles have no comparable identity, so a name identifies a callback.
+    fn same_family(&self, other: &CandidatePair) -> bool {
+        self.kernel.provenance() == other.kernel.provenance()
+            && self.basis.provenance() == other.basis.provenance()
+    }
+}
+
 #[derive(Clone, Default)]
 struct GaussianCallbacks {
+    /// Fixed covariance of every output (`with_covariance`). Never set together with `kernel_candidates`.
+    /// In the callbacks of one fit, the covariance callback of that fit, or `None` for a built-in kernel.
     covariance: Option<(String, Rc<dyn GaussianCovariance>)>,
+    /// Fixed trend of every output (`with_trend`). Never set together with `basis_candidates`.
     trend: Option<(String, Rc<dyn GaussianTrend>)>,
+    /// Kernel axis of the family search (`with_kernel_candidates`). `None` uses the options. Always `None` in the
+    /// callbacks of one fit.
+    kernel_candidates: Option<Vec<GaussianKernelCandidate>>,
+    /// Basis axis of the family search (`with_basis_candidates`). `None` uses the options.
+    basis_candidates: Option<Vec<GaussianBasisCandidate>>,
     optimizer: Option<(String, Rc<RefCell<dyn GaussianCovarianceOptimizer>>)>,
     selection_loss: Option<(
         String,
@@ -111,6 +295,8 @@ impl std::fmt::Debug for GaussianCallbacks {
             .debug_struct("GaussianCallbacks")
             .field("covariance", &self.covariance.as_ref().map(|c| &c.0))
             .field("trend", &self.trend.as_ref().map(|c| &c.0))
+            .field("kernel_candidates", &self.kernel_candidates)
+            .field("basis_candidates", &self.basis_candidates)
             .field("optimizer", &self.optimizer.as_ref().map(|c| &c.0))
             .field(
                 "selection_loss",
@@ -121,24 +307,98 @@ impl std::fmt::Debug for GaussianCallbacks {
 }
 
 impl GaussianCallbacks {
-    /// Return true when a fit calls no callback of the caller: no custom covariance, trend, or optimizer.
+    /// Return true when a fit calls no callback of the caller: no custom covariance, trend, or optimizer,
+    /// and no callback candidate.
     /// A selection loss does not count, because the family search calls it on the calling thread.
     /// Such a fit uses only built-in components, so it gives the same result with the default callbacks
     /// on any thread. The callback handles use `Rc` and cannot cross threads; a worker builds its own default.
     fn fits_natively(&self) -> bool {
-        self.covariance.is_none() && self.trend.is_none() && self.optimizer.is_none()
+        self.covariance.is_none()
+            && self.trend.is_none()
+            && self.optimizer.is_none()
+            && !self.has_callback_candidate()
     }
 
+    /// Return true when a kernel or basis candidate list holds a callback.
+    fn has_callback_candidate(&self) -> bool {
+        self.kernel_candidates
+            .iter()
+            .flatten()
+            .any(|candidate| candidate.callback_name().is_some())
+            || self
+                .basis_candidates
+                .iter()
+                .flatten()
+                .any(|candidate| candidate.callback_name().is_some())
+    }
+
+    /// Return the kernel axis of the family search, in search order.
+    /// A fixed covariance gives one callback entry. Otherwise a candidate list of the surrogate replaces the options.
+    /// Without either, the options give `kernel_candidates`, or `kernel` alone when it is `None`.
+    fn kernel_axis(&self, options: &GaussianProcessOptions) -> Vec<GaussianKernelCandidate> {
+        if let Some((name, covariance)) = &self.covariance {
+            vec![GaussianKernelCandidate::Callback {
+                name: name.clone(),
+                covariance: Rc::clone(covariance),
+            }]
+        } else if let Some(candidates) = &self.kernel_candidates {
+            candidates.clone()
+        } else {
+            options
+                .kernel_candidates
+                .as_ref()
+                .map_or_else(|| vec![options.kernel], Vec::clone)
+                .into_iter()
+                .map(GaussianKernelCandidate::Builtin)
+                .collect()
+        }
+    }
+
+    /// Return the basis axis of the family search, in search order, by the rule of `kernel_axis`.
+    fn basis_axis(&self, options: &GaussianProcessOptions) -> Vec<GaussianBasisCandidate> {
+        if let Some((name, trend)) = &self.trend {
+            vec![GaussianBasisCandidate::Callback {
+                name: name.clone(),
+                trend: Rc::clone(trend),
+            }]
+        } else if let Some(candidates) = &self.basis_candidates {
+            candidates.clone()
+        } else {
+            options
+                .basis_candidates
+                .as_ref()
+                .map_or_else(|| vec![options.basis], Vec::clone)
+                .into_iter()
+                .map(GaussianBasisCandidate::Builtin)
+                .collect()
+        }
+    }
+
+    /// Describe the components of these callbacks and options.
+    /// A fixed callback reports its name. A candidate list of the surrogate reports its first candidate.
+    /// Otherwise the built-in `kernel` and `basis` of the options are reported.
+    /// The callbacks are serializable only without any callback, callback candidate, optimizer, or selection loss.
     fn provenance(&self, options: &GaussianProcessOptions) -> GaussianProcessProvenance {
+        let first_kernel = self
+            .kernel_candidates
+            .as_ref()
+            .and_then(|list| list.first());
+        let first_basis = self.basis_candidates.as_ref().and_then(|list| list.first());
         GaussianProcessProvenance {
-            covariance: self.covariance.as_ref().map_or(
-                GaussianComponentProvenance::BuiltinCovariance(options.kernel),
-                |c| GaussianComponentProvenance::NativeCallback { name: c.0.clone() },
-            ),
-            trend: self.trend.as_ref().map_or(
-                GaussianComponentProvenance::BuiltinTrend(options.basis),
-                |c| GaussianComponentProvenance::NativeCallback { name: c.0.clone() },
-            ),
+            covariance: match (&self.covariance, first_kernel) {
+                (Some(callback), _) => GaussianComponentProvenance::NativeCallback {
+                    name: callback.0.clone(),
+                },
+                (None, Some(candidate)) => candidate.provenance(),
+                (None, None) => GaussianComponentProvenance::BuiltinCovariance(options.kernel),
+            },
+            trend: match (&self.trend, first_basis) {
+                (Some(callback), _) => GaussianComponentProvenance::NativeCallback {
+                    name: callback.0.clone(),
+                },
+                (None, Some(candidate)) => candidate.provenance(),
+                (None, None) => GaussianComponentProvenance::BuiltinTrend(options.basis),
+            },
             covariance_optimizer: if !options.optimize_hyperparameters {
                 GaussianOptimizerProvenance::Fixed
             } else {
@@ -151,10 +411,36 @@ impl GaussianCallbacks {
             },
             callbacks_serializable: self.covariance.is_none()
                 && self.trend.is_none()
+                && !self.has_callback_candidate()
                 && self.optimizer.is_none()
                 && self.selection_loss.is_none(),
         }
     }
+}
+
+/// Reject an empty candidate list, an empty callback name, and a repeated callback name.
+/// Input: the callback name of each candidate (`None` for a built-in entry) and the axis name for the messages.
+/// Errors: `InvalidInput`. Built-in entries may repeat, as in `GaussianProcessOptions::kernel_candidates`.
+fn validate_candidate_names<'a>(
+    names: impl ExactSizeIterator<Item = Option<&'a str>>,
+    axis: &str,
+) -> Result<()> {
+    if names.len() == 0 {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{axis} candidates must not be empty"
+        )));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for name in names.flatten() {
+        validate_callback_name(name)?;
+        if seen.contains(&name) {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{axis} candidate callback names must be unique"
+            )));
+        }
+        seen.push(name);
+    }
+    Ok(())
 }
 
 /// Unit-variance stationary Gaussian-process covariance families.
@@ -286,9 +572,13 @@ pub struct GaussianRefitPolicy {
     /// Positive update interval of the complete family search. Default: 1, a search in every update.
     /// With `k > 1`, only every `k`-th append update after a fit searches again. The other updates keep each
     /// output's previously selected kernel and trend and fit it once, instead of `kernels * bases * folds + 1` times.
+    /// A kept kernel or trend can be a callback candidate; the update calls that callback again, also when other
+    /// callbacks or candidate lists were set after the fit.
     pub family_search_interval: usize,
     /// Start the hyperparameter search of an output at its previous fitted values. Default: `false`.
     /// It applies when the output keeps the family of its previous fit and that fit used no fallback.
+    /// The family is the same when the kernel and the basis have the same variant and the same built-in family
+    /// or callback name.
     /// Only enabled, optimized settings that the options leave unset start at their previous values.
     /// The previous length scales are in the previous standardized coordinates, so they are a start value only.
     pub warm_start: bool,
@@ -311,8 +601,15 @@ impl Default for GaussianRefitPolicy {
 pub struct GaussianProcessOptions {
     pub kernel: GaussianKernel,
     pub basis: GaussianBasis,
-    /// None fixes the configured family. A nonempty list searches that family axis.
+    /// None fixes the configured `kernel`. A nonempty list searches that family axis.
+    /// A candidate list set on the surrogate ([`GaussianProcessSurrogate::with_kernel_candidates`]), which can hold
+    /// named covariance callbacks, replaces this field and `kernel`. A fixed covariance callback
+    /// ([`GaussianProcessSurrogate::with_covariance`]) replaces them too.
     pub kernel_candidates: Option<Vec<GaussianKernel>>,
+    /// None fixes the configured `basis`. A nonempty list searches that family axis.
+    /// A candidate list set on the surrogate ([`GaussianProcessSurrogate::with_basis_candidates`]), which can hold
+    /// named trend callbacks, replaces this field and `basis`. A fixed trend callback
+    /// ([`GaussianProcessSurrogate::with_trend`]) replaces them too.
     pub basis_candidates: Option<Vec<GaussianBasis>>,
     /// Empty uses sample deviations of fitting coordinates. One entry broadcasts.
     pub length_scales: Vec<f64>,
@@ -373,8 +670,8 @@ pub struct GaussianProcessOptions {
     /// no more threads than it has items.
     ///
     /// The fits stay serial when they would call a callback of the caller: a custom covariance, trend, or
-    /// optimizer keeps the family search and the starts on the calling thread. A selection loss always runs on
-    /// the calling thread, in candidate order, after the fits of each candidate.
+    /// optimizer, or a callback kernel or basis candidate, keeps the family search and the starts on the calling
+    /// thread. A selection loss always runs on the calling thread, in candidate order, after the fits of each candidate.
     /// Prediction splits rows only for a built-in covariance and only when each thread receives enough work.
     /// Prediction reads the current options, not the options of the last fit, because the count changes no result.
     pub workers: WorkerCount,
@@ -522,10 +819,10 @@ pub struct GaussianProcessSurrogate {
 }
 
 /// The kernel and trend that the family search selected for one output, and whether its fit used the fallback.
-#[derive(Debug, Clone, Copy)]
+/// The pair holds the callback handles of a selected callback, so an update that reuses the family fits it again.
+#[derive(Debug, Clone)]
 struct SelectedFamily {
-    kernel: GaussianKernel,
-    basis: GaussianBasis,
+    pair: CandidatePair,
     used_fallback: bool,
 }
 
@@ -565,9 +862,14 @@ impl GaussianProcessSurrogate {
         self
     }
 
-    /// Set a named native covariance for the next fit. Existing fitted predictions keep their previous callback.
+    /// Set a named native covariance for the next fit, one fixed covariance for every output.
+    /// Existing fitted predictions keep their previous callback.
     /// Callbacks use shared ownership without thread-safety requirements. Cloning shares captured state; side effects cannot roll back.
     /// Use deterministic callbacks. An empty name is invalid. Numerical options retain their built-in meanings.
+    ///
+    /// The fixed covariance acts as a one-entry callback list of `with_kernel_candidates`: it reduces the kernel
+    /// axis of the family search to itself, and the basis axis keeps its candidates. It replaces a kernel candidate
+    /// list of an earlier `with_kernel_candidates` call; a later call of that method replaces it in turn.
     pub fn with_covariance(
         mut self,
         name: impl Into<String>,
@@ -576,12 +878,18 @@ impl GaussianProcessSurrogate {
         let name = name.into();
         validate_callback_name(&name)?;
         self.callbacks.covariance = Some((name, Rc::new(callback)));
+        self.callbacks.kernel_candidates = None;
         Ok(self)
     }
 
-    /// Set a named native trend for the next fit. Coefficients use covariance-weighted minimum-norm least squares.
+    /// Set a named native trend for the next fit, one fixed trend for every output.
+    /// Coefficients use covariance-weighted minimum-norm least squares.
     /// A failed fit preserves the previous fitted data, diagnostics, coefficients, and callback handles.
     /// Callback code and captured state are not serialized. External callback side effects cannot roll back.
+    ///
+    /// The fixed trend acts as a one-entry callback list of `with_basis_candidates`: it reduces the basis axis of
+    /// the family search to itself, and the kernel axis keeps its candidates. It replaces a basis candidate list of
+    /// an earlier `with_basis_candidates` call; a later call of that method replaces it in turn.
     pub fn with_trend(
         mut self,
         name: impl Into<String>,
@@ -590,22 +898,84 @@ impl GaussianProcessSurrogate {
         let name = name.into();
         validate_callback_name(&name)?;
         self.callbacks.trend = Some((name, Rc::new(callback)));
+        self.callbacks.basis_candidates = None;
+        Ok(self)
+    }
+
+    /// Set the kernel axis of the next fit's family search, in search order.
+    ///
+    /// Inputs: a nonempty list of built-in kernels and named covariance callbacks. Built-in entries may repeat, as in
+    /// `GaussianProcessOptions::kernel_candidates`. Callback names must be nonempty and unique in the list.
+    /// Output: the surrogate. No callback runs, and the fitted model stays unchanged.
+    /// Errors: `InvalidInput` for an empty list, an empty callback name, and a repeated callback name
+    /// (`"kernel candidate callback names must be unique"`).
+    ///
+    /// The list replaces `options.kernel_candidates` and `options.kernel` for the next fits. It also replaces a fixed
+    /// covariance of an earlier `with_covariance` call; a later `with_covariance` call replaces the list in turn.
+    /// `use_builtin_covariance` removes both. Each output scores every pair of the kernel axis and the basis axis,
+    /// in kernel-then-basis order, by its held-out loss, and keeps the first pair with the lowest loss.
+    /// A numerical failure of one pair gives it an infinite loss. When every loss is infinite, the first pair wins.
+    /// The fit, the prediction, and the diagnostics of each output then use its winning candidate, also a callback.
+    /// A callback candidate keeps the family search and the optimizer starts on the calling thread.
+    /// Recovery after a numerical failure uses the built-in fallback kernel and basis, as for a fixed callback.
+    pub fn with_kernel_candidates(
+        mut self,
+        candidates: Vec<GaussianKernelCandidate>,
+    ) -> Result<Self> {
+        validate_candidate_names(
+            candidates
+                .iter()
+                .map(GaussianKernelCandidate::callback_name),
+            "kernel",
+        )?;
+        self.callbacks.covariance = None;
+        self.callbacks.kernel_candidates = Some(candidates);
+        Ok(self)
+    }
+
+    /// Set the basis axis of the next fit's family search, in search order.
+    ///
+    /// Inputs: a nonempty list of built-in bases and named trend callbacks. Built-in entries may repeat, as in
+    /// `GaussianProcessOptions::basis_candidates`. Callback names must be nonempty and unique in the list.
+    /// Output: the surrogate. No callback runs, and the fitted model stays unchanged.
+    /// Errors: `InvalidInput` for an empty list, an empty callback name, and a repeated callback name
+    /// (`"basis candidate callback names must be unique"`).
+    ///
+    /// The list replaces `options.basis_candidates` and `options.basis` for the next fits, and the rules of
+    /// `with_kernel_candidates` apply to the basis axis: `with_trend` and this method replace each other, and
+    /// `use_builtin_trend` removes both.
+    pub fn with_basis_candidates(
+        mut self,
+        candidates: Vec<GaussianBasisCandidate>,
+    ) -> Result<Self> {
+        validate_candidate_names(
+            candidates.iter().map(GaussianBasisCandidate::callback_name),
+            "basis",
+        )?;
+        self.callbacks.trend = None;
+        self.callbacks.basis_candidates = Some(candidates);
         Ok(self)
     }
 
     /// Select the configured built-in covariance for the next fit. Keep the current fitted model intact.
+    /// Remove a fixed covariance and a kernel candidate list, so the options set the kernel axis again.
     pub fn use_builtin_covariance(mut self) -> Self {
         self.callbacks.covariance = None;
+        self.callbacks.kernel_candidates = None;
         self
     }
 
     /// Select the configured built-in trend for the next fit. Keep the current fitted model intact.
+    /// Remove a fixed trend and a basis candidate list, so the options set the basis axis again.
     pub fn use_builtin_trend(mut self) -> Self {
         self.callbacks.trend = None;
+        self.callbacks.basis_candidates = None;
         self
     }
 
     /// Describe the components selected for the next fit, including unavailable callback serialization.
+    /// A candidate list set on the surrogate reports its first candidate, and any callback candidate makes the
+    /// callbacks not serializable.
     pub fn configured_provenance(&self) -> GaussianProcessProvenance {
         self.callbacks.provenance(&self.options)
     }
@@ -1300,8 +1670,8 @@ impl GaussianProcessSurrogate {
             outputs: fits
                 .iter()
                 .zip(families)
-                .map(|(fit, &family)| PreviousOutputFit {
-                    family,
+                .map(|(fit, family)| PreviousOutputFit {
+                    family: family.clone(),
                     length_scales: fit.length_scales.clone(),
                     signal_standard_deviation: fit.signal_standard_deviation,
                     noise_standard_deviation: fit.noise_standard_deviation,
@@ -1339,12 +1709,9 @@ impl GaussianProcessSurrogate {
                 .insert_axis(ndarray::Axis(1));
             let previous = plan.and_then(|plan| plan.outputs.get(output));
             let reused_family = plan.is_some_and(|plan| plan.reuse_family) && previous.is_some();
-            let (options, scores, fit_count) = match previous {
-                Some(previous) if reused_family => (
-                    reused_family_options(&self.options, previous.family),
-                    Vec::new(),
-                    0,
-                ),
+            // A reused family keeps the exact previous pair, including the handle of a selected callback.
+            let (pair, scores, fit_count) = match previous {
+                Some(previous) if reused_family => (previous.family.pair.clone(), Vec::new(), 0),
                 _ => gaussian_fitting::select_output_family(
                     &self.options,
                     &self.callbacks,
@@ -1353,11 +1720,11 @@ impl GaussianProcessSurrogate {
                     scoring_weights.as_ref(),
                 )?,
             };
+            let options = pair.options(&self.options);
+            let callbacks = pair.callbacks(&self.callbacks);
             let eligible = self.options.refit_policy.warm_start
                 && previous.is_some_and(|previous| {
-                    !previous.family.used_fallback
-                        && previous.family.kernel == options.kernel
-                        && previous.family.basis == options.basis
+                    !previous.family.used_fallback && previous.family.pair.same_family(&pair)
                 });
             // The flag reports a start that the search really used, not only the eligible policy.
             let (options, warm_started) = match previous {
@@ -1365,11 +1732,11 @@ impl GaussianProcessSurrogate {
                     options,
                     previous,
                     data.samples.nrows(),
-                    self.callbacks.covariance.is_some(),
+                    callbacks.covariance.is_some(),
                 ),
                 _ => (options, false),
             };
-            let selected = self.callbacks.provenance(&options);
+            let selected = callbacks.provenance(&options);
             let mut work = gaussian_fitting::FitWork::new(options.retain_history);
             let primary = gaussian_fitting::fit_output(
                 Rc::clone(&x),
@@ -1377,7 +1744,7 @@ impl GaussianProcessSurrogate {
                 &x_scale,
                 &response,
                 &options,
-                &self.callbacks,
+                &callbacks,
                 &mut work,
             );
             let mut primary_work = None;
@@ -1397,9 +1764,9 @@ impl GaussianProcessSurrogate {
                         GaussianFitFailureKind::Numerical
                     };
                     let recovery = recovery_options(&options);
-                    let mut callbacks = self.callbacks.clone();
-                    callbacks.covariance = None;
-                    callbacks.trend = None;
+                    let mut recovery_callbacks = callbacks.clone();
+                    recovery_callbacks.covariance = None;
+                    recovery_callbacks.trend = None;
                     primary_work = Some(work);
                     work = gaussian_fitting::FitWork::new(options.retain_history);
                     let result = match gaussian_fitting::fit_output(
@@ -1408,7 +1775,7 @@ impl GaussianProcessSurrogate {
                         &x_scale,
                         &response,
                         &recovery,
-                        &callbacks,
+                        &recovery_callbacks,
                         &mut work,
                     ) {
                         Ok(result) => result,
@@ -1462,8 +1829,7 @@ impl GaussianProcessSurrogate {
                 elapsed_seconds: output_start.elapsed().as_secs_f64(),
             });
             families.push(SelectedFamily {
-                kernel: options.kernel,
-                basis: options.basis,
+                pair,
                 used_fallback: failure_kind.is_some(),
             });
             fits.push(fit);
@@ -1481,23 +1847,11 @@ impl GaussianProcessSurrogate {
     }
 }
 
-/// Keep the previously selected kernel and trend of one output and disable the family search.
-fn reused_family_options(
-    options: &GaussianProcessOptions,
-    family: SelectedFamily,
-) -> GaussianProcessOptions {
-    let mut reused = options.clone();
-    reused.kernel = family.kernel;
-    reused.basis = family.basis;
-    reused.kernel_candidates = None;
-    reused.basis_candidates = None;
-    reused
-}
-
 /// Start the hyperparameter search of one output at its previous fitted values.
 /// Only settings that are optimized and that the options leave unset change, so fixed settings keep their meaning.
 /// Inputs are the selected options, the previous fit of the output, the accepted training-row count, and
-/// whether a covariance callback is installed. A single row optimizes nothing, so the options stay unchanged.
+/// whether the selected kernel candidate of this output is a covariance callback.
+/// A single row optimizes nothing, so the options stay unchanged.
 /// Output: the options, and true when at least one search coordinate now starts at its previous value.
 /// The coordinates follow the rule of `gaussian_fitting::fit_output`: a covariance callback has no signal and
 /// no shape coordinate, and only the rational-quadratic kernel has a shape coordinate. A setting that the

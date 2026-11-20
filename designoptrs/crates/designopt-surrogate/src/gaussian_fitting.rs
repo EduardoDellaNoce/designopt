@@ -1291,50 +1291,41 @@ fn score(
 /// Failed scoring fits stop that pair and score infinity. Ties and all-failed searches keep the first pair.
 ///
 /// Inputs: the options, the callbacks, the accepted rows `x`, the one-column `response`, and the optional
-/// normalized scoring weights. Output: the options of the selected pair, one score per pair in pair order,
-/// and the number of scoring fits.
+/// normalized scoring weights. Output: the selected pair, one score per pair in pair order, and the number of
+/// scoring fits. The pairs form the Cartesian product of the kernel axis and the basis axis
+/// (`GaussianCallbacks::kernel_axis` and `basis_axis`), in kernel-then-basis order. An entry of an axis is a
+/// built-in family or a named callback.
 /// Each pair fits its folds (`held_out_means`) and then receives its score (`FamilySearch::record`).
-/// With `options.workers > 1` and no custom covariance, trend, or optimizer, the pairs fit their folds on
-/// scoped threads, and the scores follow in pair order on the calling thread. The selection, the scores,
-/// the fit count, the selection-loss calls, and the first error are then those of the serial loop.
+/// With `options.workers > 1` and no custom covariance, trend, optimizer, or callback candidate, the pairs fit
+/// their folds on scoped threads, and the scores follow in pair order on the calling thread. The selection, the
+/// scores, the fit count, the selection-loss calls, and the first error are then those of the serial loop.
 pub(super) fn select_output_family(
     options: &GaussianProcessOptions,
     callbacks: &GaussianCallbacks,
     x: &Array2<f64>,
     response: &Array2<f64>,
     weights: Option<&Array1<f64>>,
-) -> Result<(GaussianProcessOptions, Vec<GaussianFamilyScore>, usize)> {
-    let kernels = if callbacks.covariance.is_some() {
-        vec![options.kernel]
-    } else {
-        options
-            .kernel_candidates
-            .clone()
-            .unwrap_or_else(|| vec![options.kernel])
+) -> Result<(CandidatePair, Vec<GaussianFamilyScore>, usize)> {
+    let kernels = callbacks.kernel_axis(options);
+    let bases = callbacks.basis_axis(options);
+    let (Some(first_kernel), Some(first_basis)) = (kernels.first(), bases.first()) else {
+        return Err(DesignOptError::InvalidInput(
+            "Gaussian-process family choices must be nonempty".into(),
+        ));
     };
-    let bases = if callbacks.trend.is_some() {
-        vec![options.basis]
-    } else {
-        options
-            .basis_candidates
-            .clone()
-            .unwrap_or_else(|| vec![options.basis])
+    let first = CandidatePair {
+        kernel: first_kernel.clone(),
+        basis: first_basis.clone(),
     };
-    let mut chosen = options.clone();
-    chosen.kernel = kernels[0];
-    chosen.basis = bases[0];
-    chosen.kernel_candidates = None;
-    chosen.basis_candidates = None;
     if kernels.len() == 1 && bases.len() == 1 {
-        return Ok((chosen, Vec::new(), 0));
+        return Ok((first, Vec::new(), 0));
     }
     if x.nrows() < 2 {
-        let provenance = callbacks.provenance(&chosen);
         return Ok((
-            chosen,
+            first.clone(),
             vec![GaussianFamilyScore {
-                kernel: provenance.covariance,
-                basis: provenance.trend,
+                kernel: first.kernel.provenance(),
+                basis: first.basis.provenance(),
                 loss: f64::NAN,
                 failure: None,
             }],
@@ -1371,14 +1362,20 @@ pub(super) fn select_output_family(
         ));
     }
     score(callbacks, response, response, weights)?;
-    let families: Vec<(GaussianKernel, GaussianBasis)> = kernels
+    // Build the pairs only after the budget check, so an oversized request fails before it allocates them.
+    let families: Vec<CandidatePair> = kernels
         .iter()
-        .flat_map(|&kernel| bases.iter().map(move |&basis| (kernel, basis)))
+        .flat_map(|kernel| {
+            bases.iter().map(move |basis| CandidatePair {
+                kernel: kernel.clone(),
+                basis: basis.clone(),
+            })
+        })
         .collect();
-    let mut template = chosen.clone();
+    let mut template = options.clone();
     template.fit_failure_action = FitFailureAction::Error;
     let mut search = FamilySearch {
-        chosen,
+        chosen: first,
         scores: Vec::with_capacity(families.len()),
         fit_count: 0,
         best: f64::INFINITY,
@@ -1387,25 +1384,29 @@ pub(super) fn select_output_family(
         // Each family fits its own folds from read-only data and calls no callback of the caller, so the
         // families are independent and can run on any thread. Their fits run their starts serially, so the
         // thread count stays at most `workers`. The scores follow in family order on this thread.
+        // Every candidate is built-in here, so the options of a pair describe its fit completely.
         template.workers = WorkerCount::ONE;
-        let held_out = map_ordered(options.workers, &families, |_, &family| {
-            held_out_means(
-                &template,
-                family,
-                &GaussianCallbacks::default(),
-                x,
-                response,
-                &plan,
-            )
+        let candidates: Vec<GaussianProcessOptions> = families
+            .iter()
+            .map(|pair| pair.options(&template))
+            .collect();
+        let held_out = map_ordered(options.workers, &candidates, |_, candidate| {
+            held_out_means(candidate, &GaussianCallbacks::default(), x, response, &plan)
         });
-        for (&family, means) in families.iter().zip(held_out) {
-            search.record(family, means?, callbacks, response, weights)?;
+        for (pair, means) in families.iter().zip(held_out) {
+            search.record(pair, means?, callbacks, response, weights)?;
         }
     } else {
         // The serial loop: fits and scores alternate in family order, as the callbacks of the caller expect.
-        for &family in &families {
-            let means = held_out_means(&template, family, callbacks, x, response, &plan)?;
-            search.record(family, means, callbacks, response, weights)?;
+        for pair in &families {
+            let means = held_out_means(
+                &pair.options(&template),
+                &pair.callbacks(callbacks),
+                x,
+                response,
+                &plan,
+            )?;
+            search.record(pair, means, callbacks, response, weights)?;
         }
     }
     Ok((search.chosen, search.scores, search.fit_count))
@@ -1424,20 +1425,17 @@ struct HeldOutMeans {
 /// Fit one family on every training fold and predict its validation rows. A numerical fit failure stops
 /// the folds of this family and is returned as its failure. Other errors, including prediction errors, are returned.
 ///
-/// Inputs: `template`, the options of every candidate with error as fit-failure action; `family`, the kernel
-/// and trend of this candidate; the callbacks of the fits; the accepted rows `x` and the one-column
-/// `response`; and the validation `plan`. Output: the held-out means, the failure, and the fit count.
+/// Inputs: `candidate`, the options of this kernel and trend pair with error as fit-failure action
+/// (`CandidatePair::options`); the callbacks of its fits, which hold the covariance and trend callbacks of the
+/// pair (`CandidatePair::callbacks`); the accepted rows `x` and the one-column `response`; and the validation
+/// `plan`. Output: the held-out means, the failure, and the fit count.
 fn held_out_means(
-    template: &GaussianProcessOptions,
-    (kernel, basis): (GaussianKernel, GaussianBasis),
+    candidate: &GaussianProcessOptions,
     callbacks: &GaussianCallbacks,
     x: &Array2<f64>,
     response: &Array2<f64>,
     plan: &ValidationPlan,
 ) -> Result<HeldOutMeans> {
-    let mut candidate = template.clone();
-    candidate.kernel = kernel;
-    candidate.basis = basis;
     let mut means = HeldOutMeans {
         prediction: Array2::zeros(response.dim()),
         failure: None,
@@ -1455,7 +1453,7 @@ fn held_out_means(
             &center,
             &scale,
             &y,
-            &candidate,
+            candidate,
             callbacks,
             &mut work,
         ) {
@@ -1477,8 +1475,9 @@ fn held_out_means(
 }
 
 /// The scores of the family search and the selected family, filled in family order.
+/// `chosen` starts at the first pair, which wins when every pair scores positive infinity.
 struct FamilySearch {
-    chosen: GaussianProcessOptions,
+    chosen: CandidatePair,
     scores: Vec<GaussianFamilyScore>,
     fit_count: usize,
     best: f64,
@@ -1489,7 +1488,7 @@ impl FamilySearch {
     /// A failed family scores positive infinity. The selection loss, when set, runs here on the calling thread.
     fn record(
         &mut self,
-        (kernel, basis): (GaussianKernel, GaussianBasis),
+        pair: &CandidatePair,
         means: HeldOutMeans,
         callbacks: &GaussianCallbacks,
         response: &Array2<f64>,
@@ -1501,20 +1500,15 @@ impl FamilySearch {
         } else {
             score(callbacks, response, &means.prediction, weights)?
         };
-        let mut candidate = self.chosen.clone();
-        candidate.kernel = kernel;
-        candidate.basis = basis;
-        let provenance = callbacks.provenance(&candidate);
         self.scores.push(GaussianFamilyScore {
-            kernel: provenance.covariance,
-            basis: provenance.trend,
+            kernel: pair.kernel.provenance(),
+            basis: pair.basis.provenance(),
             loss,
             failure: means.failure,
         });
         if loss < self.best {
             self.best = loss;
-            self.chosen.kernel = kernel;
-            self.chosen.basis = basis;
+            self.chosen = pair.clone();
         }
         Ok(())
     }

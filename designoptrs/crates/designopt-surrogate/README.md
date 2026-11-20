@@ -59,7 +59,10 @@ Changing public options affects the next fit. It does not change an existing fit
 - `NonlinearSurrogate` fits independent scalar callbacks by damped nonlinear least squares.
   Its default response includes an intercept, linear terms, and independent squares.
   Custom response construction returns `Result` and requires initial parameters immediately.
-  Analytic Jacobians, finite parameter bounds, and one reported linear recovery remain available.
+  `NonlinearOptions::initial_parameters` is a `NonlinearInitialParameters`: `Automatic` (zero coefficients, default
+  response only), `Shared` (one vector for every output), or `PerOutput` (one vector per output, so each output can
+  start in the basin of its own solution). A `PerOutput` count that differs from the output count fails before any call.
+  Analytic Jacobians, finite parameter bounds shared by every output, and one reported linear recovery remain available.
 - `KernelRidgeSurrogate` fits a regularized squared-error kernel model.
   Its observation weights retain their absolute scale relative to regularization.
 - `RegressionTreeSurrogate` and `EnsembleTreeSurrogate` fit weighted squared-error trees.
@@ -165,6 +168,18 @@ Custom trend and covariance callbacks receive standardized designs when enabled.
 Self-covariance shape, finiteness, symmetry, and diagonal checks do not prove positive semidefiniteness.
 Callbacks need no universal thread-safety bound. Their captured state is not serialized or rolled back.
 Changing options or callbacks affects the next fit; fitted provenance describes the retained successful model.
+
+Several named callbacks can compete per output. `with_kernel_candidates` and `with_basis_candidates` take lists of
+`GaussianKernelCandidate` and `GaussianBasisCandidate`. An entry is a built-in family (`Builtin`) or a named callback
+(`Callback`, built with `callback(name, function)`). A list replaces `options.kernel_candidates` and `options.kernel`
+(or the basis pair) for the next fits. Each output scores every kernel and basis pair, kernel then basis, by its
+held-out loss and keeps the first pair with the lowest loss. Its fit, predictions, and diagnostics then use that
+winner; scores and provenance name a callback as `NativeCallback { name }`. A name identifies a callback, so the
+names of one list must be nonempty and unique. `with_covariance` and `with_trend` act as one-entry callback lists
+of their axis. Of a fixed callback and a list of the same axis, the later call wins, and `use_builtin_covariance` or
+`use_builtin_trend` removes both. A callback candidate keeps the family search on the calling thread.
+An append update that reuses the family (`GaussianRefitPolicy::family_search_interval`) fits the selected candidate
+again, also a callback.
 
 ### Hierarchical stepwise regression
 

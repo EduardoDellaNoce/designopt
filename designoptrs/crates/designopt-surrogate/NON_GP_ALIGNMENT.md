@@ -47,9 +47,12 @@ Zero-weight rows still affect maximum error, but no other weighted metric or log
 ## Custom nonlinear formulas
 
 `NonlinearSurrogate::with_response` returns `Result<Self>`.
-Custom callbacks require explicit nonempty finite initial parameters at construction.
-The automatic parameter seed has meaning only for the built-in independent-quadratic formula.
-Fit validates mutable options again. Solver, bound, loss, and recovery semantics otherwise remain unchanged.
+Custom callbacks require explicit nonempty finite initial parameters at construction:
+`NonlinearInitialParameters::Shared` (one vector for every output) or `PerOutput` (one vector per output, in output order).
+The automatic parameter seed (`Automatic`) has meaning only for the built-in independent-quadratic formula.
+Fit validates mutable options again. It also requires one `PerOutput` vector per measure column, before any callback call.
+Each output fit starts from its own vector, as DesignOptPy does with a sequence of start arrays.
+Solver, bound, loss, and recovery semantics otherwise remain unchanged.
 
 ## Hierarchical stepwise regression
 

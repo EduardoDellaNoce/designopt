@@ -20,12 +20,34 @@ pub type NonlinearResponse =
 pub type NonlinearJacobian =
     Rc<dyn Fn(ArrayView1<'_, f64>, ArrayView2<'_, f64>) -> Result<Array2<f64>>>;
 
+/// Starting parameter vectors of the independent output fits.
+///
+/// Each output column is fitted alone, with the same response formula. A formula with several local minima
+/// can need a different start for each output, so that each output starts in the basin of its own solution.
+/// `PerOutput` gives each output its own start. `Shared` gives every output the same start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum NonlinearInitialParameters {
+    /// No explicit start. The default quadratic response starts from zero coefficients.
+    /// A custom response rejects it at construction and at fit time.
+    #[default]
+    Automatic,
+    /// One nonempty finite vector used by every output.
+    Shared(Vec<f64>),
+    /// One nonempty finite vector per output, in output order. The vector count must equal the output count
+    /// of each fit. The vectors can have different lengths when the response formula allows it.
+    PerOutput(Vec<Vec<f64>>),
+}
+
 /// Controls for damped nonlinear least squares using Levenberg-Marquardt steps.
 #[derive(Debug, Clone)]
 pub struct NonlinearOptions {
-    /// Empty uses zero coefficients for the default independent-quadratic response.
-    pub initial_parameters: Vec<f64>,
-    /// Optional finite parameter bounds. Equal bounds fix a parameter.
+    /// Starting parameters of the output fits. Default: `Automatic`, the zero start of the default response.
+    ///
+    /// A custom response needs `Shared` or `PerOutput`. Every start vector must be nonempty and finite.
+    /// `parameter_bounds` is one pair for every output. When it is set, every start vector must have its length
+    /// and lie inside it. Per-output vectors of different lengths therefore need `parameter_bounds: None`.
+    pub initial_parameters: NonlinearInitialParameters,
+    /// Optional finite parameter bounds, shared by every output. Equal bounds fix a parameter.
     pub parameter_bounds: Option<(Vec<f64>, Vec<f64>)>,
     pub maximum_iterations: usize,
     pub gradient_tolerance: f64,
@@ -40,7 +62,7 @@ pub struct NonlinearOptions {
 impl Default for NonlinearOptions {
     fn default() -> Self {
         Self {
-            initial_parameters: vec![],
+            initial_parameters: NonlinearInitialParameters::Automatic,
             parameter_bounds: None,
             maximum_iterations: 300,
             gradient_tolerance: 1e-8,
@@ -129,21 +151,35 @@ impl NonlinearSurrogate {
     }
 
     /// Construct an unfitted custom response model with explicit finite nonempty initial parameters.
-    /// Return an input error before invoking callbacks when the custom formula has no defined starting parameters.
+    ///
+    /// Inputs: the solver options, the response callback, and an optional analytic Jacobian callback.
+    /// `options.initial_parameters` must be `Shared` or a nonempty `PerOutput` list. Each start vector must be
+    /// nonempty and finite, and must lie inside `parameter_bounds` when they are set.
+    /// The output count is not known before a fit, so `fit_weighted` checks the `PerOutput` count.
+    /// Output: the unfitted model. No callback runs.
+    /// Errors: `InvalidInput` for `Automatic` ("custom nonlinear models require initial_parameters"), for an empty
+    /// `PerOutput` list, for an invalid start vector, and for invalid solver controls.
     pub fn with_response(
         options: NonlinearOptions,
         response: NonlinearResponse,
         jacobian: Option<NonlinearJacobian>,
     ) -> Result<Self> {
-        if options.initial_parameters.is_empty() {
-            return Err(DesignOptError::InvalidInput(
-                "custom nonlinear models require initial_parameters".into(),
-            ));
+        match &options.initial_parameters {
+            NonlinearInitialParameters::Automatic => return Err(custom_start_required()),
+            NonlinearInitialParameters::Shared(start) => {
+                validate_options(&options, ArrayView1::from(start))?;
+            }
+            NonlinearInitialParameters::PerOutput(starts) => {
+                if starts.is_empty() {
+                    return Err(DesignOptError::InvalidInput(
+                        "per-output initial_parameters must hold at least one vector".into(),
+                    ));
+                }
+                for start in starts {
+                    validate_options(&options, ArrayView1::from(start))?;
+                }
+            }
         }
-        validate_options(
-            &options,
-            Array1::from_vec(options.initial_parameters.clone()).view(),
-        )?;
         Ok(Self {
             options,
             response,
@@ -163,6 +199,39 @@ impl NonlinearSurrogate {
             })
             .collect()
     }
+
+    /// Return the start vector of each output fit, in output order. No callback runs.
+    ///
+    /// Inputs: the output count and the design width of the accepted training data.
+    /// Output: one vector per output. `Shared` repeats its vector, `PerOutput` gives vector `j` to output `j`,
+    /// and `Automatic` gives `1 + 2 * dimensions` zeros to the default response.
+    /// The caller validates each vector (`validate_options`).
+    /// Errors: `InvalidInput` for `Automatic` with a custom response, and for a `PerOutput` list whose length
+    /// differs from the output count.
+    fn output_starts(&self, outputs: usize, dimensions: usize) -> Result<Vec<Array1<f64>>> {
+        match &self.options.initial_parameters {
+            NonlinearInitialParameters::Automatic if self.default_response => {
+                Ok(vec![Array1::zeros(1 + 2 * dimensions); outputs])
+            }
+            NonlinearInitialParameters::Automatic => Err(custom_start_required()),
+            NonlinearInitialParameters::Shared(start) => {
+                Ok(vec![Array1::from_vec(start.clone()); outputs])
+            }
+            NonlinearInitialParameters::PerOutput(starts) if starts.len() == outputs => Ok(starts
+                .iter()
+                .map(|start| Array1::from_vec(start.clone()))
+                .collect()),
+            NonlinearInitialParameters::PerOutput(_) => Err(DesignOptError::InvalidInput(
+                "initial_parameters must hold one vector per output".into(),
+            )),
+        }
+    }
+}
+
+/// Return the input error of a custom response without explicit initial parameters.
+/// The zero start describes only the default quadratic response, so it has no meaning for another formula.
+fn custom_start_required() -> DesignOptError {
+    DesignOptError::InvalidInput("custom nonlinear models require initial_parameters".into())
 }
 
 impl PredictionModel for NonlinearSurrogate {
@@ -198,6 +267,14 @@ impl TrainableModel for NonlinearSurrogate {
 
     /// Minimize the weighted squared residual sum independently for each output.
     /// Relative sample weights are normalized by their largest value. Numerical failure can trigger one linear recovery fit.
+    ///
+    /// Inputs: sample-major designs and measures with equal row counts, and optional nonnegative row weights.
+    /// Rows with a nonfinite value are discarded. Output `j` starts from its vector of
+    /// `options.initial_parameters` (see [`NonlinearInitialParameters`]).
+    /// Output: `Ok` after every output has a nonlinear fit or a linear recovery fit; `diagnostics` reports which.
+    /// Errors: `InvalidInput`, before any callback call, for invalid data, for `Automatic` with a custom response,
+    /// for a `PerOutput` count that differs from the measure column count, and for an invalid start vector or
+    /// solver control. Callback errors propagate. A failed fit keeps the previous fitted state.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -206,12 +283,11 @@ impl TrainableModel for NonlinearSurrogate {
     ) -> Result<()> {
         let started = Instant::now();
         let data = TrainingData::from_arrays(samples, measures, weights)?;
-        let initial = if self.options.initial_parameters.is_empty() && self.default_response {
-            Array1::zeros(1 + 2 * samples.ncols())
-        } else {
-            Array1::from_vec(self.options.initial_parameters.clone())
-        };
-        validate_options(&self.options, initial.view())?;
+        // The options are public and can change after construction, so the starts are checked at every fit.
+        let starts = self.output_starts(data.measures.ncols(), data.samples.ncols())?;
+        for start in &starts {
+            validate_options(&self.options, start.view())?;
+        }
         let maximum = data
             .sample_weights
             .as_ref()
@@ -222,9 +298,11 @@ impl TrainableModel for NonlinearSurrogate {
         );
         // The default response is linear in its parameters, so its weighted Jacobian is one constant matrix for all
         // outputs and iterations. It replaces `2 * (1 + 2d)` finite-difference response calls per iteration.
+        // It applies to each output whose start has the `1 + 2d` quadratic parameters.
+        let quadratic_width = 1 + 2 * data.samples.ncols();
         let constant_jacobian = (self.default_response
             && self.jacobian.is_none()
-            && initial.len() == 1 + 2 * data.samples.ncols())
+            && starts.iter().any(|start| start.len() == quadratic_width))
         .then(|| {
             quadratic_jacobian(
                 data.samples.view(),
@@ -234,7 +312,7 @@ impl TrainableModel for NonlinearSurrogate {
         });
         let mut outputs = Vec::new();
         let mut diagnostics = Vec::new();
-        for j in 0..data.measures.ncols() {
+        for (j, start) in starts.iter().enumerate() {
             let mut work = NonlinearWork {
                 evaluations: 0,
                 iterations: 0,
@@ -243,11 +321,13 @@ impl TrainableModel for NonlinearSurrogate {
             let result = fit_output(
                 &self.response,
                 self.jacobian.as_ref(),
-                constant_jacobian.as_ref(),
+                constant_jacobian
+                    .as_ref()
+                    .filter(|_| start.len() == quadratic_width),
                 data.samples.view(),
                 data.measures.column(j),
                 roots.view(),
-                initial.view(),
+                start.view(),
                 &self.options,
                 &mut work,
             );
