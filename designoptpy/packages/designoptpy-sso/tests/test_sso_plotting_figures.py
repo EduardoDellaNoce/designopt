@@ -1702,7 +1702,7 @@ def test_total_measure_view_plots_before_and_after_trimming() -> None:
         "unavailable-final-measure",
         "unchanged-measure",
         "zero-run-time",
-        "unrecorded-stage",
+        "stage-that-never-ran",
         "infinite-history",
         "infinite-cumulative-time-only",
     ],
@@ -1716,8 +1716,8 @@ def test_degenerate_metric_histories_still_draw_every_view(
     ----------
     changes : dict of str to FloatArray or None
         Metric fields that replace those of the full two-iteration record: an unavailable
-        last measure, a measure that never changes, a run time of zero, a stage whose
-        times were not recorded, infinite (unavailable) measure and time values, or a
+        last measure, a measure that never changes, a run time of zero, a stage that ran in
+        no iteration (NaN in every row), infinite (unavailable) measure and time values, or a
         cumulative run time without stage times whose first value is infinite.
 
     Returns
@@ -1727,13 +1727,15 @@ def test_degenerate_metric_histories_still_draw_every_view(
 
     Notes
     -----
-    Every view still draws data. An unrecorded stage time must not appear as a measured
-    zero, so its run falls back to one line per stage. Floating-point errors raise inside
-    the call, so an infinite value must not reach any arithmetic.
+    Every view still draws data. A NaN stage time means that the stage did not run in that
+    iteration. A stage that ran in no iteration is left out, and the other stages stack, so no
+    view writes a measured-looking zero time for it. A stage series that was not recorded
+    (``None``) keeps the line fallback. Floating-point errors raise inside the call, so an
+    infinite value must not reach any arithmetic.
 
     Regression: Prevent a NaN final measure, an all-zero run time, an unchanged measure, or an
-    infinite history from raising, and prevent unrecorded stage times from being drawn as
-    zeros.
+    infinite history from raising, and prevent a stage that never ran from being drawn as a
+    measured zero.
     """
     with np.errstate(all="raise"):
         figures = plot_box_metrics(replace(_full_box_metrics(), **changes))  # type: ignore[arg-type]
@@ -1746,6 +1748,44 @@ def test_degenerate_metric_histories_still_draw_every_view(
             text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
         }
         assert not any(label.startswith("0.00 ") for label in labels)
+
+
+def test_timing_view_stacks_stages_that_ran() -> None:
+    """A stage that did not run in one iteration still stacks with the other stages.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The record has one exploration and one consolidation iteration. Consolidation does not
+    grow, so its grow time is NaN. That NaN means that the stage did not run, so it stacks as
+    zero seconds: the grow bars are 0.01 and 0.0, and the trim bars 0.03 and 0.04. Both stages
+    together stay below the iteration time of 0.1 s.
+
+    Regression: a stage that did not run in every iteration removes the stacked stage bars
+    of every box run.
+    """
+    metrics = replace(_full_box_metrics(), time_elapsed_grow=np.array([0.01, np.nan]))
+    figures = plot_box_metrics(metrics)
+    _assert_series(figures, [0.01, 0.0])
+    _assert_series(figures, [0.03, 0.04])
+    # The line fallback would draw the grow time with a gap, never as 0.0, so a grow series
+    # with a zero second entry is a stacked bar series.
+    bars = [
+        container
+        for figure in figures
+        for axis in figure.axes
+        for container in axis.containers
+        if isinstance(container, BarContainer)
+        and len(container.patches) == 2
+        and np.allclose([patch.get_height() for patch in container.patches], [0.01, 0.0])
+    ]
+    assert bars
 
 
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:

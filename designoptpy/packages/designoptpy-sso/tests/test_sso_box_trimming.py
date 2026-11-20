@@ -168,6 +168,100 @@ def test_trim_box_removes_bad_end() -> None:
     assert measure == pytest.approx(0.75, abs=1e-7)
 
 
+@pytest.mark.parametrize(
+    ("samples", "viable", "order", "candidate", "box", "measure", "residual_rows"),
+    [
+        (
+            [[0.0], [1.0], [1.0], [2.0]],
+            [True, True, False, True],
+            [2],
+            Box(np.array([0.0]), np.array([2.0])),
+            ([1.0], [2.0]),
+            2 / 3,
+            [2],
+        ),
+        (
+            [[0.0, 0.0], [1.0, 1.0], [0.2, 0.9], [0.9, 0.2], [0.5, 0.5]],
+            [True, True, False, False, True],
+            [2, 3],
+            None,
+            ([0.0, 0.0], [0.7, 0.7]),
+            0.49,
+            [],
+        ),
+        (
+            [[0.0, 0.0], [1.0, 1.0], [0.2, 0.9], [0.9, 0.2], [0.5, 0.5]],
+            [True, True, False, False, True],
+            [],
+            None,
+            ([0.0, 0.0], [1.0, 1.0]),
+            0.6,
+            [],
+        ),
+    ],
+    ids=["shared-coordinate-keeps-the-row", "every-exclusion-leaves", "empty-order"],
+)
+def test_trim_box_reports_the_rows_of_remaining_exclusions(
+    samples: list[list[float]],
+    viable: list[bool],
+    order: list[int],
+    candidate: Box | None,
+    box: tuple[list[float], list[float]],
+    measure: float,
+    residual_rows: list[int],
+) -> None:
+    """Trimming reports which requested exclusions stay inside the selected box.
+
+    Parameters
+    ----------
+    samples : list of list of float
+        Design rows, one per row.
+    viable : list of bool
+        Rows that the trim should keep.
+    order : list of int
+        Zero-based removal order of one pass.
+    candidate : Box or None
+        Start box, or ``None`` for the strict bounding box of the rows.
+    box : tuple of list of float
+        Expected lower and upper bounds of the selected box.
+    measure : float
+        Expected measure: the box volume times the viable fraction of the rows inside it.
+    residual_rows : list of int
+        Expected zero-based rows of the requested exclusions inside the selected box.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    In the first case, rejected row 2 has the coordinate of viable row 1. Box membership
+    includes the boundary, so no face can exclude row 2 without excluding row 1. The best cut
+    moves the lower face to 1: the box ``[1, 2]`` keeps rows 1, 2, and 3, with measure
+    ``1 * 2 / 3``, and row 2 stays inside. In the second case, the box ``[0, 0.7]**2`` keeps
+    viable rows 0 and 4 only, so both requested rows leave. An empty order requests nothing,
+    so no row remains and the flag is true.
+
+    Regression: callers cannot find which rejected rows remain inside.
+    """
+    result = trim_box(
+        np.asarray(samples, dtype=float),
+        np.asarray(viable),
+        np.asarray(order, dtype=int),
+        candidate,
+        passes=TrimmingPasses.SINGLE,
+    )
+    np.testing.assert_allclose(result.candidate_box.lower, box[0], rtol=1e-12)
+    np.testing.assert_allclose(result.candidate_box.upper, box[1], rtol=1e-12)
+    assert result.measure == pytest.approx(measure, rel=1e-12)
+    assert result.residual_exclusion_indices is not None
+    assert result.residual_exclusion_indices.dtype == np.int64
+    np.testing.assert_array_equal(result.residual_exclusion_indices, residual_rows)
+    assert result.residual_exclusions == len(residual_rows)
+    assert result.all_requested_exclusions_removed is (not residual_rows)
+
+
 def test_anchored_passes_inside_the_unanchored_box_count_as_completed() -> None:
     """Every viable anchor stays inside the unanchored result, so all four passes count.
 

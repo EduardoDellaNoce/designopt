@@ -627,7 +627,9 @@ Ties and invalid scores:
 
 - An exact ranking tie keeps the first tied choice: the first proposal in the region's proposal order, the first component in layout order, and the incumbent pass.
 - Equal rankings mean equal observed sample consequences, so this first-tie rule needs no geometric reconstruction.
-- `trimming_orderer` sets the removal order of the trimming search only. `leanness_orderer` sets the order of the iteration and final leanness passes, with the default ascending order. A custom trimming order therefore does not change leanness.
+- `trimming_orderer` sets the removal order of the trimming search only. `leanness_orderer` sets the order of the iteration and final leanness passes. A custom trimming order therefore does not change leanness.
+- `leanness_order` (default `score-ascending`) selects the built-in leanness order: `score-ascending`, `score-descending`, or `random`. A custom `leanness_orderer` receives it as `mode`.
+  Leanness runs one order, so `score-ascending-then-descending` raises `ValueError`. `random` draws its permutation from the run generator, so the later draws of the run change.
 - A box batch without a rejected row makes no trimmer call and reports zero passes.
 - The proposal and pass orders are deterministic for given inputs, so the choice is repeatable.
 - Box trimming maximizes its configured finite measure, then prefers fewer retained requested exclusions and more viable rows.
@@ -670,15 +672,16 @@ Rank-deficient hull trials:
   The geometry is well defined, but a hull region cannot represent it, so the proposal can never be the best one.
 - Component trimming and leanness therefore reject such a trial. They skip the proposal, count it, and record no unavailable geometry.
   The search stays complete when every other trial is available.
-- Counts: `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, and `ComponentIterationRecord.leanness_rank_deficient_trials`.
-  The last record also counts the final leanness. A repeated trial counts again, as in `shortcut_trials`.
+- Counts: `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, `ComponentIterationRecord.leanness_rank_deficient_trials`, and `ComponentFinalLeanness.rank_deficient_trials`.
+  The final leanness counts in its own record, `ComponentOptimizationResult.final_leanness`. A repeated trial counts again, as in `shortcut_trials`.
 - The rejection applies only to the trials that rank or test one proposal.
   Evidence refresh, the update of a selected proposal, and direct `apply_trimming` calls keep the unavailable-geometry path.
 - A fit failure on rows that pass the rank test stays unavailable: a Qhull or `hull-consistency` failure, a facet coefficient outside the floating-point range, or an unavailable measure.
 
 Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`):
 
-- The option lets component trimming ask `shortcut_trial_membership` first. It tries two shortcuts, then the full trial.
+- The option lets component trimming and component leanness ask `shortcut_trial_membership` first. It tries two shortcuts, then the full trial.
+  Leanness asks only this method: a region without the option keeps its leanness trials and results.
 - The guarded shortcut fits the rows labeled inside once. It returns the labels when every other row lies beyond a support plane of that hull by more than a rounding band.
   It skips both trial fits. It applies in at most three coordinates, with an automatic or zero `classification_tolerance` and no variant score.
 - The single-fit shortcut applies when the supplied labels override every prior inside coordinate. It fits the final inside coordinates once and skips the restriction fit.
@@ -689,8 +692,9 @@ Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`)
   For a proposal that is not selected, a search can then report complete when the full trials would report it incomplete.
 - Neither shortcut decides a rank-deficient trial. The guard implies both rank tests of the full trial.
   The single-fit shortcut applies both tests to the same rows as the full trial, repeated rows included, so the full trial then rejects the trial.
-- Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trials that a shortcut decided. A complete search with a positive count relied on the shortcuts.
+- Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trimming trials that a shortcut decided, and `ComponentIterationRecord.leanness_shortcut_trials` and `ComponentFinalLeanness.shortcut_trials` count the leanness trials. A complete search with a positive count relied on the shortcuts.
 - A selected proposal still receives the full update. Its failure is recorded, and a membership that differs from the shortcut raises `ValueError`.
+- In leanness, a shortcut answer can make a proposal safe whose full update is unavailable. Leanness can then report complete where full trials would report it incomplete, and it can select other cuts, so later iterations can change.
 - Use the option for well-scaled hulls in few dimensions with many trimming passes. Keep it off when the complete-search signal must be exact.
 
 Cost of ranking:
@@ -730,6 +734,12 @@ Consolidation and leanness:
 - By default, leanness updates a region once per removed row. `defer_leanness_updates=True` (default `False`) updates a region with exact proposal masks once per pass with all its cuts.
   Every evaluated row keeps its membership, and leanness needs far fewer region updates.
   The redundancy proof then runs less often, so regions can keep more redundant cuts, and their measures and later iterations can differ.
+- Each combined update is checked: it must be available, and the starting members inside the updated region must be exactly the rows that the masks keep.
+  The first failed check makes the pass repeat its exclusions with one update per row from the same starting regions, which can fall back to the first safe cut of a row. The repeated pass gives the result.
+- Leanness counts its work. `leanness_combined_updates` counts the combined updates that ran, also one that failed its check. `leanness_per_removal_updates` counts the updates of the combined safe cuts of a row and component, whatever their outcome. `leanness_combined_update_fallbacks` is 1 after a fallback, else 0.
+  After a fallback, the update counts include the discarded pass, because its work ran. The regions and the trial counts come from the repeated pass.
+  The counts are `None` in a record whose iteration ran no leanness, and `ComponentOptimizationResult` holds their run totals (`None` when no leanness ran).
+- The final leanness reports its work and evidence in `ComponentOptimizationResult.final_leanness` (`ComponentFinalLeanness`), not in the last iteration record, so every record describes its own iteration. `final_leanness` is `None` when the final leanness did not run.
 - With `save_trimming_diagnostics=True`, leanness builds one region per retained cut to measure it. `fast_leanness_diagnostics=True` (default `False`) builds these regions of planar components as trial copies without the detailed redundancy proof.
   The search keeps the same regions, but a stored diagnostic measure can differ slightly.
   It builds the combined update, and the update of the first safe cut only when it falls back to that cut.
@@ -992,9 +1002,32 @@ The `no-valid-sample` reason:
 Records and exports:
 
 - `designoptpy.sso` exports `SsoTerminationReason`, the iteration records `BoxIterationRecord` and `ComponentIterationRecord`, and their `IterationTimings`.
+  It also exports the run records `SsoOperationSummary`, `FinalizationTimings`, and `ComponentFinalLeanness`, and the measure policy `MeasureOptions`.
 - A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
+  Its `stopped_at_pass_cap` is true when the pass cap refused a further requested pass. A pass-cap stop and unavailable geometry both give `search_complete=False`, so this field tells them apart.
+- `residual_exclusion_indices` on both trim results and on the iteration records lists the zero-based rows that `residual_exclusions` counts, ascending.
+  The rows index the trimming input: the batch rows of a box run, and the trimming rows of a component run in the order that the trimmer received them.
+  `all_requested_exclusions_removed` is `residual_exclusions == 0`, or `None` without a count. An empty removal order requests nothing, so it gives true.
+  Inclusive boundaries, a slack of one, or a rejected row that coincides with a viable row can leave an exclusion inside.
+  In records, the rows describe the trimmed geometry before iteration leanness, as the count does.
+
+Run records:
+
+- `result.options` is the request: the validated options of the call, unchanged. `result.effective_options` is what ran.
+- `CommonSsoOptions.effective_options()` derives the effective record. It states the phase iteration limits and their total, the phase sample schedules, and, with adaptive growth, the clipped initial growth rate.
+  `number_samples` states the common count when both phase schedules hold one constant count. Every other field keeps its value.
+- The effective record is a record, not a template: its explicit phase settings take precedence over a later edit of `maximum_iterations` or `number_samples`. Edit the requested options to configure a new run.
+- The option `evaluator_snapshot` (default `None`) is called once as `evaluator_snapshot(evaluator)`, before the first batch and also when no batch runs.
+  `result.evaluator_snapshot` keeps its value without a copy, or `None` without the option. An error of the function propagates.
+- `result.operation_summary` (`SsoOperationSummary`) keeps the evaluated rows and batches of each phase and independent run facts, also without retained history.
+  The facts are the exhausted total and phase budgets, the exhausted phase iteration limits, the consolidation purity of the last batch, the convergence of each phase, an invalid last batch, and a trimming search that stopped at a work limit.
+  A budget is exhausted when its rows reached it or when it refused a scheduled batch. A cap of `None` is never exhausted, and a zero iteration limit is exhausted.
+  The flags do not depend on the status priority, so a fact that `termination_reasons` omits can still appear here.
+- `result.elapsed_seconds` is the wall-clock time of the whole run. `result.finalization_timings` (`FinalizationTimings`) times the final processing after the phase loops.
+  Its `total` covers the final leanness, the witness check, the stop classification, and the final measures; its `leanness` is the final leanness alone, including its removal order.
+  `leanness` is `None` when final leanness did not run (policy `never`, or no accepted evidence). Iteration records hold iteration work only.
 
 Incomplete trimming and unavailable geometry:
 
@@ -1030,6 +1063,11 @@ Final measure and unavailable values:
   An unavailable boundary reconstruction can coexist with an available Monte Carlo measure estimate.
 - Neither a missing comparison nor a missing measure is replaced by numeric zero.
 - Undefined normalization is `NaN`. Consolidation growth is `None` in iteration records and `NaN` in numeric metric series.
+- A change ratio of the metrics divides an iteration by its predecessor. It is `NaN` where the predecessor is zero, `NaN`, or infinite, or where the quotient is not finite, so the first entry is always `NaN`. No change ratio is infinite.
+- A stage that an iteration did not run has the time `None` in `IterationTimings`, and `NaN` in its row of the `time_elapsed_*` metric series. A recorded `0.0` is a measured duration.
+  For example, consolidation does not grow, a rolled-back batch does not trim or test convergence, and a batch that meets `consolidation_purity` does not trim. `IterationTimings` lists the rules.
+  The iteration total is always measured. Both box and component metrics hold `time_elapsed_trimming_order` and `time_elapsed_leanness`.
+  The timing views stack a `NaN` stage time as zero seconds, because the stage did not run, and leave out a stage that ran in no iteration.
 
 Measure estimates:
 
@@ -1051,6 +1089,20 @@ Measure estimates:
   Its `measure` property and `estimate_measure` return the exact box measure without sampling: `evaluations` is 0, `accepted_count` is `None`, and both intervals have zero width.
 - With cuts and without an exact measure, the property draws `measure_samples` rows when set, or `measure_estimation_factor` rows per evidence row without an upper cap.
   The property and `estimate_measure()` then give the same estimate.
+
+Measure policy of component SSO:
+
+- `ComponentSsoOptions.measure_options` (`MeasureOptions`: `number_samples`, `seed`, `confidence_level`, `refresh`) sets how component SSO measures every region: the initial, grown, trimmed, lean, and final regions, and the measures inside the built-in trimmer.
+  A region with `estimate_measure` (planar and corner regions) is measured with it. A box or hull region gives its exact `measure`.
+- Component `i` (zero-based, in layout order) uses the seed `measure_options.seed + i`. Each estimate records its seed, so `estimate_measure` with that seed and the same count reproduces it.
+- Theory: the product measure is the product of the component measures. Independent component estimates give an unbiased product, because `E[XY] = E[X] E[Y]` for independent `X` and `Y`.
+  One shared seed would make the components transform the same uniform numbers, so the estimates would be correlated, and `Cov(X, Y)` would bias the product.
+  Each component restarts from its own seed for every estimate, so its estimates over the run use common random numbers: their differences, which drive growth and trimming, carry less sampling noise.
+- The default `MeasureOptions()` reproduces the `measure` property for component 0. A component after the first uses another seed than the property, so its run measure can differ from `region.measure` within the sampling error.
+- Limit: two runs whose seeds differ by less than the number of components share some component seeds. The seeds inside one run are distinct.
+- `ComponentOptimizationResult.final_measure_estimates` keeps the final `MeasureEstimate` of each component, or `None` for a region without an estimator. `final_component_measure` holds their values.
+- A custom trimmer receives the policy in `ComponentTrimmingControls.measure_options`. A custom region subclass that overrides only the `measure` property must also override `estimate_measure`, because component SSO measures through the method.
+- A batch table has no text form for `measure_options`; pass a `MeasureOptions` in the fixed options. A field of the options record takes precedence over the `<field>_options` keyword rule, so the component field is not read as keywords of the box `measure` function.
 
 ### Independent purity estimate
 
@@ -1121,6 +1173,7 @@ Each strategy kind has one fixed call. The orchestrator passes its caps in a fro
 A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lambda`, and a custom strategy receive the same record.
 The built-ins accept these caps only through `controls`. A custom strategy must honor every field.
 With a pass cap, a trimmer must also report `passes_completed` and `search_complete`.
+A component trimmer can also report `stopped_at_pass_cap`. Without it, component SSO counts an incomplete search that completed every allowed pass as stopped at the cap.
 The orchestrator replaces a `controls` value bound with `functools.partial`, so set caps through the SSO options.
 Batch callback options, such as `candidate_sampler_options`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
 They raise `ValueError` that names the key and the SSO option or call argument to set.
@@ -1204,6 +1257,7 @@ The reader does not check the other sheets, because it never loads them.
 
 An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
 `<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.
+A name that is a field of the options record is always that field: the component field `measure_options` holds a `MeasureOptions`, while `measure_options` in a box table holds the keywords of the box `measure` function.
 Names are exact: letter case, spaces, and punctuation count, and no name has an alias.
 A column that names no option of the selected record raises `ValueError` before any model work, also when its cells are blank.
 For example, a box table rejects the component field `use_padding`.
@@ -1218,7 +1272,7 @@ The batch runner then applies these cell rules:
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is a flat vector too, so it sets the schedule `(2, 4)`.
 - `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, `maximum_sampler_evaluations`, and `maximum_reused_samples`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
-- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
+- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; `leanness_order` is `score-ascending`, `score-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
 - A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.
 

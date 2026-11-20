@@ -122,7 +122,11 @@ def _phase_iteration_number(phases: Sequence[OptimizationPhase]) -> IntArray:
 
 
 def _change_ratio(values: FloatArray) -> FloatArray:
-    """Return each row divided by its predecessor, with a zero predecessor first.
+    """Return each row divided by its predecessor, or NaN where the ratio is undefined.
+
+    The predecessor of the first row is zero. The function divides elementwise and sets NaN
+    where the predecessor is zero, NaN, or infinite, and where the quotient is not finite.
+    Every other entry is the quotient.
 
     Parameters
     ----------
@@ -132,15 +136,22 @@ def _change_ratio(values: FloatArray) -> FloatArray:
     Returns
     -------
     FloatArray
-        Ratios of the same shape.  The first entry is ``inf`` for a positive
-        value and ``nan`` for a zero value.
+        Ratios of the same shape. The first row is NaN, because it has no predecessor.
+
+    Notes
+    -----
+    A ratio compares two measured values. A zero or nonfinite predecessor gives no finite
+    reference, so the ratio is undefined. NaN marks that state; ``+inf`` would read as a
+    measured, unbounded growth in ratio plots.
     """
     series = np.asarray(values, dtype=float)
     if series.shape[0] == 0:
         return series
     previous = np.concatenate((np.zeros_like(series[:1]), series[:-1]), axis=0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.asarray(series / previous, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        quotient = series / previous
+    defined = (previous != 0.0) & np.isfinite(previous) & np.isfinite(quotient)
+    return np.where(defined, quotient, np.nan)
 
 
 def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArray:
@@ -156,9 +167,12 @@ def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArra
     Returns
     -------
     FloatArray
-        Seconds with shape ``(n_iterations,)``.
+        Seconds with shape ``(n_iterations,)``. An iteration that did not run the stage
+        (``None``) gives NaN in its row, so every row keeps its iteration position. A recorded
+        ``0.0`` stays ``0.0``.
     """
-    return np.asarray([getattr(item.timings, stage) for item in records], dtype=float)
+    values = (getattr(item.timings, stage) for item in records)
+    return np.asarray([np.nan if value is None else value for value in values], dtype=float)
 
 
 def _common_metric_fields(
@@ -169,8 +183,8 @@ def _common_metric_fields(
 
     ``full_measure`` is the caller's domain measure. Zero-measure domains
     normalize to NaN. An unavailable domain measure makes the normalized series ``None``, so a
-    summary failure does not discard a completed run. Each change ratio starts with ``inf`` for a
-    positive first measure and NaN for a zero first measure; see :func:`_change_ratio`.
+    summary failure does not discard a completed run. Each change ratio starts with NaN, and it
+    is NaN after a zero or nonfinite predecessor; see :func:`_change_ratio`.
     Geometry-specific and padding series remain with the caller.
 
     Parameters
@@ -246,7 +260,9 @@ def _common_metric_fields(
         time_elapsed_label=_stage_times(records, "label"),
         time_elapsed_count=_stage_times(records, "count"),
         time_elapsed_measure=_stage_times(records, "measure"),
+        time_elapsed_trimming_order=_stage_times(records, "trimming_order"),
         time_elapsed_trim=_stage_times(records, "trim"),
+        time_elapsed_leanness=_stage_times(records, "leanness"),
         time_elapsed_convergence=_stage_times(records, "convergence"),
         time_elapsed_iteration=times,
     )

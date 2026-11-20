@@ -24,7 +24,11 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
-from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
+from ._component_regions import (
+    _component_measures,
+    _numeric_region_measure,
+    _require_trimming_capabilities,
+)
 from ._sample_contracts import _binary_labels, _trim_inputs
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
 from .models import TrimmingPasses, TrimmingTimings
@@ -33,6 +37,7 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
     ConvexHullRegion,
+    MeasureOptions,
     PlanarRegion,
 )
 from .regions.base import (
@@ -74,7 +79,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
     search_complete : bool | None
         Whether all requested passes were evaluated, or unavailable for a configured function.
     residual_exclusions : int | None
-        Requested excluded rows still inside the selected product region.
+        Requested excluded rows still inside the selected product region. A row is inside the
+        product when every component region contains its coordinates.
     final_viable_inside, final_nonexcluded_inside : int | None
         Full-product population counts after the selected pass, including
         no-cut searches. The built-in pass chooser requires them and
@@ -113,6 +119,18 @@ class ComponentTrimResult(ImmutableArrayRecord):
         search skips the proposal and records no unavailable geometry, so the count does not
         make the search incomplete. A repeated trial counts again, as in ``shortcut_trials``.
         Zero when no hull trial is rank-deficient.
+    residual_exclusion_indices : IntArray | None, default=None
+        Zero-based rows of the trimming input that ``residual_exclusions`` counts, ascending,
+        as ``int64``. Its length equals ``residual_exclusions`` when both are available.
+        ``None`` when the producer did not report the rows; component SSO fills them for a
+        custom trimmer from the returned regions.
+    stopped_at_pass_cap : bool | None, default=None
+        True when ``controls.maximum_passes`` refused a further requested pass, so the search
+        ended at the pass cap. False when the cap refused no pass, also when the search used
+        exactly the allowed passes or stopped only because geometry was unavailable. ``None``
+        when the producer did not report the fact, for example a custom trimmer. Component SSO
+        reads it for ``SsoOperationSummary.trimming_search_incomplete``, because
+        ``search_complete=False`` alone does not tell a pass-cap stop from unavailable geometry.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -132,6 +150,21 @@ class ComponentTrimResult(ImmutableArrayRecord):
     timings: TrimmingTimings | None = None
     shortcut_trials: int = 0
     rank_deficient_trials: int = 0
+    residual_exclusion_indices: IntArray | None = None
+    stopped_at_pass_cap: bool | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether no requested exclusion remains inside the selected product region.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when the count is unavailable.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -419,18 +452,25 @@ class ComponentTrimmingControls:
         retained: leanness then measures its own regions, and the iteration measures the
         trimmed regions only when the leaner regions have no measure. A custom trimmer always
         receives True.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Monte Carlo measure policy of the region measures of the trim, from
+        ``ComponentSsoOptions.measure_options``. Component ``i`` (zero-based, in layout order)
+        measures with the seed ``measure_options.seed + i``, so the components draw
+        independent samples. A custom trimmer applies the same rule to measure like the run.
 
     Raises
     ------
     ValueError
         If ``maximum_passes`` is not a positive integer or ``None``.
     TypeError
-        If ``retain_diagnostics`` or ``measure_regions`` is not a bool.
+        If ``retain_diagnostics`` or ``measure_regions`` is not a bool, or ``measure_options``
+        is not a ``MeasureOptions``.
     """
 
     maximum_passes: int | None = None
     retain_diagnostics: bool = True
     measure_regions: bool = True
+    measure_options: MeasureOptions = field(default_factory=MeasureOptions)
 
     def __post_init__(self) -> None:
         """Require each control to have its documented type and range.
@@ -456,10 +496,14 @@ class ComponentTrimmingControls:
             raise TypeError("retain_diagnostics must be bool")
         if not isinstance(self.measure_regions, bool):
             raise TypeError("measure_regions must be bool")
+        if not isinstance(self.measure_options, MeasureOptions):
+            raise TypeError("measure_options must be MeasureOptions")
 
 
-# Shared default of the built-in trimmer. The record is frozen, so sharing it is safe.
+# Shared defaults of the built-in trimmer and leanness. The records are frozen, so sharing
+# them is safe.
 _DEFAULT_TRIMMING_CONTROLS = ComponentTrimmingControls()
+_DEFAULT_MEASURE_OPTIONS = MeasureOptions()
 
 
 def _viable_box_volume(samples: FloatArray, retained_viable: BoolArray) -> float:
@@ -1099,6 +1143,14 @@ class _TrimWork:
     ``rank_deficient_trials`` counts the individual trials that the search rejected because
     their inside evidence cannot span a full-dimensional hull (see
     :func:`_apply_region_trimming`).
+
+    Leanness has its own counts (see :func:`_component_leanness_pass`):
+    ``leanness_shortcut_trials`` counts the leanness trials that a region shortcut decided;
+    ``combined_updates`` counts the combined updates that ran after the last exclusion of a
+    deferred pass, including one that failed its check; ``per_removal_updates`` counts the
+    per-removal updates that ran at an exclusion, whatever their outcome; and
+    ``combined_update_fallbacks`` counts the passes that repeated their exclusions after a
+    failed combined update.
     """
 
     retain_diagnostics: bool
@@ -1107,6 +1159,10 @@ class _TrimWork:
     diagnostics_generated: int = 0
     shortcut_trials: int = 0
     rank_deficient_trials: int = 0
+    leanness_shortcut_trials: int = 0
+    combined_updates: int = 0
+    per_removal_updates: int = 0
+    combined_update_fallbacks: int = 0
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
     propose_seconds: float = 0.0
     rank_seconds: float = 0.0
@@ -1348,7 +1404,10 @@ def _trial_membership(
 
 
 def _product_measures(
-    component: int, region: CandidateRegion, current: Sequence[CandidateRegion]
+    component: int,
+    region: CandidateRegion,
+    current: Sequence[CandidateRegion],
+    measure_options: MeasureOptions,
 ) -> tuple[float, float]:
     """Return the measure of ``region`` and the product measure with it replacing ``component``.
 
@@ -1360,6 +1419,8 @@ def _product_measures(
         Proposed region of that component.
     current : Sequence[CandidateRegion]
         Current component regions.
+    measure_options : MeasureOptions
+        Measure options of the search; component ``i`` uses the seed ``seed + i``.
 
     Returns
     -------
@@ -1375,11 +1436,13 @@ def _product_measures(
     ValueError
         If a region measure is not a finite nonnegative real scalar.
     """
-    region_measure = _numeric_region_measure(region)
+    region_measure = _numeric_region_measure(region, measure_options, component)
     total_measure = float(
         np.prod(
             [
-                region_measure if index == component else _numeric_region_measure(item)
+                region_measure
+                if index == component
+                else _numeric_region_measure(item, measure_options, index)
                 for index, item in enumerate(current)
             ]
         )
@@ -1515,6 +1578,7 @@ def _measure_on_demand(
     proposed: CandidateRegion | _TrialRegion,
     component: int,
     regions: Sequence[CandidateRegion | _TrialRegion],
+    measure_options: MeasureOptions,
     *,
     nan_when_unavailable: bool = False,
 ) -> Callable[[], tuple[float, float]]:
@@ -1533,6 +1597,8 @@ def _measure_on_demand(
         Component regions before the proposal, or the builders of their temporary copies.
         The caller must not change the sequence after the call, because the function reads
         it later.
+    measure_options : MeasureOptions
+        Measure options of the search; component ``i`` uses the seed ``seed + i``.
     nan_when_unavailable : bool, default=False
         Return ``(nan, nan)`` instead of an error when a trial geometry or a measure is
         unavailable. A retained cut history uses this: an unavailable temporary copy cannot
@@ -1575,7 +1641,9 @@ def _measure_on_demand(
                     "trial geometry of a proposal is unavailable"
                 )
             product_regions = cast(list[CandidateRegion], built)
-            return _product_measures(component, product_regions[component], product_regions)
+            return _product_measures(
+                component, product_regions[component], product_regions, measure_options
+            )
         except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
             if nan_when_unavailable:
                 return float("nan"), float("nan")
@@ -1714,6 +1782,7 @@ def _component_trim_pass(
     record_replay: bool = False,
     proposal_cache: _ProposalCache | None = None,
     measure_regions: bool = False,
+    measure_options: MeasureOptions,
 ) -> _PassOutcome:
     """Trim one ordered set of rejected rows while protecting viable evidence.
 
@@ -1754,6 +1823,9 @@ def _component_trim_pass(
         Give the result the regions and measures of the pass, with temporary copies for
         accepted exact-mask cuts. A custom pass chooser can read them. The default chooser
         reads only counts, so the result then holds the unchanged regions and NaN measures.
+    measure_options : MeasureOptions
+        Measure policy of every region measure of the pass; component ``i`` uses the seed
+        ``seed + i``.
 
     Returns
     -------
@@ -2087,7 +2159,7 @@ def _component_trim_pass(
                     diagnostic = _cut_diagnostic(
                         component,
                         cut,
-                        _measure_on_demand(offer_trial, component, regions_before),
+                        _measure_on_demand(offer_trial, component, regions_before, measure_options),
                         mask_counts[position],
                         memberships[:, position],
                         joint_viable,
@@ -2141,7 +2213,7 @@ def _component_trim_pass(
                     diagnostic = _cut_diagnostic(
                         component,
                         cut,
-                        _measure_on_demand(trial, component, regions_before),
+                        _measure_on_demand(trial, component, regions_before, measure_options),
                         exact_counts[candidate_index]
                         if exact_counts is not None
                         else _cut_counts(
@@ -2281,6 +2353,7 @@ def _component_trim_pass(
                         measuring,
                         proposal_component,
                         tuple(measured),
+                        measure_options,
                         nan_when_unavailable=True,
                     ),
                     _cut_counts(
@@ -2314,19 +2387,19 @@ def _component_trim_pass(
         result_regions = tuple(
             region if item is None else item for item, region in zip(built, current, strict=True)
         )
-        result_measures = np.asarray(
-            [_numeric_region_measure(region) for region in result_regions], dtype=float
-        )
+        result_measures = _component_measures(result_regions, measure_options)
+    residual_rows = np.flatnonzero(combined_inside & exclude).astype(np.int64)
     candidate = ComponentTrimResult(
         result_regions,
         result_measures,
         tuple(selected_cuts),
         tuple(selected_diagnostics),
-        residual_exclusions=int(np.count_nonzero(combined_inside & exclude)),
+        residual_exclusions=int(residual_rows.size),
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
         trimming_geometry_evidence=tuple(work.trimming_unavailable),
         viable_volume=_viable_box_volume(points, combined_inside & viable),
+        residual_exclusion_indices=residual_rows,
     )
     return _PassOutcome(
         candidate, combined_inside, inside_component, tuple(current), tuple(accepted)
@@ -2445,7 +2518,7 @@ def trim_components(
     controls : ComponentTrimmingControls, default=ComponentTrimmingControls()
         Pass cap and cut-history retention.
         A pass cap keeps the best candidate of a partial search and reports
-        ``search_complete=False``.
+        ``search_complete=False`` and ``stopped_at_pass_cap=True``.
 
     Returns
     -------
@@ -2552,7 +2625,7 @@ def trim_components(
     best_regions = tuple(regions)
     if removal.size == 0:
         measures = (
-            np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+            _component_measures(best_regions, controls.measure_options)
             if controls.measure_regions
             else np.full(len(best_regions), np.nan)
         )
@@ -2570,6 +2643,9 @@ def trim_components(
                 points, np.all(initial_component_inside, axis=1) & viable
             ),
             timings=work.timings(),
+            # An empty order requests no exclusion, so none can remain.
+            residual_exclusion_indices=np.empty(0, dtype=np.int64),
+            stopped_at_pass_cap=False,
         )
     initial_inside = np.all(initial_component_inside, axis=1)
     # One exclusion mask for the whole call: a row listed in any order is excluded. Every pass
@@ -2645,6 +2721,7 @@ def trim_components(
                 record_replay=keep_replay and anchor is None,
                 proposal_cache=proposal_cache,
                 measure_regions=_chooser_reads_regions(optimal_choice),
+                measure_options=controls.measure_options,
             )
             candidate_result = outcome.result
             pass_count += 1
@@ -2686,7 +2763,7 @@ def trim_components(
         work.apply_seconds += perf_counter() - start
     # Without measure_regions the caller measures other regions, so NaN states no measure.
     measures = (
-        np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+        _component_measures(best_regions, controls.measure_options)
         if controls.measure_regions
         else np.full(len(best_regions), np.nan)
     )
@@ -2699,6 +2776,7 @@ def trim_components(
         ),
         axis=1,
     )
+    residual_rows = np.flatnonzero(inside & excluded).astype(np.int64)
     return ComponentTrimResult(
         best_regions,
         measures,
@@ -2706,7 +2784,7 @@ def trim_components(
         best_diagnostics,
         pass_count,
         search_complete and not work.trimming_unavailable,
-        int(np.count_nonzero(inside & excluded)),
+        int(residual_rows.size),
         int(np.count_nonzero(inside & viable)),
         int(np.count_nonzero(inside & ~excluded)),
         work.proposed,
@@ -2717,6 +2795,10 @@ def trim_components(
         work.timings(),
         work.shortcut_trials,
         work.rank_deficient_trials,
+        residual_rows,
+        # Only the pass cap clears the local search_complete; unavailable geometry is kept apart
+        # in work.trimming_unavailable.
+        stopped_at_pass_cap=not search_complete,
     )
 
 
@@ -2847,6 +2929,7 @@ def _component_leanness_pass(
     work: _TrimWork | None = None,
     defer_updates: bool = False,
     fast_diagnostics: bool = False,
+    measure_options: MeasureOptions = _DEFAULT_MEASURE_OPTIONS,
 ) -> tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]:
     """Run leanness trimming and report the regions plus per-cut diagnostics.
 
@@ -2860,14 +2943,24 @@ def _component_leanness_pass(
     its trial. A rank-deficient hull trial
     (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`) is rejected: it adds one
     to ``work.rank_deficient_trials`` and records no unavailable geometry. The combined update
-    of the safe proposals has no work, so it keeps its fallback to the first safe trial.
+    of the safe proposals of one rejected row has no work, so it keeps its fallback to the
+    first safe trial.
+
+    A region without exact proposal masks that offers ``shortcut_trial_membership`` is asked
+    first, with the trial rows and labels, as the trimming search asks it. The built-in
+    :class:`~designoptpy.sso.regions.ConvexHullRegion` answers only with
+    ``fast_trial_membership=True``. An answer is the trial membership of the proposal and adds
+    one to ``work.leanness_shortcut_trials``; the pass then builds no trial region for it.
+    Without an answer, the pass builds the full update as its trial. The pass asks no other
+    membership method, so a region that did not opt in keeps its trials and results.
 
     A built-in :class:`~designoptpy.sso.regions.BoundingBoxRegion` or
     :class:`~designoptpy.sso.regions.ConvexHullRegion` refits from the labels of its rows and
     ignores the proposal description. Two proposals with equal labels on the same region
     therefore have the same trial, and the pass reuses the first one. This is memoization of a
     deterministic update. A repeated rank-deficient trial adds one to
-    ``work.rank_deficient_trials`` again, and a repeated unavailable trial has its reason
+    ``work.rank_deficient_trials`` again, a repeated shortcut answer adds one to
+    ``work.leanness_shortcut_trials`` again, and a repeated unavailable trial has its reason
     recorded already, so the counts and signals equal those of one trial per proposal. In a
     box-region component search (60 samples, 4+3 iterations), 60 percent of the leanness
     trials repeated an earlier one.
@@ -2890,8 +2983,8 @@ def _component_leanness_pass(
     collect_diagnostics : bool, default=True
         If True, return one :class:`CutDiagnostics` per applied cut.
     work : _TrimWork | None, optional
-        Work counters to update, including ``rank_deficient_trials``. ``None`` creates new
-        counters.
+        Work counters to update, including ``rank_deficient_trials``, the leanness shortcut
+        trials, and the leanness update counts. ``None`` creates new counters.
     defer_updates : bool, default=False
         Apply the cuts of a region with exact proposal masks once per pass instead of once per
         rejected row (see Notes). Regions without exact masks keep one update per row.
@@ -2905,6 +2998,9 @@ def _component_leanness_pass(
         copy geometry differs, so such a record, and with it the completeness of the search,
         can differ in rare floating-point cases. Corner regions keep their detailed pruning for
         trial copies, so the option does not apply to them.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Measure policy of the measures of the retained diagnostics; component ``i`` uses the
+        seed ``seed + i``. The pass itself reads no measure.
 
     Returns
     -------
@@ -2915,9 +3011,10 @@ def _component_leanness_pass(
     Raises
     ------
     ValueError
-        If the samples, mask, order, or region count are inconsistent. With
-        ``defer_updates``, also if the update of the deferred cuts does not remove exactly the
-        rows of their masks.
+        If the samples, mask, order, or region count are inconsistent. Also if
+        ``shortcut_trial_membership`` returns a mask that is not Boolean or has another
+        length, or a membership that differs from the applied update of its proposal on the
+        current members.
 
     Notes
     -----
@@ -2925,18 +3022,33 @@ def _component_leanness_pass(
     full region update of that component. With ``defer_updates``, a region with exact proposal
     masks stays unchanged during the pass, as in :func:`trim_components`. Its proposals do not
     read its cuts, so the masks decide every row exactly as they do with one update per row,
-    and the pass only collects the cuts. After the last row, each such component gets one
-    update with all its cuts, and the pass checks that this update removes exactly the rows of
-    the masks. Region updates of a pass then fall from one per removed row and component to
-    one per component. The membership of every row is the same, but the stored region can
-    differ. The redundancy count advances once per pass, so the detailed redundancy proof
-    runs less often, and a region can keep redundant cuts longer. The evidence comes from one
-    merge, so the evidence rows, and with them the Monte Carlo sample count of the measure,
-    can differ. Later iterations can therefore differ. No fallback to the first safe proposal
-    exists: an unavailable update keeps the component unchanged for every row of the pass,
-    and ``work`` records the reason. A retained diagnostic measures its cut on a temporary
-    copy with the earlier cuts of the pass, without a work record, as a retained trimming
-    history does.
+    and the pass only collects the cuts. After the last row, each such component, in
+    component order, gets one combined update with all its cuts. The pass checks each update:
+    it must be available, and the starting members inside the updated region must be exactly
+    the rows that the masks keep. Region updates of a pass then fall from one per removed row
+    and component to one per component. The membership of every row is the same, but the
+    stored region can differ. The redundancy count advances once per pass, so the detailed
+    redundancy proof runs less often, and a region can keep redundant cuts longer. The
+    evidence comes from one merge, so the evidence rows, and with them the Monte Carlo sample
+    count of the measure, can differ. Later iterations can therefore differ. A retained
+    diagnostic measures its cut on a temporary copy with the earlier cuts of the pass, without
+    a work record, as a retained trimming history does.
+
+    **Fallback.** The first combined update that fails its check stops the combined updates.
+    The pass then discards its result and repeats the exclusions from the same starting
+    regions with one update per exclusion and component, which can fall back to the first safe
+    proposal of a row. It returns the result of that repeated pass. ``work`` counts the
+    fallback in ``combined_update_fallbacks``. The repeated pass gives the regions, the
+    diagnostics, the shortcut and rank-deficient trial counts, the unavailable-geometry
+    evidence, and the generated-diagnostic count: the pass restores these signals to their
+    values before the discarded pass. The work counts of both passes stay, because both passes
+    ran: ``proposed``, ``completed``, ``combined_updates``, and ``per_removal_updates``.
+
+    **Update counts.** ``work.combined_updates`` adds one per combined update that ran,
+    including the one whose check failed. ``work.per_removal_updates`` adds one per update of
+    the combined safe proposals of a rejected row and component, whatever its outcome. The
+    update of the first safe proposal after a failed combination adds nothing. Each count
+    states the work of the whole call, so after a fallback it includes the discarded pass.
     """
 
     points = np.asarray(samples)
@@ -2965,22 +3077,187 @@ def _component_leanness_pass(
     inside_component = np.column_stack(
         [region.classify(local).is_inside for region, local in zip(current, locals_, strict=True)]
     )
-    current = list(_refresh_region_evidence(current, locals_, inside_component))
+    starting = _refresh_region_evidence(current, locals_, inside_component)
     if removal.size == 0:
-        return tuple(current), ()
+        return starting, ()
+    # Signals that a discarded deferred pass must not leave behind (see Notes, "Fallback").
+    signals = (
+        work.rank_deficient_trials,
+        work.leanness_shortcut_trials,
+        work.diagnostics_generated,
+        len(work.trimming_unavailable),
+    )
+    lean, diagnostics, deferred, final_inside = _leanness_exclusions(
+        locals_,
+        keep,
+        removal,
+        starting,
+        inside_component,
+        work,
+        defer=defer_updates,
+        collect_diagnostics=collect_diagnostics,
+        fast_diagnostics=fast_diagnostics,
+        measure_options=measure_options,
+    )
+    # Deferred updates: one combined update per component with all its cuts of the pass, in
+    # component order. The first failed check stops them (see Notes).
+    combined_failed = False
+    for component, cuts in enumerate(deferred):
+        if not cuts:
+            continue
+        local = locals_[component]
+        work.combined_updates += 1
+        applied = _apply_region_trimming(
+            lean[component], local, final_inside[:, component], cuts, work=work
+        )
+        if applied is None or not np.array_equal(
+            inside_component[:, component] & applied.classify(local).is_inside,
+            final_inside[:, component],
+        ):
+            combined_failed = True
+            break
+        lean[component] = applied
+    if combined_failed:
+        # Fallback: repeat the exclusions from the starting regions with one update per
+        # exclusion and component. The repeated pass gives the signals (see Notes).
+        work.combined_update_fallbacks += 1
+        (
+            work.rank_deficient_trials,
+            work.leanness_shortcut_trials,
+            work.diagnostics_generated,
+        ) = signals[:3]
+        del work.trimming_unavailable[signals[3] :]
+        lean, diagnostics, _, _ = _leanness_exclusions(
+            locals_,
+            keep,
+            removal,
+            starting,
+            inside_component,
+            work,
+            defer=False,
+            collect_diagnostics=collect_diagnostics,
+            fast_diagnostics=fast_diagnostics,
+            measure_options=measure_options,
+        )
+    return tuple(lean), tuple(diagnostics)
+
+
+def _shortcut_leanness_membership(
+    region: CandidateRegion, local: FloatArray, labels: BoolArray
+) -> BoolArray | None:
+    """Return the trial membership that a region shortcut gives for a leanness proposal.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region without exact proposal masks.
+    local : FloatArray, shape (n_samples, n_local)
+        Component-coordinate rows of the pass.
+    labels : BoolArray, shape (n_samples,)
+        Trial labels: the current members without the rows of one proposal.
+
+    Returns
+    -------
+    BoolArray or None
+        A read-only copy of the membership of every row in the trial region, or ``None`` when
+        the region has no ``shortcut_trial_membership`` method or the method gives no answer.
+
+    Raises
+    ------
+    ValueError
+        If the method returns a mask that is not Boolean or has another length.
+
+    Notes
+    -----
+    The check repeats the rule of the trimming search (:func:`_trial_membership`). The copy
+    keeps the answer when a region writes its next answer into a reusable buffer.
+    """
+    shortcut = getattr(region, "shortcut_trial_membership", None)
+    if shortcut is None:
+        return None
+    raw = shortcut(local, labels)
+    if raw is None:
+        return None
+    raw = np.asarray(raw)
+    if raw.dtype.kind != "b":
+        raise ValueError(
+            "shortcut_trial_membership must return a Boolean mask with one entry per sample"
+        )
+    membership = _binary_labels(raw, local.shape[0], "shortcut_trial_membership").copy()
+    membership.flags.writeable = False
+    return membership
+
+
+def _leanness_exclusions(
+    locals_: Sequence[FloatArray],
+    keep: BoolArray,
+    removal: IntArray,
+    starting: Sequence[CandidateRegion],
+    starting_inside: BoolArray,
+    work: _TrimWork,
+    *,
+    defer: bool,
+    collect_diagnostics: bool,
+    fast_diagnostics: bool,
+    measure_options: MeasureOptions,
+) -> tuple[list[CandidateRegion], list[CutDiagnostics], list[tuple[object, ...]], BoolArray]:
+    """Offer each rejected row to every component and apply the safe cuts of one leanness pass.
+
+    Parameters
+    ----------
+    locals_ : sequence of FloatArray
+        Component-coordinate rows of each component, with the same row count.
+    keep : BoolArray, shape (n_samples,)
+        Rows that leanness keeps.
+    removal : IntArray, shape (n_removals,)
+        Zero-based rows to remove, in order.
+    starting : sequence of CandidateRegion
+        Refreshed component regions at the start of the pass, in layout order.
+    starting_inside : BoolArray, shape (n_samples, n_components)
+        Membership of each row in each starting region. The function does not change it.
+    work : _TrimWork
+        Work counters and unavailable-geometry evidence of the call.
+    defer : bool
+        Collect the cuts of a region with exact proposal masks instead of applying them at each
+        row (see :func:`_component_leanness_pass`).
+    collect_diagnostics, fast_diagnostics : bool
+        As in :func:`_component_leanness_pass`.
+    measure_options : MeasureOptions
+        Measure policy of the retained diagnostics.
+
+    Returns
+    -------
+    regions : list of CandidateRegion
+        Regions after the pass. A deferred component keeps its starting region.
+    diagnostics : list of CutDiagnostics
+        Applied-cut diagnostics, empty when not collected.
+    deferred : list of tuple
+        Collected cuts of each deferred component, empty for the others.
+    inside : BoolArray, shape (n_samples, n_components)
+        Membership of each row after the pass; for a deferred component, the membership that
+        its masks keep.
+
+    Raises
+    ------
+    ValueError
+        If a shortcut membership is malformed or differs from the applied update of its
+        proposal on the current members.
+    """
+    current = list(starting)
+    inside_component = starting_inside.copy()
     diagnostics: list[CutDiagnostics] = []
     inside_all = np.all(inside_component, axis=1)
     inside_all_keep = inside_all & keep
     # Box and hull trials of the current region of each component, keyed by the label bytes:
-    # the trial region (None when rejected or unavailable), its membership, and whether it was
-    # a rejected rank-deficient trial.
-    trials_of: list[dict[bytes, tuple[CandidateRegion | None, BoolArray | None, bool]]] = [
+    # the trial region (None when rejected, unavailable, or decided by a shortcut), its
+    # membership, whether it was a rejected rank-deficient trial, and whether a shortcut
+    # decided it.
+    trials_of: list[dict[bytes, tuple[CandidateRegion | None, BoolArray | None, bool, bool]]] = [
         {} for _ in current
     ]
-    # Deferred cuts of each component, the membership before the pass, and the region of each
-    # component with its deferred cuts so far: the region itself, or a temporary copy.
+    # Deferred cuts of each component, and the region of each component with its deferred
+    # cuts so far: the region itself, or a temporary copy.
     deferred: list[tuple[object, ...]] = [() for _ in current]
-    pass_start_inside = inside_component.copy()
     pass_regions: list[CandidateRegion | _TrialRegion] = list(current)
     for remove_index in removal:
         if not inside_all[remove_index]:
@@ -3013,9 +3290,11 @@ def _component_leanness_pass(
             # applies that proposal (see RegionQuery), so its masks decide the trials without
             # building a region. A region is built only when it is needed below.
             exact_masks = bool(getattr(region, "exact_proposal_masks", False))
-            # Each entry holds a cut, its region (None until built), its removed rows, and its
-            # labels.
-            proposals: list[tuple[object, CandidateRegion | None, BoolArray, BoolArray]] = []
+            # Each entry holds a cut, its region (None until built), its removed rows, its
+            # labels, and the shortcut membership that decided it (None otherwise).
+            proposals: list[
+                tuple[object, CandidateRegion | None, BoolArray, BoolArray, BoolArray | None]
+            ] = []
             if exact_masks:
                 # Every returned mask removes the target row (see _region_removal_proposals),
                 # and it is false outside the component, so it is the removal of its proposal.
@@ -3031,41 +3310,52 @@ def _component_leanness_pass(
                     labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
                     key = labels.tobytes()
                     earlier = trials_of[component].get(key) if reuses_trials else None
+                    shortcut: BoolArray | None
                     if earlier is None:
-                        # The full update of one proposal is its trial, because a safe proposal
-                        # can become the update (see the fallback below). A rank-deficient one is
-                        # rejected.
                         rejected_before = work.rank_deficient_trials
-                        proposal = _apply_region_trimming(
-                            region, local, labels, (cut,), work=work, individual_trial=True
-                        )
-                        actual_inside = (
-                            None if proposal is None else proposal.classify(local).is_inside
-                        )
+                        # The opt-in region shortcut answers first; it builds no region.
+                        shortcut = _shortcut_leanness_membership(region, local, labels)
+                        proposal: CandidateRegion | None = None
+                        actual_inside: BoolArray | None = shortcut
+                        if shortcut is None:
+                            # The full update of one proposal is its trial, because a safe
+                            # proposal can become the update (see the fallback below). A
+                            # rank-deficient one is rejected.
+                            proposal = _apply_region_trimming(
+                                region, local, labels, (cut,), work=work, individual_trial=True
+                            )
+                            actual_inside = (
+                                None if proposal is None else proposal.classify(local).is_inside
+                            )
                         if reuses_trials:
                             trials_of[component][key] = (
                                 proposal,
                                 actual_inside,
                                 work.rank_deficient_trials > rejected_before,
+                                shortcut is not None,
                             )
                     else:
-                        proposal, actual_inside, rank_deficient = earlier
+                        proposal, actual_inside, rank_deficient, from_shortcut = earlier
                         # A repeated rejected trial counts again, as in component trimming. A
                         # repeated unavailable trial has its reason recorded already.
                         work.rank_deficient_trials += int(rank_deficient)
-                    if proposal is None or actual_inside is None or actual_inside[remove_index]:
+                        shortcut = actual_inside if from_shortcut else None
+                    if shortcut is not None:
+                        # Every shortcut answer counts, also a repeated one.
+                        work.leanness_shortcut_trials += 1
+                    if actual_inside is None or actual_inside[remove_index]:
                         continue
                     removed = inside_component[:, component] & ~actual_inside
-                    proposals.append((cut, proposal, removed, labels))
+                    proposals.append((cut, proposal, removed, labels, shortcut))
                 if not proposals:
                     continue
-                candidate_matrix = np.column_stack([removed for _, _, removed, _ in proposals])
+                candidate_matrix = np.column_stack([item[2] for item in proposals])
             perform_removal, trim_removal = _select_leanness_removal(
                 candidate_matrix, inside_all_keep
             )
             if not np.any(trim_removal):
                 continue
-            if exact_masks and defer_updates:
+            if exact_masks and defer:
                 # The masks give the membership; the cuts wait for one update after the pass.
                 performed_indices = np.flatnonzero(perform_removal)
                 work.diagnostics_generated += performed_indices.size
@@ -3091,6 +3381,7 @@ def _component_leanness_pass(
                                 keep,
                                 inside_component[:, component] & ~removed,
                                 before,
+                                measure_options,
                             )
                         )
                 deferred[component] = (
@@ -3128,6 +3419,7 @@ def _component_leanness_pass(
                             else None,
                             removal_masks[:, index],
                             labels,
+                            None,
                         )
                     )
                 performed = proposals
@@ -3137,10 +3429,27 @@ def _component_leanness_pass(
                     for proposal, flag in zip(proposals, perform_removal, strict=True)
                     if flag
                 ]
+                if collect_diagnostics:
+                    # A shortcut answer built no region; the diagnostics read the full update
+                    # of each performed proposal, as for an exact mask.
+                    performed = [
+                        (
+                            cut,
+                            _apply_region_trimming(region, local, labels, (cut,), work=work)
+                            if built is None
+                            else built,
+                            removed,
+                            labels,
+                            shortcut,
+                        )
+                        for cut, built, removed, labels, shortcut in performed
+                    ]
             labels = inside_component[:, component] & ~trim_removal
             updated = _apply_region_trimming(
-                region, local, labels, tuple(cut for cut, _, _, _ in performed)
+                region, local, labels, tuple(item[0] for item in performed)
             )
+            # One per-removal update ran, whatever its outcome (see Notes, "Update counts").
+            work.per_removal_updates += 1
             actual_inside = None if updated is None else updated.classify(local).is_inside
             if (
                 updated is None
@@ -3151,9 +3460,10 @@ def _component_leanness_pass(
                 # Individually safe proposal descriptions need not be safe when combined.
                 # A repeatable safe trial still makes progress without losing kept evidence.
                 performed = performed[:1]
-                first_cut, updated, _, first_labels = performed[0]
+                first_cut, updated, _, first_labels, first_shortcut = performed[0]
                 if updated is None:
-                    # A region with exact masks builds the first safe proposal only now.
+                    # An exact mask or a shortcut answer builds the first safe proposal only
+                    # now.
                     updated = _apply_region_trimming(
                         region, local, first_labels, (first_cut,), work=work
                     )
@@ -3161,10 +3471,18 @@ def _component_leanness_pass(
                     # The update is unavailable; work records why, and the component stays.
                     continue
                 actual_inside = updated.classify(local).is_inside
+                if first_shortcut is not None and not np.array_equal(
+                    inside_component[:, component] & actual_inside,
+                    inside_component[:, component] & first_shortcut,
+                ):
+                    raise ValueError(
+                        "trial_membership or shortcut_trial_membership must match the applied "
+                        "region membership on current members"
+                    )
             component_inside = inside_component[:, component]
             work.diagnostics_generated += len(performed)
             if collect_diagnostics:
-                for performed_cut, performed_region, performed_removed, _ in performed:
+                for performed_cut, performed_region, performed_removed, _, _ in performed:
                     if performed_region is None:
                         continue
                     diagnostics.append(
@@ -3176,6 +3494,7 @@ def _component_leanness_pass(
                             keep,
                             component_inside & ~performed_removed,
                             current,
+                            measure_options,
                         )
                     )
             current[component] = updated
@@ -3185,24 +3504,7 @@ def _component_leanness_pass(
             # The joint membership changes only in this component.
             inside_all &= actual_inside
             pass_regions[component] = updated
-    # Deferred updates: one update per component with all its cuts of the pass (see Notes).
-    for component, cuts in enumerate(deferred):
-        if not cuts:
-            continue
-        local = locals_[component]
-        applied = _apply_region_trimming(
-            current[component], local, inside_component[:, component], cuts, work=work
-        )
-        if applied is None:
-            # The update is unavailable; work records why, and the component stays.
-            continue
-        if not np.array_equal(
-            pass_start_inside[:, component] & applied.classify(local).is_inside,
-            inside_component[:, component],
-        ):
-            raise ValueError(_INEXACT_MASK_MESSAGE)
-        current[component] = applied
-    return tuple(current), tuple(diagnostics)
+    return current, diagnostics, deferred, inside_component
 
 
 def _leanness_diagnostics(
@@ -3213,6 +3515,7 @@ def _leanness_diagnostics(
     keep: BoolArray,
     component_inside: BoolArray,
     regions: Sequence[CandidateRegion | None],
+    measure_options: MeasureOptions,
 ) -> CutDiagnostics:
     """Describe one applied leanness cut with the shared cut-diagnostics fields.
 
@@ -3236,6 +3539,8 @@ def _leanness_diagnostics(
         Membership in the cut component after the cut.
     regions : Sequence[CandidateRegion or None]
         Component regions before the cut. None marks an unavailable temporary copy.
+    measure_options : MeasureOptions
+        Measure policy of the cut measures; component ``i`` uses the seed ``seed + i``.
 
     Returns
     -------
@@ -3248,7 +3553,7 @@ def _leanness_diagnostics(
     if proposal is not None and all(item is not None for item in regions):
         try:
             measures = _product_measures(
-                component, proposal, cast(Sequence[CandidateRegion], regions)
+                component, proposal, cast(Sequence[CandidateRegion], regions), measure_options
             )
         except GeometryUnavailableError:
             # A region without a measure keeps the NaN measures.

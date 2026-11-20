@@ -135,8 +135,16 @@ def _session_record(
             if isinstance(domain.optimization_options, BoxSsoOptions)
             else domain.optimization_options
         ),
+        # A box run keeps the options that it executed apart from the request. A stored-data
+        # result keeps only its effective options, in ``options``.
         "optimization_effective_options": _portable_value(
-            None if session.optimization is None else session.optimization.options
+            None
+            if session.optimization is None
+            else (
+                session.optimization.effective_options
+                if isinstance(session.optimization, BoxOptimizationResult)
+                else session.optimization.options
+            )
         ),
         "optimization_completion": _optimization_completion(session),
         "optimization_initial_rng_state": _portable_value(
@@ -522,8 +530,9 @@ def _stored_rows_arrays(rows: StoredRowsEvaluation) -> dict[str, object]:
 def _optimization_arrays(session: XRaySession) -> dict[str, object]:
     """Return the archive arrays of the accepted optimization.
 
-    The arrays include the candidate box, the iteration count, the options, the completion,
-    the work plan, the generator state, and the per-iteration diagnostics.
+    The arrays include the candidate box, the iteration count, the effective options (what the
+    run executed, not the request), the completion, the work plan, the generator state, and the
+    per-iteration diagnostics.
 
     Parameters
     ----------
@@ -559,7 +568,7 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
         "optimization_candidate_box": optimization.candidate_box.as_array(),
         "optimization_number_iterations": len(iterations),
         "optimization_effective_options_json": json.dumps(
-            _portable_value(optimization.options), allow_nan=False
+            _portable_value(optimization.effective_options), allow_nan=False
         ),
         "optimization_completion_json": json.dumps(
             _optimization_completion(session), allow_nan=False

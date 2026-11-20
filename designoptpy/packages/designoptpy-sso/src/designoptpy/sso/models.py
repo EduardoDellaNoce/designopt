@@ -23,18 +23,24 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designoptpy.core import (
+    DeficitScoringPolicy,
+    DesignEvaluation,
+    DesignEvaluator,
+    RequirementSpace,
+)
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
 
 from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
+from .regions.base import MeasureEstimate, MeasureOptions
 
 if TYPE_CHECKING:
     from ._component_regions import ShapeSamplingControls
@@ -56,6 +62,7 @@ if TYPE_CHECKING:
     )
 
 type Schedule = int | tuple[int, ...]
+type EvaluatorSnapshot = Callable[[DesignEvaluator | Callable[[FloatArray], object]], object]
 _DEFAULT_TOTAL_ITERATIONS = 40
 
 
@@ -1025,55 +1032,85 @@ class DesignLabels(ImmutableArrayRecord):
 class IterationTimings:
     """Wall-clock seconds of each step of one solution space optimization (SSO) iteration.
 
+    ``None`` means that the stage did not run in this iteration. A recorded ``0.0`` is a
+    measured duration. The stages do not overlap, so the sum of the recorded stages is at most
+    ``total``.
+
+    Availability rules, for an accepted exploration batch (not rolled back), a rolled-back
+    exploration batch, a valid consolidation batch below or at its purity target, and an
+    invalid consolidation batch (no acceptable and useful row):
+
+    * ``adapt_growth_rate`` and ``grow`` run in every exploration batch and never in
+      consolidation.
+    * ``generate``, ``evaluate``, ``label``, and ``count`` run in every batch.
+    * ``measure`` runs in every box batch. A component batch measures its regions in every
+      batch except a rolled-back exploration batch, which keeps the measures of the accepted
+      regions; component growth already measures the grown regions.
+    * ``trimming_order`` and ``trim`` run when the batch is accepted and trimmed: an accepted
+      exploration batch, also when every row is acceptable, and a valid consolidation batch
+      below its purity target. A batch that meets ``consolidation_purity`` skips trimming.
+    * ``leanness`` runs under ``LeannessPolicy.ALWAYS`` for an accepted exploration batch and a
+      valid consolidation batch. A component trim that kept its regions, because a trimmed
+      region was unavailable, skips it.
+    * ``convergence`` runs for an accepted exploration batch and a valid consolidation batch.
+    * ``shape`` and ``prepare`` are component stages and always ``None`` in box runs. In
+      component runs, ``prepare`` runs with ``trim``, and ``shape`` runs with ``trim`` when
+      the phase uses shape samples.
+
     Attributes
     ----------
-    adapt_growth_rate : float
-        Seconds spent adapting the growth rate.
-    grow : float
-        Seconds spent growing the candidate region.
-    generate : float
-        Seconds spent generating candidate points.
-    evaluate : float
-        Seconds spent evaluating candidate points.
-    label : float
-        Seconds spent labeling evaluated points.
-    count : float
+    adapt_growth_rate : float or None
+        Seconds of the rollback decision and the growth-rate update of an exploration batch.
+    grow : float or None
+        Seconds spent growing the candidate region. Component growth includes the measurement
+        of the grown regions.
+    generate : float or None
+        Seconds spent generating candidate points, including padding rows and the sampler
+        output checks.
+    evaluate : float or None
+        Seconds of the evaluator call and its output checks.
+    label : float or None
+        Seconds spent converting deficits to labels and scores.
+    count : float or None
         Seconds spent counting label occurrences.
-    shape : float
-        Seconds spent generating boundary-shape samples.  Component runs only.
-    prepare : float
-        Seconds spent assembling the trimming sample set.  Component runs only.
-    trimming_order : float
-        Seconds spent computing the removal order.
-    trim : float
+    shape : float or None
+        Seconds spent generating boundary-shape samples. Component runs only.
+    prepare : float or None
+        Seconds spent assembling the trimming sample set: reused, padding, and shape rows.
+        Component runs only.
+    trimming_order : float or None
+        Seconds spent computing the removal order of the trimming search. When a component
+        trimmer raises because a trimmed region has no measure, its order time is part of
+        ``trim``, and ``trimming_order`` is ``None``.
+    trim : float or None
         Seconds spent trimming the candidate region: the check of the removal order, the
         trimming function, and the checks of its result. The removal order itself and the
         leanness pass are not included.
-    leanness : float
+    leanness : float or None
         Seconds spent applying the iteration leanness pass, with its own order. The
         measurement of the lean region counts in ``measure``.
-    measure : float
-        Seconds spent measuring the candidate region, including the lean region after
-        an iteration leanness pass.
-    convergence : float
-        Seconds spent checking convergence.
+    measure : float or None
+        Seconds spent measuring the candidate region outside growth and outside the trimming
+        search, including the lean region after an iteration leanness pass.
+    convergence : float or None
+        Seconds spent checking convergence: the geometry comparison and the purity test.
     total : float
-        Total iteration wall-clock time in seconds.
+        Total iteration wall-clock time in seconds. Always measured.
     """
 
-    adapt_growth_rate: float = 0.0
-    grow: float = 0.0
-    generate: float = 0.0
-    evaluate: float = 0.0
-    label: float = 0.0
-    count: float = 0.0
-    shape: float = 0.0
-    prepare: float = 0.0
-    trimming_order: float = 0.0
-    trim: float = 0.0
-    leanness: float = 0.0
-    measure: float = 0.0
-    convergence: float = 0.0
+    adapt_growth_rate: float | None = None
+    grow: float | None = None
+    generate: float | None = None
+    evaluate: float | None = None
+    label: float | None = None
+    count: float | None = None
+    shape: float | None = None
+    prepare: float | None = None
+    trimming_order: float | None = None
+    trim: float | None = None
+    leanness: float | None = None
+    measure: float | None = None
+    convergence: float | None = None
     total: float = 0.0
 
 
@@ -1107,6 +1144,32 @@ class TrimmingTimings:
     propose: float = 0.0
     rank: float = 0.0
     apply: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class FinalizationTimings:
+    """Wall-clock seconds of the final processing of one solution space optimization (SSO) run.
+
+    Final processing starts after the last iteration of the phase loops. It applies the final
+    leanness when the policy asks for it, checks the retained useful evidence (the witness
+    check), classifies the stop, and measures the returned geometry. Iteration records do not
+    contain this work.
+
+    Attributes
+    ----------
+    leanness : float or None, default=None
+        Seconds of the final leanness pass, including its removal order. ``None`` means that
+        final leanness did not run: the policy is ``never``, or the run has no accepted
+        evaluated evidence. A recorded ``0.0`` is a measured duration.
+    total : float, default=0.0
+        Seconds from the end of the phase loops until the final record is built: the final
+        leanness, the witness check, the stop classification, and the final measures (for
+        component runs also the final measure estimates and the final geometry evidence).
+        ``total`` includes ``leanness``.
+    """
+
+    leanness: float | None = None
+    total: float = 0.0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1179,7 +1242,14 @@ class SsoIterationRecord(ImmutableArrayRecord):
     trimming_passes_completed : int | None
         Number of evaluated order/anchor passes, when a search was performed.
     residual_exclusions : int | None
-        Requested excluded rows remaining inside the selected search result.
+        Requested excluded rows remaining inside the selected search result. The count
+        describes the trimmed geometry before iteration leanness.
+    residual_exclusion_indices : IntArray | None
+        Zero-based rows that ``residual_exclusions`` counts, ascending, as ``int64``. The rows
+        index the trimming input of the iteration: the batch rows of a box run, and the
+        trimming rows of a component run in the order that the trimmer received them (reused,
+        batch, shape, and padding rows). Its length equals ``residual_exclusions``. ``None``
+        when no trimming search ran.
     """
 
     phase: OptimizationPhase
@@ -1207,6 +1277,20 @@ class SsoIterationRecord(ImmutableArrayRecord):
     residual_exclusions: int | None = None
     growth_rate_update: GrowthRateUpdate | None = None
     growth_rate_after_rollback: float | None = None
+    residual_exclusion_indices: IntArray | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether the trimming search left no requested exclusion inside.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when no trimming search ran.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1298,8 +1382,25 @@ class ComponentIterationRecord(SsoIterationRecord):
         incomplete. Zero when the iteration did not trim.
     leanness_rank_deficient_trials : int
         Individual leanness proposals that leanness rejected for the same reason. The count
-        covers the iteration leanness. The last record also counts the final leanness, as its
-        candidate counts do. Zero when no leanness ran.
+        covers the iteration leanness only; the final leanness has its own record
+        (``ComponentOptimizationResult.final_leanness``). Zero when no leanness ran.
+    leanness_shortcut_trials : int
+        Leanness trials whose membership came from a region shortcut without the full trial
+        update, such as ``ConvexHullRegion(fast_trial_membership=True)``. A repeated trial that
+        reuses such a membership counts again. Zero when no leanness ran or no region enables
+        a shortcut. A complete leanness search with a positive count relied on the shortcuts.
+    leanness_combined_updates : int or None
+        Combined updates that the iteration leanness ran after its last exclusion: one per
+        component with exact proposal masks and collected cuts, in component order, including
+        an update whose check failed. Only ``defer_leanness_updates=True`` runs them. ``None``
+        when the iteration ran no leanness.
+    leanness_per_removal_updates : int or None
+        Updates of the combined safe proposals of one rejected row and component that the
+        iteration leanness ran, whatever their outcome, in a discarded deferred pass and in the
+        repeated pass. ``None`` when the iteration ran no leanness.
+    leanness_combined_update_fallbacks : int or None
+        1 when a combined update failed its check, so the leanness pass repeated its exclusions
+        with per-removal updates; else 0. ``None`` when the iteration ran no leanness.
     trimming_timings : TrimmingTimings | None
         Seconds of the propose, rank, and apply steps of the trimming search. ``None`` when
         the iteration did not trim or the trimming function does not report the steps, such
@@ -1345,6 +1446,55 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_timings: TrimmingTimings | None = None
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    leanness_shortcut_trials: int = 0
+    leanness_combined_updates: int | None = None
+    leanness_per_removal_updates: int | None = None
+    leanness_combined_update_fallbacks: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ComponentFinalLeanness:
+    """Work and evidence of the final leanness pass of one component SSO run.
+
+    The final leanness runs once after the phase loops, under ``LeannessPolicy.ALWAYS`` or
+    ``END_ONLY``, on the latest accepted evidence. Its work is not part of any iteration record.
+    The sum of the iteration records and this record gives the leanness work of the run.
+
+    Attributes
+    ----------
+    search_complete : bool
+        False when a leanness proposal or update was unavailable, so the pass kept geometry
+        that a complete search could have removed.
+    shortcut_trials : int
+        Leanness trials whose membership came from a region shortcut.
+    rank_deficient_trials : int
+        Leanness proposals rejected because their inside evidence cannot span a
+        full-dimensional hull.
+    combined_updates, per_removal_updates, combined_update_fallbacks : int
+        Leanness update counts with the definitions of
+        :class:`ComponentIterationRecord`.
+    candidates_proposed, candidates_completed : int
+        Proposed leanness cut descriptions and considered candidate cuts.
+    diagnostics_generated : int
+        Applied-cut diagnostic count, also when the history is not retained.
+    trimming_diagnostics : tuple[CutDiagnostics, ...], default=()
+        One description per applied cut when ``save_trimming_diagnostics`` is True.
+    trimming_geometry_evidence : tuple[GeometryEvidence, ...], default=()
+        Reasons why the pass could not represent requested geometry. Nonempty evidence makes
+        ``search_complete`` false.
+    """
+
+    search_complete: bool
+    shortcut_trials: int
+    rank_deficient_trials: int
+    combined_updates: int
+    per_removal_updates: int
+    combined_update_fallbacks: int
+    candidates_proposed: int
+    candidates_completed: int
+    diagnostics_generated: int
+    trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
+    trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1361,7 +1511,30 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     design_space : Box
         Lower and upper bounds for each design coordinate.
     options : CommonSsoOptions
-        Validated or pending scoped workflow options.
+        Requested options: the validated options record of the call, unchanged. Edit it to
+        configure a new run.
+    effective_options : CommonSsoOptions or None, default=None
+        Options that the run executed, from :meth:`CommonSsoOptions.effective_options`: the
+        phase iteration limits and their total, the phase sample schedules, and the clipped
+        initial growth rate are stated explicitly. ``options`` is the request;
+        ``effective_options`` is what ran. The optimizers always fill it; ``None`` appears only
+        in a hand-built result.
+    evaluator_snapshot : object or None, default=None
+        Value that ``CommonSsoOptions.evaluator_snapshot`` returned before the first batch,
+        kept without a copy. ``None`` when the option is not set.
+    operation_summary : SsoOperationSummary or None, default=None
+        Evaluated rows and batches of each phase and the independent exhaustion, purity,
+        convergence, invalid-batch, and incomplete-search facts of the run. The optimizers
+        always fill it, also without retained history; ``None`` appears only in a hand-built
+        result.
+    finalization_timings : FinalizationTimings or None, default=None
+        Seconds of the final processing after the phase loops, with the final leanness
+        separate. ``None`` appears only in a hand-built result.
+    elapsed_seconds : float or None, default=None
+        Wall-clock seconds of the whole run, measured with :func:`time.perf_counter`: from the
+        start of the run, after the first argument checks, to the end of final processing. It
+        is at least the sum of the iteration totals plus ``finalization_timings.total``.
+        ``None`` appears only in a hand-built result.
     initial_rng_state : Mapping[str, Any]
         ``bit_generator.state`` of the run's random number generator (RNG) before the first
         draw. A bit generator is the NumPy object that produces the raw random bits of a
@@ -1396,6 +1569,13 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SsoIterationRecord, ...]
     has_useful_retained_evidence: bool = field(default=False, kw_only=True)
+    effective_options: CommonSsoOptions | None = field(default=None, kw_only=True)
+    evaluator_snapshot: object | None = field(
+        default=None, kw_only=True, metadata={"immutable": "opaque"}
+    )
+    operation_summary: SsoOperationSummary | None = field(default=None, kw_only=True)
+    finalization_timings: FinalizationTimings | None = field(default=None, kw_only=True)
+    elapsed_seconds: float | None = field(default=None, kw_only=True)
 
 
 class SsoTerminationReason(StrEnum):
@@ -1467,6 +1647,81 @@ class SsoTerminationReason(StrEnum):
     ITERATION_LIMIT = "iteration-limit"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SsoOperationSummary:
+    """Work counts and independent run facts of one solution space optimization (SSO) run.
+
+    An evaluated batch is a batch whose rows reached the evaluator. A batch that an
+    evaluation cap or a work limit stopped before evaluation is not an evaluated batch. A cap
+    that is ``None`` is never exhausted.
+
+    Attributes
+    ----------
+    total_evaluations, exploration_evaluations, consolidation_evaluations : int
+        Evaluated design rows of the run and of each phase.
+    exploration_iterations, consolidation_iterations : int
+        Evaluated batches of each phase.
+    total_budget_exhausted : bool
+        ``total_evaluations`` reached ``maximum_function_evaluations``, or that cap refused a
+        scheduled batch in either phase.
+    exploration_budget_exhausted : bool
+        ``exploration_evaluations`` reached ``maximum_exploration_evaluations``, or that cap
+        refused an exploration batch.
+    consolidation_budget_exhausted : bool
+        ``consolidation_evaluations`` reached ``maximum_consolidation_evaluations``, or that cap
+        refused a consolidation batch.
+    exploration_iterations_exhausted, consolidation_iterations_exhausted : bool
+        The evaluated batches of the phase reached its effective iteration limit
+        (:meth:`CommonSsoOptions.phase_iterations`). A zero limit counts as exhausted.
+    purity_satisfied : bool
+        The last evaluated consolidation batch met ``consolidation_purity``. False for an
+        invalid batch and for a run without an evaluated consolidation batch.
+    converged_exploration : bool
+        Exploration stopped at its convergence criterion.
+    converged_consolidation : bool
+        The purity test stopped consolidation early, which needs
+        ``fixed_consolidation_iterations=False``.
+    last_batch_invalid : bool
+        The latest evaluated batch of either phase had no row that is both acceptable and
+        useful. False for a run without an evaluated batch.
+    trimming_search_incomplete : bool
+        A trimming search of an iteration stopped at a work limit: the pass cap
+        ``maximum_trimming_passes``, or, in a component search, a geometry work limit
+        (evidence with status ``work-limit``). The built-in component trimmer reports a pass
+        cap that refused a further requested pass (``ComponentTrimResult.stopped_at_pass_cap``).
+        A custom component trimmer that does not report it counts as stopped at the pass cap
+        when its search is incomplete and completed ``maximum_trimming_passes`` passes. A search
+        that is incomplete only because of unavailable geometry does not set the flag;
+        ``geometry-unavailable`` in ``termination_reasons`` records that fact. Final leanness
+        is not an iteration search, so it does not set the flag.
+
+    Notes
+    -----
+    The flags are independent facts. For example, a run with fixed consolidation iterations
+    can meet the consolidation purity in its last batch and exhaust its consolidation
+    iterations at the same time. A run status names one fact in a priority order, so
+    ``termination_reasons`` can omit a fact that this record keeps. For example, the
+    exploration cap names the run only without a consolidation phase, but
+    ``exploration_budget_exhausted`` is set whenever the cap was reached or refused a batch.
+    """
+
+    total_evaluations: int
+    exploration_evaluations: int
+    consolidation_evaluations: int
+    exploration_iterations: int
+    consolidation_iterations: int
+    total_budget_exhausted: bool
+    exploration_budget_exhausted: bool
+    consolidation_budget_exhausted: bool
+    exploration_iterations_exhausted: bool
+    consolidation_iterations_exhausted: bool
+    purity_satisfied: bool
+    converged_exploration: bool
+    converged_consolidation: bool
+    last_batch_invalid: bool
+    trimming_search_incomplete: bool
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxOptimizationResult(SsoOptimizationResult):
     """Final box candidate and its complete typed optimization trace.
@@ -1475,6 +1730,8 @@ class BoxOptimizationResult(SsoOptimizationResult):
     ----------
     candidate_box : Box
         Final candidate box, after the configured final leanness.
+    options, effective_options : BoxSsoOptions
+        Requested and executed box options (see :class:`SsoOptimizationResult`).
     iterations : tuple[BoxIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
@@ -1507,6 +1764,8 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     component_indices : tuple[IntArray, ...]
         Zero-based design-variable indices for each candidate region, in the
         same component order as ``candidate_regions``.
+    options, effective_options : ComponentSsoOptions
+        Requested and executed component options (see :class:`SsoOptimizationResult`).
     iterations : tuple[ComponentIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
@@ -1520,15 +1779,33 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
-        Returned component measures in layout order, when all are available.
+        Returned component measures in layout order, when all are available. A region with
+        ``estimate_measure`` gives the value of its entry in ``final_measure_estimates``, with
+        the seed ``measure_options.seed + i`` of component ``i``. The ``measure`` property of
+        a region always uses :data:`~designoptpy.sso.regions.MEASURE_ESTIMATION_SEED`, so for
+        a component after the first it can differ from this value within the sampling error.
+    final_measure_estimates : tuple[MeasureEstimate | None, ...]
+        Measure evidence of each returned region, in layout order: the estimate with its
+        sample count, seed, standard error, and Wilson intervals (see
+        :class:`~designoptpy.sso.regions.MeasureEstimate`). ``None`` for a region without
+        ``estimate_measure``, such as a box or hull region, which computes its measure
+        exactly. Empty in a hand-built result.
     final_geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary reconstruction status of each returned component. This is
         separate from a repeatable Monte Carlo measure estimate. Incomplete
         boundary work preserves the region and its available measure estimate.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
-        Trimming and leanness failures retained across all executed iterations.
-        An unavailable proposal leaves its trim incomplete. The run keeps the safe regions
-        and continues.
+        Trimming and leanness failures retained across all executed iterations and the final
+        leanness. An unavailable proposal leaves its trim incomplete. The run keeps the safe
+        regions and continues.
+    final_leanness : ComponentFinalLeanness or None
+        Work and evidence of the final leanness pass, or ``None`` when it did not run (policy
+        ``never``, or no accepted evidence).
+    leanness_combined_updates, leanness_per_removal_updates : int or None
+        Run totals of the leanness update counts: the sums over the iteration records and
+        ``final_leanness``. ``None`` when no leanness ran.
+    leanness_combined_update_fallbacks : int or None
+        Run total of the leanness fallbacks, with the same rule.
     sampler_proposals, sampler_batches : int
         Sampler work of the whole run, summed in each sampler's declared units. A candidate
         sampler reports component-region membership tests; padding supplements report
@@ -1548,6 +1825,11 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
     sampler_proposals: int = 0
     sampler_batches: int = 0
+    final_measure_estimates: tuple[MeasureEstimate | None, ...] = ()
+    final_leanness: ComponentFinalLeanness | None = None
+    leanness_combined_updates: int | None = None
+    leanness_per_removal_updates: int | None = None
+    leanness_combined_update_fallbacks: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -1618,8 +1900,16 @@ class CommonSsoOptions:
     leanness_orderer : TrimmingOrderStrategy or None
         Custom removal-order function of the iteration and final leanness passes, independent
         of ``trimming_orderer``. A custom trimming order therefore does not change leanness.
-        The function receives ``mode=TrimmingOrderMode.SCORE_ASCENDING``. ``None`` selects
-        :func:`~designoptpy.sso.trimming_order`, so the default leanness order is ascending.
+        The function receives ``mode=leanness_order`` and may ignore it. ``None`` selects
+        :func:`~designoptpy.sso.trimming_order`.
+    evaluator_snapshot : callable or None, default=None
+        Function that records evaluator values in the run record. The run calls it once, as
+        ``evaluator_snapshot(evaluator)``, after input validation and before the first batch,
+        also when no batch runs. The result keeps the returned value unchanged, without a
+        copy, in ``evaluator_snapshot``. ``None`` records no value. An error of the function
+        propagates. The run copies no other evaluator state. A value that is neither callable
+        nor ``None`` raises ``TypeError``. Batch tables have no text form for it; pass the
+        function in the fixed options.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
         uses a total of 40. The total only allocates the phase limits that are not given:
@@ -1682,6 +1972,14 @@ class CommonSsoOptions:
         descending score orders. Equal scores
         preserve their original sample order in both directions. The better outcome
         is kept.
+    leanness_order : TrimmingOrderMode, default=TrimmingOrderMode.SCORE_ASCENDING
+        Order in which the iteration and final leanness passes try to remove the rows that are
+        not useful, independent of ``trimming_order``. ``SCORE_ASCENDING`` tries the lowest
+        score first, ``SCORE_DESCENDING`` the highest first, and ``RANDOM`` a permutation drawn
+        from the run generator, so later draws of the run change. The exact value text, such
+        as ``"score-descending"``, is also accepted. Leanness runs one order, so
+        ``SCORE_ASCENDING_THEN_DESCENDING`` raises ``ValueError``. Sorts are stable: equal
+        scores keep their row order.
     save_geometry_change : bool, default=False
         Compute and record the boundary comparison of every accepted exploration batch, also
         under fixed iterations and, in component runs, for batches that cannot converge.
@@ -1808,9 +2106,11 @@ class CommonSsoOptions:
     fixed_exploration_iterations: bool = True
     fixed_consolidation_iterations: bool = True
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    leanness_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
     leanness_orderer: TrimmingOrderStrategy | None = None
+    evaluator_snapshot: EvaluatorSnapshot | None = None
     # Retention controls; each one retains one iteration-record field.
     save_evaluated_samples: bool = False
     save_evaluation_metadata: bool = False
@@ -1849,6 +2149,8 @@ class CommonSsoOptions:
         # be ignored without adaptive growth. Batch tables map the policy names to functions.
         if self.growth_adaptation is not None and not callable(self.growth_adaptation):
             raise TypeError("growth_adaptation must be callable or None")
+        if self.evaluator_snapshot is not None and not callable(self.evaluator_snapshot):
+            raise TypeError("evaluator_snapshot must be callable or None")
         object.__setattr__(
             self,
             "requirement_space",
@@ -1864,6 +2166,16 @@ class CommonSsoOptions:
             "trimming_order",
             _coerce_enum(self.trimming_order, TrimmingOrderMode),
         )
+        object.__setattr__(
+            self,
+            "leanness_order",
+            _coerce_enum(self.leanness_order, TrimmingOrderMode),
+        )
+        # Leanness runs one pass with one order, so a two-order mode has no meaning there.
+        if self.leanness_order is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING:
+            raise ValueError(
+                "leanness_order must give one order: score-ascending, score-descending, or random"
+            )
         # A Boolean passes the range checks as 1 or 0, so it is rejected first.
         for name in (
             "growth_rate",
@@ -2040,6 +2352,76 @@ class CommonSsoOptions:
             assert consolidation is not None
             return max(0, total - consolidation), consolidation
         return exploration, max(0, total - exploration)
+
+    def effective_options(self) -> Self:
+        """Return the options that a run executes, with every derived setting stated.
+
+        No call-time inputs.
+
+        A run derives some settings from others when it starts. This method applies the same
+        rules and returns a validated record of the same class:
+
+        1. The phase iteration limits are those of :meth:`phase_iterations`.
+        2. ``maximum_iterations`` is the sum of the two phase limits.
+        3. ``exploration_samples`` and ``consolidation_samples`` are the phase schedules: the
+           phase setting, or ``number_samples`` when the phase has none. A schedule keeps its
+           stored form, an integer or a tuple.
+        4. ``number_samples`` becomes ``c`` when both phase schedules state one constant count
+           ``c``, each as the integer ``c`` or the one-entry tuple ``(c,)``. Otherwise it keeps
+           its value.
+        5. With ``adaptive_growth=True``, ``growth_rate`` is clipped to
+           ``[minimum_growth_rate, maximum_growth_rate]``, as the run clips its first rate.
+
+        Every other field keeps its value, and a function keeps its identity.
+
+        Returns
+        -------
+        Self
+            New record of the same options class, validated by its ``__post_init__``. Resolving
+            the result again gives an equal record, so the rules are idempotent.
+
+        Notes
+        -----
+        The requested options (``result.options``) state what the caller asked for. The
+        effective options (``result.effective_options``) state what the run executed. The
+        effective record is a record, not a template for a new run: its explicit phase limits
+        and phase schedules take precedence over a later edit of ``maximum_iterations`` or
+        ``number_samples``. To configure a new run, edit the requested options.
+
+        Rule 4 restates only one constant count. A schedule with several entries has no single
+        count to restate, and the phase fields already state every executed schedule, so no
+        executed setting is lost. :class:`ComponentSsoOptions` needs no extra rule for its
+        shape types: a set ``shape_type`` already replaces both phase shape types when the
+        record is created.
+
+        Examples
+        --------
+        >>> effective = BoxSsoOptions(maximum_iterations=7, growth_rate=0.5).effective_options()
+        >>> effective.maximum_exploration_iterations, effective.maximum_consolidation_iterations
+        (3, 4)
+        >>> effective.number_samples, effective.exploration_samples, effective.growth_rate
+        (100, 100, 0.2)
+        """
+        exploration, consolidation = self.phase_iterations()
+        exploration_samples = self._phase_schedule(OptimizationPhase.EXPLORATION)
+        consolidation_samples = self._phase_schedule(OptimizationPhase.CONSOLIDATION)
+        counts = {_constant_count(exploration_samples), _constant_count(consolidation_samples)}
+        common = counts.pop() if len(counts) == 1 else None
+        growth_rate = (
+            float(np.clip(self.growth_rate, self.minimum_growth_rate, self.maximum_growth_rate))
+            if self.adaptive_growth
+            else self.growth_rate
+        )
+        return replace(
+            self,
+            maximum_exploration_iterations=exploration,
+            maximum_consolidation_iterations=consolidation,
+            maximum_iterations=exploration + consolidation,
+            exploration_samples=exploration_samples,
+            consolidation_samples=consolidation_samples,
+            number_samples=self.number_samples if common is None else common,
+            growth_rate=growth_rate,
+        )
 
     def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
         """Return the effective sample schedule for ``phase``.
@@ -2274,6 +2656,17 @@ class ComponentSsoOptions(CommonSsoOptions):
         Scoped geometric comparison cell, planar-combination, and solve limits, and the
         comparison rounding precision, used for convergence, repeatable trimming ties, and
         custom-result containment.
+    measure_options : MeasureOptions, default=MeasureOptions()
+        Monte Carlo measure policy of every component measurement of the run: the initial,
+        grown, trimmed, lean, and final regions, and the measures inside the built-in trimmer.
+        A region with ``estimate_measure`` (planar and corner regions) is measured with it;
+        another region gives its exact ``measure``. Component ``i`` (zero-based) uses the seed
+        ``measure_options.seed + i``, so the components draw independent samples. The default
+        reproduces the ``measure`` property for component 0; components after the first then
+        differ from the property within the sampling error. A custom trimmer receives the
+        options in ``ComponentTrimmingControls.measure_options``. Batch tables have no text
+        form for it; pass a :class:`~designoptpy.sso.regions.MeasureOptions` in the fixed
+        options.
     save_trimming_diagnostics : bool, default=False
         If true, each iteration record keeps one cut description per applied trimming and
         leanness cut. Memory grows with the number of applied cuts and the
@@ -2288,9 +2681,12 @@ class ComponentSsoOptions(CommonSsoOptions):
         rows are not useful. Tradeoff: the redundancy count advances once per pass, so the
         detailed redundancy proof runs less often and a region can keep redundant cuts longer.
         The stored cuts, the evidence rows, and the Monte Carlo sample count of the measure
-        can differ, so the measures and later iterations can differ. An unavailable update
-        keeps the component unchanged for the whole pass; it has no fallback to the first safe
-        cut. Other regions keep one update per row.
+        can differ, so the measures and later iterations can differ. Each combined update is
+        checked: it must be available, and the starting members inside the updated region must
+        be exactly the rows that the masks keep. The first failed check makes the pass repeat
+        its exclusions with one update per row and component from the same starting regions,
+        which can fall back to the first safe cut of a row; the records count the fallback in
+        ``leanness_combined_update_fallbacks``. Other regions keep one update per row.
     fast_leanness_diagnostics : bool, default=False
         With ``save_trimming_diagnostics``, leanness builds the region of each retained cut of
         a planar region as a trial copy without the detailed redundancy proof, as trimming
@@ -2333,6 +2729,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         Callable[[tuple[CandidateRegion, ...], tuple[CandidateRegion, ...]], float] | None
     ) = None
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
+    measure_options: MeasureOptions = field(default_factory=MeasureOptions)
     save_trimming_diagnostics: bool = False
     defer_leanness_updates: bool = False
     fast_leanness_diagnostics: bool = False
@@ -2355,6 +2752,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
+        if not isinstance(self.measure_options, MeasureOptions):
+            raise TypeError("measure_options must be MeasureOptions")
         if self.geometry_change is not None and not callable(self.geometry_change):
             raise TypeError("geometry_change must be callable or None")
         object.__setattr__(
@@ -2494,6 +2893,25 @@ def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False)
         raise ValueError(f"{name} must contain {qualifier} integers")
 
 
+def _constant_count(schedule: Schedule) -> int | None:
+    """Return the one count that a schedule states for every iteration, or None.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Validated integer schedule.
+
+    Returns
+    -------
+    int or None
+        ``c`` for the integer ``c`` or the one-entry tuple ``(c,)``. ``None`` for a tuple with
+        several entries, also when the entries are equal.
+    """
+    if isinstance(schedule, int):
+        return schedule
+    return schedule[0] if len(schedule) == 1 else None
+
+
 def _schedule_value(schedule: Schedule, iteration: int) -> int:
     """Return a schedule entry, repeating the final entry when necessary.
 
@@ -2570,8 +2988,9 @@ class BoxRunMetrics(ImmutableArrayRecord):
     function, normalized measures and change ratios are dimensionless, and all time series
     are in seconds. Per-design-variable series have shape ``(n_iterations, n_variables)``.
 
-    Change ratios divide each iteration by its predecessor. The first iteration has a zero
-    predecessor. The first entry is therefore ``inf`` (or ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. A ratio is NaN where the
+    predecessor is zero, NaN, or infinite, or where the quotient is not finite. The first
+    iteration has a zero predecessor, so the first entry is NaN.
 
     Attributes
     ----------
@@ -2656,13 +3075,24 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Per-iteration seconds spent counting label occurrences.
     time_elapsed_measure : FloatArray
         Per-iteration seconds spent measuring the candidate region.
+    time_elapsed_trimming_order : FloatArray
+        Per-iteration seconds spent computing the removal order.
     time_elapsed_trim : FloatArray
         Per-iteration seconds spent trimming the candidate region.
+    time_elapsed_leanness : FloatArray
+        Per-iteration seconds spent applying the leanness pass.
     time_elapsed_convergence : FloatArray
         Per-iteration seconds spent checking convergence.
     time_elapsed_iteration : FloatArray
         Total per-iteration wall-clock seconds; ``cumulative_time`` is its
         cumulative sum.
+
+    Notes
+    -----
+    Every ``time_elapsed_*`` stage series holds NaN in the rows of iterations that did not run
+    the stage (``None`` in :class:`IterationTimings`), so each row keeps its iteration
+    position. A ``0.0`` is a measured duration. The iteration total is always measured, so
+    ``time_elapsed_iteration`` and ``cumulative_time`` hold no NaN.
     """
 
     phase: tuple[OptimizationPhase, ...]
@@ -2705,6 +3135,8 @@ class BoxRunMetrics(ImmutableArrayRecord):
     time_elapsed_trim: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_convergence: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_iteration: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -2736,13 +3168,11 @@ class ComponentRunMetrics(BoxRunMetrics):
     ratio_component_measure_change_after_trim : FloatArray
         Iteration-over-iteration ratio of the post-trim component measures.
     time_elapsed_shape : FloatArray
-        Per-iteration seconds spent generating boundary-shape samples.
+        Per-iteration seconds spent generating boundary-shape samples; NaN where the
+        iteration built no shape rows.
     time_elapsed_prepare : FloatArray
-        Per-iteration seconds spent assembling the trimming sample set.
-    time_elapsed_trimming_order : FloatArray
-        Per-iteration seconds spent computing the removal order.
-    time_elapsed_leanness : FloatArray
-        Per-iteration seconds spent applying the leanness pass.
+        Per-iteration seconds spent assembling the trimming sample set; NaN where the
+        iteration did not trim.
 
     Notes
     -----
@@ -2772,5 +3202,3 @@ class ComponentRunMetrics(BoxRunMetrics):
     )
     time_elapsed_shape: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_prepare: FloatArray = field(default_factory=_empty_float_series)
-    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
-    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)

@@ -36,6 +36,7 @@ from designoptpy.sso import (
     CutDiagnostics,
     GeometryWorkPolicy,
     LeannessPolicy,
+    MeasureOptions,
     OptimizationPhase,
     PlanarCut,
     PlanarRegion,
@@ -2922,3 +2923,27 @@ def test_parsed_table_cases_run_like_a_table_path(tmp_path: Path) -> None:
         rng=7,
     )
     assert len(result.metrics) == 1
+
+
+def test_component_measure_options_are_a_field_not_callback_keywords() -> None:
+    """A component ``measure_options`` entry sets the measure policy field.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    ``measure`` names a configured box function, so a name ``<field>_options`` usually binds
+    keywords to that function. ``measure_options`` is also a field of the component options
+    record, and a field takes precedence over the keyword rule. A box record has no such
+    field, so there the name keeps binding keywords to the box ``measure`` function.
+
+    Regression: the batch reader rejects the component measure policy.
+    """
+    options = sso_stochastic_options("component", measure_options=MeasureOptions(seed=3))
+    assert isinstance(options, ComponentSsoOptions)
+    assert options.measure_options.seed == 3

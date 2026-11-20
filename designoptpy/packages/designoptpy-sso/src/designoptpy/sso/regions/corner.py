@@ -920,6 +920,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     measure_maximum_cells: int = 100_000
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
+    # Exact cell measure of the cuts, computed once: a one-entry tuple whose value is None when
+    # the cells exceed their cap or their arithmetic is unavailable; None until computed.
+    _exact_measure_cache: tuple[float | None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     _sampling_box_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
     # Whether the face search of the cached sampling box completed every slice test.
     _sampling_box_complete: bool = field(default=False, init=False, repr=False, compare=False)
@@ -1189,9 +1194,20 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         """
         exact = None
         if self.cuts and (self.definition is not None or self.sampling_bounds is not None):
-            exact = _exact_corner_measure(
-                self.membership_box, self.cuts, self.measure_maximum_cells
-            )
+            # The cell measure depends only on the read-only geometry, so it is computed once.
+            # Component SSO measures a region several times per iteration.
+            if self._exact_measure_cache is None:
+                object.__setattr__(
+                    self,
+                    "_exact_measure_cache",
+                    (
+                        _exact_corner_measure(
+                            self.membership_box, self.cuts, self.measure_maximum_cells
+                        ),
+                    ),
+                )
+            assert self._exact_measure_cache is not None
+            exact = self._exact_measure_cache[0]
         return _estimate_measure(self, number_samples, seed, confidence_level, refresh, exact)
 
     def classify(

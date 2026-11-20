@@ -22,7 +22,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
-from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
@@ -30,6 +30,7 @@ from ._sample_contracts import _points, _trim_inputs
 from ._workflow_policy import (
     _classify_termination,
     _clip_growth_rate,
+    _operation_summary,
     _update_growth_rate,
     _validate_trimming_work,
 )
@@ -49,6 +50,7 @@ from .models import (
     BoxRunMetrics,
     BoxSsoOptions,
     DesignLabels,
+    FinalizationTimings,
     GrowthRateUpdate,
     IterationTimings,
     LeannessPolicy,
@@ -64,14 +66,33 @@ _LOGGER = logging.getLogger(__name__)
 BoxMeasure = Callable[[Box, float | None], float]
 
 
-@dataclass(frozen=True, slots=True)
-class BoxTrimResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class BoxTrimResult(ImmutableArrayRecord):
     """Selected box/measure and diagnostics that report actual bounded-search work.
 
     Iteration yields the selected box and measure for geometric callers.
     Search completeness and residual requested exclusions are separate facts;
     neither establishes unsampled feasibility. Omitted configured function search
-    facts are ``None`` rather than fabricated completed work.
+    facts are ``None`` rather than fabricated completed work. The record stores its array
+    as a read-only copy and compares values exactly.
+
+    Attributes
+    ----------
+    candidate_box : Box
+        Selected box.
+    measure : float
+        Measured objective of ``candidate_box``.
+    passes_completed : int or None, default=None
+        Evaluated order and anchor passes, or ``None`` when the producer did not report them.
+    search_complete : bool or None, default=None
+        Whether every requested pass ran, or ``None`` when not reported.
+    residual_exclusions : int or None, default=None
+        Requested exclusions (rows listed in any removal order) that remain inside
+        ``candidate_box``. Box membership includes the boundary.
+    residual_exclusion_indices : IntArray or None, default=None
+        Zero-based rows of the trimming input that ``residual_exclusions`` counts, in
+        ascending order, as ``int64``. Its length equals ``residual_exclusions`` when both are
+        available. ``None`` when the producer did not report the rows.
     """
 
     candidate_box: Box
@@ -79,6 +100,23 @@ class BoxTrimResult:
     passes_completed: int | None = None
     search_complete: bool | None = None
     residual_exclusions: int | None = None
+    residual_exclusion_indices: IntArray | None = None
+
+    @property
+    def all_requested_exclusions_removed(self) -> bool | None:
+        """Return whether no requested exclusion remains inside the selected box.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool or None
+            ``residual_exclusions == 0``, or ``None`` when the count is unavailable. An empty
+            removal order requests nothing, so it gives True. Inclusive boundaries, a slack of
+            one, or rows that share coordinates with viable rows can leave an exclusion
+            inside.
+        """
+        return None if self.residual_exclusions is None else self.residual_exclusions == 0
 
     def __iter__(self) -> Iterator[Box | float]:
         """Yield the selected geometric result and its measured objective.
@@ -836,8 +874,11 @@ def trim_box(
     Returns
     -------
     BoxTrimResult
-        Selected candidate/objective, completed-pass count, search completeness
-        and residual requested exclusions. Unpacking yields the box and measure.
+        Selected candidate/objective, completed-pass count, search completeness, and the
+        requested exclusions that remain inside the selected box: their count and their
+        zero-based rows of ``samples`` in ascending order (``residual_exclusion_indices``). A
+        requested exclusion is a row listed in any column of ``order``. An empty order gives
+        no rows. Unpacking yields the box and measure.
 
     Raises
     ------
@@ -903,8 +944,9 @@ def trim_box(
     maximum_passes = controls.maximum_passes
     initial_inside = initial.contains(points)
     if removal.size == 0:
+        # An empty order requests no exclusion, so none can remain.
         initial_measure, _ = _candidate_statistics(initial, initial_inside, viable, measure)
-        return BoxTrimResult(initial, initial_measure, 0, True, 0)
+        return BoxTrimResult(initial, initial_measure, 0, True, 0, np.empty(0, dtype=np.int64))
 
     best_box = initial
     best_measure = -np.inf
@@ -1072,8 +1114,15 @@ def trim_box(
         if uncovered.size == 0:
             break
         anchor = int(anchor_candidates[uncovered[0]])
-    residual = int(np.count_nonzero(best_box.contains(points) & requested))
-    return BoxTrimResult(best_box, float(best_measure), pass_count, search_complete, residual)
+    residual_rows = np.flatnonzero(best_box.contains(points) & requested).astype(np.int64)
+    return BoxTrimResult(
+        best_box,
+        float(best_measure),
+        pass_count,
+        search_complete,
+        int(residual_rows.size),
+        residual_rows,
+    )
 
 
 def make_box_lean(
@@ -1279,6 +1328,9 @@ def _record(
         trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
         trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
         residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
+        residual_exclusion_indices=(
+            trimming_result.residual_exclusion_indices if trimming_result else None
+        ),
         growth_rate_update=growth_rate_update,
         growth_rate_after_rollback=growth_rate_after_rollback,
         geometry_change=geometry_change,
@@ -1286,24 +1338,24 @@ def _record(
 
 
 class _BoxTrimTimes(NamedTuple):
-    """Seconds of the trimming stages of one box iteration.
+    """Seconds of the trimming stages of one box iteration, ``None`` for a stage that did not run.
 
     Attributes
     ----------
-    trimming_order : float
+    trimming_order : float or None
         Removal order of the trimming search.
-    trim : float
+    trim : float or None
         Check of the order, the trimming function, and the checks of its result.
-    leanness : float
+    leanness : float or None
         Iteration leanness pass with its own order.
-    measure : float
+    measure : float or None
         Measurement of the lean box.
     """
 
-    trimming_order: float = 0.0
-    trim: float = 0.0
-    leanness: float = 0.0
-    measure: float = 0.0
+    trimming_order: float | None = None
+    trim: float | None = None
+    leanness: float | None = None
+    measure: float | None = None
 
 
 def _trim_box_candidate(
@@ -1364,10 +1416,13 @@ def _trim_box_candidate(
     -------
     BoxTrimResult
         Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
-        count of requested exclusions still inside.
+        count and the zero-based batch rows of the requested exclusions still inside the
+        trimmed box. Iteration leanness changes the box but not these rows.
     _BoxTrimTimes
         Seconds of the removal order, the trimming function with the order and result checks,
-        the leanness pass, and the lean-box measurement. A rollback reports zeros.
+        the leanness pass, and the lean-box measurement. A stage that did not run is ``None``:
+        every stage after a rollback, and the leanness stages without
+        ``LeannessPolicy.ALWAYS``.
 
     Raises
     ------
@@ -1426,20 +1481,29 @@ def _trim_box_candidate(
         raise ValueError("trimmer candidate must be contained within the input box")
     if not np.isfinite(measure_after) or measure_after < 0:
         raise ValueError("trimmer measure must be finite and nonnegative")
-    residual = int(np.count_nonzero(after.contains(samples)[np.unique(order)]))
-    diagnostics = replace(diagnostics, residual_exclusions=residual)
+    # Recount the requested exclusions inside the trimmed box for every trimmer, so a custom
+    # trimmer that returns (box, measure) also reports them.
+    requested_rows = np.unique(order).astype(np.int64)
+    residual_rows = requested_rows[after.contains(samples)[requested_rows]]
+    diagnostics = replace(
+        diagnostics,
+        residual_exclusions=int(residual_rows.size),
+        residual_exclusion_indices=residual_rows,
+    )
     trim_time = perf_counter() - start
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
         return diagnostics, _BoxTrimTimes(order_time, trim_time)
     after, lean_measure, lean_times = _apply_box_leanness(
         samples, labels, after, options, rng, measure, lean_orderer
     )
+    # The residual exclusions describe the trimmed box, not the lean box.
     lean_result = BoxTrimResult(
         after,
         lean_measure,
         diagnostics.passes_completed,
         diagnostics.search_complete,
         diagnostics.residual_exclusions,
+        diagnostics.residual_exclusion_indices,
     )
     return lean_result, lean_times._replace(trimming_order=order_time, trim=trim_time)
 
@@ -1455,8 +1519,9 @@ def _apply_box_leanness(
 ) -> tuple[Box, float, _BoxTrimTimes]:
     """Apply per-iteration leanness to one box and measure the lean box.
 
-    The function orders the rows that are not useful from low to high score. It removes the
-    boundaries that no acceptable and useful row supports (:func:`make_box_lean`). It then
+    The function orders the rows that are not useful by ``options.leanness_order`` (from low
+    to high score by default). It removes the boundaries that no acceptable and useful row
+    supports (:func:`make_box_lean`). It then
     measures the lean box with the useful fraction of the rows still inside it. A lean box
     without a row has no fraction, so the measure receives ``None``: no rows give no
     information, and a zero would state an empty box. Both the
@@ -1472,7 +1537,7 @@ def _apply_box_leanness(
     box : Box
         Box to make lean: the trimmed box, or the current box of a pure batch.
     options : BoxSsoOptions
-        Supplies the trimming slack.
+        Supplies the trimming slack and ``leanness_order``.
     rng : numpy.random.Generator
         Generator passed to the order function.
     measure : BoxMeasure
@@ -1496,7 +1561,7 @@ def _apply_box_leanness(
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.SCORE_ASCENDING,
+        mode=options.leanness_order,
         rng=rng,
     )
     lean = make_box_lean(
@@ -1626,8 +1691,8 @@ def _end_box_leanness(
     options: BoxSsoOptions,
     rng: np.random.Generator,
     orderer: Callable[..., np.ndarray],
-) -> Box:
-    """Apply the optional final leanness pass when the last sample is valid.
+) -> tuple[Box, float | None]:
+    """Apply the optional final leanness pass when the last sample is valid, and time it.
 
     Parameters
     ----------
@@ -1636,7 +1701,7 @@ def _end_box_leanness(
     last_data : tuple[FloatArray, DesignLabels] | None
         Last evaluated samples and labels, or ``None`` when no valid sample exists.
     options : BoxSsoOptions
-        Leanness policy and trimming slack.
+        Leanness policy, ``leanness_order``, and trimming slack.
     rng : numpy.random.Generator
         Generator passed to the order function.
     orderer : callable
@@ -1644,30 +1709,35 @@ def _end_box_leanness(
 
     Returns
     -------
-    Box
+    box : Box
         Lean box for ``ALWAYS`` or ``END_ONLY`` with a valid last sample; otherwise
         ``current``.
+    seconds : float or None
+        Wall-clock seconds of the pass, including its removal order, or ``None`` when the
+        pass did not run.
     """
 
     if (
         options.apply_leanness not in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
         or last_data is None
     ):
-        return current
+        return current, None
+    start = perf_counter()
     samples, labels = last_data
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.SCORE_ASCENDING,
+        mode=options.leanness_order,
         rng=rng,
     )
-    return make_box_lean(
+    lean = make_box_lean(
         samples,
         labels.is_acceptable_and_useful,
         lean_order,
         current,
         slack=options.trimming_slack,
     )
+    return lean, perf_counter() - start
 
 
 def optimize_box(
@@ -1706,8 +1776,9 @@ def optimize_box(
     Returns
     -------
     BoxOptimizationResult
-        Final ``candidate_box`` together with the reproducibility state and an
-        ordered exploration/consolidation trace.
+        Final ``candidate_box`` together with the reproducibility state, the requested and
+        effective options, the optional evaluator snapshot, and an ordered
+        exploration/consolidation trace.
 
     Raises
     ------
@@ -1754,7 +1825,14 @@ def optimize_box(
         raise ValueError("initial_box and design_space dimensions differ")
     if np.any(initial.lower < design_space.lower) or np.any(initial.upper > design_space.upper):
         raise ValueError("initial_box must lie within design_space")
+    run_start = perf_counter()
     initial_state = copy.deepcopy(generator.bit_generator.state)
+    # The run record states the executed options next to the requested ones.
+    effective_options = config.effective_options()
+    # The snapshot records evaluator values before the first batch, also when no batch runs.
+    evaluator_snapshot = (
+        None if config.evaluator_snapshot is None else config.evaluator_snapshot(evaluator)
+    )
     measure_fn = box_measure_volume if config.measure is None else config.measure
     sampler = sample_box if config.sampler is None else config.sampler
     orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
@@ -1785,6 +1863,13 @@ def optimize_box(
         OptimizationPhase.EXPLORATION: False,
         OptimizationPhase.CONSOLIDATION: False,
     }
+    # Facts of the operation summary that the termination reasons do not keep: the evaluated
+    # batches of each phase, the joint count of the latest evaluated batch, an early stop of
+    # consolidation, and a trimming search that stopped at its pass cap.
+    phase_batches = {OptimizationPhase.EXPLORATION: 0, OptimizationPhase.CONSOLIDATION: 0}
+    last_joint_count: int | None = None
+    consolidation_converged = False
+    trimming_search_incomplete = False
     # Latest accepted evaluated rows: the evidence of final leanness and of the witness check.
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     # Iteration limits come only from the iteration options; evaluation caps only cap.
@@ -1817,8 +1902,9 @@ def optimize_box(
                 total_cap_refused = total_cap_refused or total_refusal
                 phase_cap_refused[phase] = phase_refusal
                 break
-            adapt_time = 0.0
-            grow_time = 0.0
+            # A stage that does not run keeps None, so its time is not read as a measured zero.
+            adapt_time: float | None = None
+            grow_time: float | None = None
             if phase is OptimizationPhase.EXPLORATION:
                 start = perf_counter()
                 before = grow_box(current, design_space, rate)
@@ -1839,6 +1925,7 @@ def optimize_box(
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
+            phase_batches[phase] += 1
             start = perf_counter()
             labels = label_evaluation(
                 evaluation_data,
@@ -1853,6 +1940,7 @@ def optimize_box(
             purity = acceptable_count / requested if requested else 0.0
             useful_fraction = useful_count / requested if requested else 0.0
             count_time = perf_counter() - start
+            last_joint_count = joint_count
             if config.allows_logging(logging.DEBUG):
                 _LOGGER.debug(
                     "box SSO %s iteration %d counts: samples=%d good=%d "
@@ -1949,27 +2037,31 @@ def optimize_box(
                 )
                 after = trimming_result.candidate_box
                 measure_after = trimming_result.measure
-            start = perf_counter()
-            # The boundary comparison serves exploration convergence, so it runs for an
-            # accepted exploration batch when convergence stopping is enabled. The
-            # save_geometry_change diagnostic also runs it under fixed iterations; that
-            # extra comparison changes no decision.
-            geometry_change = (
-                _box_geometry_change(current, after, design_space, config)
-                if phase is OptimizationPhase.EXPLORATION
-                and not rollback
-                and (not config.fixed_exploration_iterations or config.save_geometry_change)
-                else None
-            )
-            converged = _box_iteration_converged(
-                phase,
-                geometry_change,
-                not rollback
-                and (trimming_result is None or trimming_result.search_complete is not False),
-                purity,
-                config,
-            )
-            convergence_time = perf_counter() - start
+            # A rolled-back or invalid batch cannot converge, so its convergence test does not
+            # run and its time stays None.
+            geometry_change: float | None = None
+            converged = False
+            convergence_time: float | None = None
+            if not rollback:
+                start = perf_counter()
+                # The boundary comparison serves exploration convergence, so it runs for an
+                # accepted exploration batch when convergence stopping is enabled. The
+                # save_geometry_change diagnostic also runs it under fixed iterations; that
+                # extra comparison changes no decision.
+                geometry_change = (
+                    _box_geometry_change(current, after, design_space, config)
+                    if phase is OptimizationPhase.EXPLORATION
+                    and (not config.fixed_exploration_iterations or config.save_geometry_change)
+                    else None
+                )
+                converged = _box_iteration_converged(
+                    phase,
+                    geometry_change,
+                    trimming_result is None or trimming_result.search_complete is not False,
+                    purity,
+                    config,
+                )
+                convergence_time = perf_counter() - start
             timings = IterationTimings(
                 adapt_growth_rate=adapt_time,
                 grow=grow_time,
@@ -1977,7 +2069,13 @@ def optimize_box(
                 evaluate=evaluate_time,
                 label=label_time,
                 count=count_time,
-                measure=measure_time + trim_times.measure,
+                # The pre-trim measure always runs; the lean-box measure joins it when
+                # iteration leanness ran.
+                measure=(
+                    measure_time
+                    if trim_times.measure is None
+                    else measure_time + trim_times.measure
+                ),
                 trimming_order=trim_times.trimming_order,
                 trim=trim_times.trim,
                 leanness=trim_times.leanness,
@@ -2017,13 +2115,23 @@ def optimize_box(
             elif phase is OptimizationPhase.CONSOLIDATION:
                 invalid_consolidation_sample = True
             if converged:
-                exploration_converged = phase is OptimizationPhase.EXPLORATION
+                # Each phase sets only its own fact, so a consolidation stop keeps the
+                # exploration convergence that came before it.
+                if phase is OptimizationPhase.EXPLORATION:
+                    exploration_converged = True
+                else:
+                    consolidation_converged = True
                 break
             if trimming_result is not None and trimming_result.search_complete is False:
+                # A box search is incomplete only when the pass cap stopped it.
                 incomplete_trim_reason = SsoTerminationReason.WORK_LIMIT
+                trimming_search_incomplete = True
             if invalid_consolidation_sample:
                 break
-    current = _end_box_leanness(
+    # Final processing: final leanness, the witness check, the stop classification, and the
+    # final measure. FinalizationTimings keeps its seconds apart from the iteration records.
+    finalization_start = perf_counter()
+    current, final_leanness_seconds = _end_box_leanness(
         current,
         last_leanness_data,
         config,
@@ -2068,17 +2176,40 @@ def optimize_box(
             "box SSO found no acceptable sampled design in any iteration; "
             "check that the initial design satisfies the requirements"
         )
+    final_measure = _available_measure(measure_fn, current)
+    finalization_end = perf_counter()
     return BoxOptimizationResult(
         initial_design=initial,
         design_space=design_space,
         options=config,
+        effective_options=effective_options,
+        evaluator_snapshot=evaluator_snapshot,
+        operation_summary=_operation_summary(
+            config,
+            exploration_evaluations=phase_evaluations[OptimizationPhase.EXPLORATION],
+            consolidation_evaluations=phase_evaluations[OptimizationPhase.CONSOLIDATION],
+            exploration_iterations=phase_batches[OptimizationPhase.EXPLORATION],
+            consolidation_iterations=phase_batches[OptimizationPhase.CONSOLIDATION],
+            total_cap_refused=total_cap_refused,
+            exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
+            consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
+            consolidation_purity_satisfied=consolidation_purity_satisfied,
+            exploration_converged=exploration_converged,
+            consolidation_converged=consolidation_converged,
+            last_batch_invalid=last_joint_count == 0,
+            trimming_search_incomplete=trimming_search_incomplete,
+        ),
+        finalization_timings=FinalizationTimings(
+            leanness=final_leanness_seconds, total=finalization_end - finalization_start
+        ),
+        elapsed_seconds=finalization_end - run_start,
         initial_rng_state=initial_state,
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,
         termination_reasons=termination_reasons,
-        final_measure=_available_measure(measure_fn, current),
+        final_measure=final_measure,
     )
 
 
@@ -2107,8 +2238,9 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     The fractions differ because trimming ranks cuts, while the optimizer measures the
     useful part of the solution space.
 
-    Change ratios divide each iteration by its predecessor. The first iteration has a zero
-    predecessor, so the leading entry is ``inf`` (or ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. A ratio after a zero or nonfinite
+    predecessor, or with a nonfinite quotient, is NaN. The first iteration has a zero
+    predecessor, so the leading entry is NaN.
     """
 
     records = result.iterations

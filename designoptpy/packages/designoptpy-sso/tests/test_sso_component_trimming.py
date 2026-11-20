@@ -728,6 +728,53 @@ def test_anchored_pass_removes_the_rejected_row_when_every_cut_violates_the_anch
     )
 
 
+def test_component_residual_indices_match_the_count() -> None:
+    """The residual rows are the requested exclusions inside the product, one per count.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two one-variable planar components hold the rows ``(0.2, 0.5)``, ``(0.8, 0.5)``,
+    ``(0.5, 0.5)``, ``(0.5, 0.5)``, and ``(0.9, 0.9)``. Rows 2 and 4 are requested exclusions.
+    Rejected row 2 lies between the viable rows 0 and 1 in the first coordinate, shares the
+    second coordinate with them, and coincides with viable row 3. Membership includes the
+    boundary, so no cut can exclude row 2 and keep row 3, and row 2 stays inside. Row 4 can
+    leave. The residual rows are therefore the rows inside the product that the order lists.
+
+    Regression: callers cannot find which rejected rows remain inside a component product.
+    """
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    bounds = Box(np.zeros(1), np.ones(1))
+    regions = (
+        PlanarRegion(bounds).initialize_from_box(bounds),
+        PlanarRegion(bounds).initialize_from_box(bounds),
+    )
+    samples = np.array([[0.2, 0.5], [0.8, 0.5], [0.5, 0.5], [0.5, 0.5], [0.9, 0.9]])
+    order = np.array([2, 4])
+    result = trim_components(
+        samples,
+        np.array([True, True, False, True, False]),
+        order,
+        regions,
+        layout,
+        passes=TrimmingPasses.SINGLE,
+    )
+    requested = np.zeros(len(samples), dtype=bool)
+    requested[order] = True
+    expected = np.flatnonzero(_inside(result.regions, layout, samples) & requested)
+    assert result.residual_exclusion_indices is not None
+    np.testing.assert_array_equal(result.residual_exclusion_indices, expected)
+    np.testing.assert_array_equal(expected, [2])
+    assert result.residual_exclusions == len(expected)
+    assert result.all_requested_exclusions_removed is False
+
+
 def test_every_pass_counts_the_rows_of_all_removal_orders_as_excluded() -> None:
     """Passes whose orders list different rows are ranked on the union of those rows.
 

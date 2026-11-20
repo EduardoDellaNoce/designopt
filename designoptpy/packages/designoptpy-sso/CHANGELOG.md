@@ -429,6 +429,105 @@ SSO searches for regions of acceptable designs instead of one optimum. Import it
 
 The [README](README.md) states the method, the options, the result signals, and the resource limits.
 
+### Run records, timings, and leanness diagnostics
+
+- Add `CommonSsoOptions.effective_options()` and the result fields `effective_options` and `evaluator_snapshot`.
+  `result.options` stays the request. `result.effective_options` states what ran: the phase iteration limits from
+  `phase_iterations()` and their sum as `maximum_iterations`, the phase sample schedules, `number_samples` as the common
+  count when both phase schedules hold one constant count, and, with adaptive growth, the clipped initial growth rate.
+  Every other field keeps its value, and resolving the record again gives an equal record. Before, a result held only the
+  request, so a reader had to repeat the allocation rules to know what ran. The new option `evaluator_snapshot`
+  (default `None`) is a function that the run calls once with the evaluator, before the first batch; the result keeps its
+  value without a copy. Limit: the effective record restates only a constant common count in `number_samples`; the phase
+  fields always state the executed schedules.
+- Add `SsoOperationSummary` and the result field `operation_summary`. It keeps the evaluated rows and batches of each phase
+  and ten independent flags: exhausted total and phase budgets (reached, or a refused batch), exhausted phase iteration
+  limits (a zero limit counts), the consolidation purity of the last batch, the convergence of each phase, an invalid last
+  batch, and a trimming search that stopped at a work limit. Before, a cap that refused a batch before it was reached showed
+  only in `termination_reasons`, and only when its phase could name the status. Both optimizers fill it, also without
+  retained history. Each phase sets only its own convergence flag, so a run that converges in both phases reports both.
+  The new field `ComponentTrimResult.stopped_at_pass_cap` (default `None`) states whether the pass cap refused a further
+  requested pass. The built-in component trimmer fills it, so a component search that is incomplete only because of
+  unavailable geometry does not set the trimming flag, also when it completed exactly `maximum_trimming_passes` passes.
+  A custom trimmer without the field counts as stopped at the cap when its incomplete search completed every allowed pass.
+- Result-signal change: the X-Ray archive keys `optimization_effective_options` (session record) and
+  `optimization_effective_options_json` hold the effective options of the box run (`result.effective_options`). Before,
+  they held the requested options (`result.options`), although the keys name the effective options. For example, a request
+  with `maximum_iterations=1` now archives the executed phase limits 0 and 1 instead of two unset phase limits. A stored-data
+  result keeps its `options`, which are already its effective options.
+- Add `FinalizationTimings` and the result fields `finalization_timings` and `elapsed_seconds`. `elapsed_seconds` is the
+  wall-clock time of the run. `finalization_timings.total` times the work after the phase loops (final leanness, witness
+  check, stop classification, final measures), and `finalization_timings.leanness` times the final leanness with its removal
+  order, or is `None` when it did not run. Before, no run-level time existed, and the final leanness ran untimed after the
+  last iteration record.
+- Add `residual_exclusion_indices` and the property `all_requested_exclusions_removed` to `BoxTrimResult`,
+  `ComponentTrimResult`, and the iteration records. The indices are the zero-based rows of the trimming input that
+  `residual_exclusions` counts, ascending, so their length equals the count. Box SSO and component SSO compute them also for
+  a custom trimmer. Before, only the count existed, so a caller could not find which rejected rows stayed inside.
+  **Breaking:** `BoxTrimResult` now inherits `ImmutableArrayRecord`, as `ComponentTrimResult` does: it stores the index
+  array as a read-only copy, compares values exactly, and is unhashable. Positional construction and unpacking into the
+  box and measure are unchanged.
+- Result-signal change: a stage that an iteration did not run has the time `None` in `IterationTimings` (every stage field
+  is now `float | None`, default `None`; `total` stays a measured float), and NaN in its row of the `time_elapsed_*` metric
+  series. Before, such a stage recorded `0.0`, which read as a measured duration. A recorded `0.0` is now always measured.
+  The `IterationTimings` docstring lists which stages run for an accepted or rolled-back exploration batch and for a
+  valid, pure, or invalid consolidation batch. A rolled-back or invalid batch no longer runs the convergence test, and a
+  rolled-back component exploration batch reuses the measures of the accepted regions instead of measuring them again; for a
+  custom component trimmer, these are the measures that it reported. Component `grow` now includes the measurement of the
+  grown regions, and the consolidation `measure` includes the pre-trim measure; before, both were untimed.
+  `BoxRunMetrics` gains `time_elapsed_trimming_order` and `time_elapsed_leanness`, which `ComponentRunMetrics` now inherits.
+  Plots: the timing views (`TimeElapsed`, `CumulativeTimeElapsed`, `TotalTimeElapsed`) stack a NaN stage time as zero seconds
+  and leave out a stage that ran in no iteration. Only a stage series that was not recorded (`None` or empty), or a missing or
+  infinite time, gives the line fallback. Without this rule, every box run would have lost its stacked bars.
+- Result-signal change: a change ratio of `postprocess_box` and `postprocess_components` (measure, interval-size, and
+  component-measure ratios, before and after trimming) is NaN where the predecessor is zero, NaN, or infinite, or where the
+  quotient is not finite. The first entry is therefore always NaN. Before, a positive value after a zero predecessor gave
+  `+inf`, which read as a measured, unbounded growth in ratio plots.
+- Add `CommonSsoOptions.leanness_order` (default `TrimmingOrderMode.SCORE_ASCENDING`, the earlier fixed order) and its
+  batch column. It selects the order of the iteration and final leanness passes: `score-ascending`, `score-descending`, or
+  `random`; a custom `leanness_orderer` receives it as `mode`. `score-ascending-then-descending` raises `ValueError`
+  ("leanness_order must give one order: score-ascending, score-descending, or random"), because leanness runs one order.
+  Before, the built-in leanness order was fixed to ascending scores. `random` draws from the run generator, so the later
+  draws of a seeded run change.
+- Add `MeasureOptions` (`number_samples`, `seed`, `confidence_level`, `refresh`; exported from `designoptpy.sso` and
+  `designoptpy.sso.regions`), `ComponentSsoOptions.measure_options`, `ComponentTrimmingControls.measure_options`, and
+  `ComponentOptimizationResult.final_measure_estimates`. Component SSO measures every region (initial, grown, trimmed,
+  lean, and final, also inside the built-in trimmer) with `estimate_measure` and these options when the region has the
+  method, and with its `measure` property otherwise. `final_measure_estimates` keeps the final estimate of each component
+  with its sample count, seed, standard error, and Wilson intervals, or `None` for a box or hull region. Before, component SSO
+  used the `measure` property only, so a run could not set its Monte Carlo policy and returned no estimator evidence.
+  A custom region subclass that overrides only `measure` must now also override `estimate_measure`. A batch name that is a
+  field of the option record is now that field, so a fixed component `measure_options` is accepted; before, it was read as
+  keywords of the box `measure` function and rejected. Corner regions now compute their exact cell measure once per region,
+  as their `measure` property already did.
+- Result-signal change: component `i` (zero-based) estimates its Monte Carlo measure with the seed `measure_options.seed + i`
+  (default seed 0). Before, every component used the seed 0, so the estimates of different components came from the same
+  uniform numbers and were correlated, which biases their product. The estimates of every planar or corner component after
+  the first change, and with them the growth updates, trimming decisions, regions, and seeded results of component runs with
+  two or more such components. A run with one component, or with components whose measures are exact, keeps its results. The
+  `measure` property keeps the seed 0, so for a component after the first it can differ from the run measure within the
+  sampling error.
+- Add the leanness work counts `ComponentIterationRecord.leanness_combined_updates`, `leanness_per_removal_updates`, and
+  `leanness_combined_update_fallbacks` (`None` when the iteration ran no leanness), `leanness_shortcut_trials`, their run
+  totals on `ComponentOptimizationResult`, and `ComponentOptimizationResult.final_leanness` (`ComponentFinalLeanness`, exported
+  from `designoptpy.sso`). A combined update counts when it runs, also when its check fails; a per-removal update counts
+  when it runs at an exclusion, whatever its outcome; after a fallback, the update counts include the discarded pass.
+- Result-signal change: the final leanness no longer updates the last iteration record. Its work and evidence are in
+  `final_leanness`, and `trimming_geometry_evidence` of the result adds its evidence. The last record's
+  `trimming_candidates_proposed`, `trimming_candidates_completed`, `trimming_diagnostics_generated`,
+  `leanness_rank_deficient_trials`, `trimming_diagnostics`, `trimming_geometry_evidence`, and `trimming_search_complete` now
+  describe that iteration only. Before, they also held the final leanness work. The termination reasons keep their rule.
+- Result-signal change: with `defer_leanness_updates=True`, a combined leanness update that is unavailable, or whose
+  starting members inside the updated region differ from the rows that the masks keep, makes the pass repeat its exclusions
+  with per-removal updates from the same starting regions and return that result. Before, a membership mismatch raised
+  `ValueError`, and an unavailable update kept the component unchanged for the whole pass. The repeated pass gives the
+  regions, the trial counts, and the unavailable-geometry evidence.
+- Result-signal change: with `ConvexHullRegion(fast_trial_membership=True)`, leanness asks `shortcut_trial_membership` for
+  each trial of a hull proposal, as trimming does, and counts each answer in `leanness_shortcut_trials`. A shortcut skips one
+  or both hull fits, so leanness is faster. Tradeoff: a shortcut does not run the full update, so leanness can report
+  complete where full trials would report incomplete, and it can select other cuts, so later iterations can change. A
+  region without that option keeps its results; leanness asks it no other membership method.
+
 ### Evaluation records and names
 
 - Remove the shared model-work ledger, its public policy/summary/error classes, and `model_work` options and result fields.

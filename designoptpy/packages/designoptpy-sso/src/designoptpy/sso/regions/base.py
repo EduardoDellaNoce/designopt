@@ -648,6 +648,92 @@ class MeasureEstimate:
     measure_interval: tuple[float, float] | None
 
 
+@dataclass(frozen=True, slots=True)
+class MeasureOptions:
+    """Monte Carlo measure policy of the component measurements of a component SSO run.
+
+    Component solution space optimization (SSO) measures each component region with
+    ``region.estimate_measure(number_samples, seed=..., confidence_level=..., refresh=...)``
+    when the region has that method, and with its ``measure`` property otherwise. The options
+    hold these four inputs. Planar and corner regions have the method; box and hull regions
+    compute their measure exactly.
+
+    Attributes
+    ----------
+    number_samples : int or None, default=None
+        Positive Monte Carlo sample count of each estimate. ``None`` uses the default count
+        of the region: its ``measure_samples`` when set, otherwise
+        ``measure_estimation_factor`` rows per evidence row.
+    seed : int, default=MEASURE_ESTIMATION_SEED
+        Nonnegative seed of component 0. Component ``i`` (zero-based, in layout order) uses
+        the seed ``seed + i``, so the estimates of different components use independent
+        draws, and each estimate records its seed in :attr:`MeasureEstimate.seed`.
+    confidence_level : float, default=0.95
+        Coverage of the Wilson score intervals of each estimate, strictly between zero and
+        one. It changes the reported intervals, not the measure value.
+    refresh : bool, default=False
+        Recompute an estimate even when the region already holds one for the same count and
+        seed. The value is the same, because the seed fixes the draws; only the work grows.
+
+    Raises
+    ------
+    TypeError
+        If ``number_samples`` or ``seed`` is not an integer (a Boolean is not an integer), or
+        ``refresh`` is not a Boolean.
+    ValueError
+        If ``number_samples`` is below one, ``seed`` is negative, or ``confidence_level`` is
+        not a real number strictly between zero and one.
+
+    Notes
+    -----
+    The defaults reproduce the ``measure`` property of component 0: the property estimates
+    with the default count and :data:`MEASURE_ESTIMATION_SEED`. The estimates never draw from
+    the run generator, so they never change the design draws of the run. The other fields
+    pass unchanged to every component.
+    """
+
+    number_samples: int | None = None
+    seed: int = MEASURE_ESTIMATION_SEED
+    confidence_level: float = 0.95
+    refresh: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate the measure policy with the rules of ``estimate_measure``.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        TypeError
+            If ``number_samples`` or ``seed`` is not an integer, or ``refresh`` is not a
+            Boolean.
+        ValueError
+            If ``number_samples`` is below one, ``seed`` is negative, or ``confidence_level``
+            is not strictly between zero and one.
+        """
+        if self.number_samples is not None:
+            object.__setattr__(
+                self,
+                "number_samples",
+                validate_integer(self.number_samples, "number_samples", minimum=1),
+            )
+        object.__setattr__(self, "seed", validate_integer(self.seed, "seed", minimum=0))
+        if (
+            isinstance(self.confidence_level, (bool, np.bool_))
+            or not isinstance(self.confidence_level, (int, float, np.integer, np.floating))
+            or not 0.0 < float(self.confidence_level) < 1.0
+        ):
+            raise ValueError("confidence_level must be a real number strictly between zero and one")
+        object.__setattr__(self, "confidence_level", float(self.confidence_level))
+        if not isinstance(self.refresh, bool):
+            raise TypeError("refresh must be bool")
+
+
 def _wilson_interval(accepted: int, count: int, confidence_level: float) -> tuple[float, float]:
     """Return the Wilson score interval of a binomial fraction.
 

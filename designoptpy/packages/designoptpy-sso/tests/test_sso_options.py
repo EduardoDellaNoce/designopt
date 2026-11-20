@@ -9,6 +9,8 @@ evaluation budgets. Each test checks a derived plan or a rejected input.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -491,3 +493,34 @@ def test_option_defaults_select_both_score_directions() -> None:
     ):
         with pytest.raises(TypeError, match="TrimmingOrderMode"):
             BoxSsoOptions(trimming_order=removed)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("options_type", [BoxSsoOptions, ComponentSsoOptions])
+def test_leanness_order_accepts_one_order_only(
+    options_type: type[BoxSsoOptions] | type[ComponentSsoOptions],
+) -> None:
+    """The leanness order names one order and accepts its exact value text.
+
+    Parameters
+    ----------
+    options_type : type
+        Box or component options class.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A leanness pass runs one removal order. The two-order trimming mode has no meaning there,
+    so it is rejected. The default keeps the earlier ascending order.
+
+    Regression: a two-order leanness mode is accepted and silently runs one of its orders.
+    """
+    assert options_type().leanness_order is TrimmingOrderMode.SCORE_ASCENDING
+    descending = options_type(leanness_order="score-descending")  # type: ignore[arg-type]
+    assert descending.leanness_order is TrimmingOrderMode.SCORE_DESCENDING
+    message = "leanness_order must give one order: score-ascending, score-descending, or random"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        options_type(leanness_order=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING)

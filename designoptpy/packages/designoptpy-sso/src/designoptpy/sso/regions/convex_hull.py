@@ -312,11 +312,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         true. ``None``, the default, selects ``DeficitScoringPolicy()``, the default geometric
         mean and violation norm. A per-requirement weight vector needs one weight per facet.
     fast_trial_membership : bool
-        Trial setting of component trimming. If false, the default, every trial membership
-        comes from the full trial update with two hull fits, so membership and availability
-        are exact. If true, :meth:`shortcut_trial_membership` first tries two shortcuts that
-        skip part of that work. They are faster, but a search can then report complete when
-        the full trials would make it incomplete. That method states the tradeoff.
+        Trial setting of component trimming and component leanness. If false, the default,
+        every trial membership comes from the full trial update with two hull fits, so
+        membership and availability are exact. If true, both searches first ask
+        :meth:`shortcut_trial_membership`, which tries two shortcuts that skip part of that
+        work. They are faster, but a search can then report complete when the full trials would
+        make it incomplete, and leanness can select other cuts. That method states the tradeoff.
     keep_only_defining_evidence : bool
         If false, the default, a full update keeps every earlier evidence row. If true, a full
         update (:meth:`update_candidate_space`, or :meth:`apply_trimming` without ``trial``)
@@ -1242,7 +1243,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         The method works only with ``fast_trial_membership=True``. It first tries the guarded
         shortcut, then the single-fit shortcut. It returns ``None`` when neither applies, and
-        component trimming then uses the full trial of :meth:`trial_membership`.
+        component trimming then uses the full trial of :meth:`trial_membership`. Component
+        leanness asks the method for each trial of a leanness proposal as well, counts each
+        answer in ``ComponentIterationRecord.leanness_shortcut_trials``, and builds the full
+        update when the method gives no answer. A shortcut does not run the full update, so it
+        cannot report that update as unavailable: a leanness search can then report complete
+        where full trials would report it incomplete, and its safe set can hold a proposal
+        whose full update is unavailable.
 
         Parameters
         ----------
