@@ -12,7 +12,7 @@ and the in-run ledger excludes past observations without inventing their respons
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Never
 
@@ -31,11 +31,18 @@ from designoptpy.surrogate import (
     SklearnSvmClassifier,
     SnapshotMode,
     SvmActiveLearningOptions,
+    SvmHoldoutValidation,
+    SvmKFoldValidation,
+    SvmPartitionValidation,
     classify_designs,
     train_svm_active,
     train_svm_classifier,
 )
-from designoptpy.surrogate.classification import _stratified_folds, validate_classification_batch
+from designoptpy.surrogate.classification import (
+    _stratified_folds,
+    _stratified_holdout,
+    validate_classification_batch,
+)
 
 UNIT_BOX = Box([0.0], [1.0])
 # Labels of the controlled resumed classifiers: feasible when the response is <= 0.
@@ -466,6 +473,318 @@ def test_svm_search_folds_follow_a_stratified_partition(per_label: int, fold_cou
     designs = np.linspace(0.0, 1.0, 2 * per_label)[:, None]
     classifier = train_svm_classifier(designs, labels)
     assert classifier.search_score is not None and 0.0 <= classifier.search_score <= 1.0
+
+
+def _overlapping_labels() -> tuple[FloatArray, BoolArray]:
+    """Return 20 random 2-D designs with 8 False and 12 True labels in random order.
+
+    Returns
+    -------
+    tuple[FloatArray, BoolArray]
+        Designs of shape ``(20, 2)`` and labels that do not depend on the designs, so the
+        labels overlap and the trial scores differ.
+    """
+    generator = np.random.default_rng(11)
+    designs = generator.uniform(size=(20, 2))
+    return designs, generator.permutation(np.arange(20) >= 8)
+
+
+def test_svm_explicit_five_fold_validation_matches_the_default_search() -> None:
+    """None and the explicit five-fold records select the same pair with the same score.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default validation is five static stratified folds. The explicit records draw the
+    same partition from the same generator, so the search repeats exactly.
+
+    Regression: Prevent the validation option from changing the default search.
+    """
+    designs, labels = _overlapping_labels()
+    results = [
+        train_svm_classifier(designs, labels, hyperparameter_trials=5, search_validation=value)
+        for value in (
+            None,
+            SvmKFoldValidation(),
+            SvmKFoldValidation(fold_count=5, repartition=False),
+        )
+    ]
+    pairs = {(model.box_constraint, model.kernel_scale, model.search_score) for model in results}
+    assert len(pairs) == 1
+
+
+@pytest.mark.parametrize(
+    ("fraction", "false_rows", "true_rows", "false_validated", "true_validated"),
+    [
+        (0.2, 10, 10, 2, 2),
+        (0.2, 2, 8, 1, 2),
+        (0.5, 3, 5, 2, 3),
+        (0.9, 2, 20, 1, 18),
+        (0.25, 4, 6, 1, 2),
+        (1e-9, 5, 5, 1, 1),
+    ],
+)
+def test_svm_holdout_validates_the_documented_class_counts(
+    fraction: float,
+    false_rows: int,
+    true_rows: int,
+    false_validated: int,
+    true_validated: int,
+) -> None:
+    """A holdout validates ``min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` rows per label.
+
+    Parameters
+    ----------
+    fraction : float
+        Holdout fraction of the case.
+    false_rows, true_rows : int
+        Rows of each label.
+    false_validated, true_validated : int
+        Expected validation rows of each label.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    For example, ``0.2 * 2 + 0.5`` rounds down to zero and the lower bound gives one row,
+    and ``0.9 * 2 + 0.5`` rounds down to two and the upper bound ``n_k - 1`` gives one row.
+    The bounds keep both labels in the training part and in the validation part.
+
+    Regression: Prevent another holdout rounding than the documented rule, which
+    DesignOptRs shares.
+    """
+    target = np.repeat([False, True], [false_rows, true_rows])
+    validated = _stratified_holdout(target, fraction, np.random.default_rng(0))
+    assert np.count_nonzero(validated & ~target) == false_validated
+    assert np.count_nonzero(validated & target) == true_validated
+
+
+def test_svm_holdout_search_scores_only_the_validation_rows() -> None:
+    """A holdout score is a balanced accuracy over 2 False and 3 True validation rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``fraction=0.25`` with 8 False and 12 True rows validates 2 False and 3 True rows.
+    The score ``0.5 * (a / 2 + b / 3)`` with ``a`` and ``b`` correct rows is then a
+    multiple of 1/12. A score over all 20 rows would be ``0.5 * (a / 8 + b / 12)``, which
+    is in general not a multiple of 1/12.
+
+    Regression: Prevent the holdout score from using training rows or another split.
+    """
+    designs, labels = _overlapping_labels()
+    model = train_svm_classifier(
+        designs,
+        labels,
+        hyperparameter_trials=5,
+        search_validation=SvmHoldoutValidation(0.25),
+    )
+    assert model.search_score is not None
+    scaled = 12.0 * model.search_score
+    assert abs(scaled - round(scaled)) < 1e-12
+
+
+def test_svm_repartition_with_one_trial_draws_the_static_partition() -> None:
+    """One repartitioned trial equals the static search, and a seed repeats repartitions.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The search draws the trial values first and then one partition per trial. With one
+    trial, both choices draw the same single partition from the same generator state.
+    With three trials, the same seed draws the same three partitions again.
+
+    Regression: Prevent a change of the documented draw order, or a repartitioned search
+    that does not repeat with its seed.
+    """
+    designs, labels = _overlapping_labels()
+    repartition = SvmKFoldValidation(repartition=True)
+    static = train_svm_classifier(designs, labels, hyperparameter_trials=1)
+    single = train_svm_classifier(
+        designs, labels, hyperparameter_trials=1, search_validation=repartition
+    )
+    assert (single.box_constraint, single.kernel_scale, single.search_score) == (
+        static.box_constraint,
+        static.kernel_scale,
+        static.search_score,
+    )
+    first, second = (
+        train_svm_classifier(
+            designs, labels, hyperparameter_trials=3, rng=4, search_validation=repartition
+        )
+        for _ in range(2)
+    )
+    assert (first.box_constraint, first.kernel_scale, first.search_score) == (
+        second.box_constraint,
+        second.kernel_scale,
+        second.search_score,
+    )
+
+
+def _search_with(validation: object) -> SklearnSvmClassifier:
+    """Run a two-trial search on four rows with a caller validation value.
+
+    Parameters
+    ----------
+    validation : object
+        Value passed as ``search_validation``.
+
+    Returns
+    -------
+    SklearnSvmClassifier
+        The fitted classifier; the invalid cases raise before.
+    """
+    designs = np.array([[0.0], [0.1], [0.9], [1.0]])
+    labels = np.array([False, False, True, True])
+    return train_svm_classifier(
+        designs,
+        labels,
+        hyperparameter_trials=2,
+        search_validation=validation,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize(
+    ("make_invalid", "error", "message"),
+    [
+        (lambda: SvmKFoldValidation(fold_count=1), ValueError, "fold_count"),
+        (lambda: SvmHoldoutValidation(1.0), ValueError, r"fraction must lie in \(0, 1\)"),
+        (lambda: SvmHoldoutValidation(0.0), ValueError, r"fraction must lie in \(0, 1\)"),
+        (lambda: SvmHoldoutValidation(True), TypeError, "fraction"),
+        (lambda: SvmKFoldValidation(repartition=1), TypeError, "repartition must be bool"),  # type: ignore[arg-type]
+        (lambda: SvmPartitionValidation(np.array([0.0, 1.0])), ValueError, "nonnegative"),
+        (lambda: _search_with("k-fold"), TypeError, "search_validation must be"),
+        (
+            lambda: _search_with(SvmPartitionValidation(np.array([0, 1, 0]))),
+            ValueError,
+            "one fold per training row",
+        ),
+        (
+            lambda: _search_with(SvmPartitionValidation(np.array([0, 2, 0, 2]))),
+            ValueError,
+            "without gaps",
+        ),
+        (
+            lambda: _search_with(SvmPartitionValidation(np.array([0, 0, 0, 0]))),
+            ValueError,
+            "at least two folds",
+        ),
+        (
+            lambda: _search_with(SvmPartitionValidation(np.array([0, 0, 1, 1]))),
+            ValueError,
+            "both labels in every training part",
+        ),
+        (
+            lambda: PeriodicSearchSvmTrainer(
+                search_validation=SvmPartitionValidation(np.array([0, 1, 0, 1]))
+            ),
+            ValueError,
+            "needs k-fold or holdout validation",
+        ),
+    ],
+    ids=[
+        "one-fold-count",
+        "fraction-one",
+        "fraction-zero",
+        "fraction-bool",
+        "repartition-int",
+        "float-folds",
+        "not-a-record",
+        "wrong-length",
+        "fold-gap",
+        "single-fold",
+        "one-label-training-part",
+        "periodic-trainer-partition",
+    ],
+)
+def test_svm_search_validation_rejects_invalid_partitions(
+    make_invalid: Callable[[], object], error: type[Exception], message: str
+) -> None:
+    """Invalid validation records and supplied partitions raise before any SVC fit.
+
+    Parameters
+    ----------
+    make_invalid : Callable[[], object]
+        Builds the invalid record or runs the search with it.
+    error : type[Exception]
+        Expected exception type.
+    message : str
+        Pattern of the expected message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The records check their fields at construction. The search checks a supplied
+    partition against the four training rows before the first fit. With the labels
+    ``F, F, T, T``, the folds ``[0, 0, 1, 1]`` leave only True rows in the training part
+    of fold 0. The periodic trainer refits on more rows after every round, so it rejects
+    a supplied partition when it is built, before any evaluation.
+
+    Regression: Prevent an invalid partition from reaching the fits, or the active route
+    from accepting a partition that fails after expensive evaluations.
+    """
+    with pytest.raises(error, match=message):
+        make_invalid()
+
+
+def test_periodic_search_trainer_forwards_the_search_validation() -> None:
+    """The periodic trainer with a holdout selects the pair of the holdout search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``search_interval=1``, every two-class fit searches. The trainer and the direct
+    call use the same seed, trials, and holdout, so they select the same pair. For these
+    labels, the holdout pair differs from the five-fold pair, so the comparison shows that
+    the trainer used the holdout.
+
+    Regression: Prevent the active route from ignoring the search validation.
+    """
+    designs, labels = _overlapping_labels()
+    holdout = SvmHoldoutValidation(0.25)
+    trainer = PeriodicSearchSvmTrainer(
+        search_interval=1, hyperparameter_trials=5, search_validation=holdout
+    )
+    trained = trainer(designs, labels, None, None)
+    direct = train_svm_classifier(
+        designs, labels, hyperparameter_trials=5, search_validation=holdout
+    )
+    five_fold = train_svm_classifier(designs, labels, hyperparameter_trials=5)
+    assert isinstance(trained, SklearnSvmClassifier)
+    pair = (trained.box_constraint, trained.kernel_scale, trained.search_score)
+    assert pair == (direct.box_constraint, direct.kernel_scale, direct.search_score)
+    assert pair != (five_fold.box_constraint, five_fold.kernel_scale, five_fold.search_score)
 
 
 def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:

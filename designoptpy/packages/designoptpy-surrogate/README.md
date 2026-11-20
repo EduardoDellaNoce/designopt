@@ -408,8 +408,9 @@ The SVM classifier standardizes the designs and gives each class the same prior 
 Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross-validated random search.
 
 - `hyperparameter_trials` (default 50) pairs are drawn log-uniformly from `[1e-3, 1e3]` for both.
-- The rows are assigned once to `K = min(5, n_rows)` stratified folds.
+- By default, the rows are assigned once to `K = min(5, n_rows)` stratified folds.
   The rows of each label are shuffled, the label groups follow each other, and one continuous modulo-K sequence deals all rows to the folds.
+  `search_validation` chooses another partition (see below).
 - When each label has at least two rows, every training part keeps both labels.
   The rule also accepts labels with fewer rows than folds, for example three rows of each label with five folds, which scikit-learn `StratifiedKFold` rejects.
 - Each pair is scored once by the balanced accuracy of all its out-of-fold predictions together (the pooled score).
@@ -426,7 +427,8 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   and on 40 rows the threads gave no gain.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
-- The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
+- The default search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 from five rows on.
+  In general, a search makes `F * hyperparameter_trials + 1` fits, where `F` is the fold count of one partition.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
   This is cheaper and can classify worse.
 - `PeriodicSearchSvmTrainer(search_interval=k)` is an opt-in `classifier_trainer` for `train_svm_active`.
@@ -434,6 +436,28 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   and `search_score=None`. The default trainer searches in every round. Tradeoff: a reused pair was selected on fewer rows,
   so the classifier can be worse on the new rows. A 20-round 2-D run took 2.2 s with `k=5` instead of 8.1 s.
 - A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
+
+`train_svm_classifier(search_validation=...)` selects the validation partition of the search. The option acts only when a search runs.
+
+| Record | Partition | Fold count `F` |
+| --- | --- | --- |
+| `None` or `SvmKFoldValidation(fold_count=5, repartition=False)` | Stratified k-fold with `K = min(fold_count, n_rows)` folds, dealt as above; every row validates once | `K` |
+| `SvmHoldoutValidation(fraction, repartition=False)` | Stratified holdout: a share of each label validates, the other rows train | 1 |
+| `SvmPartitionValidation(folds)` | Supplied zero-based fold of each training row; every row validates once | number of folds |
+
+- Holdout count rule: a label with `n_k` rows validates `m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` of its shuffled rows.
+  The bounds keep both labels in the training part and in the validation part, because a search runs only when each label has at least two rows.
+  For example, `fraction=0.25` with 8 False and 12 True rows validates 2 False and 3 True rows.
+- The pooled score uses only the validated rows. A holdout therefore scores its validation rows, and k-fold and supplied partitions score every row.
+- `fold_count` is at least 2, and `fraction` lies in `(0, 1)`. A supplied partition must hold one fold per row, number its folds from 0 without gaps,
+  have at least two folds, and leave both labels in every training part. The search checks these rules before any fit.
+- `repartition=True` draws a new partition for every trial, in trial order, after the trial pairs and before any fit.
+  Tradeoff: one fixed partition favors the settings that suit its folds, and new partitions average out this luck, so the selection is more robust.
+  But each score then mixes the quality of a setting with the luck of its partition, so a reliable choice needs more trials, about twice as many.
+  With one trial, both choices draw the same partition. A supplied partition has nothing to draw again, so it has no repartition.
+- `PeriodicSearchSvmTrainer(search_validation=...)` forwards the record to each search. It rejects a supplied partition when it is built,
+  because an active-learning run changes the row count at every update, so a fixed assignment would fail after expensive evaluations.
+  `PeriodicSearchSvmTrainer(search_interval=1, search_validation=...)` searches in every round, as the default trainer of `train_svm_active` does.
 
 These classifier controls affect fitted boundaries. They do not certify accuracy on unseen designs.
 

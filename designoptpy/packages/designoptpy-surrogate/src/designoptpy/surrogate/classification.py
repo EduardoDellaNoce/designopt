@@ -557,6 +557,248 @@ _SVM_SEARCH_RANGE = (1e-3, 1e3)
 """Log-uniform search range of the box constraint and of the kernel scale."""
 
 
+def _validate_repartition(value: object) -> None:
+    """Check the ``repartition`` field of a search validation record.
+
+    Parameters
+    ----------
+    value : object
+        Candidate field value.
+
+    Returns
+    -------
+    None
+        The check passes without a change.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a built-in Boolean.
+    """
+    if not isinstance(value, bool):
+        raise TypeError("repartition must be bool")
+
+
+@dataclass(frozen=True, slots=True)
+class SvmKFoldValidation:
+    """Stratified k-fold validation of the SVM hyperparameter search (the default).
+
+    The search deals the training rows to ``K = min(fold_count, n_rows)`` stratified folds.
+    It fits each trial on the rows outside one fold and predicts the rows of that fold,
+    for every fold. So every row gets one out-of-fold prediction, and the trial score
+    pools all of them. Cost: ``K * hyperparameter_trials + 1`` SVC fits per two-class
+    model, 251 with the defaults and at least five rows.
+
+    Attributes
+    ----------
+    fold_count : int, default=5
+        Requested number of folds, at least 2. Fewer rows than folds give one fold per
+        row. More folds train each fit on more rows and cost more fits.
+    repartition : bool, default=False
+        False deals the rows once and scores every trial on the same folds. True deals
+        new folds for every trial.
+
+    Raises
+    ------
+    TypeError
+        If ``fold_count`` is not an integer, or ``repartition`` is not bool.
+    ValueError
+        If ``fold_count`` is below 2.
+
+    Notes
+    -----
+    Dealing rule: the search shuffles the rows of each label, places the label groups one
+    after the other (False, then True), and deals the whole sequence to the folds in one
+    continuous modulo-K order. Each fold then holds about ``n_k / K`` rows of each label
+    ``k``.
+
+    Tradeoff of ``repartition=True``: one fixed partition favors the settings that suit
+    its particular folds. New folds for every trial average out this partition luck, so
+    the selected setting is more robust. But each score then mixes the quality of the
+    setting with the luck of its partition, so a reliable choice needs more trials, about
+    twice as many. With one trial, both choices draw the same partition.
+    """
+
+    fold_count: int = 5
+    repartition: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate the fold count and the repartition flag.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            The fold count is stored as a built-in ``int``.
+
+        Raises
+        ------
+        TypeError
+            If ``fold_count`` is not an integer, or ``repartition`` is not bool.
+        ValueError
+            If ``fold_count`` is below 2.
+        """
+        object.__setattr__(
+            self, "fold_count", validate_integer(self.fold_count, "fold_count", minimum=2)
+        )
+        _validate_repartition(self.repartition)
+
+
+@dataclass(frozen=True, slots=True)
+class SvmHoldoutValidation:
+    """Stratified holdout validation of the SVM hyperparameter search.
+
+    The search keeps a fraction of the rows of each label apart as validation rows and
+    trains each trial once on the other rows. The trial score uses only the validation
+    rows. Cost: ``hyperparameter_trials + 1`` SVC fits per two-class model, the cheapest
+    validation, but each score rests on fewer rows than a k-fold score.
+
+    Attributes
+    ----------
+    fraction : float
+        Share of the rows of each label that validates, in ``(0, 1)``.
+    repartition : bool, default=False
+        False draws one holdout split for all trials. True draws a new split for every
+        trial; see :class:`SvmKFoldValidation` for the tradeoff.
+
+    Raises
+    ------
+    TypeError
+        If ``fraction`` is a Boolean or not a real number, or ``repartition`` is not bool.
+    ValueError
+        If ``fraction`` is not finite or lies outside ``(0, 1)``.
+
+    Notes
+    -----
+    Count rule: a label with ``n_k`` rows validates
+    ``m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` rows, the rounded share
+    kept between 1 and ``n_k - 1``. A search runs only when each label has at least two
+    rows, so both labels then occur in the training part and in the validation part.
+    The search permutes the rows of each label (False, then True) and takes the first
+    ``m_k`` as validation rows. For example, ``fraction=0.25`` with 8 False and 12 True
+    rows validates 2 False and 3 True rows.
+    """
+
+    fraction: float
+    repartition: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate the holdout fraction and the repartition flag.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            The fraction is stored as a built-in ``float``.
+
+        Raises
+        ------
+        TypeError
+            If ``fraction`` is a Boolean or not a real number, or ``repartition`` is not
+            bool.
+        ValueError
+            If ``fraction`` is not finite or lies outside ``(0, 1)``.
+        """
+        if isinstance(self.fraction, (bool, np.bool_)) or not isinstance(
+            self.fraction, (int, float, np.integer, np.floating)
+        ):
+            raise TypeError("search_validation fraction must be a real number")
+        fraction = float(self.fraction)
+        if not (np.isfinite(fraction) and 0.0 < fraction < 1.0):
+            raise ValueError("search_validation fraction must lie in (0, 1)")
+        object.__setattr__(self, "fraction", fraction)
+        _validate_repartition(self.repartition)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SvmPartitionValidation(ImmutableArrayRecord):
+    """Caller-supplied partition of the SVM hyperparameter search.
+
+    ``folds[i]`` is the zero-based fold of training row ``i``. The search fits each trial
+    on the rows outside one fold and predicts the rows of that fold, for every fold, so
+    every row validates once. Cost: ``K * hyperparameter_trials + 1`` SVC fits for ``K``
+    folds. A supplied partition draws no random numbers.
+
+    Attributes
+    ----------
+    folds : ndarray of int, shape (n_rows,)
+        Zero-based fold of each training row, stored as a read-only ``int64`` copy.
+
+    Raises
+    ------
+    ValueError
+        If ``folds`` is not a one-dimensional array of nonnegative integers.
+
+    Notes
+    -----
+    A supplied partition fits exactly one training set, with one row count. Use it with
+    :func:`train_svm_classifier`. :class:`PeriodicSearchSvmTrainer` rejects it, because
+    an active-learning run changes the row count at every update.
+
+    When a search runs, it checks the partition before any fit: one fold per training
+    row, folds numbered ``0`` to ``K - 1`` with every fold nonempty, at least two folds,
+    and both labels in the training part (the rows outside the fold) of every fold. A
+    repartition is not possible, because a fixed assignment has nothing to draw again.
+    """
+
+    folds: IntArray
+
+    def __post_init__(self) -> None:
+        """Validate the fold assignment and store a read-only ``int64`` copy.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            The assignment is stored as a read-only ``int64`` array.
+
+        Raises
+        ------
+        ValueError
+            If ``folds`` is not a one-dimensional array of nonnegative integers.
+        """
+        folds = np.asarray(self.folds)
+        if folds.ndim != 1 or not np.issubdtype(folds.dtype, np.integer) or np.any(folds < 0):
+            raise ValueError("search partition folds must be nonnegative integers")
+        object.__setattr__(self, "folds", folds.astype(np.int64))
+        ImmutableArrayRecord.__post_init__(self)
+
+
+type SvmSearchValidation = SvmKFoldValidation | SvmHoldoutValidation | SvmPartitionValidation
+"""Validation partition of the SVM hyperparameter search: k-fold, holdout, or supplied."""
+
+
+def _resolve_search_validation(value: SvmSearchValidation | None) -> SvmSearchValidation:
+    """Check a ``search_validation`` value and replace None by the default k-fold record.
+
+    Parameters
+    ----------
+    value : SvmSearchValidation or None
+        Caller value. None means ``SvmKFoldValidation()``, five stratified folds.
+
+    Returns
+    -------
+    SvmSearchValidation
+        The supplied record, or the default record.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is neither one of the three validation records nor None.
+    """
+    if value is None:
+        return SvmKFoldValidation()
+    if not isinstance(value, (SvmKFoldValidation, SvmHoldoutValidation, SvmPartitionValidation)):
+        raise TypeError(
+            "search_validation must be SvmKFoldValidation, SvmHoldoutValidation, "
+            "SvmPartitionValidation, or None"
+        )
+    return value
+
+
 def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> FloatArray:
     """Return observation weights normalized to a uniform class prior.
 
@@ -686,8 +928,10 @@ def _fit_standardized_svc(
     return estimator
 
 
-def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntArray:
-    """Assign each row to one of ``min(5, n_rows)`` stratified cross-validation folds.
+def _stratified_folds(
+    target: BoolArray, generator: np.random.Generator, fold_count: int = 5
+) -> IntArray:
+    """Assign each row to one of ``min(fold_count, n_rows)`` stratified cross-validation folds.
 
     Parameters
     ----------
@@ -695,11 +939,13 @@ def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntA
         Nonempty training labels.
     generator : numpy.random.Generator
         Source of the shuffle within each label.
+    fold_count : int, default=5
+        Requested number of folds, at least 2.
 
     Returns
     -------
     ndarray of int, shape (n_rows,)
-        Zero-based fold of each row, from 0 to ``min(5, n_rows) - 1``. Every fold
+        Zero-based fold of each row, from 0 to ``min(fold_count, n_rows) - 1``. Every fold
         holds at least one row.
 
     Notes
@@ -707,22 +953,200 @@ def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntA
     This is a stratified K-fold rule. The function shuffles the rows of each label, places the label
     groups one after the other (False, then True), and deals the whole sequence to the folds in one
     continuous modulo-K order. The sequence does not restart for each label. Each fold therefore
-    holds about ``n_k / K`` rows of each label ``k``. With fewer than five rows, K equals the row
-    count.
+    holds about ``n_k / K`` rows of each label ``k``. With fewer rows than ``fold_count``, K equals
+    the row count.
 
-    When every label has at least two rows, K is at least 4. A fold then holds fewer
-    rows of each label than the label has, so every training part keeps both labels.
-    Unlike scikit-learn ``StratifiedKFold``, this rule accepts labels with fewer rows
-    than folds, for example three rows of each label with five folds. Such a label is
-    then absent from some validation folds. The pooled score of the search tolerates
-    that, because it scores all out-of-fold predictions together.
+    When every label has at least two rows, every training part keeps both labels, for
+    every fold count. The rows of one label occupy consecutive positions of the dealt
+    sequence, and the modulo-K dealing never gives two consecutive positions to one fold
+    when ``K >= 2``. So no fold holds every row of a label. Unlike scikit-learn
+    ``StratifiedKFold``, this rule accepts labels with fewer rows than folds, for example
+    three rows of each label with five folds. Such a label is then absent from some
+    validation folds. The pooled score of the search tolerates that, because it scores
+    all out-of-fold predictions together.
     """
     order = np.concatenate(
         [generator.permutation(np.flatnonzero(target == label)) for label in (False, True)]
     )
     folds = np.empty(target.shape[0], dtype=np.int64)
-    folds[order] = np.arange(target.shape[0]) % min(5, target.shape[0])
+    folds[order] = np.arange(target.shape[0]) % min(fold_count, target.shape[0])
     return folds
+
+
+def _stratified_holdout(
+    target: BoolArray, fraction: float, generator: np.random.Generator
+) -> BoolArray:
+    """Select the validation rows of a stratified holdout split.
+
+    Parameters
+    ----------
+    target : ndarray of bool, shape (n_rows,)
+        Training labels; each label has at least two rows.
+    fraction : float
+        Share of each label that validates, in ``(0, 1)``.
+    generator : numpy.random.Generator
+        Source of the shuffle within each label.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_rows,)
+        True for a validation row. A label with ``n_k`` rows has
+        ``m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` validation rows.
+
+    Notes
+    -----
+    For each label in the order False, True, the function permutes the rows of that
+    label and takes the first ``m_k``. The bounds keep at least one validation row and at
+    least one training row of each label, so both parts hold both labels.
+    """
+    validation = np.zeros(target.shape[0], dtype=bool)
+    for label in (False, True):
+        members = generator.permutation(np.flatnonzero(target == label))
+        count = min(max(int(np.floor(fraction * members.size + 0.5)), 1), members.size - 1)
+        validation[members[:count]] = True
+    return validation
+
+
+def _assignment_partition(folds: IntArray) -> list[tuple[IntArray, IntArray]]:
+    """Split a fold assignment into the training rows and validation rows of each fold.
+
+    Parameters
+    ----------
+    folds : ndarray of int, shape (n_rows,)
+        Fold of each row.
+
+    Returns
+    -------
+    list of (ndarray of int, ndarray of int)
+        For each fold in increasing order: the rows outside the fold (training part) and
+        the rows of the fold (validation part).
+    """
+    return [
+        (np.flatnonzero(folds != fold), np.flatnonzero(folds == fold)) for fold in np.unique(folds)
+    ]
+
+
+def _supplied_partition(folds: IntArray, target: BoolArray) -> list[tuple[IntArray, IntArray]]:
+    """Check a caller fold assignment and split it into training and validation parts.
+
+    Parameters
+    ----------
+    folds : ndarray of int, shape (n_rows,)
+        Nonnegative zero-based fold of each training row, from
+        :class:`SvmPartitionValidation`.
+    target : ndarray of bool, shape (n_rows,)
+        Training labels.
+
+    Returns
+    -------
+    list of (ndarray of int, ndarray of int)
+        The training rows and validation rows of each fold, as
+        :func:`_assignment_partition`.
+
+    Raises
+    ------
+    ValueError
+        If the assignment does not hold one fold per training row, if the folds are not
+        numbered ``0`` to ``K - 1`` with every fold nonempty, if ``K < 2``, or if the
+        training part of a fold lacks a label.
+    """
+    if folds.shape != target.shape:
+        raise ValueError("search partition must hold one fold per training row")
+    count = int(folds.max()) + 1
+    if np.unique(folds).size != count:
+        raise ValueError("search partition folds must be numbered from zero without gaps")
+    if count < 2:
+        raise ValueError("search partition needs at least two folds")
+    partition = _assignment_partition(folds)
+    for training, _ in partition:
+        if np.all(target[training]) or not np.any(target[training]):
+            raise ValueError("search partition must leave both labels in every training part")
+    return partition
+
+
+def _search_partitions(
+    validation: SvmSearchValidation,
+    target: BoolArray,
+    trials: int,
+    generator: np.random.Generator,
+) -> list[list[tuple[IntArray, IntArray]]]:
+    """Draw the validation partitions of one hyperparameter search.
+
+    Parameters
+    ----------
+    validation : SvmSearchValidation
+        Validation choice of the search.
+    target : ndarray of bool, shape (n_rows,)
+        Training labels; each label has at least two rows.
+    trials : int
+        Positive number of search trials.
+    generator : numpy.random.Generator
+        Source of the shuffles. A supplied partition draws nothing.
+
+    Returns
+    -------
+    list of partitions
+        One partition for a static choice, or one per trial in trial order with
+        ``repartition=True``. A partition lists the training rows and the validation rows
+        of each fold.
+
+    Raises
+    ------
+    ValueError
+        If a supplied partition is invalid (see :func:`_supplied_partition`).
+
+    Notes
+    -----
+    The default static five-fold choice consumes exactly the draws of one fold
+    assignment, so default searches repeat the selections of the fixed five-fold search.
+    """
+    if isinstance(validation, SvmPartitionValidation):
+        return [_supplied_partition(validation.folds, target)]
+    count = trials if validation.repartition else 1
+    if isinstance(validation, SvmKFoldValidation):
+        return [
+            _assignment_partition(_stratified_folds(target, generator, validation.fold_count))
+            for _ in range(count)
+        ]
+    partitions = []
+    for _ in range(count):
+        validated = _stratified_holdout(target, validation.fraction, generator)
+        partitions.append([(np.flatnonzero(~validated), np.flatnonzero(validated))])
+    return partitions
+
+
+def _require_label_weights(target: BoolArray, weights: FloatArray, rows: IntArray) -> None:
+    """Check that both labels have a positive total weight among some rows.
+
+    Parameters
+    ----------
+    target : ndarray of bool, shape (n_rows,)
+        Training labels.
+    weights : ndarray of shape (n_rows,)
+        Nonnegative observation weights.
+    rows : ndarray of int
+        Rows to check, for example the training part of one fold.
+
+    Returns
+    -------
+    None
+        The check passes without a change.
+
+    Raises
+    ------
+    ValueError
+        If the rows of a label have zero total weight, or a label is absent.
+    """
+    for label in (False, True):
+        if not np.sum(weights[rows][target[rows] == label]) > 0:
+            raise ValueError("each label class needs a positive total sample weight")
+
+
+type _PreparedFold = tuple[
+    IntArray, FloatArray, BoolArray, FloatArray, FitMetadataPolicy, FloatArray
+]
+"""One fold ready for trial fits: validation rows, standardized training designs, training
+labels, class-prior weights, fit metadata, and standardized validation designs."""
 
 
 def _search_svc_hyperparameters(
@@ -733,7 +1157,8 @@ def _search_svc_hyperparameters(
     options: Mapping[str, object],
     trials: int,
     generator: np.random.Generator,
-    workers: int = 1,
+    workers: int,
+    validation: SvmSearchValidation,
 ) -> tuple[float, float, float]:
     """Select the box constraint and kernel scale by cross-validated random search.
 
@@ -746,37 +1171,51 @@ def _search_svc_hyperparameters(
     trials : int
         Positive number of random (C, s) pairs.
     generator : numpy.random.Generator
-        Source of the trial pairs and the fold shuffle.
-    workers : int, default=1
+        Source of the trial pairs and the partition shuffles.
+    workers : int
         Positive number of threads that fit the trials. 1 fits them in order on the
         calling thread.
+    validation : SvmSearchValidation
+        Validation partition of the search; ``SvmKFoldValidation()`` is the default of
+        :func:`train_svm_classifier`.
 
     Returns
     -------
     box_constraint, kernel_scale, score : float
-        The pair with the largest pooled out-of-fold balanced accuracy, and that
-        accuracy. Ties keep the first trial.
+        The pair with the largest pooled balanced accuracy over the validated rows, and
+        that accuracy. Ties keep the first trial.
+
+    Raises
+    ------
+    ValueError
+        If a supplied partition is invalid, or if the validated rows or the training part
+        of a fold have zero total weight for a label. Both checks run before any fit.
 
     Notes
     -----
     The function draws ``C`` and ``s`` independently and log-uniformly from
     ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
-    standardized designs. It assigns the rows once to ``min(5, n_rows)`` stratified folds
-    with :func:`_stratified_folds`, so every trial uses the same folds. It fits every
-    trial on the training part of each fold. Each fold has its own class-prior
-    weighting and standardization of its own rows, so no validation row influences its
-    preprocessing. This preprocessing does not depend on the trial, so the function
-    prepares each fold once before the trial loop; the trials vary only ``C`` and the
-    kernel scale. Each row then has one out-of-fold prediction, from the fit that
-    excluded it.
+    standardized designs. It then draws the partitions, before any fit: one partition for
+    all trials by default, or one per trial in trial order with ``repartition=True``. A
+    supplied partition draws nothing. A partition is a list of folds, and each fold has
+    training rows and validation rows. K-fold and supplied partitions validate every row
+    once; a holdout partition has one fold and validates only its validation rows.
+
+    The function fits every trial on the training part of each fold. Each fold has its
+    own class-prior weighting and standardization of its own rows, so no validation row
+    influences its preprocessing. This preprocessing does not depend on the trial, so a
+    static partition prepares each fold once before the trial loop, and the trials vary
+    only ``C`` and the kernel scale. With ``repartition=True`` each trial prepares the
+    folds of its own partition. Each validated row then has one out-of-fold prediction,
+    from the fit that excluded it.
 
     The function scores these pooled predictions once by balanced accuracy, the mean of
-    the two class recalls. Without observation weights, each recall is the exact ratio
-    of correct rows to class rows, the value of scikit-learn's
-    ``balanced_accuracy_score``. Caller observation weights weight each recall, so a row
-    counts with its weight; that case uses ``balanced_accuracy_score``. This equals one
-    minus the pooled misclassification rate when the weights of each class are
-    normalized to a class prior of one half.
+    the two class recalls, over the validated rows only. Without observation weights,
+    each recall is the exact ratio of correct rows to validated class rows, the value of
+    scikit-learn's ``balanced_accuracy_score``. Caller observation weights weight each
+    recall, so a row counts with its weight; that case uses ``balanced_accuracy_score``.
+    This equals one minus the pooled misclassification rate when the weights of each class
+    are normalized to a class prior of one half.
 
     A pooled score gives each row the same weight. It is steadier than a mean of fold
     scores when the folds are small, as early in active learning. There, one fold of
@@ -786,6 +1225,9 @@ def _search_svc_hyperparameters(
     occur before the trials, the scores are stored by trial index, and the first
     maximum wins, so the result does not depend on the worker count or the schedule.
     The libsvm fit releases the interpreter lock, so threads run fits in parallel.
+
+    Cost: ``F * trials`` SVC fits, where ``F`` is the fold count of a partition (``K``
+    for k-fold and supplied partitions, 1 for holdout).
     """
     from scipy.stats import loguniform
     from sklearn.metrics import balanced_accuracy_score
@@ -793,30 +1235,58 @@ def _search_svc_hyperparameters(
     low, high = _SVM_SEARCH_RANGE
     box_constraints = loguniform(low, high).rvs(size=trials, random_state=generator)
     kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
-    folds = _stratified_folds(target, generator)
+    # The partitions are drawn after the trial values and before any fit. The default
+    # static five-fold choice consumes the draws of one fold assignment.
+    partitions = _search_partitions(validation, target, trials, generator)
     rows = samples.shape[0]
-    # Prepare each fold once: its validation rows, its standardized training and
-    # validation designs, its training labels, its class-prior weights, and its metadata.
-    prepared = []
-    for fold in np.unique(folds):
-        train = np.flatnonzero(folds != fold)
-        valid = np.flatnonzero(folds == fold)
-        prior, center, scale = _svc_standardization(
-            samples[train], target[train], None if weights is None else weights[train]
-        )
-        prepared.append(
-            (
-                valid,
-                (samples[train] - center) / scale,
-                target[train],
-                prior,
-                metadata.subset(train, rows),
-                (samples[valid] - center) / scale,
+    validated_rows = []
+    for partition in partitions:
+        validated = np.zeros(rows, dtype=bool)
+        for training, valid in partition:
+            validated[valid] = True
+            if weights is not None:
+                _require_label_weights(target, weights, training)
+        if weights is not None:
+            _require_label_weights(target, weights, np.flatnonzero(validated))
+        validated_rows.append(validated)
+
+    def prepare(partition: list[tuple[IntArray, IntArray]]) -> list[_PreparedFold]:
+        """Standardize and weight the training rows of each fold of one partition.
+
+        Parameters
+        ----------
+        partition : list of (ndarray of int, ndarray of int)
+            Training rows and validation rows of each fold.
+
+        Returns
+        -------
+        list of _PreparedFold
+            For each fold: its validation rows, its standardized training designs, its
+            training labels, its class-prior weights, its fit metadata, and its
+            standardized validation designs.
+        """
+        prepared = []
+        for train, valid in partition:
+            prior, center, scale = _svc_standardization(
+                samples[train], target[train], None if weights is None else weights[train]
             )
-        )
+            prepared.append(
+                (
+                    valid,
+                    (samples[train] - center) / scale,
+                    target[train],
+                    prior,
+                    metadata.subset(train, rows),
+                    (samples[valid] - center) / scale,
+                )
+            )
+        return prepared
+
+    # A static partition prepares its folds once, for all trials.
+    static = prepare(partitions[0]) if len(partitions) == 1 else None
 
     def out_of_fold_predictions(trial: int) -> BoolArray:
-        """Fit one trial on every fold and predict each row by the fit that excluded it.
+        """Fit one trial on every fold and predict each validated row by the fit that excluded it.
 
         Parameters
         ----------
@@ -826,10 +1296,11 @@ def _search_svc_hyperparameters(
         Returns
         -------
         ndarray of bool, shape (n_rows,)
-            Out-of-fold label of every row.
+            Out-of-fold label of every validated row; False for a training-only row.
         """
-        predicted = np.empty(rows, dtype=bool)
-        for valid, train_x, train_target, prior, fold_metadata, valid_x in prepared:
+        folds = static if static is not None else prepare(partitions[trial])
+        predicted = np.zeros(rows, dtype=bool)
+        for valid, train_x, train_target, prior, fold_metadata, valid_x in folds:
             estimator = _fit_standardized_svc(
                 train_x,
                 train_target,
@@ -847,17 +1318,23 @@ def _search_svc_hyperparameters(
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             predictions = list(pool.map(out_of_fold_predictions, range(trials)))
-    true_rows = int(np.count_nonzero(target))
-    false_rows = rows - true_rows
     scores = np.empty(trials)
     for trial, predicted in enumerate(predictions):
-        # Pooled class recalls over all out-of-fold rows.
+        # Pooled class recalls over the validated rows of the trial's partition.
+        validated = validated_rows[trial if len(partitions) > 1 else 0]
+        scored_target, scored_prediction = target[validated], predicted[validated]
         if weights is None:
-            false_recall = np.count_nonzero(~predicted & ~target) / false_rows
-            true_recall = np.count_nonzero(predicted & target) / true_rows
+            true_rows = np.count_nonzero(scored_target)
+            false_rows = scored_target.shape[0] - true_rows
+            false_recall = np.count_nonzero(~scored_prediction & ~scored_target) / false_rows
+            true_recall = np.count_nonzero(scored_prediction & scored_target) / true_rows
             scores[trial] = 0.5 * (false_recall + true_recall)
         else:
-            scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
+            scores[trial] = float(
+                balanced_accuracy_score(
+                    scored_target, scored_prediction, sample_weight=weights[validated]
+                )
+            )
     best = int(np.argmax(scores))
     return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
 
@@ -891,6 +1368,7 @@ def train_svm_classifier(
     hyperparameter_trials: int | None = 50,
     rng: np.random.Generator | int | None = None,
     search_workers: int = 1,
+    search_validation: SvmSearchValidation | None = None,
 ) -> SklearnSvmClassifier:
     """Train a scikit-learn support-vector machine (SVM), including a one-class bootstrap case.
 
@@ -938,6 +1416,13 @@ def train_svm_classifier(
         Threads help from about 200 training rows (measured 0.88 s -> 0.36 s for one
         search on 200 rows with 4 workers); for 40 rows they gave no gain. The option has
         no effect when no search runs.
+    search_validation : SvmKFoldValidation, SvmHoldoutValidation, SvmPartitionValidation, or None
+        Validation partition of the search. None (default) means
+        ``SvmKFoldValidation()``: five stratified folds, dealt once for all trials.
+        :class:`SvmKFoldValidation` sets another fold count, :class:`SvmHoldoutValidation`
+        validates a fraction of each label, and :class:`SvmPartitionValidation` supplies
+        the fold of each row. ``repartition=True`` draws a new partition for every trial.
+        The option has an effect only when a search runs. See Notes, "Search".
 
     Returns
     -------
@@ -954,10 +1439,15 @@ def train_svm_classifier(
         positive integer or None. If ``two_class_options`` sets ``C`` or ``gamma`` while
         the search is enabled. If a class has zero total weight. If ``search_workers`` is
         not positive, or it is above 1 without an integer ``random_state`` in
-        ``two_class_options`` while a search runs.
+        ``two_class_options`` while a search runs. If a search runs with a supplied
+        partition that does not hold one fold per row, numbers its folds with gaps, has
+        fewer than two folds, or leaves a training part with one label. If a search runs
+        and the validated rows or the training part of a fold have zero total weight for
+        a label. These partition checks run before any fit.
     TypeError
         If ``hyperparameter_trials`` or ``search_workers`` is not an integer, or
-        ``hyperparameter_trials`` is not None.
+        ``hyperparameter_trials`` is not None. If ``search_validation`` is not one of the
+        three validation records or None.
 
     Notes
     -----
@@ -984,22 +1474,34 @@ def train_svm_classifier(
 
     1. The function draws ``hyperparameter_trials`` pairs of ``C`` and ``s``
        log-uniformly from ``[1e-3, 1e3]``.
-    2. It assigns the rows once to ``K = min(5, n_sample)`` stratified folds. It
-       shuffles the rows of each label, places the label groups one after the other,
-       and deals them to the folds in one continuous modulo-K order.
-    3. It scores each pair by the balanced accuracy of all its out-of-fold predictions
-       together (the pooled score). With ``sample_weight``, the balanced accuracy
-       weights each row.
+    2. It draws the validation partition of ``search_validation``, after the pairs and
+       before any fit. The default assigns the rows once to ``K = min(5, n_sample)``
+       stratified folds: it shuffles the rows of each label, places the label groups one
+       after the other, and deals them to the folds in one continuous modulo-K order.
+       ``SvmKFoldValidation(fold_count)`` deals ``K = min(fold_count, n_sample)`` folds
+       the same way. ``SvmHoldoutValidation(fraction)`` validates
+       ``m_k = min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)`` shuffled rows of each
+       label ``k`` with ``n_k`` rows and trains on the others. ``SvmPartitionValidation``
+       uses the supplied folds and draws nothing. With ``repartition=True`` the function
+       draws one partition per trial, in trial order.
+    3. It scores each pair by the balanced accuracy of its out-of-fold predictions of
+       all validated rows together (the pooled score). K-fold and supplied partitions
+       validate every row once; a holdout validates only its validation rows. With
+       ``sample_weight``, the balanced accuracy weights each row.
     4. It refits the best pair on all rows and records it.
 
     A pooled score gives each row the same weight, so it is steadier than a mean of fold
     scores when the folds are small. Random search needs no model of the score, and for
     a fixed budget it covers each influential parameter better than a grid does.
+    ``repartition=True`` averages out the luck of one partition, so its selection is more
+    robust, but each score then mixes setting quality with partition luck, so a reliable
+    choice needs more trials (about twice as many).
 
     Without a search, the function fits ``C = 1`` and ``s = sqrt(d)``. Cost: each
-    two-class fit makes ``K * hyperparameter_trials + 1`` SVC fits, 251 with the
-    defaults and at least five rows. Set ``hyperparameter_trials=None`` for one fixed
-    fit when that cost matters. The fixed fit can classify worse.
+    two-class fit makes ``F * hyperparameter_trials + 1`` SVC fits, where ``F`` is the
+    fold count of a partition: ``K`` for k-fold and supplied partitions, 1 for holdout.
+    The defaults give 251 fits from five rows on. Set ``hyperparameter_trials=None`` for
+    one fixed fit when that cost matters. The fixed fit can classify worse.
 
     One class. The one-class bootstrap fits before both Boolean labels have been seen.
     With default unit observation weights and ideal optimization, ``nu=0.05`` bounds the
@@ -1029,6 +1531,7 @@ def train_svm_classifier(
             hyperparameter_trials, "hyperparameter_trials", minimum=1
         )
     search_workers = validate_integer(search_workers, "search_workers", minimum=1)
+    validation = _resolve_search_validation(search_validation)
     weights = observation_weights(sample_weight, samples.shape[0])
     metadata = (fit_metadata or FitMetadataPolicy()).subset(
         np.arange(samples.shape[0]), samples.shape[0]
@@ -1082,6 +1585,7 @@ def train_svm_classifier(
             hyperparameter_trials,
             generator,
             search_workers,
+            validation,
         )
         gamma: object = kernel_scale**-2.0
     else:
@@ -1171,13 +1675,19 @@ class PeriodicSearchSvmTrainer:
         ``SVM_HYPERPARAMETER_SEED`` at every search, as the default trainer does.
     search_workers : int, default=1
         Threads of each search, forwarded to :func:`train_svm_classifier`.
+    search_validation : SvmKFoldValidation, SvmHoldoutValidation, or None, default=None
+        Validation partition of each search, forwarded to :func:`train_svm_classifier`.
+        None means five stratified folds. ``search_interval=1`` with this field gives a
+        search in every round with another validation than the default trainer.
 
     Raises
     ------
     ValueError
-        If ``search_interval`` or ``hyperparameter_trials`` is below one.
+        If ``search_interval`` or ``hyperparameter_trials`` is below one. If
+        ``search_validation`` is an :class:`SvmPartitionValidation`.
     TypeError
-        If ``search_interval`` or ``hyperparameter_trials`` is not an integer.
+        If ``search_interval`` or ``hyperparameter_trials`` is not an integer. If
+        ``search_validation`` is not a validation record or None.
 
     Notes
     -----
@@ -1193,6 +1703,11 @@ class PeriodicSearchSvmTrainer:
     two-class fit. The reused ``gamma`` comes from the recorded kernel scale and can
     differ from the searched ``gamma`` in its last bits.
 
+    The trainer rejects a supplied partition (:class:`SvmPartitionValidation`) at
+    construction. It refits after every learning round, and each round changes the row
+    count, so a fixed fold assignment would fail at a later search, after expensive
+    evaluations.
+
     The object keeps the selected pair between calls, so use one instance per run.
     """
 
@@ -1200,11 +1715,12 @@ class PeriodicSearchSvmTrainer:
     hyperparameter_trials: int = 50
     rng: np.random.Generator | int | None = None
     search_workers: int = 1
+    search_validation: SvmSearchValidation | None = None
     _pair: tuple[float, float] | None = field(default=None, init=False, repr=False)
     _two_class_fits: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Validate the search interval and the trial count.
+        """Validate the search interval, the trial count, and the search validation.
 
         No call-time inputs.
 
@@ -1212,9 +1728,23 @@ class PeriodicSearchSvmTrainer:
         -------
         None
             No return value.
+
+        Raises
+        ------
+        ValueError
+            If ``search_interval`` or ``hyperparameter_trials`` is below one, or
+            ``search_validation`` is a supplied partition.
+        TypeError
+            If ``search_interval`` or ``hyperparameter_trials`` is not an integer, or
+            ``search_validation`` is not a validation record or None.
         """
         validate_integer(self.search_interval, "search_interval", minimum=1)
         validate_integer(self.hyperparameter_trials, "hyperparameter_trials", minimum=1)
+        if isinstance(_resolve_search_validation(self.search_validation), SvmPartitionValidation):
+            raise ValueError(
+                "PeriodicSearchSvmTrainer needs k-fold or holdout validation; "
+                "a supplied partition fits one training set"
+            )
 
     def __call__(
         self,
@@ -1264,6 +1794,7 @@ class PeriodicSearchSvmTrainer:
                 hyperparameter_trials=self.hyperparameter_trials,
                 rng=self.rng,
                 search_workers=self.search_workers,
+                search_validation=self.search_validation,
             )
             self._pair = None
             if (
@@ -1859,7 +2390,10 @@ def train_svm_active(
     classifier_trainer : ClassificationTrainer
         Injectable two-/one-class training route. The default calls
         :func:`train_svm_classifier`: standardized designs, equal class weights, and a
-        50-trial cross-validated search of ``C`` and the kernel scale per two-class fit.
+        50-trial cross-validated search of ``C`` and the kernel scale per two-class fit,
+        on five stratified folds. For another search validation in every round, pass
+        ``PeriodicSearchSvmTrainer(search_interval=1, search_validation=...)`` with an
+        :class:`SvmKFoldValidation` or :class:`SvmHoldoutValidation` record.
     two_class_options, one_class_options : mapping, optional
         Option data passed unchanged to ``classifier_trainer`` for every
         two-class or one-class fit.

@@ -480,3 +480,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   resolved the limits after the fit. Results do not change. A factory error now costs no expensive evaluation, and an
   invalid limit raises before the initial fit (still after the initial evaluation, because the measure width is known
   only then).
+- Add `search_validation` to `train_svm_classifier` and `PeriodicSearchSvmTrainer`, with the new records
+  `SvmKFoldValidation(fold_count=5, repartition=False)`, `SvmHoldoutValidation(fraction, repartition=False)`, and
+  `SvmPartitionValidation(folds)`. Before, the hyperparameter search always used `min(5, n_rows)` static stratified
+  folds. Now it can use another fold count, a stratified holdout that validates
+  `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` rows of each label, or a supplied zero-based fold of each row.
+  `repartition=True` draws a new partition for every trial. The pooled score uses only the validated rows, and a
+  search makes `F * hyperparameter_trials + 1` SVC fits for `F` folds per partition. None keeps five static folds and
+  draws the same random numbers as before, so default searches select the same pairs with the same scores. A
+  supplied partition is checked before any fit. `PeriodicSearchSvmTrainer` rejects a supplied partition at
+  construction, because a learning run changes the row count at every update. Tradeoff: `repartition=True` averages
+  out the luck of one partition, but each score then mixes setting quality with partition luck, so a reliable
+  choice needs more trials, about twice as many.
