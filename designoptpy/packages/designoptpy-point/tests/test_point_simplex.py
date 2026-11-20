@@ -864,10 +864,15 @@ def test_simplex_artificial_cleanup_consumes_the_remaining_pivot_budget() -> Non
 
 @pytest.mark.parametrize("max_iterations", [1, 2, 100])
 @pytest.mark.parametrize("lower", [[0.0, 0.0], [-np.inf, 0.0]], ids=["shifted", "free"])
-def test_simplex_without_saved_tableaus_keeps_the_result_and_the_pivot_count(
-    max_iterations: int, lower: list[float]
+@pytest.mark.parametrize(
+    ("retain_tableau", "history_limit"),
+    [(False, None), (True, 0), (True, 1)],
+    ids=["no-tableau", "limit-0", "limit-1"],
+)
+def test_simplex_retention_controls_keep_the_result_and_the_pivot_count(
+    max_iterations: int, lower: list[float], retain_tableau: bool, history_limit: int | None
 ) -> None:
-    """``save_tableau=False`` keeps every result field except the pivot records.
+    """Record retention controls keep every result field and limit only the pivot records.
 
     Parameters
     ----------
@@ -876,6 +881,10 @@ def test_simplex_without_saved_tableaus_keeps_the_result_and_the_pivot_count(
         MAX_ITERATIONS; two pivots solve the program; 100 leaves the budget unused.
     lower : list[float]
         Lower bounds. A -inf lower bound selects the split solve of a free coordinate.
+    retain_tableau : bool
+        Tableau switch of the controlled run.
+    history_limit : int | None
+        Newest-record cap of the controlled run.
 
     Returns
     -------
@@ -886,24 +895,80 @@ def test_simplex_without_saved_tableaus_keeps_the_result_and_the_pivot_count(
     -----
     The program is the cleanup program of the previous test: its equality row leaves a zero
     artificial basic variable, so the run needs Phase I, a cleanup pivot, and Phase II. The
-    pivot count and the budget decide the status, so both settings must count the same pivots.
+    pivot count and the budget decide the status, so every control must count the same pivots.
+    ``history_limit=1`` keeps the newest record, whose absolute number is the pivot count.
+    ``retain_tableau=False`` keeps one record per pivot without its tableau.
 
-    Regression: Prevent the unsaved path from losing pivots from ``n_iterations`` or from the
-    shared pivot budget.
+    Regression: a retention control changes the pivots, the pivot count, or the result, or the
+    cap keeps the wrong records.
     """
     arguments = ([0.0, -1.0], 0.0, None, None, [[-1.0, 0.0]], [0.0], lower, [np.inf, 1.0])
-    saved = simplex(*arguments, options=SimplexOptions(max_iterations=max_iterations))
-    unsaved = simplex(
-        *arguments, options=SimplexOptions(max_iterations=max_iterations, save_tableau=False)
+    default = simplex(*arguments, options=SimplexOptions(max_iterations=max_iterations))
+    controlled = simplex(
+        *arguments,
+        options=SimplexOptions(
+            max_iterations=max_iterations,
+            retain_tableau=retain_tableau,
+            history_limit=history_limit,
+        ),
     )
-    assert unsaved.history == ()
-    assert len(saved.history) == saved.n_iterations
-    assert unsaved.n_iterations == saved.n_iterations
-    assert unsaved.status is saved.status
-    assert unsaved.phase_one_status is saved.phase_one_status
-    assert unsaved.phase_two_status is saved.phase_two_status
-    np.testing.assert_array_equal(unsaved.point, saved.point)
-    assert unsaved.objective_value == saved.objective_value
+    assert len(default.history) == default.n_iterations
+    assert controlled.n_iterations == default.n_iterations
+    assert controlled.status is default.status
+    assert controlled.phase_one_status is default.phase_one_status
+    assert controlled.phase_two_status is default.phase_two_status
+    np.testing.assert_array_equal(controlled.point, default.point)
+    assert controlled.objective_value == default.objective_value
+    if history_limit == 0:
+        assert controlled.history == ()
+    elif history_limit == 1:
+        assert len(controlled.history) == min(1, default.n_iterations)
+        if default.n_iterations > 0:
+            assert controlled.history[0].iteration == default.n_iterations
+    else:
+        assert len(controlled.history) == default.n_iterations
+        assert all(
+            isinstance(record, SimplexIteration) and record.tableau is None
+            for record in controlled.history
+        )
+
+
+@pytest.mark.parametrize(
+    ("retain_tableau", "history_limit", "error"),
+    [(1, None, TypeError), (True, -1, ValueError), (True, True, TypeError)],
+    ids=["integer-tableau-switch", "negative-limit", "boolean-limit"],
+)
+def test_simplex_rejects_invalid_retention_controls(
+    retain_tableau: int | bool, history_limit: int | bool | None, error: type[Exception]
+) -> None:
+    """A non-Boolean tableau switch or a negative or Boolean record cap raises at construction.
+
+    Parameters
+    ----------
+    retain_tableau : int | bool
+        Tableau switch; the integer 1 is invalid.
+    history_limit : int | bool | None
+        Record cap; -1 and True are invalid.
+    error : type[Exception]
+        Expected exception: TypeError for a value of the wrong kind, ValueError for a value
+        outside the domain.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A Boolean is not a count, and an integer is not a switch, so both have the wrong kind.
+
+    Regression: a non-Boolean or negative control is accepted silently.
+    """
+    with pytest.raises(error):
+        SimplexOptions(
+            retain_tableau=retain_tableau,  # type: ignore[arg-type]
+            history_limit=history_limit,
+        )
 
 
 def test_simplex_scaled_coordinates_keep_one_total_pivot_budget() -> None:
@@ -1154,7 +1219,7 @@ def test_contradiction_rejects_a_coefficient_that_underflows() -> None:
         Bounds([2.0**500], [2.0**500]),
         np.eye(1),
     )
-    contradiction = _verified_contradiction(np.empty(0), np.array([-(2.0**-75)]), model)
+    contradiction, _ = _verified_contradiction(np.empty(0), np.array([-(2.0**-75)]), model)
     assert contradiction is None
 
 

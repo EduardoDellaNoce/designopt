@@ -219,6 +219,63 @@ def test_augmented_lagrangian_accepts_outward_infinite_bounds() -> None:
     assert_allclose(result.point, [1.0], atol=1e-6)
 
 
+def test_augmented_lagrangian_result_reports_final_multipliers_without_history() -> None:
+    """The result keeps the final multipliers and KKT residuals also without retained records.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For ``min (x - 2)**2`` subject to ``x - 1 = 0``, stationarity ``2 (x - 2) + nu = 0`` at
+    x = 1 gives the equality multiplier ``nu = 2``. The problem has no inequality, so the
+    complementarity is zero. With ``history_limit=0`` the same final fields come from the run,
+    not from a record. With ``max_iterations=0`` no outer iteration completes: the multipliers
+    are the zero starting values and the KKT residuals are unavailable.
+
+    Regression: final optimality evidence disappears with thinned history.
+    """
+    result = augmented_lagrangian(_equality_problem())
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.equality_multipliers is not None and result.inequality_multipliers is not None
+    assert result.stationarity is not None and result.stationarity_threshold is not None
+    assert_allclose(result.equality_multipliers, [2.0], rtol=0.0, atol=1e-4)
+    assert result.inequality_multipliers.shape == (0,)
+    assert result.stationarity <= result.stationarity_threshold
+    assert result.complementarity == 0.0
+    last = result.history[-1]
+    assert isinstance(last, AugmentedLagrangianIteration)
+    assert_array_equal(result.equality_multipliers, last.equality_multipliers)
+    assert result.stationarity == last.stationarity
+    assert result.stationarity_threshold == last.stationarity_threshold
+    assert result.complementarity == last.complementarity
+
+    unrecorded = augmented_lagrangian(
+        _equality_problem(), options=AugmentedLagrangianOptions(history_limit=0)
+    )
+    assert unrecorded.history == ()
+    assert unrecorded.equality_multipliers is not None
+    assert_array_equal(unrecorded.equality_multipliers, result.equality_multipliers)
+    assert unrecorded.stationarity == result.stationarity
+    assert unrecorded.stationarity_threshold == result.stationarity_threshold
+    assert unrecorded.complementarity == result.complementarity
+
+    unstarted = augmented_lagrangian(
+        _equality_problem(), options=AugmentedLagrangianOptions(max_iterations=0)
+    )
+    assert unstarted.equality_multipliers is not None
+    assert unstarted.inequality_multipliers is not None
+    assert_array_equal(unstarted.equality_multipliers, [0.0])
+    assert unstarted.inequality_multipliers.shape == (0,)
+    assert unstarted.stationarity is None
+    assert unstarted.stationarity_threshold is None
+    assert unstarted.complementarity is None
+
+
 def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design() -> None:
     """A box narrower than the tolerance cannot hide a large Lagrangian gradient.
 
@@ -1911,6 +1968,102 @@ def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
     assert max(record.penalty_weight for record in result.history) > 1.0
 
 
+def test_slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> None:
+    """Default SLP converges when an elastic column keeps a rounding-level negative reduced cost.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem is ``min x0 + x1`` subject to ``x0**2 + x1**2 <= 2`` and ``x0 = x1`` on
+    ``[-3, 3]**2``, from (0.5, 0.5), with an analytic Jacobian. The numerical objective gradient is
+    about ``1 + 5e-12``, just above the penalty weight 1. The recovered dual of the first elastic
+    LP then leaves the equality elastic variable v a reduced cost of about ``-5e-12``. Without a
+    finite upper bound on v, the simplex dual certificate cannot bound that gain and rejects the
+    optimal tableau. The finite elastic bounds keep the optimum, and the run converges to the
+    minimizer (-1, -1).
+
+    Regression: SLP stops at iteration 1 with NUMERICAL_ERROR, because an elastic variable without
+    an upper bound prevents a verified simplex dual lower bound.
+    """
+
+    def jacobian(problem: OptimizationProblem, point: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the analytic inequality and equality Jacobians at one design.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Solved problem (unused by this exact model).
+        point : FloatArray
+            Design with shape (2,).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            The rows ``[2 x0, 2 x1]`` and ``[1, -1]``.
+        """
+        return np.array([[2.0 * point[0], 2.0 * point[1]]]), np.array([[1.0, -1.0]])
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] + points[:, 1],
+        [0.5, 0.5],
+        [-3.0, -3.0],
+        [3.0, 3.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: points[:, 0:1] ** 2 + points[:, 1:2] ** 2 - 2.0,
+            equality=lambda points: points[:, 0:1] - points[:, 1:2],
+        ),
+    )
+    result = sequential_linear_programming(problem, jacobian_function=jacobian)
+    assert result.subproblem_failure is None
+    assert result.status is OptimizationStatus.CONVERGED
+    assert_allclose(result.point, [-1.0, -1.0], atol=1e-6)
+
+
+def test_slp_solves_an_elastic_lp_whose_bounded_elastic_cost_would_overflow() -> None:
+    """Default SLP converges when an elastic bound times the penalty weight overflows float64.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem is ``min -x`` subject to ``1e300 * x = 0`` on ``[-1, 1]`` from x = 0, with the
+    penalty weight ``1e10`` and analytic derivatives. The equality elastic variables would have
+    the upper bound ``2e300`` in the move box. The simplex scales a bounded column by its bound,
+    so the scaled elastic cost ``1e10 * 2e300`` overflows. These variables stay unbounded above,
+    and the run converges at the feasible design x = 0.
+
+    Regression: SLP raises ``ValueError("simplex objective scaling exceeds finite precision.")``
+    on a problem that it solves with unbounded elastic variables.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: -points[:, 0],
+        [0.0],
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(equality=lambda points: 1e300 * points[:, :1]),
+    )
+    result = sequential_linear_programming(
+        problem,
+        options=SlpOptions(initial_penalty_weight=1e10),
+        gradient_function=lambda scalar, point: np.array([-1.0]),
+        jacobian_function=lambda problem, point: (np.empty((0, 1)), np.array([[1e300]])),
+    )
+    assert result.subproblem_failure is None
+    assert result.status is OptimizationStatus.CONVERGED
+    assert_array_equal(result.point, [0.0])
+
+
 @pytest.mark.parametrize(
     "slope,violation_only_lps,elastic_lps,weight",
     [(1.0, 0, 1, 1.0), (-10.0, 1, 4, 100.0)],
@@ -2787,6 +2940,109 @@ def test_mma_interior_optimum_converges_with_regularized_approximation() -> None
     assert result.converged
     np.testing.assert_allclose(result.point, [0.3], atol=1e-4)
     assert result.objective_value == pytest.approx(0.0, abs=1e-8)
+
+
+def test_mma_records_reproduce_the_reciprocal_approximation() -> None:
+    """Each MMA record holds the reciprocal coefficients that match value and gradient at x.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem ``min (x1 - 0.3)^2 + (x2 - 0.6)^2`` subject to ``x1 + x2 - 1.5 <= 0`` on
+    [0, 1]^2 starts at [0.5, 0.5] with exact derivatives, so the model uses the analytic
+    gradient and the Jacobian row [1, 1]. Record k was built at the design x before the
+    iteration: the start for record 1, else the point of record k - 1. Its reciprocal rows
+    satisfy ``r + sum(p / (U - x) + q / (x - L)) = f(x)`` and
+    ``p / (U - x)^2 - q / (x - L)^2 = df`` for the objective row and the inequality row.
+
+    Regression: the record omits or misstates the approximation that produced the step.
+    """
+
+    def objective(rows: FloatArray) -> FloatArray:
+        """Return the shifted squared distance of each design row.
+
+        Parameters
+        ----------
+        rows : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Objective values, shape (n_rows,).
+        """
+        return (rows[:, 0] - 0.3) ** 2 + (rows[:, 1] - 0.6) ** 2
+
+    def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
+        """Return the exact objective gradient.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Solver scalar (unused by this exact gradient).
+        point : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            Gradient ``[2 (x1 - 0.3), 2 (x2 - 0.6)]``.
+        """
+        return np.array([2.0 * (point[0] - 0.3), 2.0 * (point[1] - 0.6)])
+
+    def jacobian(problem: OptimizationProblem, point: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the exact inequality Jacobian and the empty equality Jacobian.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Solved problem (unused by this exact model).
+        point : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            The row [[1, 1]] and an empty (0, 2) matrix.
+        """
+        return np.array([[1.0, 1.0]]), np.empty((0, 2))
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.5, 0.5]],
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, 0] + x[:, 1] - 1.5),
+    )
+    result = method_of_moving_asymptotes(
+        problem,
+        options=MmaOptions(max_iterations=3),
+        gradient_function=gradient,
+        jacobian_function=jacobian,
+    )
+    assert result.history
+    before = np.array([0.5, 0.5])
+    for record in result.history:
+        assert isinstance(record, MmaIteration)
+        assert record.positive_coefficients is not None
+        assert record.negative_coefficients is not None
+        assert record.constant is not None
+        upper = record.upper_asymptote - before
+        lower = before - record.lower_asymptote
+        values = record.constant + np.sum(
+            record.positive_coefficients / upper + record.negative_coefficients / lower, axis=1
+        )
+        expected_values = [float(objective(before[None, :])[0]), before[0] + before[1] - 1.5]
+        assert_allclose(values, expected_values, rtol=0.0, atol=1e-12)
+        slopes = record.positive_coefficients / upper**2 - record.negative_coefficients / lower**2
+        expected_slopes = np.vstack((gradient(lambda x: 0.0, before), [[1.0, 1.0]]))
+        assert_allclose(slopes, expected_slopes, rtol=0.0, atol=1e-12)
+        before = record.point
 
 
 def test_mma_all_fixed_coordinates_have_a_finite_stationary_result() -> None:

@@ -199,6 +199,61 @@ This distribution provides point optimization: the search for one best design. I
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
+- **Breaking:** `SimplexOptions.save_tableau` is replaced by `retain_tableau` (default True) and `history_limit` (default None).
+  Before, `save_tableau=False` retained no pivot record. Now `retain_tableau=False` keeps the records without tableaus (`SimplexIteration.tableau=None`),
+  and `history_limit` keeps only the newest records with their absolute iteration numbers (`0` keeps none). Pivots, counts, and results do not change.
+  The final stationarity check solves its LP with `retain_tableau=False` and `history_limit=0`.
+- `simplex` and `optimization_linear_programming` return the evidence that decided the status. `LinearProgrammingResult` gains
+  `inequality_multipliers` and `equality_multipliers` (caller units, supplied rows), `dual_lower_bound` and `duality_gap` (caller units),
+  `dual_certificate` (`SimplexDualCertificate`, internal units, also when it failed), `unbounded_ray` (status `UNBOUNDED`),
+  `infeasibility_certificate` (`InfeasibilityCertificate`, status `INFEASIBLE`), and `infeasibility_candidates` (zero to two
+  `InfeasibilityCandidate` records with their verdicts and `stationarity_residual`). Every field defaults to unavailable, so other constructors stay valid.
+  Before, the solver verified certificates and rays internally and returned only slacks and phase statuses. Statuses do not change.
+- `solve_quadratic_program` and `optimization_quadratic_programming` return the final convex certificate as
+  `QuadraticProgrammingResult.optimality_certificate` (`QuadraticOptimalityCertificate`: `primal_feasible`, `minimum_change_bound`,
+  `duality_gap`, `dual_lower_bound`, `certified`). It is present whenever the check ran, also when it rejected the candidate.
+  Before, the check returned only a message. Statuses and messages do not change.
+- Add `verify_constrained_stationarity`, the public first-order stationarity check of one constrained design, with the records
+  `StationarityEvidence` (verdict, descent rate, threshold, LP direction, directional derivative, activity masks, LP result, derivative counts)
+  and `ConstraintLinearization` (point, objective gradient, inequality and equality Jacobians). Constrained results gain `stationarity_evidence`,
+  the evidence of the final check of SLP, SQP, MMA, and the penalty and barrier methods. Before, the check and its evidence were private and only
+  the status change was visible. Verdicts, statuses, and counts do not change.
+- `MmaIteration` gains `positive_coefficients`, `negative_coefficients`, and `constant`: the reciprocal coefficients `p`, `q`, and `r` of the
+  objective row and the inequality rows that produced the step (zero columns for fixed coordinates; None when every coordinate is fixed).
+  Before, the records kept only the asymptotes, move bounds, and subproblem. Results, counts, and statuses do not change.
+- The `history_limit` of `SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, and `PenaltyOptions` accepts `0`,
+  which keeps no record. Before, only a positive cap was valid. SLP, SQP, MMA, and the penalty methods now count completed iterations
+  themselves and pass the record of each iteration to `stop_callback`, as the augmented Lagrangian already did, so `n_iterations` and the
+  callback do not depend on the history. Results, counts, and statuses do not change.
+- `SlpOptions`, `SqpOptions`, and `MmaOptions` gain `retain_evaluations` (default True): each record's `evaluation` holds the
+  `ObjectiveEvaluation` of its point from the objective call that produced `objective_value`, at no extra row. Before, `evaluation` was always None.
+  Results, counts, and statuses do not change.
+- `SlpOptions`, `SqpOptions`, and `MmaOptions` gain `retain_derivatives` (default True): `SlpIteration`, `SqpIteration`, and `MmaIteration`
+  gain `linearization` (`ConstraintLinearization` at the design before the iteration), and `SqpIteration` gains `curvature_matrix`, the step-model
+  matrix before the diagonal shift. False stores None there and in the MMA `positive_coefficients` and `negative_coefficients`, and SLP then solves
+  its default elastic LPs with `retain_tableau=False`. Results, counts, and statuses do not change.
+- `AugmentedLagrangianOptions` and `PenaltyOptions` gain `retain_inner_results` (default True). False stores `inner_result=None` in
+  `AugmentedLagrangianIteration` and `PenaltyIteration`, whose field type becomes `OptimizationResult | None`. Results, counts, and statuses do not change.
+- Add `AugmentedLagrangianResult`, the result of `augmented_lagrangian` on every path. It keeps the final `inequality_multipliers` and
+  `equality_multipliers`, and the `stationarity`, `stationarity_threshold`, and `complementarity` of the last completed outer iteration,
+  independent of `history_limit`, `history_stride`, and `retain_inner_results`. Before, these values existed only in the last retained record.
+- **Breaking:** `convergence_function` of the local gradient methods (steepest descent, conjugate gradient, quasi-Newton, modified Newton)
+  and of SLP, SQP, and MMA receives one `ConvergenceState` (iteration, both designs, both objectives, tolerance, residuals).
+  Before, it received only scalars: `(previous, next, iteration)` or `(previous, next, constraints, iteration, tolerance)`.
+  Update a criterion `f(previous, next, ...)` to `f(state)`. `ConvergenceFunction` in `designoptpy.point.results` is the one rule type; the
+  private aliases of both old forms are removed. The default rule and every status do not change.
+- Result-signal change: the elastic LP of SLP bounds each elastic variable above by twice the largest magnitude of its linearized residual
+  in the move box. Before, the elastic variables had no upper bound. An objective slope just above the penalty weight then left an elastic
+  column a reduced cost of about `-5e-12` from rounding, the simplex dual certificate could not bound that gain, and SLP stopped with
+  `NUMERICAL_ERROR`. Example: `min x0 + x1` subject to `x0**2 + x1**2 <= 2` and `x0 = x1` on `[-3, 3]**2` from (0.5, 0.5) stopped at
+  iteration 1 and now converges to (-1, -1). The bounds keep every optimum of the elastic LP. Each elastic LP has one more tableau row per
+  elastic variable, and on an LP with several optimal steps the changed pivot path can return another of them. A variable stays unbounded
+  above, as before, when its bound or its bound times its LP cost overflows the float64 range. The simplex scales a bounded column by its
+  bound, so such a bound would make the simplex raise `ValueError` for its objective scaling. A supplied `linear_solver` receives the
+  bounded program.
+- `simplex` converts its dual multipliers to caller units with binary mantissas and exponents, so a representable multiplier no longer
+  overflows in an intermediate product (`2 * 1e308 / 1e308` gave infinity). A multiplier family with a caller-unit value outside the
+  float64 range is now `None`, as documented, instead of infinite. Statuses do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 
@@ -351,6 +406,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Interface change: `StationarityOptions.simplex_options` is replaced by `simplex_max_iterations` (default 100), `simplex_tolerance` (default `1e-10`), and `simplex_pivot_rule` (default `"dantzig"`), the `SimplexOptions` defaults.
   A `SimplexOptions` record carried `save_tableau`, which the check could not use. The default check does not change.
   Each pivot also no longer copies the tableau once more for its internal snapshot.
+  `retain_tableau` and `history_limit` later replaced `save_tableau` (see the **Breaking** entry above).
 - `PatternSearchOptions.batch_poll` (default False) evaluates each complete poll in one callback batch. It requires `complete_poll=True`.
   Before, every poll row was one callback call, also when the complete poll evaluated all rows anyway.
   A deterministic row-wise model gives the same values, accepted rows, and row counts; in a run with 12 variables the objective calls fell from 4801 to 201 and the time from 1.50 s to 0.83 s.

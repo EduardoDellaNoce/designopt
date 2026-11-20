@@ -26,7 +26,12 @@ This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalitie
    ``g @ d + nu * (sum(max(0, c + Jc @ d)) + sum(abs(h + Jh @ d)))``. Elastic variables
    ``t, u, v >= 0`` turn the absolute values into linear rows ``c + Jc @ d <= t`` and
    ``h + Jh @ d = u - v``. This elastic LP is always feasible, so an inconsistent linearization
-   cannot stop the run.
+   cannot stop the run. Each elastic variable also has an upper bound: twice the largest
+   magnitude of its linearized residual in the move box. An optimum never needs more, so the
+   bound keeps every optimum, and the simplex can certify an optimum with a finite movement
+   limit on every column. A variable stays unbounded above when its bound, or its bound times
+   its LP cost, overflows the float64 range, because the simplex scales a bounded column by its
+   bound.
 3. If the current design violates the constraints (an l1 violation above the constraint
    tolerance), the method steers the penalty weight. It multiplies nu by ten (at most ten times
    per subproblem) until the step removes the linearized violation, when a feasible linearization
@@ -89,8 +94,9 @@ can slow objective progress; nu never decreases in a run.
 Shrinking move limits resolve curvature near a solution, at the cost of more trials. The ratio
 test needs one model evaluation per trial; the steering LPs need no model evaluation. Dense
 simplex tableaus suit small or moderate subproblems. The elastic variables add one column per
-inequality and two per equality. Move limits are dimensionless: relative limits scale by
-``max(abs(x_i), 1)``, absolute limits by the design-box width.
+inequality and two per equality, and their finite upper bounds add one tableau row each. Move
+limits are dimensionless: relative limits scale by ``max(abs(x_i), 1)``, absolute limits by the
+design-box width.
 
 Objective stagnation at a feasible design triggers the default final stationarity check (see
 :class:`StationarityOptions`). The result remains a local calculation that depends on model
@@ -119,7 +125,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -139,13 +145,13 @@ from designoptpy.point.methods._gradient import (
     _single_initial_point,
 )
 from designoptpy.point.methods.constrained import (
-    ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
     _objective_evaluator,
+    _objective_observation,
     _required_constraints,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
@@ -158,6 +164,8 @@ from designoptpy.point.program_models import LinearProgram
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
+    ConvergenceFunction,
     EvaluationBudgetExceededError,
     OptimizationResult,
     OptimizationStatus,
@@ -215,8 +223,22 @@ class SlpOptions(ImmutableArrayRecord):
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. The history keeps the latest selected
-        records. Retention does not change counts or completed iterations.
+        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
+        the latest selected records. Retention does not change counts or completed iterations,
+        and ``stop_callback`` still sees every completed record.
+    retain_evaluations : bool
+        True (default) stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation`
+        of its point: the raw objective columns and the scalarized objective. It comes from the
+        objective call that produced ``objective_value``, so it costs no extra row. False
+        stores None.
+    retain_derivatives : bool
+        True (default) stores in each record's ``linearization`` the objective gradient and the
+        constraint Jacobians of the iteration, taken at the design before the iteration. One
+        record then keeps about ``n + n * (m + p)`` more numbers for n variables, m inequality
+        residuals, and p equality residuals. False stores None, and the default elastic LPs keep
+        their pivot records without tableaus (``retain_tableau=False``). A supplied
+        ``linear_solver`` is not changed. The finite-difference records follow the separate
+        switch ``retain_derivative_records``.
     max_iterations : int
         Maximum number of linearizations. Rejected trials inside one iteration do not count.
         A nonnegative integer; zero evaluates and classifies the initial design.
@@ -251,6 +273,8 @@ class SlpOptions(ImmutableArrayRecord):
     retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
+    retain_evaluations: bool = True
+    retain_derivatives: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
     move_limit: float = 0.5
@@ -293,7 +317,10 @@ class SlpOptions(ImmutableArrayRecord):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        for name in ("retain_evaluations", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
@@ -352,6 +379,10 @@ class SlpIteration(ConstrainedIteration):
         ``jacobian_function``, and without constraint residuals. Its ``values[0]`` holds the
         inequality rows followed by the equality rows, and ``function_values`` holds the
         inequality residuals followed by the equality residuals of each evaluated design.
+    linearization : ConstraintLinearization | None
+        Objective gradient and constraint Jacobians of this iteration, taken at the design
+        before the iteration (``linearization.point``). None when
+        ``SlpOptions.retain_derivatives`` is False.
     """
 
     move_limit: float
@@ -364,6 +395,7 @@ class SlpIteration(ConstrainedIteration):
     subproblem_result: OptimizationResult
     gradient_record: DerivativeResult | None = None
     constraint_jacobian_record: DerivativeResult | None = None
+    linearization: ConstraintLinearization | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -385,6 +417,9 @@ LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
 
 The program has the variables ``[d, t, u, v]``: the step d, then one elastic variable per
 inequality and two per equality. A successful result holds them in this order in ``point``.
+The move box bounds d. Each elastic variable has the lower bound zero and the upper bound twice
+the largest magnitude of its linearized residual in the move box. The upper bound is ``inf``
+when that bound, or the bound times the LP cost of the variable, overflows the float64 range.
 """
 
 
@@ -401,7 +436,7 @@ def sequential_linear_programming(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
-    convergence_function: ConstraintConvergence | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> SlpResult:
     """Minimize a constrained objective with steered l1 exact-penalty SLP.
 
@@ -447,16 +482,20 @@ def sequential_linear_programming(
     linear_solver : LinearSubproblemSolver | None
         Optional ``(linear_program) -> OptimizationResult`` callback for each elastic LP, also
         for the steering LPs. The program has the variables ``[d, t, u, v]``: the step d in
-        displacement coordinates, then the elastic variables. A successful result holds them in
-        this order in ``point``. An unsuccessful result stops the run with NUMERICAL_ERROR;
-        ``subproblem_failure`` retains its original status and message. If omitted, use
-        :func:`simplex` with ``options.simplex_options``.
-    convergence_function : ConstraintConvergence | None
-        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
-        callback. previous and next are consecutive scalar objective values;
-        constraints contains the next design's actual residuals in one row.
-        Iteration starts at one. A true decision at a feasible design triggers final
-        verification.
+        displacement coordinates, then the elastic variables. The move box bounds d. Each
+        elastic variable has an upper bound that keeps every optimum (twice the largest
+        magnitude of its linearized residual in the move box), or ``inf`` when that bound or
+        the bound times the LP cost of the variable overflows. A successful result holds them
+        in this order in ``point``. An unsuccessful result stops the run with
+        NUMERICAL_ERROR; ``subproblem_failure`` retains its original status and message. If
+        omitted, use :func:`simplex` with ``options.simplex_options``.
+    convergence_function : ConvergenceFunction | None
+        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
+        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
+        one), the accepted design ``point`` and the design ``starting_point`` before the
+        iteration (equal after a zero step), their evaluator scalars, ``tolerance`` of the
+        options, and the one-row residuals at ``point`` in ``constraints``. A true decision at a
+        feasible design triggers final verification.
 
     Returns
     -------
@@ -492,7 +531,9 @@ def sequential_linear_programming(
     # Evaluate the start: the objective batch, then the constraint batch.
     initial_objective_value = float("nan")
     try:
-        initial_objective_value = evaluator.scalar(current)
+        initial_objective_value, current_evaluation = _objective_observation(
+            evaluator, current, options.retain_evaluations
+        )
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
         # The start has no complete evaluation, so no step is taken. A denied objective batch
@@ -508,6 +549,7 @@ def sequential_linear_programming(
             OptimizationStatus.MAX_EVALUATIONS,
             _budget_message(error),
             evaluator,
+            n_iterations=0,
         )
         return SlpResult(
             **{
@@ -523,9 +565,16 @@ def sequential_linear_programming(
     initial_gradient: FloatArray | None = None
     last_linearization: tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None = None
     history: list[ConstrainedIteration] = []
+    completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     subproblem_failure: OptimizationResult | None = None
+    # Without retained derivatives, the default elastic LPs keep no tableau in their records.
+    simplex_options = (
+        options.simplex_options
+        if options.retain_derivatives
+        else replace(options.simplex_options, retain_tableau=False)
+    )
 
     def solve_elastic(program: LinearProgram) -> OptimizationResult:
         """Count and solve one elastic LP with the configured solver.
@@ -554,7 +603,7 @@ def sequential_linear_programming(
             program.equality_rhs,
             program.bounds.lower,
             program.bounds.upper,
-            options=options.simplex_options,
+            options=simplex_options,
         )
 
     try:
@@ -596,6 +645,17 @@ def sequential_linear_programming(
                 objective_gradient.copy(),
                 inequality_jacobian.copy(),
                 equality_jacobian.copy(),
+            )
+            # The record keeps read-only copies of the derivatives of this linearization.
+            linearization = (
+                ConstraintLinearization(
+                    point=current,
+                    objective_gradient=objective_gradient,
+                    inequality_jacobian=inequality_jacobian,
+                    equality_jacobian=equality_jacobian,
+                )
+                if options.retain_derivatives
+                else None
             )
             model = _LinearModel(
                 objective=current_objective_value,
@@ -649,7 +709,9 @@ def sequential_linear_programming(
 
                 # 5. Evaluate the trial and compare actual with predicted merit decrease.
                 trial = problem.bounds.clip(current + step)[0]
-                trial_objective_value = evaluator.scalar(trial)
+                trial_objective_value, trial_evaluation = _objective_observation(
+                    evaluator, trial, options.retain_evaluations
+                )
                 trial_constraints = constraints(trial)
                 trial_merit = trial_objective_value + penalty_weight * _violation(
                     trial_constraints.inequality.reshape(-1), trial_constraints.equality.reshape(-1)
@@ -695,16 +757,20 @@ def sequential_linear_programming(
             if accepted:
                 next_point = trial
                 next_objective_value = trial_objective_value
+                next_evaluation = trial_evaluation
                 next_constraints = trial_constraints
             else:
                 # A zero step keeps the design and its known evaluations.
                 step = np.zeros_like(current)
                 next_point = current.copy()
                 next_objective_value = current_objective_value
+                next_evaluation = current_evaluation
                 next_constraints = current_constraints
 
             # 8. Apply the stopping rule; convergence also requires original feasibility.
             criterion_passed = _constrained_has_converged(
+                current,
+                next_point,
                 current_objective_value,
                 next_objective_value,
                 next_constraints,
@@ -714,33 +780,37 @@ def sequential_linear_programming(
                 require_feasible=False,
             )
             converged = criterion_passed and bool(next_constraints.feasible()[0])
-            history.append(
-                SlpIteration(
-                    iteration=iteration,
-                    point=next_point.copy(),
-                    objective_value=next_objective_value,
-                    constraints=next_constraints,
-                    move_limit=move_limit,
-                    penalty_weight=penalty_weight,
-                    merit_value=current_objective_value
-                    + penalty_weight * current_violation
-                    - actual_reduction,
-                    predicted_merit_reduction=merit_step.reduction,
-                    actual_merit_reduction=actual_reduction,
-                    rejected_trials=rejected_trials,
-                    step=step.copy(),
-                    subproblem_result=merit_step.result,
-                    gradient_record=gradient_record,
-                    constraint_jacobian_record=constraint_jacobian_record,
-                )
+            record = SlpIteration(
+                iteration=iteration,
+                point=next_point.copy(),
+                objective_value=next_objective_value,
+                evaluation=next_evaluation,
+                constraints=next_constraints,
+                move_limit=move_limit,
+                penalty_weight=penalty_weight,
+                merit_value=current_objective_value
+                + penalty_weight * current_violation
+                - actual_reduction,
+                predicted_merit_reduction=merit_step.reduction,
+                actual_merit_reduction=actual_reduction,
+                rejected_trials=rejected_trials,
+                step=step.copy(),
+                subproblem_result=merit_step.result,
+                gradient_record=gradient_record,
+                constraint_jacobian_record=constraint_jacobian_record,
+                linearization=linearization,
             )
+            history.append(record)
+            completed_iterations = iteration
             current, current_objective_value, current_constraints = (
                 next_point,
                 next_objective_value,
                 next_constraints,
             )
+            current_evaluation = next_evaluation
             _retain_history(history, options.history_stride, options.history_limit)
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
+            # The callback sees every completed record, also when the history keeps none.
+            if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
                 break
@@ -776,6 +846,7 @@ def sequential_linear_programming(
         status,
         message,
         evaluator,
+        n_iterations=completed_iterations,
         gradient_function=gradient_function,
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,
@@ -883,11 +954,30 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
     """Return the elastic LP of the linearized merit function in a move box.
 
     The program minimizes ``g @ d + w * (sum(t) + sum(u) + sum(v))`` subject to
-    ``c + Jc @ d <= t``, ``h + Jh @ d = u - v``, ``t, u, v >= 0``, and the move box. With
-    ``w = inf``, it minimizes the violation ``sum(t) + sum(u) + sum(v)`` alone. The elastic
-    variables can always absorb the
+    ``c + Jc @ d <= t``, ``h + Jh @ d = u - v``, ``t, u, v >= 0``, the elastic upper bounds
+    below, and the move box. With ``w = inf``, it minimizes the violation
+    ``sum(t) + sum(u) + sum(v)`` alone. The elastic variables can always absorb the
     linearized violation, so the program is feasible. The finite move box bounds d, and the
-    nonnegative costs bound the elastic variables, so the program has a finite optimum.
+    positive elastic costs bound t, u, and v, so the program has a finite optimum.
+
+    Each elastic variable of the residual row ``r(d) = c_i + J_i @ d`` (or ``h_i + J_i @ d``)
+    has the upper bound ``2 * (|c_i| + |J_i| @ max(|lower|, |upper|))``, with the move box
+    ``[lower, upper]``. The sum in parentheses bounds ``|r(d)|`` for every d in the box, and the
+    factor two leaves room for the rounding of that sum. The elastic costs are positive, so an
+    optimum sets ``t_i = max(0, r(d))``, ``u_i = max(0, r(d))``, and ``v_i = max(0, -r(d))``.
+    These values are inside the bounds, so the bounds keep every optimum of the program.
+    A variable stays unbounded above when its bound, or its bound times its cost (``w``, or 1
+    for ``w = inf``), overflows the float64 range.
+
+    Theory: the bounds give each column of the dense simplex a finite movement limit. Its dual
+    certificate bounds the gain of a column by the residual cost times that limit. Without a
+    limit, a residual cost slightly below zero from rounding makes the dual bound minus infinity.
+    An objective slope just above the penalty weight gives such a residual cost on an elastic
+    column, and the simplex then reports NUMERICAL_ERROR for an optimal tableau. The simplex
+    also scales each bounded column by its bound width, so the scaled cost of an elastic column
+    is its cost times its bound. An overflowing scaled cost would stop the simplex with
+    ValueError, so such a variable keeps no bound and the simplex solves it as an unbounded
+    column.
 
     Parameters
     ----------
@@ -912,6 +1002,15 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
         if np.isinf(weight)
         else np.concatenate((model.gradient, np.full(elastic_count, weight)))
     )
+    # The largest residual magnitude of each row in the move box bounds its elastic variables.
+    # The simplex scales a bounded column by its bound, so its scaled cost is cost * bound. A
+    # bound or a scaled cost that overflows becomes +inf: that variable stays unbounded above.
+    reach = np.maximum(np.abs(step_bounds.lower), np.abs(step_bounds.upper))
+    with np.errstate(over="ignore"):
+        inequality_reach = np.abs(model.inequality) + np.abs(model.inequality_jacobian) @ reach
+        equality_reach = np.abs(model.equality) + np.abs(model.equality_jacobian) @ reach
+        elastic_upper = 2.0 * np.concatenate((inequality_reach, equality_reach, equality_reach))
+        elastic_upper[~np.isfinite(linear[dimension:] * elastic_upper)] = np.inf
     inequality_matrix = np.hstack(
         (
             model.inequality_jacobian,
@@ -932,7 +1031,7 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
         constant=0.0,
         bounds=Bounds(
             np.concatenate((step_bounds.lower, np.zeros(elastic_count))),
-            np.concatenate((step_bounds.upper, np.full(elastic_count, np.inf))),
+            np.concatenate((step_bounds.upper, elastic_upper)),
         ),
         inequality_matrix=inequality_matrix,
         inequality_rhs=-model.inequality,

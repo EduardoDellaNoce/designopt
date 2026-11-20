@@ -56,7 +56,9 @@ noise. INFEASIBLE therefore requires a separating certificate (multipliers whose
 rows contradicts every point of the box) that holds on the supplied rows. The certificate has one
 multiplier per supplied row and none per bound, because the proof already minimizes the combined
 row over the box. Compensated sums evaluate this combination, because its terms cancel by design.
-An uncertain certificate gives NUMERICAL_ERROR. See :func:`_verified_contradiction`.
+An uncertain certificate gives NUMERICAL_ERROR. See :func:`_verified_contradiction`. The result
+returns every tested candidate with its verdict in ``infeasibility_candidates``, and the verified
+one in ``infeasibility_certificate``.
 
 Tradeoff: a coordinate without a bound in the descending direction needs an exact coefficient sign.
 Rounded multipliers of general real rows rarely cancel exactly on a free coordinate. A truly
@@ -69,7 +71,15 @@ A column without a leaving row only proposes a ray, because rounding can remove 
 coefficient. UNBOUNDED requires a check on the supplied model: an origin that is feasible within
 rounding and an improving recession direction whose row slopes have exact signs. See
 :func:`_unbounded_claim_failure`. A failed check gives NUMERICAL_ERROR. A ray in Phase I also gives
-NUMERICAL_ERROR, because the sum of artificial variables cannot decrease without limit.
+NUMERICAL_ERROR, because the sum of artificial variables cannot decrease without limit. An
+UNBOUNDED result returns the checked direction in ``unbounded_ray``, in supplied coordinates.
+
+Dual evidence
+-------------
+An OPTIMAL claim needs a dual certificate (see :func:`_simplex_optimality_message`). The result
+returns its internal evidence in ``dual_certificate`` whenever it ran, also when it failed. It
+also returns the caller-unit multipliers of the supplied rows, the dual lower bound in caller
+objective units, and the duality gap.
 
 Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real
 coefficients. A truly unbounded problem with such a row can therefore give NUMERICAL_ERROR.
@@ -77,9 +87,10 @@ coefficients. A truly unbounded problem with such a row can therefore give NUMER
 SimplexIteration retains the transformed post-pivot tableau, basis, entering column, leaving row,
 and phase. Its tableau objective belongs to the transformed phase model; its public objective uses
 the caller's model. Dense tableau storage grows with constraint, variable, and completed-pivot
-counts. ``SimplexOptions(save_tableau=False)`` retains no pivot records; the pivots and the
-result do not change. The separate solve_linear_program adapter uses HiGHS and exposes no internal
-pivot history.
+counts. Two retention controls limit it. ``SimplexOptions(retain_tableau=False)`` keeps the
+records without their tableaus, and ``history_limit`` keeps only the newest records (``0`` keeps
+none). Neither control changes the pivots, the pivot count, or the result. The separate
+solve_linear_program adapter uses HiGHS and exposes no internal pivot history.
 
 A tableau is a coefficient table for constraints and the current objective.
 Slack is unused inequality allowance; surplus measures excess in a reversed inequality.
@@ -103,6 +114,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Literal
@@ -128,9 +140,12 @@ from designoptpy.point.problem import (
 from designoptpy.point.program_models import LinearProgram, typed_program_to_problem
 from designoptpy.point.results import (
     EvaluationCounts,
+    InfeasibilityCandidate,
+    InfeasibilityCertificate,
     IterationRecord,
     LinearProgrammingResult,
     OptimizationStatus,
+    SimplexDualCertificate,
 )
 
 
@@ -138,10 +153,10 @@ from designoptpy.point.results import (
 class SimplexOptions(ImmutableArrayRecord):
     """Configure the Python dense two-phase simplex method.
 
-    The defaults are 100 total pivots, tolerance=1e-10, the Dantzig pivot rule, and a saved
-    tableau for every pivot. The solver allows zero pivots; all phases and artificial-basis
-    cleanup share the supplied budget. It applies relative scaled feasibility and
-    dual-certificate checks. It pivots only on material reduced costs.
+    The defaults are 100 total pivots, tolerance=1e-10, the Dantzig pivot rule, and one retained
+    record with its tableau for every pivot. The solver allows zero pivots; all phases and
+    artificial-basis cleanup share the supplied budget. It applies relative scaled feasibility
+    and dual-certificate checks. It pivots only on material reduced costs.
 
     A reduced cost is the objective-change coefficient after eliminating basic variables. A positive
     reduced cost is material in either of two cases. It exceeds ``tolerance`` times the largest
@@ -170,22 +185,27 @@ class SimplexOptions(ImmutableArrayRecord):
         Entering and leaving rule. ``'dantzig'`` (default) enters the column with the largest
         material reduced cost and breaks ratio ties by the lowest row. ``'bland'`` enters the
         lowest-index material column and breaks ratio ties by the lowest-index basic variable.
-    save_tableau : bool
-        Whether the result retains one :class:`SimplexIteration` per completed pivot, default
-        True. Each record holds the full post-pivot tableau, so one solve retains about
-        ``pivots * rows * columns`` numbers. False retains no pivot records: ``history`` is
-        empty, while ``n_iterations`` still counts every completed pivot and the pivot budget
-        keeps its meaning. The pivots, the result, and every status are the same for both
-        values.
+    retain_tableau : bool
+        Whether each retained :class:`SimplexIteration` holds its full post-pivot tableau,
+        default True. One tableau holds about ``rows * columns`` numbers. False keeps the records
+        with ``tableau=None``.
+    history_limit : int | None
+        ``None`` (default) keeps every record. A nonnegative integer keeps only the newest
+        records, with their absolute iteration numbers. Zero keeps no record: ``history`` is
+        empty. The solver builds no snapshot for a record that it does not keep.
+
+    Neither retention control changes the pivots, ``n_iterations``, the pivot budget, the phase
+    statuses, or the result. ``n_iterations`` still counts every completed pivot.
     """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
     pivot_rule: Literal["dantzig", "bland"] = "dantzig"
-    save_tableau: bool = True
+    retain_tableau: bool = True
+    history_limit: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate the shared pivot budget, the certificate tolerance, and the pivot rule.
+        """Validate the pivot budget, the certificate tolerance, the pivot rule, and retention.
 
         The method permits zero pivots and requires a positive finite tolerance.
         The budget covers both phases; the tolerance qualifies rounded primal and dual evidence.
@@ -201,10 +221,11 @@ class SimplexOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If the pivot budget is not an integer, the pivot rule is not a string, or
-            save_tableau is not a boolean.
+            If the pivot budget or ``history_limit`` is not an integer, the pivot rule is not a
+            string, or ``retain_tableau`` is not a boolean.
         ValueError
-            If the pivot budget, certificate tolerance, or pivot rule is invalid.
+            If the pivot budget, certificate tolerance, or pivot rule is invalid, or
+            ``history_limit`` is negative.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -214,8 +235,10 @@ class SimplexOptions(ImmutableArrayRecord):
             raise TypeError("pivot_rule must be 'dantzig' or 'bland'.")
         if self.pivot_rule not in ("dantzig", "bland"):
             raise ValueError("pivot_rule must be 'dantzig' or 'bland'.")
-        if not isinstance(self.save_tableau, bool):
-            raise TypeError("save_tableau must be a boolean.")
+        if not isinstance(self.retain_tableau, bool):
+            raise TypeError("retain_tableau must be a boolean.")
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=0)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -237,8 +260,9 @@ class SimplexIteration(IterationRecord):
 
     Attributes
     ----------
-    tableau : FloatArray
+    tableau : FloatArray | None
         Tableau after the Gauss--Jordan pivot, including the objective row and right-hand side.
+        None when ``SimplexOptions.retain_tableau`` is False.
     phase : int
         One for feasibility restoration or two for the original objective.
     entering_variable : int
@@ -251,7 +275,7 @@ class SimplexIteration(IterationRecord):
         Objective value of the transformed phase problem at the recorded basis.
     """
 
-    tableau: FloatArray
+    tableau: FloatArray | None
     phase: int
     entering_variable: int
     leaving_row: int
@@ -295,15 +319,18 @@ class _TableauPivot:
 
     The record copies the transformed design, objective, entering column, and leaving row.
     The public history conversion later maps these coordinates to the caller's
-    model.
+    model. ``count`` is the number of pivots of its phase up to and including this pivot, so a
+    capped history keeps the absolute iteration numbers. ``tableau`` is None when the tableau is
+    not retained.
     """
 
-    tableau: FloatArray
+    tableau: FloatArray | None
     design: FloatArray
     tableau_objective: float
     entering_variable: int
     leaving_row: int
     basis: IntArray
+    count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,8 +338,9 @@ class _TableauSolve:
     """Store the endpoint and completed pivots from one simplex phase.
 
     The record holds the final tableau, explicit basis, status, and diagnostic message together.
-    The outer solver uses ``pivot_count`` to enforce the shared phase budget. ``pivots`` holds one
-    snapshot per completed pivot when the tableaus are saved, and is empty otherwise. ``ray`` is
+    The outer solver uses ``pivot_count`` to enforce the shared phase budget. ``pivots`` holds the
+    snapshots of the newest completed pivots that ``SimplexOptions.history_limit`` keeps (every
+    pivot without a limit, none for a zero limit). ``ray`` is
     the proposed tableau direction of an UNBOUNDED end, with one entry per tableau column, and
     None otherwise.
     """
@@ -346,8 +374,9 @@ def simplex(
     two nonnegative parts (see the module Free coordinates section). The function uses the
     supplied SimplexOptions or its defaults. It returns original-coordinate designs and
     objectives with separate phase and termination evidence. Artificial variables construct
-    feasibility before optimization of the original objective. Every completed Gauss--Jordan pivot
-    is retained as a SimplexIteration, unless ``options.save_tableau`` is False.
+    feasibility before optimization of the original objective. Each completed Gauss--Jordan pivot
+    is retained as a SimplexIteration, within ``options.history_limit``. Its tableau is retained
+    unless ``options.retain_tableau`` is False.
 
     A tableau is the constraint and objective coefficient table.
     A basis selects variables determined by the constraint equations.
@@ -376,14 +405,15 @@ def simplex(
         infinity.
     options : SimplexOptions | None
         One shared pivot budget across phase I, artificial-basis cleanup and
-        phase II, the relative scaled-tableau optimality/feasibility tolerance, and the pivot
-        rule.
+        phase II, the relative scaled-tableau optimality/feasibility tolerance, the pivot
+        rule, and the retention controls ``retain_tableau`` and ``history_limit``.
 
     Returns
     -------
     LinearProgrammingResult
         Returned design/objective, slack values, phase summaries, termination
-        data, and the complete Python pivot history (empty with ``save_tableau=False``;
+        data, and the Python pivot history that the retention controls keep (the newest
+        ``history_limit`` records, with ``tableau=None`` when ``retain_tableau`` is False;
         ``n_iterations`` still counts every pivot). ``slack_values`` uses the layout of
         :func:`solve_linear_program`: ``b - A @ x`` for each inequality row, then ``x - lower``
         and ``upper - x`` for each variable. An infinite bound gives an infinite entry.
@@ -399,6 +429,18 @@ def simplex(
         cancellation noise on a feasible problem (see the module Infeasibility certificate section).
         ``UNBOUNDED`` requires a checked origin and recession direction on the supplied model. A
         failed check gives ``NUMERICAL_ERROR`` (see the module Unboundedness claim section).
+        The evidence of these decisions follows these presence rules:
+
+        - ``dual_certificate``: whenever the dual certificate ran, also when it failed.
+        - ``inequality_multipliers`` and ``equality_multipliers``: when the dual certificate
+          ran and its multipliers are finite, in caller units of the supplied rows. A family
+          whose caller-unit value leaves the float64 range is None.
+        - ``dual_lower_bound`` and ``duality_gap``: when the dual certificate ran and its dual
+          objective is finite.
+        - ``unbounded_ray``: only for ``UNBOUNDED``.
+        - ``infeasibility_certificate``: only for ``INFEASIBLE``.
+        - ``infeasibility_candidates``: when Phase I ended at an optimum with a positive sum of
+          artificial variables; empty otherwise.
 
     Raises
     ------
@@ -566,6 +608,8 @@ def _solve_split_problem(
     LinearProgrammingResult
         Result in caller coordinates. Its problem is the supplied problem. Each pivot record keeps
         the split tableau and basis, in which the x_minus columns follow the design columns.
+        The multipliers, candidates, and certificate refer to the supplied rows, and the ray
+        to the supplied coordinates. ``dual_certificate`` belongs to the split tableau.
     """
     dimension = linear.size
     identity = np.eye(dimension)
@@ -617,6 +661,9 @@ def _solve_split_problem(
         equality_matrix=equality_matrix,
         equality_rhs=equality_rhs,
     )
+    objective_value = float(linear @ candidate + constant)
+    # The multipliers and candidates already belong to the supplied rows, and the ray to the
+    # supplied coordinates. The dual bound holds for both forms; the gap uses this objective.
     return replace(
         split,
         problem=typed_program_to_problem(
@@ -626,7 +673,10 @@ def _solve_split_problem(
             tolerance=options.tolerance,
         ),
         point=candidate,
-        objective_value=float(linear @ candidate + constant),
+        objective_value=objective_value,
+        duality_gap=(
+            None if split.dual_lower_bound is None else objective_value - split.dual_lower_bound
+        ),
         initial_point=initial,
         initial_objective_value=float(linear @ initial + constant),
         history=history,
@@ -786,14 +836,22 @@ def _dense_two_phase_simplex(
         basis[row] = column
     original_coefficients = coefficients[:, :first_artificial].copy()
     original_rhs = np.concatenate((shifted_rhs, shifted_equalities))
+    # Sign flip and positive scale of each tableau row; they map a row dual to supplied units.
+    row_signs = np.concatenate((np.where(violated, -1.0, 1.0), np.where(negative, -1.0, 1.0)))
+    row_scales = np.concatenate((inequality_scale, equality_scale))
     tableau = np.column_stack((coefficients, original_rhs))
     history: list[SimplexIteration] = []
-    # Completed pivots of all phases; history holds one record per pivot only when saved.
+    # Completed pivots of all phases; history keeps only the newest records within the limit.
     pivot_count = 0
     phase_one_status = None
     phase_two_status = None
     status = OptimizationStatus.OPTIMAL
     message = "An optimal simplex tableau was reached."
+    # Returned evidence; each stays unavailable unless its check runs.
+    infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
+    infeasibility_certificate: InfeasibilityCertificate | None = None
+    dual_certificate: SimplexDualCertificate | None = None
+    unbounded_ray: FloatArray | None = None
 
     if artificial_count:
         cost = np.zeros(variable_count)
@@ -824,18 +882,21 @@ def _dense_two_phase_simplex(
                 "without limit, so this ray comes from rounding."
             )
         if status is OptimizationStatus.OPTIMAL and tableau[-1, -1] > options.tolerance:
-            contradiction = _phase_one_contradiction(
+            infeasibility_candidates = _phase_one_candidates(
                 coefficients,
                 original_rhs,
                 basis,
                 first_artificial,
                 inequality_count,
-                np.concatenate((np.where(violated, -1.0, 1.0), np.where(negative, -1.0, 1.0))),
-                np.concatenate((inequality_scale, equality_scale)),
+                row_signs,
+                row_scales,
                 supplied,
                 options.tolerance,
             )
-            if contradiction is None:
+            # The candidate loop stops at the first verified candidate, so only the last one
+            # can hold a contradiction.
+            last = infeasibility_candidates[-1] if infeasibility_candidates else None
+            if last is None or last.contradiction is None:
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = (
                     "Phase I kept a positive sum of artificial variables, but no separating "
@@ -843,10 +904,15 @@ def _dense_two_phase_simplex(
                 )
             else:
                 status = OptimizationStatus.INFEASIBLE
+                infeasibility_certificate = InfeasibilityCertificate(
+                    inequality_multipliers=last.inequality_multipliers,
+                    equality_multipliers=last.equality_multipliers,
+                    contradiction=last.contradiction,
+                )
                 message = (
                     "Phase I could not reduce the sum of artificial variables to zero, and a "
                     "separating certificate passed against the supplied rows "
-                    f"(contradiction {contradiction:.6g})."
+                    f"(contradiction {last.contradiction:.6g})."
                 )
         if status is OptimizationStatus.OPTIMAL:
             # Count cleanup pivots against the shared budget. Record them as Phase I pivots.
@@ -862,8 +928,10 @@ def _dense_two_phase_simplex(
                     entering = int(candidates[0])
                     tableau = _pivot_tableau(tableau, row, entering)
                     basis[row] = entering
-                    if options.save_tableau:
-                        pivot = _pivot_snapshot(tableau, basis, dimension, entering, row)
+                    if options.history_limit != 0:
+                        pivot = _pivot_snapshot(
+                            tableau, basis, dimension, entering, row, 1, options.retain_tableau
+                        )
                         history.extend(
                             _simplex_iterations(
                                 (pivot,),
@@ -875,6 +943,7 @@ def _dense_two_phase_simplex(
                                 constant=constant,
                             )
                         )
+                        _keep_newest_records(history, options.history_limit)
                     pivot_count += 1
                 elif np.all(np.abs(tableau[row, :first_artificial]) <= options.tolerance):
                     tableau = np.delete(tableau, row, axis=0)
@@ -887,6 +956,7 @@ def _dense_two_phase_simplex(
                 tableau = tableau[:-1, np.r_[np.arange(first_artificial), variable_count]]
     # One caller objective unit in Phase II tableau units; Phase II divides costs by their scale.
     objective_unit = 1.0
+    objective_scale = 1.0
     if status is OptimizationStatus.OPTIMAL:
         cost = np.zeros(tableau.shape[1] - 1)
         transformed_linear = linear * coordinate_scale
@@ -910,6 +980,8 @@ def _dense_two_phase_simplex(
                 constant=constant,
             )
         )
+        # Each phase keeps at most the newest records; the combined history keeps the same cap.
+        _keep_newest_records(history, options.history_limit)
         pivot_count += phase_two.pivot_count
         phase_two_status = phase_two.status
         status, message = phase_two.status, phase_two.message
@@ -932,12 +1004,12 @@ def _dense_two_phase_simplex(
         )
         feasible = failure is None
         if status is OptimizationStatus.UNBOUNDED and phase_two.ray is not None:
+            direction = supplied.split_map @ (phase_two.ray[:dimension] * coordinate_scale)
             claim_failure = _unbounded_claim_failure(
-                supplied.split_map @ candidate,
-                supplied.split_map @ (phase_two.ray[:dimension] * coordinate_scale),
-                supplied,
+                supplied.split_map @ candidate, direction, supplied
             )
             if claim_failure is None:
+                unbounded_ray = direction
                 message = (
                     "A feasible improving recession direction passed the supplied-model check."
                 )
@@ -955,7 +1027,7 @@ def _dense_two_phase_simplex(
             ):
                 failure = "The final simplex tableau failed dual optimality verification."
             if failure is None:
-                failure = _simplex_optimality_message(
+                failure, dual_certificate = _simplex_optimality_message(
                     original_coefficients,
                     original_rhs,
                     cost,
@@ -967,6 +1039,36 @@ def _dense_two_phase_simplex(
                 )
             if failure is not None:
                 status, message = OptimizationStatus.NUMERICAL_ERROR, failure
+    objective_value = float(linear @ candidate + constant)
+    # Caller-unit dual evidence. Supplied row i carries the tableau row sign_i * (A_i * s) / rho_i
+    # and the cost is linear * s / objective_scale, so lambda_i = -w_i * sign_i * scale / rho_i.
+    inequality_multipliers: FloatArray | None = None
+    equality_multipliers: FloatArray | None = None
+    dual_lower_bound: float | None = None
+    if dual_certificate is not None:
+        if np.all(np.isfinite(dual_certificate.multipliers)):
+            # Multiply the binary mantissas (magnitudes in [0.5, 1)) and add the exponents. The
+            # mantissa product stays in (0.25, 2), so only a multiplier outside the float64 range
+            # overflows. Sequential products can overflow first: 2 * 1e308 / 1e308 gives inf.
+            dual_mantissa, dual_exponent = np.frexp(-dual_certificate.multipliers * row_signs)
+            scale_mantissa, scale_exponent = np.frexp(objective_scale)
+            row_mantissa, row_exponent = np.frexp(row_scales)
+            with np.errstate(over="ignore", under="ignore"):
+                caller_multipliers = np.ldexp(
+                    dual_mantissa * scale_mantissa / row_mantissa,
+                    dual_exponent + scale_exponent - row_exponent,
+                )
+            inequality = caller_multipliers[: supplied.inequality_rhs.size]
+            equality = caller_multipliers[inequality_count:]
+            # A multiplier beyond the float64 range is unavailable evidence, not an infinite value.
+            inequality_multipliers = inequality if np.all(np.isfinite(inequality)) else None
+            equality_multipliers = equality if np.all(np.isfinite(equality)) else None
+        if dual_certificate.dual_objective is not None:
+            # In caller units: linear @ x + constant = scale * (cost @ z) + linear @ lower +
+            # constant. A compensated sum keeps a small shift term when large products cancel.
+            shift = float(_compensated_products(linear[None, :], bounds.lower)[0])
+            bound = dual_certificate.dual_objective * objective_scale + shift + constant
+            dual_lower_bound = bound if np.isfinite(bound) else None
 
     program = LinearProgram(
         linear=linear,
@@ -995,7 +1097,7 @@ def _dense_two_phase_simplex(
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,
-        objective_value=float(linear @ candidate + constant),
+        objective_value=objective_value,
         status=status,
         success=status is OptimizationStatus.OPTIMAL,
         message=message,
@@ -1010,6 +1112,14 @@ def _dense_two_phase_simplex(
         slack_values=slack_values,
         phase_one_status=phase_one_status,
         phase_two_status=phase_two_status,
+        inequality_multipliers=inequality_multipliers,
+        equality_multipliers=equality_multipliers,
+        dual_lower_bound=dual_lower_bound,
+        duality_gap=None if dual_lower_bound is None else objective_value - dual_lower_bound,
+        dual_certificate=dual_certificate,
+        unbounded_ray=unbounded_ray,
+        infeasibility_certificate=infeasibility_certificate,
+        infeasibility_candidates=infeasibility_candidates,
     )
 
 
@@ -1184,7 +1294,7 @@ def _short_multipliers(
     )
 
 
-def _phase_one_contradiction(
+def _phase_one_candidates(
     coefficients: FloatArray,
     rhs: FloatArray,
     basis: IntArray,
@@ -1194,8 +1304,8 @@ def _phase_one_contradiction(
     row_scales: FloatArray,
     caller: _CallerModel,
     tolerance: float,
-) -> float | None:
-    """Express the Phase I dual as a separating certificate in supplied units, and verify it.
+) -> tuple[InfeasibilityCandidate, ...]:
+    """Express the Phase I dual as separating certificates in supplied units, and verify them.
 
     The Phase I multipliers ``dual`` satisfy ``dual @ column <= 0`` for each real column and
     ``dual @ rhs > 0`` at a positive Phase I optimum. Together with nonnegative real variables, this
@@ -1222,6 +1332,18 @@ def _phase_one_contradiction(
     Each candidate proves infeasibility only through the verifier, so its construction needs no
     proof. A margin can use up a very small separation; the result is then NUMERICAL_ERROR.
 
+    The function builds and verifies the candidates in this order and lists each one that it
+    built, zero to two entries:
+
+    - A candidate whose dual is not finite is not listed, and the loop stops.
+    - A candidate with a finite dual is listed with the multipliers that the verifier tests: the
+      short-grid form for the plain candidate, the unrounded form for the margin candidate.
+    - A listed candidate whose separation ``rhs @ dual`` is not above the tolerance gets no
+      verdict (``contradiction`` and ``stationarity_residual`` are None), and the loop stops.
+    - The loop stops after the first verified candidate.
+
+    So infeasibility is proven exactly when the last listed candidate has a contradiction.
+
     Parameters
     ----------
     coefficients : FloatArray
@@ -1243,8 +1365,8 @@ def _phase_one_contradiction(
 
     Returns
     -------
-    float | None
-        Positive contradiction, or None when the certificate is uncertain.
+    tuple[InfeasibilityCandidate, ...]
+        Listed candidates in loop order, each with its verdict.
     """
     design_columns = first_artificial - inequality_count
     dimension = caller.split_map.shape[0]
@@ -1256,28 +1378,50 @@ def _phase_one_contradiction(
     cost = np.zeros(coefficients.shape[1])
     cost[first_artificial:] = 1.0
     margin_size = 64.0 * 8.0 * (rhs.size + 1) * float(np.finfo(np.float64).eps)
+    candidates: list[InfeasibilityCandidate] = []
     for margin in (0.0, margin_size):
         target = cost.copy()
         target[margin_columns] = -margin
         dual = _basis_dual(coefficients, basis, target)
         dual[slack_basis - design_columns] = 0.0
-        if not np.all(np.isfinite(dual)) or not float(rhs @ dual) > tolerance:
-            return None
+        if not np.all(np.isfinite(dual)):
+            break
+        separation = float(rhs @ dual)
         row_multipliers = -dual * row_signs / row_scales
         # The tableau inequality rows start with the supplied rows. Later rows hold upper bounds.
         inequality = np.maximum(row_multipliers[:caller_rows], 0.0)
         equality = row_multipliers[inequality_count:]
         if margin == 0.0:
             inequality, equality = _short_multipliers(inequality, equality)
-        contradiction = _verified_contradiction(inequality, equality, caller)
+        if not separation > tolerance:
+            candidates.append(
+                InfeasibilityCandidate(
+                    separation=separation,
+                    inequality_multipliers=inequality,
+                    equality_multipliers=equality,
+                    contradiction=None,
+                    stationarity_residual=None,
+                )
+            )
+            break
+        contradiction, stationarity_residual = _verified_contradiction(inequality, equality, caller)
+        candidates.append(
+            InfeasibilityCandidate(
+                separation=separation,
+                inequality_multipliers=inequality,
+                equality_multipliers=equality,
+                contradiction=contradiction,
+                stationarity_residual=stationarity_residual,
+            )
+        )
         if contradiction is not None:
-            return contradiction
-    return None
+            break
+    return tuple(candidates)
 
 
 def _verified_contradiction(
     inequality: FloatArray, equality: FloatArray, caller: _CallerModel
-) -> float | None:
+) -> tuple[float | None, float | None]:
     """Prove a contradiction from multipliers with the supplied coefficients and right-hand sides.
 
     The combination of the rows gives ``g @ x <= R`` for every feasible x. Thus
@@ -1303,6 +1447,12 @@ def _verified_contradiction(
     ``2^-1000 * x = 2^-500``, ``x = 2^500`` are feasible, but the multiplier ``-2^-75`` has a
     coefficient that underflows to zero and leaves only ``R = -2^-575``.
 
+    The function also returns the stationarity residual, a diagnostic that does not change the
+    verdict. It is the largest ``|g_j| / term_size_j`` over the coordinates without a finite bound
+    in the descending direction of the rounded ``g_j``, with ``term_size_j = sum_i |A_ij| |y_i|``.
+    Such a coordinate must cancel exactly for a proof. Zero means that no such coordinate
+    exists; a positive value shows how far the multipliers were from cancelling there.
+
     Parameters
     ----------
     inequality, equality : FloatArray
@@ -1313,8 +1463,12 @@ def _verified_contradiction(
 
     Returns
     -------
-    float | None
+    contradiction : float | None
         Positive contradiction ``min(g @ x) - R``, or None when the proof is uncertain.
+    stationarity_residual : float | None
+        Nonnegative residual of the coordinates without a descending endpoint. None when an
+        unsafe product stopped the verifier, or when R, a coefficient ``g_j``, or a term size is
+        not finite.
     """
     bounds = caller.bounds
     rows = np.vstack((caller.inequality_matrix, caller.equality_matrix))
@@ -1322,28 +1476,41 @@ def _verified_contradiction(
     multipliers = np.concatenate((inequality, equality))
     roundoff = 8.0 * (multipliers.size + 1) * float(np.finfo(np.float64).eps)
     if _has_unsafe_product(np.abs(right_side), np.abs(multipliers)):
-        return None
+        return None, None
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         combined = float(_compensated_products(right_side[None, :], multipliers)[0])
         remainder = _compensated_products(rows.T, multipliers)
         term_size = np.abs(rows.T) @ np.abs(multipliers)
+        stationarity_residual: float | None = None
+        if (
+            np.isfinite(combined)
+            and np.all(np.isfinite(remainder))
+            and np.all(np.isfinite(term_size))
+        ):
+            # A coefficient whose descending direction has no finite endpoint must cancel.
+            no_endpoint = ((remainder > 0.0) & ~np.isfinite(bounds.lower)) | (
+                (remainder < 0.0) & ~np.isfinite(bounds.upper)
+            )
+            stationarity_residual = float(
+                np.max(np.abs(remainder[no_endpoint]) / term_size[no_endpoint], initial=0.0)
+            )
         minimum = 0.0
         size = float(np.abs(right_side) @ np.abs(multipliers))
         for column in range(bounds.lower.size):
             sign = _exact_dot_sign(rows[:, column], multipliers)
             if sign is None:
-                return None
+                return None, stationarity_residual
             if sign == 0:
                 continue
             endpoint = float(bounds.lower[column] if sign > 0 else bounds.upper[column])
             if not np.isfinite(endpoint):
-                return None
+                return None, stationarity_residual
             term = float(remainder[column]) * endpoint
             minimum += term - roundoff * float(term_size[column]) * abs(endpoint)
             size += abs(term)
         contradiction = minimum - combined
         # A nonfinite value fails this comparison, so it cannot prove a contradiction.
-        return contradiction if contradiction > roundoff * size else None
+        return (contradiction if contradiction > roundoff * size else None), stationarity_residual
 
 
 def _unbounded_claim_failure(
@@ -1541,14 +1708,17 @@ def _simplex_optimality_message(
     limits: FloatArray,
     inequality_count: int,
     tolerance: float,
-) -> str | None:
-    """Return a dual-certificate failure message, or None when the objective gap is acceptable.
+) -> tuple[str | None, SimplexDualCertificate]:
+    """Return a dual-certificate failure message (None when the gap passes) and its evidence.
 
     The function recovers dual multipliers from the explicit basis and refines their linear
     residuals. It corrects inequality multiplier signs and bounds residual gains using finite
     coordinate limits. It rejects NaN or infinite evidence or an unresolved gain on an unbounded
     coordinate. It compares the primal and dual objectives with the configured relative
     tolerance.
+
+    The function returns this evidence as a :class:`SimplexDualCertificate` also when the
+    check fails.
 
     The primal objective is the candidate value.
     The dual objective is a lower bound derived from constraint multipliers.
@@ -1583,8 +1753,12 @@ def _simplex_optimality_message(
 
     Returns
     -------
-    str | None
+    message : str | None
         Failure message, or None when the dual lower bound certifies the candidate value.
+    certificate : SimplexDualCertificate
+        The sign-corrected multipliers, residual costs, and coordinate limits. The primal and
+        dual objectives and the gap are None when nonfinite evidence or an unbounded descent
+        term stops the check before the gap.
     """
     dual = _basis_dual(coefficients, basis, cost)
     dimension = point.size
@@ -1592,8 +1766,17 @@ def _simplex_optimality_message(
     invalid_sign = dual[:inequality_count] * slack_signs > 0.0
     dual[:inequality_count][invalid_sign] = 0.0
     residual_cost = cost[:dimension] - coefficients[:, :dimension].T @ dual
+    evidence = SimplexDualCertificate(
+        primal_objective=None,
+        dual_objective=None,
+        gap=None,
+        multipliers=dual,
+        residual_costs=residual_cost,
+        coordinate_limits=limits,
+        certified=False,
+    )
     if not np.all(np.isfinite(dual)) or not np.all(np.isfinite(residual_cost)):
-        return "The simplex dual certificate contains nonfinite values."
+        return "The simplex dual certificate contains nonfinite values.", evidence
     roundoff = (
         8.0
         * (rhs.size + 1)
@@ -1603,15 +1786,23 @@ def _simplex_optimality_message(
     negative = residual_cost < 0.0
     unbounded = ~np.isfinite(limits)
     if np.any(negative & unbounded & (residual_cost < -roundoff)):
-        return "An unbounded coordinate prevents a verified simplex dual lower bound."
+        return "An unbounded coordinate prevents a verified simplex dual lower bound.", evidence
     bounded_negative = negative & ~unbounded
     dual_value = float(rhs @ dual + residual_cost[bounded_negative] @ limits[bounded_negative])
     primal_value = float(cost[:dimension] @ point)
     gap = primal_value - dual_value
     scale = max(1.0, abs(primal_value), abs(dual_value))
-    if not np.isfinite(gap) or abs(gap) > tolerance * scale:
-        return "The simplex primal/dual objective gap exceeds tolerance."
-    return None
+    certified = bool(np.isfinite(gap) and abs(gap) <= tolerance * scale)
+    evidence = replace(
+        evidence,
+        primal_objective=primal_value,
+        dual_objective=dual_value,
+        gap=gap,
+        certified=certified,
+    )
+    if not certified:
+        return "The simplex primal/dual objective gap exceeds tolerance.", evidence
+    return None, evidence
 
 
 def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> FloatArray:
@@ -1713,15 +1904,22 @@ def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
 
 
 def _pivot_snapshot(
-    tableau: FloatArray, basis: IntArray, dimension: int, entering: int, leaving: int
+    tableau: FloatArray,
+    basis: IntArray,
+    dimension: int,
+    entering: int,
+    leaving: int,
+    count: int,
+    retain_tableau: bool,
 ) -> _TableauPivot:
     """Store one completed pivot in an internal history record.
 
-    The function retains the full tableau and a copy of the basis with the first dimension
-    transformed design coordinates. It records entering/leaving indices and the transformed
-    tableau objective for later public conversion. The record shares the tableau array without a
-    copy: :func:`_pivot_tableau` returns a new array for every pivot, and no later step writes
-    into a tableau in place. The basis is copied, because the solve updates it in place.
+    The function retains the full tableau (when ``retain_tableau``) and a copy of the basis with
+    the first dimension transformed design coordinates. It records entering/leaving indices, the
+    phase pivot count, and the transformed tableau objective for later public conversion. The
+    record shares the tableau array without a copy: :func:`_pivot_tableau` returns a new array
+    for every pivot, and no later step writes into a tableau in place. The basis is copied,
+    because the solve updates it in place.
 
     Parameters
     ----------
@@ -1733,20 +1931,45 @@ def _pivot_snapshot(
         Number of leading variable columns to keep as the design.
     entering, leaving : int
         Entering column and leaving row of the pivot.
+    count : int
+        Positive number of pivots of this phase up to and including this pivot.
+    retain_tableau : bool
+        Whether the record keeps the tableau; False stores None.
 
     Returns
     -------
     _TableauPivot
-        Pivot state with the shared tableau and an independent basis.
+        Pivot state with the shared tableau (or None) and an independent basis.
     """
     return _TableauPivot(
-        tableau,
+        tableau if retain_tableau else None,
         _tableau_values(tableau, basis)[:dimension],
         float(tableau[-1, -1]),
         entering,
         leaving,
         basis.copy(),
+        count,
     )
+
+
+def _keep_newest_records(history: list[SimplexIteration], limit: int | None) -> None:
+    """Remove the oldest pivot records beyond the newest-record cap, in place.
+
+    Parameters
+    ----------
+    history : list[SimplexIteration]
+        Retained pivot records in iteration order.
+    limit : int | None
+        Nonnegative record cap, or None for no cap. Zero removes every record.
+
+    Returns
+    -------
+    None
+        The function changes ``history`` in place and keeps the iteration numbers of the
+        remaining records.
+    """
+    if limit is not None and len(history) > limit:
+        del history[: len(history) - limit]
 
 
 def _improving_columns(
@@ -1834,7 +2057,7 @@ def _solve_tableau(
         Basic column of each constraint row.
     options : SimplexOptions
         Pivot budget of this phase, the relative materiality and ratio-tie tolerance, the
-        pivot rule, and whether pivot snapshots are saved.
+        pivot rule, and the retention controls ``retain_tableau`` and ``history_limit``.
     objective_unit : float
         Tableau value of one objective unit for the materiality gain floor; see
         :func:`_improving_columns`.
@@ -1842,14 +2065,15 @@ def _solve_tableau(
     Returns
     -------
     _TableauSolve
-        Final tableau, completed-pivot snapshots (empty when ``options.save_tableau`` is
-        False), the completed-pivot count, status (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or
-        NUMERICAL_ERROR), message, basis, and the proposed ray of an UNBOUNDED end. The caller
-        verifies this ray.
+        Final tableau, the snapshots of the newest completed pivots (at most
+        ``options.history_limit``; none for a zero limit), the completed-pivot count, status
+        (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or NUMERICAL_ERROR), message, basis, and the
+        proposed ray of an UNBOUNDED end. The caller verifies this ray.
     """
     current = tableau.copy()
     current_basis = basis.copy()
-    pivots: list[_TableauPivot] = []
+    # A bounded deque drops the oldest snapshot, so the phase holds at most the cap at any time.
+    pivots: deque[_TableauPivot] = deque(maxlen=options.history_limit)
     pivot_count = 0
     # Design-variable columns precede slack and artificial-variable columns.
     # Retain all columns in snapshots. Select design columns for the public result.
@@ -1916,9 +2140,17 @@ def _solve_tableau(
             )
         current_basis[leaving] = entering
         pivot_count += 1
-        if options.save_tableau:
+        if options.history_limit != 0:
             pivots.append(
-                _pivot_snapshot(current, current_basis, current.shape[1] - 1, entering, leaving)
+                _pivot_snapshot(
+                    current,
+                    current_basis,
+                    current.shape[1] - 1,
+                    entering,
+                    leaving,
+                    pivot_count,
+                    options.retain_tableau,
+                )
             )
 
 
@@ -1935,13 +2167,14 @@ def _simplex_iterations(
     """Map completed internal pivots to public simplex iteration records.
 
     The function applies ``(design + scaled_lower) * coordinate_scale`` to each transformed
-    design. It evaluates its original linear objective, and retains the phase tableau and pivot
-    indices. It offsets iteration numbers by the pivots completed in earlier phases.
+    design. It evaluates its original linear objective, and retains the phase tableau (or None)
+    and pivot indices. Each iteration number is the phase pivot count of the snapshot offset by
+    the pivots completed in earlier phases, so a capped history keeps absolute numbers.
 
     Parameters
     ----------
     pivots : tuple[_TableauPivot, ...]
-        Completed pivots of one phase, in order.
+        Retained pivots of one phase, in order.
     phase : int
         Phase number, 1 or 2.
     start_iteration : int
@@ -1957,11 +2190,11 @@ def _simplex_iterations(
     Returns
     -------
     list[SimplexIteration]
-        One record per pivot, numbered from ``start_iteration + 1``.
+        One record per retained pivot, numbered ``start_iteration + count``.
     """
     return [
         SimplexIteration(
-            iteration=start_iteration + index,
+            iteration=start_iteration + pivot.count,
             point=(pivot.design[: linear.size] + scaled_lower) * coordinate_scale,
             objective_value=float(
                 linear @ ((pivot.design[: linear.size] + scaled_lower) * coordinate_scale)
@@ -1974,7 +2207,7 @@ def _simplex_iterations(
             basis=pivot.basis,
             tableau_objective=pivot.tableau_objective,
         )
-        for index, pivot in enumerate(pivots, start=1)
+        for pivot in pivots
     ]
 
 

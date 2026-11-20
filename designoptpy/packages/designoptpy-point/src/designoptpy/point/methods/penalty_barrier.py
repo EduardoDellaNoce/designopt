@@ -190,8 +190,14 @@ class PenaltyOptions(ImmutableArrayRecord):
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. The history keeps the latest selected
-        records. Retention does not change counts or completed iterations.
+        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
+        the latest selected records. Retention does not change counts or completed iterations,
+        and ``stop_callback`` still sees every completed record.
+    retain_inner_results : bool
+        True (default) keeps the inner optimization result of each outer iteration in
+        ``PenaltyIteration.inner_result``. False stores None; the outer endpoints, residuals,
+        penalty factors, duality gaps, and every decision stay. One inner result can hold a full
+        inner history, so False saves memory for long runs.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
@@ -225,6 +231,7 @@ class PenaltyOptions(ImmutableArrayRecord):
     initial_penalty_factor: float = 1.0
     history_stride: int = 1
     history_limit: int | None = None
+    retain_inner_results: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
     duality_gap_tolerance: float = 1e-6
@@ -267,7 +274,9 @@ class PenaltyOptions(ImmutableArrayRecord):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        if not isinstance(self.retain_inner_results, bool):
+            raise TypeError("retain_inner_results must be a boolean.")
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.initial_penalty_factor <= 0.0 or not np.isfinite(self.initial_penalty_factor):
             raise ValueError("initial_penalty_factor must be finite and positive.")
@@ -298,8 +307,9 @@ class PenaltyIteration(ConstrainedIteration):
 
     Attributes
     ----------
-    inner_result : OptimizationResult
-        Validated inner result used to select the accepted outer candidate.
+    inner_result : OptimizationResult | None
+        Validated inner result used to select the accepted outer candidate. None when
+        ``PenaltyOptions.retain_inner_results`` is False.
     penalty_factor : float
         Factor of this subproblem: the penalty divisor and the barrier multiplier.
     duality_gap : float | None
@@ -307,7 +317,7 @@ class PenaltyIteration(ConstrainedIteration):
         not negative); None in penalty mode.
     """
 
-    inner_result: OptimizationResult
+    inner_result: OptimizationResult | None
     penalty_factor: float
     duality_gap: float | None = None
 
@@ -588,6 +598,7 @@ def penalty_barrier(
             OptimizationStatus.MAX_EVALUATIONS,
             _budget_message(error),
             original_evaluator,
+            n_iterations=0,
         )
     current, current_objective_value = initial.copy(), initial_objective_value
     # One generator of this invocation advances across the default inner solves. A seed bound to
@@ -604,6 +615,7 @@ def penalty_barrier(
     previous_objective_value = np.inf
     factor = options.initial_penalty_factor
     history: list[ConstrainedIteration] = []
+    completed_iterations = 0
     gradient_unavailable = hessian_unavailable = False
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum outer iterations reached."
@@ -666,17 +678,17 @@ def penalty_barrier(
             )
             if duality_gap is not None and converged:
                 converged = duality_gap <= options.duality_gap_tolerance
-            history.append(
-                PenaltyIteration(
-                    iteration=iteration,
-                    point=candidate.copy(),
-                    objective_value=next_objective_value,
-                    constraints=next_constraints,
-                    inner_result=subresult,
-                    penalty_factor=factor,
-                    duality_gap=duality_gap,
-                )
+            record = PenaltyIteration(
+                iteration=iteration,
+                point=candidate.copy(),
+                objective_value=next_objective_value,
+                constraints=next_constraints,
+                inner_result=subresult if options.retain_inner_results else None,
+                penalty_factor=factor,
+                duality_gap=duality_gap,
             )
+            history.append(record)
+            completed_iterations = iteration
             previous_objective_value = next_objective_value
             current, current_objective_value, current_constraints = (
                 candidate,
@@ -685,9 +697,11 @@ def penalty_barrier(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             # A stop request of the outer or the inner callback ends the run after this completed
-            # outer iteration, before the failure and convergence tests.
+            # outer iteration, before the failure and convergence tests. The callback sees every
+            # completed record, also when the history keeps none. The loop reads the inner status
+            # from its local result, so dropping the record's inner result changes no decision.
             if (
-                options.stop_callback is not None and options.stop_callback(history[-1])
+                options.stop_callback is not None and options.stop_callback(record)
             ) or subresult.status is OptimizationStatus.STOPPED:
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by outer or inner callback."
@@ -735,6 +749,7 @@ def penalty_barrier(
         status,
         message,
         original_evaluator,
+        n_iterations=completed_iterations,
         gradient_function=gradient_function,
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,

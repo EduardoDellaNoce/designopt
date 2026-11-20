@@ -52,12 +52,14 @@ from designoptpy.point.line_search import (
 )
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
+    QuadraticOptimalityCertificate,
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
 from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
+    AugmentedLagrangianResult,
     augmented_lagrangian,
 )
 from designoptpy.point.methods.bayesian_optimization import (
@@ -73,7 +75,10 @@ from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
-from designoptpy.point.methods.constrained import StationarityOptions
+from designoptpy.point.methods.constrained import (
+    StationarityOptions,
+    verify_constrained_stationarity,
+)
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
@@ -196,8 +201,13 @@ from designoptpy.point.programming import (
 from designoptpy.point.results import (
     BayesianOptimizationResult,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
+    ConvergenceFunction,
+    ConvergenceState,
     EvaluationBudgetExceededError,
     GradientOptimizationResult,
+    InfeasibilityCandidate,
+    InfeasibilityCertificate,
     LinearProgrammingResult,
     LineSearchResult,
     MultiobjectiveOptimizationResult,
@@ -207,6 +217,8 @@ from designoptpy.point.results import (
     PopulationOptimizationResult,
     SamplingResult,
     SequentialOptimizationResult,
+    SimplexDualCertificate,
+    StationarityEvidence,
 )
 from designoptpy.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
 from designoptpy.point.workflow_logging import ConstraintLogger, ObjectiveLogger
@@ -223,6 +235,7 @@ __all__ = [
     "ActiveSetOptions",
     "AugmentedLagrangianIteration",
     "AugmentedLagrangianOptions",
+    "AugmentedLagrangianResult",
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
@@ -230,8 +243,11 @@ __all__ = [
     "Bounds",
     "CoefficientProbeOptions",
     "ConstrainedOptimizationResult",
+    "ConstraintLinearization",
     "ConstraintLogger",
     "ConstraintValues",
+    "ConvergenceFunction",
+    "ConvergenceState",
     "CovarianceMatrixAdaptationIteration",
     "CovarianceMatrixAdaptationOptions",
     "DerivativePolicy",
@@ -248,6 +264,8 @@ __all__ = [
     "GoldenSectionOptions",
     "GradientOptimizationResult",
     "HypervolumeOptions",
+    "InfeasibilityCandidate",
+    "InfeasibilityCertificate",
     "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
@@ -285,12 +303,14 @@ __all__ = [
     "PopulationOptimizationResult",
     "PopulationOptions",
     "PopulationState",
+    "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
     "SamplingOptions",
     "SamplingResult",
     "ScalarizationOptions",
     "SequentialOptimizationResult",
+    "SimplexDualCertificate",
     "SimplexOptions",
     "SlpIteration",
     "SlpOptions",
@@ -299,6 +319,7 @@ __all__ = [
     "SqpIteration",
     "SqpOptions",
     "SqpResult",
+    "StationarityEvidence",
     "StationarityOptions",
     "SurrogateModel",
     "TrustRegionIteration",
@@ -379,4 +400,5 @@ __all__ = [
     "typed_program_to_problem",
     "uniform_mutation",
     "variable_exchange_crossover",
+    "verify_constrained_stationarity",
 ]

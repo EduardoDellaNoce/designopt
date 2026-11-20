@@ -41,7 +41,7 @@ from designoptpy.point.methods._gradient import (
 from designoptpy.point.methods.constrained import (
     StationarityOptions,
     _check_gradient,
-    _is_stationary,
+    _stationarity_evidence,
 )
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import (
@@ -1528,7 +1528,7 @@ def _verify_scipy_stationarity(
         # Step 1: test the returned design with the scale 1. The acceptance scale
         # max(1, ||pg_0||_inf) is at least 1, and the descent rate does not depend on it, so a
         # rate within the unscaled threshold passes for every start gradient.
-        stationary, measure, threshold, lp_status = _is_stationary(
+        evidence = _stationarity_evidence(
             problem,
             point,
             values,
@@ -1540,6 +1540,15 @@ def _verify_scipy_stationarity(
             policy=policy,
             options=stationarity,
             objective_rows=rows,
+        )
+        stationary = evidence.stationary
+        measure = float("nan") if evidence.measure is None else evidence.measure
+        threshold = evidence.threshold
+        # A blocked direction set solves no LP and is stationary.
+        lp_status = (
+            OptimizationStatus.OPTIMAL
+            if evidence.linear_program is None
+            else evidence.linear_program.status
         )
         gradients += int(gradient_function is None)
         # Step 2: only an optimal LP with a rate above the unscaled threshold needs the scale,
@@ -1557,7 +1566,7 @@ def _verify_scipy_stationarity(
             gradients += int(gradient_function is None)
             initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)
             scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
-            # _is_stationary gives threshold = tolerance * 1, so this is its scaled threshold.
+            # The check gave threshold = tolerance * 1, so this is its scaled threshold.
             threshold = threshold * scale
             stationary = bool(np.isfinite(measure)) and measure <= threshold
     except EvaluationBudgetExceededError as error:

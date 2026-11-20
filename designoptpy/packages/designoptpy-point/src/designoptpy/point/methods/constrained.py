@@ -26,9 +26,13 @@ no active nonlinear constraint the LP minimum is ``-radius * ||pg||_inf``, so th
 ``||pg||_inf`` and the check has the form of that test. This first-order check depends on
 derivative accuracy and local constraint linearization; it does not prove a local minimum.
 
-``StationarityOptions`` is the public record that configures this final check. The sequential
-linear programming (SLP), sequential quadratic programming (SQP), method of moving asymptotes
-(MMA), and penalty methods also share the underscore-named helpers of this module.
+``StationarityOptions`` is the public record that configures this final check.
+:func:`verify_constrained_stationarity` runs the same check on one caller-supplied design and
+returns its ``StationarityEvidence``: the verdict, the descent rate and threshold, the LP
+direction, the derivatives, the activity masks, and the LP result. The constrained results keep
+the evidence of their final check in ``stationarity_evidence``. The sequential linear programming
+(SLP), sequential quadratic programming (SQP), method of moving asymptotes (MMA), and penalty
+methods also share the underscore-named helpers of this module.
 
 Budget stops follow one contract. When the evaluation budget denies a callback batch of a
 constrained method, the run returns ``MAX_EVALUATIONS`` with ``success=False`` instead of raising
@@ -89,15 +93,17 @@ from designoptpy.point.problem import (
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
+    ConvergenceFunction,
+    ConvergenceState,
     EvaluationBudgetExceededError,
     EvaluationCounts,
+    ObjectiveEvaluation,
     OptimizationStatus,
+    StationarityEvidence,
 )
 
 JacobianFunction = Callable[[OptimizationProblem, FloatArray], tuple[FloatArray, FloatArray]]
-
-
-ConstraintConvergence = Callable[[float, float, ConstraintValues, int, float], bool]
 
 
 ConstraintEvaluator = Callable[[ArrayLike], ConstraintValues]
@@ -166,9 +172,10 @@ class StationarityOptions(ImmutableArrayRecord):
 
     Notes
     -----
-    The check reads only the status and the value of the LP and exposes no pivot history. It
-    therefore solves the LP with ``SimplexOptions(save_tableau=False)`` and offers only these
-    three simplex controls.
+    The check returns its evidence (:class:`~designoptpy.point.StationarityEvidence`), including
+    the LP result without pivot history. It solves the LP with
+    ``SimplexOptions(retain_tableau=False, history_limit=0)`` and still offers only these three
+    simplex controls.
     """
 
     verify: bool = True
@@ -502,26 +509,31 @@ def _check_gradient(
 
 
 def _constrained_has_converged(
+    previous_point: FloatArray,
+    next_point: FloatArray,
     previous_fun: float,
     next_objective_value: float,
     constraints: ConstraintValues,
     iteration: int,
     tolerance: float,
-    convergence_function: ConstraintConvergence | None,
+    convergence_function: ConvergenceFunction | None,
     *,
     require_feasible: bool,
 ) -> bool:
     """Compare successive objective values and optionally require constraint feasibility.
 
-    If convergence_function is supplied, the function returns its boolean decision without
-    applying the default checks. Otherwise, it requires absolute objective change no larger than
-    tolerance. If require_feasible is true, it also uses the constraint values' own feasibility
-    tolerances. Objective
-    stagnation alone does not rule out feasible first-order descent. Final result verification
-    supplies that separate stationarity check.
+    If convergence_function is supplied, the function returns its boolean decision for one
+    :class:`ConvergenceState` with both designs, both objective values, the iteration, the
+    tolerance, and the residuals at the new design, without applying the default checks.
+    Otherwise, it requires absolute objective change no larger than tolerance. If
+    require_feasible is true, it also uses the constraint values' own feasibility tolerances.
+    Objective stagnation alone does not rule out feasible first-order descent. Final result
+    verification supplies that separate stationarity check.
 
     Parameters
     ----------
+    previous_point, next_point : FloatArray
+        Designs before and after the iteration, shape (n_variables,); equal after a zero step.
     previous_fun, next_objective_value : float
         Evaluator scalars before and after the iteration.
     constraints : ConstraintValues
@@ -530,9 +542,8 @@ def _constrained_has_converged(
         Completed iteration number, passed to a custom criterion.
     tolerance : float
         Nonnegative absolute objective-change tolerance.
-    convergence_function : ConstraintConvergence | None
-        Custom criterion ``(previous, next, constraints, iteration, tolerance) -> bool``, or
-        None for the default rule.
+    convergence_function : ConvergenceFunction | None
+        Custom criterion ``(state) -> bool``, or None for the default rule.
     require_feasible : bool
         True also requires feasible residuals in the default rule.
 
@@ -543,11 +554,16 @@ def _constrained_has_converged(
         certificate.
     """
     if convergence_function is not None:
-        return bool(
-            convergence_function(
-                previous_fun, next_objective_value, constraints, iteration, tolerance
-            )
+        state = ConvergenceState(
+            iteration=iteration,
+            point=next_point,
+            starting_point=previous_point,
+            objective_value=next_objective_value,
+            starting_objective_value=previous_fun,
+            tolerance=tolerance,
+            constraints=constraints,
         )
+        return bool(convergence_function(state))
     objective_converged = abs(next_objective_value - previous_fun) <= tolerance
     return objective_converged and (not require_feasible or bool(constraints.feasible()[0]))
 
@@ -601,6 +617,37 @@ def _objective_evaluator(problem: OptimizationProblem) -> ObjectiveEvaluator:
         Evaluator with default options over a copy of ``problem`` without constraint sources.
     """
     return ObjectiveEvaluator(replace(problem, constraints=None, linear_constraints=None))
+
+
+def _objective_observation(
+    evaluator: ObjectiveEvaluator, point: FloatArray, retain_evaluation: bool
+) -> tuple[float, ObjectiveEvaluation | None]:
+    """Evaluate the objective of one design and keep its decomposition when requested.
+
+    Both branches make the same single objective call, so retention never changes the counts.
+    The decomposition record holds the raw objective columns and the scalarized objective of
+    the design.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the scalarized objective; it counts the callback row.
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    retain_evaluation : bool
+        True builds the :class:`ObjectiveEvaluation` of the design; False returns None.
+
+    Returns
+    -------
+    value : float
+        Evaluator scalar at ``point``.
+    evaluation : ObjectiveEvaluation | None
+        Decomposition of the same evaluation, or None when not retained.
+    """
+    if not retain_evaluation:
+        return evaluator.scalar(point), None
+    values, record = evaluator.evaluate_deferred(point)
+    return float(values[0]), record(0)
 
 
 @dataclass(slots=True, eq=False)
@@ -662,6 +709,7 @@ def _constrained_result(
     message: str,
     evaluator: ObjectiveEvaluator,
     *,
+    n_iterations: int,
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     derivative_policy: DerivativePolicy | None = None,
@@ -679,7 +727,9 @@ def _constrained_result(
     an optimum, the function replaces CONVERGED with STALLED. The stop rule fired, but first-order
     stationarity was not established. The message reports the descent rate and the acceptance
     threshold. Without a free coordinate (every bound pair equal), the only direction is zero, so
-    the claim stands without a derivative or an LP. This function does not change the status of an
+    the claim stands without a derivative or an LP, with the trivial evidence of
+    :func:`verify_constrained_stationarity` and the threshold ``tolerance`` (scale one). This
+    function does not change the status of an
     infeasible final design. It sets ``success`` False for that design, and the
     ``account_evaluations`` decorator later replaces a CONVERGED status with INFEASIBLE when its own
     final feasibility check fails. The finalizer separates a small objective change from feasibility
@@ -705,7 +755,7 @@ def _constrained_result(
         caller then passes MAX_EVALUATIONS and the result reports ``final_constraints=None``.
         The objective values can then be finite: the observed start objective.
     history : list[ConstrainedIteration]
-        Retained iteration records.
+        Retained iteration records. ``history_limit=0`` leaves it empty.
     status : OptimizationStatus
         Status claimed by the calling solver.
     message : str
@@ -713,6 +763,9 @@ def _constrained_result(
     evaluator : ObjectiveEvaluator
         Evaluator whose derivative and subproblem counters the result reports. The
         stationarity check adds one gradient evaluation to it.
+    n_iterations : int
+        Completed iterations of the run. The solver passes its own count, because the retained
+        history can hold fewer records or none.
     gradient_function, jacobian_function : GradientFunction | None, JacobianFunction | None
         Optional analytic derivative callbacks for the stationarity check.
     derivative_policy : DerivativePolicy | None
@@ -730,7 +783,7 @@ def _constrained_result(
         Nonnegative multiplier estimates of the inequality residuals, shape
         ``(n_inequalities,)``, or None. Barrier mode of :func:`penalty_barrier` passes
         ``factor * B'(c)``, so an inequality that the barrier holds a small distance inside its
-        boundary still counts as active (see :func:`_is_stationary`).
+        boundary still counts as active (see :func:`verify_constrained_stationarity`).
     known_derivatives : tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None
         The design of the last linearization and its objective gradient, inequality Jacobian,
         and equality Jacobian, or None. SLP and SQP pass them. When ``current`` equals that
@@ -743,19 +796,30 @@ def _constrained_result(
     -------
     ConstrainedOptimizationResult
         Copied final and initial designs, retained history, final residuals, counters, the
-        qualified status, and ``success`` True only for CONVERGED at feasible residuals.
+        qualified status, ``success`` True only for CONVERGED at feasible residuals, and the
+        evidence of a completed check in ``stationarity_evidence`` (None when the check did not
+        run or the budget denied it).
     """
     stationarity = stationarity or StationarityOptions()
     derivative_policy = derivative_policy or DerivativePolicy()
     feasible = current_constraints is not None and bool(current_constraints.feasible()[0])
     has_free_coordinate = bool(np.any(problem.bounds.lower < problem.bounds.upper))
-    if (
+    evidence: StationarityEvidence | None = None
+    claim_to_verify = (
         current_constraints is not None
         and status is OptimizationStatus.CONVERGED
         and feasible
         and stationarity.verify
-        and has_free_coordinate
-    ):
+    )
+    if claim_to_verify and not has_free_coordinate and current_constraints is not None:
+        # Every coordinate is fixed, so the projected start gradient is zero and the scale
+        # max(1, ||pg_0||_inf) is exactly one; the evidence needs no evaluation.
+        evidence = _fixed_design_evidence(
+            current_constraints.inequality.shape[1],
+            current.size,
+            _descent_tolerance(stationarity, problem.constraint_tolerance),
+        )
+    if claim_to_verify and has_free_coordinate and current_constraints is not None:
         initial_point = _single_initial_point(problem)
         try:
             if initial_gradient is None:
@@ -785,7 +849,7 @@ def _constrained_result(
                 and np.array_equal(known_derivatives[0], current)
                 else None
             )
-            stationary, measure, threshold, lp_status = _is_stationary(
+            checked = _stationarity_evidence(
                 problem,
                 current,
                 current_constraints,
@@ -802,8 +866,8 @@ def _constrained_result(
                 known_gradient=None if reused is None else reused[1],
                 known_jacobians=None if reused is None else (reused[2], reused[3]),
             )
-            if reused is None:
-                evaluator.gradient_evaluations += 1
+            # Zero when the check reused the last linearization of the unchanged design.
+            evaluator.gradient_evaluations += checked.gradient_evaluations
         except EvaluationBudgetExceededError as error:
             # An unverified claim is not convergence evidence: report the budget stop.
             status = OptimizationStatus.MAX_EVALUATIONS
@@ -814,12 +878,16 @@ def _constrained_result(
                 "keeps the last accepted design."
             )
         else:
-            if not stationary:
+            evidence = checked
+            # A failed check always solved its LP: a blocked direction set is stationary.
+            if not checked.stationary and checked.linear_program is not None:
+                lp_status = checked.linear_program.status
+                measure = float("nan") if checked.measure is None else checked.measure
                 status = OptimizationStatus.STALLED
                 message = (
                     "Stop rule fired before first-order stationarity was established: the "
                     f"verification LP ended with status {lp_status.value} and descent rate "
-                    f"{measure:.3g}, above the threshold {threshold:.3g}."
+                    f"{measure:.3g}, above the threshold {checked.threshold:.3g}."
                     if lp_status is OptimizationStatus.OPTIMAL
                     else "Stop rule fired, but the stationarity verification LP ended with "
                     f"status {lp_status.value} instead of an optimum."
@@ -831,7 +899,7 @@ def _constrained_result(
         status=status,
         success=status is OptimizationStatus.CONVERGED and feasible,
         message=message,
-        n_iterations=history[-1].iteration if history else 0,
+        n_iterations=n_iterations,
         counts=EvaluationCounts(
             gradient=evaluator.gradient_evaluations,
             hessian=evaluator.hessian_evaluations,
@@ -841,10 +909,304 @@ def _constrained_result(
         initial_objective_value=initial_objective_value,
         history=tuple(history),
         final_constraints=current_constraints,
+        stationarity_evidence=evidence,
     )
 
 
-def _is_stationary(
+def _descent_tolerance(options: StationarityOptions, tolerance: float) -> float:
+    """Return the resolved descent tolerance of the stationarity check.
+
+    Parameters
+    ----------
+    options : StationarityOptions
+        Check settings; ``options.tolerance`` overrides the default when it is not None.
+    tolerance : float
+        Nonnegative constraint tolerance of the problem.
+
+    Returns
+    -------
+    float
+        ``options.tolerance``, or ``max(sqrt(tolerance), 1e-6)`` when it is None.
+    """
+    return max(float(np.sqrt(tolerance)), 1e-6) if options.tolerance is None else options.tolerance
+
+
+def _fixed_design_evidence(
+    inequality_count: int, dimension: int, threshold: float
+) -> StationarityEvidence:
+    """Return the evidence of a design whose coordinates are all fixed.
+
+    With every bound pair equal, the only direction is zero, so the design is stationary
+    without a derivative or a linear program. No inequality is examined.
+
+    Parameters
+    ----------
+    inequality_count : int
+        Number of inequality residuals.
+    dimension : int
+        Number of design variables.
+    threshold : float
+        Acceptance threshold to report.
+
+    Returns
+    -------
+    StationarityEvidence
+        Stationary evidence with measure 0, a zero direction, no linearization, no LP, both
+        bound masks all True, the inequality mask all False, and zero derivative counts.
+    """
+    return StationarityEvidence(
+        stationary=True,
+        measure=0.0,
+        threshold=threshold,
+        direction=np.zeros(dimension),
+        directional_derivative=0.0,
+        linearization=None,
+        active_inequalities=np.zeros(inequality_count, dtype=bool),
+        active_lower_bounds=np.ones(dimension, dtype=bool),
+        active_upper_bounds=np.ones(dimension, dtype=bool),
+        linear_program=None,
+        gradient_evaluations=0,
+        jacobian_evaluations=0,
+    )
+
+
+def verify_constrained_stationarity(
+    problem: OptimizationProblem,
+    point: ArrayLike,
+    *,
+    options: StationarityOptions | None = None,
+    scale: float = 1.0,
+    objective_value: float | None = None,
+    constraint_values: ConstraintValues | None = None,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    derivative_policy: DerivativePolicy | None = None,
+    inequality_multipliers: ArrayLike | None = None,
+) -> StationarityEvidence:
+    """Test first-order stationarity of one constrained design and return the evidence.
+
+    The function checks one design of ``min f(x)`` subject to ``c(x) <= 0``, ``h(x) = 0``, and
+    ``lower <= x <= upper``. It computes the objective gradient and the constraint Jacobians at
+    the design, finds the active inequalities and bounds, and solves a linear program (LP) for
+    the steepest first-order descent direction in the linearized feasible cone. It returns the
+    verdict with the derivatives, the activity masks, the direction, and the LP result. SLP,
+    SQP, MMA, and the penalty and barrier methods run the same check when their stopping rule
+    passes at a feasible design. A failed check there changes CONVERGED to STALLED.
+
+    Steps:
+
+    1. The threshold is ``T = tolerance * scale``. A coordinate is fixed when its bounds are
+       equal. It is active at its lower bound when it is fixed or
+       ``x_i - lower_i <= active_set_tolerance * w_i``, with ``w_i`` the finite positive width
+       (else 1), and in the same way at its upper bound.
+    2. If every coordinate is fixed, the only direction is zero. The function returns the
+       stationary evidence without a derivative or an LP.
+    3. It computes the gradient ``g`` and the Jacobians ``J_c`` and ``J_h``, with the analytic
+       callbacks or with bound-aware central finite differences. The known objective value and
+       residuals are the stencil base values.
+    4. Inequality i is active when ``c_i >= -active_set_tolerance``, or, with multiplier
+       estimates, when ``lambda_i * max_j |J_c[i, j]| > T``.
+    5. It solves ``min g @ d`` over ``d = p - q`` with ``p, q >= 0``, ``J_c[active] @ d <= 0``,
+       ``J_h @ d == 0``, ``sum(p) + sum(q) <= radius``, ``p_i = 0`` at an active upper bound,
+       and ``q_i = 0`` at an active lower bound. The LP retains no pivot record.
+    6. The measure is ``max(0, -(g @ d)) / radius``. The design is stationary when the LP ends
+       OPTIMAL and the measure is at most T.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Supplies the objective (scalarized as by the constrained solvers, without constraint
+        terms), every constraint source, the bounds, and ``constraint_tolerance``, which sets
+        the default tolerances. A problem without a constraint source is valid: the cone then
+        holds only the bound restrictions, and the check is the projected-gradient test.
+    point : array_like
+        One finite design inside the bounds, shape (n_variables,) or (1, n_variables).
+    options : StationarityOptions | None
+        Tolerances, radius, and LP controls; None uses the defaults. ``options.verify`` is
+        ignored by this function.
+    scale : float
+        Finite positive scale of the threshold, default 1. The solvers pass
+        ``max(1, ||pg_0||_inf)`` with the projected gradient at their initial design.
+    objective_value : float | None
+        Known finite objective at ``point``, the stencil base value. None lets the stencil
+        evaluate the base row when it needs one.
+    constraint_values : ConstraintValues | None
+        One-row residuals at ``point``, also the Jacobian stencil base value. None evaluates
+        ``problem.evaluate_constraints(point)`` once (one constraint batch).
+    gradient_function : GradientFunction | None
+        Analytic ``(scalar, point) -> gradient`` callback, or None for finite differences.
+    jacobian_function : JacobianFunction | None
+        Analytic ``(problem, point) -> (inequality, equality)`` callback, or None for finite
+        differences.
+    derivative_policy : DerivativePolicy | None
+        Finite-difference controls, or None for the defaults: the steps ``gradient_step`` and
+        ``jacobian_step``, the step mode ``use_relative_step_size``, ``typical_x``, and the row
+        cap ``evaluation_batch_size``. The check always uses the nominal three-point stencil, so
+        it does not use the stencil offsets or ``first_derivative_stencil`` of the policy.
+    inequality_multipliers : array_like | None
+        Finite nonnegative multiplier estimates, one per inequality residual, or None.
+
+    Returns
+    -------
+    StationarityEvidence
+        Verdict, measure, threshold, direction, directional derivative, derivatives, activity
+        masks, LP result, and derivative counts. The function changes no counter of the
+        problem; the evidence reports the derivative counts.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not StationarityOptions, or ``derivative_policy`` is not
+        DerivativePolicy.
+    ValueError
+        Before any callback: the point is not one finite design inside the bounds, ``scale`` is
+        not finite and positive, ``objective_value`` is not finite, ``constraint_values`` does
+        not hold one row with the residual columns of the problem, or the multiplier estimates
+        are not finite, nonnegative, and one per inequality residual. A derivative callback of
+        the wrong form raises its own ValueError.
+    EvaluationBudgetExceededError
+        Only inside an accounted solver call, when the budget denies a callback batch. Outside a
+        solver call no evaluation budget applies.
+
+    Notes
+    -----
+    Theory: by Farkas' lemma, ``g @ d >= 0`` on the linearized feasible cone is the
+    Karush-Kuhn-Tucker (KKT) stationarity condition with nonnegative inequality multipliers. The
+    split ``d = p - q`` is the LP form of ``norm(d, 1) <= radius``. The 1-norm ball is the dual of
+    the infinity norm, so without an active nonlinear constraint the LP value is
+    ``-radius * ||pg||_inf``, and the test equals the projected-gradient test of the gradient
+    methods. Inactive bounds do not limit d, so a short distance to an inactive bound cannot hide
+    a large gradient: minimizing ``-x`` on ``[0, 1e-8]`` fails at every design below the upper
+    bound. The default tolerance ``max(sqrt(t), 1e-6)`` follows from the stopping rule: an
+    objective change of about t corresponds to a first-order rate of about ``sqrt(t)``.
+
+    A barrier subproblem keeps its design a distance ``mu / lambda`` inside an active
+    inequality, which can exceed the activity tolerance. The multiplier rule of step 4 keeps that
+    row; removing it would let the LP report about that rate as descent.
+
+    Limits: the check is tolerance-limited first-order evidence at one design. It depends on the
+    derivative accuracy and on the constraint regularity, and it does not prove a local minimum.
+    An LP that does not end OPTIMAL fails the check. With a nonlinear constraint source, the
+    residual counts of that source are known only from its outputs, so a supplied
+    ``constraint_values`` is checked against the linear rows before any callback, and against
+    the Jacobian rows when the derivatives are computed.
+
+    Examples
+    --------
+    On the unit circle, ``-x1 - x2`` has no feasible descent at the touching point:
+
+    >>> import numpy as np
+    >>> from designoptpy.point import (
+    ...     Bounds, NonlinearConstraints, OptimizationProblem, verify_constrained_stationarity
+    ... )
+    >>> problem = OptimizationProblem(
+    ...     objective=lambda x: -x[:, 0] - x[:, 1],
+    ...     initial_design=np.zeros(2),
+    ...     bounds=Bounds([-2.0, -2.0], [2.0, 2.0]),
+    ...     constraints=NonlinearConstraints(inequality=lambda x: np.sum(x**2, axis=1) - 1.0),
+    ... )
+    >>> evidence = verify_constrained_stationarity(problem, np.full(2, np.sqrt(0.5)))
+    >>> bool(evidence.stationary), bool(evidence.active_inequalities[0])
+    (True, True)
+    """
+    options = StationarityOptions() if options is None else options
+    if not isinstance(options, StationarityOptions):
+        raise TypeError("options must be StationarityOptions.")
+    policy = DerivativePolicy() if derivative_policy is None else derivative_policy
+    if not isinstance(policy, DerivativePolicy):
+        raise TypeError("derivative_policy must be DerivativePolicy.")
+    dimension = problem.bounds.dimension
+    design = as_float_array(point, name="point")
+    if (
+        design.ndim not in (1, 2)
+        or design.shape[-1] != dimension
+        or design.size != dimension
+        or not np.all(np.isfinite(design))
+        or not bool(problem.bounds.contains(design.reshape(1, -1))[0])
+    ):
+        raise ValueError("point must be one finite design inside the bounds.")
+    design = design.reshape(-1)
+    scale = _as_real_scalar(scale, name="scale")
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise ValueError("scale must be finite and positive.")
+    if objective_value is not None:
+        objective_value = _as_real_scalar(objective_value, name="objective_value")
+        if not np.isfinite(objective_value):
+            raise ValueError("objective_value must be finite.")
+    linear = problem.linear_constraints
+    linear_counts = (
+        (0, 0)
+        if linear is None
+        else (
+            0 if linear.inequality_matrix is None else linear.inequality_matrix.shape[0],
+            0 if linear.equality_matrix is None else linear.equality_matrix.shape[0],
+        )
+    )
+    if constraint_values is not None:
+        counts = (constraint_values.inequality.shape[1], constraint_values.equality.shape[1])
+        # A nonlinear source adds columns after the linear rows; only its outputs show how many.
+        known_width = problem.constraints is None
+        if constraint_values.sample_count != 1 or (
+            counts != linear_counts
+            if known_width
+            else counts[0] < linear_counts[0] or counts[1] < linear_counts[1]
+        ):
+            raise ValueError(
+                "constraint_values must hold one row with the residual columns of the problem."
+            )
+    multipliers: FloatArray | None = None
+    if inequality_multipliers is not None:
+        multipliers = as_float_array(inequality_multipliers, name="inequality_multipliers")
+        multipliers = multipliers.reshape(-1)
+        expected = (
+            constraint_values.inequality.shape[1]
+            if constraint_values is not None
+            else linear_counts[0]
+            if problem.constraints is None
+            else None
+        )
+        if (
+            not np.all(np.isfinite(multipliers))
+            or np.any(multipliers < 0.0)
+            or (expected is not None and multipliers.size != expected)
+        ):
+            raise ValueError(
+                "inequality_multipliers must be finite, nonnegative, and one per inequality "
+                "residual."
+            )
+    values = (
+        problem.evaluate_constraints(design.reshape(1, -1))
+        if constraint_values is None
+        else constraint_values
+    )
+    if multipliers is not None and multipliers.size != values.inequality.shape[1]:
+        raise ValueError(
+            "inequality_multipliers must be finite, nonnegative, and one per inequality residual."
+        )
+    tolerance = problem.constraint_tolerance
+    if not np.any(problem.bounds.lower < problem.bounds.upper):
+        return _fixed_design_evidence(
+            values.inequality.shape[1], dimension, _descent_tolerance(options, tolerance) * scale
+        )
+    evaluator = _objective_evaluator(problem)
+    return _stationarity_evidence(
+        problem,
+        design,
+        values,
+        tolerance,
+        evaluator.scalar,
+        scale,
+        objective_value=objective_value,
+        gradient_function=gradient_function,
+        jacobian_function=jacobian_function,
+        policy=policy,
+        options=options,
+        inequality_multipliers=multipliers,
+        objective_rows=evaluator.values,
+    )
+
+
+def _stationarity_evidence(
     problem: OptimizationProblem,
     point: FloatArray,
     values: ConstraintValues,
@@ -861,8 +1223,12 @@ def _is_stationary(
     objective_rows: Callable[[FloatArray], FloatArray] | None = None,
     known_gradient: FloatArray | None = None,
     known_jacobians: tuple[FloatArray, FloatArray] | None = None,
-) -> tuple[bool, float, float, OptimizationStatus]:
+) -> StationarityEvidence:
     """Check whether the linearized feasible cone permits significant first-order descent.
+
+    This is the private core of :func:`verify_constrained_stationarity` and of the final check
+    of the constrained solvers. It also takes the solver-only inputs ``objective_rows``,
+    ``known_gradient``, and ``known_jacobians``, and it does not validate its inputs.
 
     The function evaluates the objective gradient and constraint Jacobians with the configured
     providers or numerical policy. The numerical derivatives keep the nominal three-point
@@ -870,10 +1236,10 @@ def _is_stationary(
     objective value and residuals at ``point`` are the
     stencil base values, so the check evaluates only probe designs. The function includes the
     active inequalities and all equality rows. It minimizes the directional derivative over the
-    1-norm ball of radius ``radius`` in that cone with the Python dense simplex. It returns True
-    only when the simplex reports an optimum and the descent rate ``-(g @ d) / radius`` is at
-    most ``tolerance * scale``. First-order stationarity means no significant feasible descent
-    in this local linear model. It does not establish a local or global minimum.
+    1-norm ball of radius ``radius`` in that cone with the Python dense simplex. It reports
+    stationary only when the simplex reports an optimum and the descent rate ``-(g @ d) /
+    radius`` is at most ``tolerance * scale``. First-order stationarity means no significant
+    feasible descent in this local linear model. It does not establish a local or global minimum.
 
     The linear program is::
 
@@ -954,23 +1320,17 @@ def _is_stationary(
 
     Returns
     -------
-    stationary : bool
-        True when the simplex reports OPTIMAL and the descent rate is at most the threshold: no
-        significant first-order feasible descent remains. False when descent remains or the LP
-        ends without an optimum.
-    measure : float
-        Descent rate ``max(0, -(g @ d)) / radius`` of the LP direction, in objective units per
-        design unit; NaN when the LP value is not finite.
-    threshold : float
-        Acceptance threshold ``tolerance * scale``.
-    status : OptimizationStatus
-        Simplex status of the verification LP.
+    StationarityEvidence
+        ``stationary`` is True when the simplex reports OPTIMAL and the descent rate is at most
+        the threshold: no significant first-order feasible descent remains. It is False when
+        descent remains or the LP ends without an optimum. ``measure`` is the descent rate
+        ``max(0, -(g @ d)) / radius`` in objective units per design unit, None when the LP value
+        is not finite. ``linear_program`` is None when every direction is blocked. Each
+        derivative count is 1 when this call computed the derivative and 0 when it reused a
+        known one or the problem has no residual column.
     """
     options = options or StationarityOptions()
-    descent_tolerance = (
-        max(float(np.sqrt(tolerance)), 1e-6) if options.tolerance is None else options.tolerance
-    )
-    threshold = descent_tolerance * scale
+    threshold = _descent_tolerance(options, tolerance) * scale
     active_tolerance = (
         max(tolerance, 1e-8)
         if options.active_set_tolerance is None
@@ -999,12 +1359,21 @@ def _is_stationary(
         if known_gradient is None
         else known_gradient
     )
+    jacobian_evaluations = 0
     if values.inequality.shape[1] + values.equality.shape[1] == 0:
         inequality = equality = np.empty((0, point.size))
     elif known_jacobians is not None:
         inequality, equality = known_jacobians
     else:
         inequality, equality, _ = _jacobians(problem, point, values, jacobian_function, policy)
+        jacobian_evaluations = 1
+    # Copies: an analytic callback can reuse its output buffers.
+    linearization = ConstraintLinearization(
+        point=point,
+        objective_gradient=gradient,
+        inequality_jacobian=inequality,
+        equality_jacobian=equality,
+    )
     active = values.inequality.reshape(-1) >= -active_tolerance
     if inequality_multipliers is not None and inequality.shape[0] > 0:
         multiplier_term = as_float_array(
@@ -1016,9 +1385,23 @@ def _is_stationary(
     # the allowed parts; a blocked part is zero.
     positive = ~active_upper
     negative = ~active_lower
+    gradient_evaluations = int(known_gradient is None)
     if not np.any(positive) and not np.any(negative):
         # Every coordinate is blocked in both directions: d = 0 is the only direction.
-        return True, 0.0, threshold, OptimizationStatus.OPTIMAL
+        return StationarityEvidence(
+            stationary=True,
+            measure=0.0,
+            threshold=threshold,
+            direction=np.zeros(point.size),
+            directional_derivative=0.0,
+            linearization=linearization,
+            active_inequalities=active,
+            active_lower_bounds=active_lower,
+            active_upper_bounds=active_upper,
+            linear_program=None,
+            gradient_evaluations=gradient_evaluations,
+            jacobian_evaluations=jacobian_evaluations,
+        )
     active_rows = inequality[active]
     signed_columns = np.hstack((active_rows[:, positive], -active_rows[:, negative]))
     column_count = signed_columns.shape[1]
@@ -1031,19 +1414,36 @@ def _is_stationary(
         np.zeros(equality.shape[0]),
         np.zeros(column_count),
         np.full(column_count, options.radius),
-        # Only the status and the value are read, so the pivot tableaus are not saved.
+        # Only the status and the value are read, so no pivot record is retained.
         options=SimplexOptions(
             max_iterations=options.simplex_max_iterations,
             tolerance=options.simplex_tolerance,
             pivot_rule=options.simplex_pivot_rule,
-            save_tableau=False,
+            retain_tableau=False,
+            history_limit=0,
         ),
     )
     slope = float(result.objective_value)
-    measure = max(0.0, -slope) / options.radius if np.isfinite(slope) else float("nan")
+    measure = max(0.0, -slope) / options.radius if np.isfinite(slope) else None
     stationary = (
-        result.status is OptimizationStatus.OPTIMAL
-        and np.isfinite(measure)
-        and measure <= threshold
+        result.status is OptimizationStatus.OPTIMAL and measure is not None and measure <= threshold
     )
-    return bool(stationary), measure, threshold, result.status
+    # d = p - q: the LP point holds the allowed p parts, then the allowed q parts.
+    direction = np.zeros(point.size)
+    split = int(np.count_nonzero(positive))
+    direction[positive] += result.point[:split]
+    direction[negative] -= result.point[split:]
+    return StationarityEvidence(
+        stationary=bool(stationary),
+        measure=measure,
+        threshold=threshold,
+        direction=direction,
+        directional_derivative=slope if np.isfinite(slope) else None,
+        linearization=linearization,
+        active_inequalities=active,
+        active_lower_bounds=active_lower,
+        active_upper_bounds=active_upper,
+        linear_program=result,
+        gradient_evaluations=gradient_evaluations,
+        jacobian_evaluations=jacobian_evaluations,
+    )

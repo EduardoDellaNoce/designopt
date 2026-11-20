@@ -188,8 +188,14 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         integer.
     history_limit : int | None
         Maximum retained outer records after stride thinning. None keeps every selected
-        record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
-        include every iteration.
+        record; a nonnegative cap keeps the most recent records, and ``0`` keeps no record.
+        Counts and ``n_iterations`` still include every iteration, and ``stop_callback`` still
+        sees every completed record.
+    retain_inner_results : bool
+        True (default) keeps the inner optimization result of each outer iteration in
+        ``AugmentedLagrangianIteration.inner_result``. False stores None; the outer endpoints,
+        multipliers, penalties, and every decision stay. One inner result can hold a full inner
+        history, so False saves memory for long runs.
     stop_callback : StopCallback | None
         Called after each outer solve, before checking convergence.
     """
@@ -209,6 +215,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     reuse_observations: bool = True
     history_stride: int = 1
     history_limit: int | None = None
+    retain_inner_results: bool = True
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -231,8 +238,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If counts are not integers, inner_options has the wrong type, reuse_observations is
-            not a boolean, or stop_callback is not callable.
+            If counts are not integers, inner_options has the wrong type, reuse_observations or
+            retain_inner_results is not a boolean, or stop_callback is not callable.
         ValueError
             If counts, penalties, progress, or tolerances violate their declared limits.
         """
@@ -240,7 +247,9 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        if not isinstance(self.retain_inner_results, bool):
+            raise TypeError("retain_inner_results must be a boolean.")
         for name in ("initial_penalty", "maximum_penalty", "gradient_step"):
             value = getattr(self, name)
             if not np.isfinite(value) or value <= 0:
@@ -281,7 +290,8 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     applies. constraint_violation is the largest positive inequality or absolute equality residual.
     complementarity is max(abs(multiplier * inequality)). progress_measure also checks multipliers
     on inactive inequalities. inner_result retains the bounded subproblem's termination evidence
-    and history. reused_rows counts the design rows of this outer iteration that the observation
+    and history; it is None when ``AugmentedLagrangianOptions.retain_inner_results`` is False.
+    reused_rows counts the design rows of this outer iteration that the observation
     memo answered without a callback (``reuse_observations``); each would otherwise cost one
     objective row and one row per nonlinear constraint callback.
     """
@@ -297,8 +307,43 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     stationarity_threshold: float
     complementarity: float
     progress_measure: float
-    inner_result: OptimizationResult
+    inner_result: OptimizationResult | None
     reused_rows: int = 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class AugmentedLagrangianResult(ConstrainedOptimizationResult):
+    """Constrained result with the final multipliers and KKT residuals of the augmented Lagrangian.
+
+    The fields hold the evidence of the last completed outer iteration, independent of the
+    history retention (``history_limit``, ``history_stride``, ``retain_inner_results``). They let a
+    caller read the final optimality evidence also when no record is retained.
+
+    Attributes
+    ----------
+    inequality_multipliers : FloatArray | None
+        Nonnegative inequality multiplier estimates at the returned design, shape
+        (n_inequalities,): the multipliers after the last completed outer update. Zeros before
+        the first completed iteration, also after a denied initial scale gradient. None only
+        when the evaluation budget denied the initial evaluation, so no residual was observed.
+    equality_multipliers : FloatArray | None
+        Signed equality multiplier estimates, shape (n_equalities,), with the same rules.
+    stationarity : float | None
+        Infinity norm of the projected gradient of the updated Lagrangian at the returned
+        design, from the last completed iteration. None before the first completed iteration.
+    stationarity_threshold : float | None
+        Threshold ``stationarity_tolerance * max(1, ||pg_0||_inf)`` of that check. None before the
+        first completed iteration.
+    complementarity : float | None
+        ``max(abs(multiplier * inequality))`` of the last completed iteration, in objective units.
+        None before the first completed iteration.
+    """
+
+    inequality_multipliers: FloatArray | None = None
+    equality_multipliers: FloatArray | None = None
+    stationarity: float | None = None
+    stationarity_threshold: float | None = None
+    complementarity: float | None = None
 
 
 @account_evaluations
@@ -307,7 +352,7 @@ def augmented_lagrangian(
     *,
     options: AugmentedLagrangianOptions | None = None,
     inner_optimizer: Callable[[OptimizationProblem], OptimizationResult] | None = None,
-) -> ConstrainedOptimizationResult:
+) -> AugmentedLagrangianResult:
     """Minimize a bounded or outward unbounded continuous objective with augmented Lagrangians.
 
     The method uses one initial design and configured inequality and equality constraints.
@@ -348,9 +393,11 @@ def augmented_lagrangian(
 
     Returns
     -------
-    ConstrainedOptimizationResult
+    AugmentedLagrangianResult
         Original objective, constraint residuals, complete callback accounting
-        including inner solves and probes, and read-only outer history. The status is CONVERGED
+        including inner solves and probes, read-only outer history, and the final multipliers,
+        stationarity, its threshold, and complementarity of the last completed outer iteration
+        (independent of history retention). The status is CONVERGED
         when the three KKT checks pass. The other statuses are STOPPED, NUMERICAL_ERROR,
         MAX_ITERATIONS, and MAX_EVALUATIONS (the evaluation budget denied a batch). A budget
         stop keeps the last
@@ -376,8 +423,9 @@ def augmented_lagrangian(
         initial_value = evaluator.scalar(starting_point)
         residuals = constraints(starting_point)
     except EvaluationBudgetExceededError as error:
-        # The start has no complete evaluation, so no design is accepted.
-        return ConstrainedOptimizationResult(
+        # The start has no complete evaluation, so no design is accepted. No residual was
+        # observed, so the multiplier fields stay unavailable.
+        return AugmentedLagrangianResult(
             problem=problem,
             point=starting_point,
             objective_value=float("nan"),
@@ -403,6 +451,9 @@ def augmented_lagrangian(
     completed_iterations = 0
     inner_solves = 0
     stationarity_threshold = controls.stationarity_tolerance
+    # KKT residuals of the last completed outer iteration; None before the first one.
+    final_stationarity: float | None = None
+    final_complementarity: float | None = None
 
     try:
         if controls.max_iterations > 0:
@@ -532,13 +583,15 @@ def augmented_lagrangian(
                 stationarity_threshold=stationarity_threshold,
                 complementarity=complementarity,
                 progress_measure=progress,
-                inner_result=inner_result,
+                # The loop reads the inner status from its local result, not from the record.
+                inner_result=inner_result if controls.retain_inner_results else None,
                 reused_rows=0 if memo is None else memo.reused_rows,
             )
             history.append(record)
             _retain_history(history, controls.history_stride, controls.history_limit)
             # Accept the outer iterate only after every evaluation of the iteration completed.
             completed_iterations = iteration
+            final_stationarity, final_complementarity = stationarity, complementarity
             current_point, current_value = candidate.copy(), candidate_value
             residuals = candidate_residuals
             inequality_multipliers, equality_multipliers = (
@@ -574,7 +627,7 @@ def augmented_lagrangian(
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
 
-    return ConstrainedOptimizationResult(
+    return AugmentedLagrangianResult(
         problem=problem,
         point=current_point,
         objective_value=current_value,
@@ -591,6 +644,11 @@ def augmented_lagrangian(
             hessian=hessian_evaluations,
             subproblems=inner_solves,
         ),
+        inequality_multipliers=inequality_multipliers,
+        equality_multipliers=equality_multipliers,
+        stationarity=final_stationarity,
+        stationarity_threshold=None if final_stationarity is None else stationarity_threshold,
+        complementarity=final_complementarity,
     )
 
 

@@ -320,6 +320,10 @@ Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of m
 Augmented Lagrangian checks:
 
 - The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
+  `AugmentedLagrangianOptions(retain_inner_results=False)` stores `inner_result=None`; the outer endpoints, multipliers, penalties, and decisions stay.
+- `augmented_lagrangian` returns an `AugmentedLagrangianResult`. It keeps the evidence of the last completed outer iteration independent of the history retention:
+  `inequality_multipliers` and `equality_multipliers` (zeros before the first completed iteration; `None` only when the budget denied the initial evaluation),
+  and `stationarity`, `stationarity_threshold`, and `complementarity` (`None` before the first completed iteration).
 - The checks measure feasibility, stationarity, and complementarity. All three must pass for success.
   Together they are the Karush-Kuhn-Tucker (KKT) conditions. This first-order check does not prove a local minimum.
 - Stationarity means that no feasible first-order direction can decrease the objective.
@@ -370,6 +374,7 @@ Outer convergence:
 Records and stop rules:
 
 - Each penalty iteration retains `inner_result`, the `penalty_factor` of the subproblem, and, in barrier mode, its `duality_gap`.
+  `PenaltyOptions(retain_inner_results=False)` stores `inner_result=None`; the outer endpoints, factors, gaps, and decisions stay.
 - The factor is updated only before a next subproblem, so an `update` callback is not called after the last permitted subproblem.
 - In barrier mode the final stationarity check also receives the multiplier estimates `factor * B'(c)`.
   A barrier design lies a distance `factor / lambda` inside an active inequality, and a large multiplier term keeps that inequality active.
@@ -389,6 +394,8 @@ Each SLP iteration:
 
 - Solves the elastic linear program of the linearized merit inside a move box, with the Python `simplex` (`SlpOptions.simplex_options`, default `SimplexOptions(tolerance=1e-6)`).
 - Uses elastic variables, so the linear program is always feasible. The method therefore restores feasibility from infeasible starts and moves through infeasible designs.
+  Each elastic variable has an upper bound, twice the largest magnitude of its linearized residual in the move box. An optimum never needs more, and the finite bound lets the simplex certify an optimum whose reduced costs keep rounding noise.
+  The simplex scales a bounded column by its bound. A variable therefore stays unbounded above when its bound, or its bound times its LP cost, overflows the float64 range.
 - At an infeasible design, multiplies the penalty weight `nu` (initial value `initial_penalty_weight=1`) by ten, at most ten times per subproblem, until the step makes enough linearized feasibility progress.
   A second LP without the objective gives the largest possible violation reduction. SLP solves it only when a step keeps a linearized violation above the constraint tolerance, because a step that removes the violation already makes enough progress.
 - Accepts a trial when the ratio of actual to predicted merit decrease is at least 0.1.
@@ -407,6 +414,8 @@ Stopping and failure:
 Records and move limits:
 
 - Each `SlpIteration` keeps the move limit, penalty weight, predicted and actual merit decrease, rejected trials, step, and LP result.
+  With the default `retain_derivatives=True` it also keeps `linearization`, the objective gradient and Jacobians of the iteration at the design before it.
+  `retain_derivatives=False` stores `None` there and solves the default elastic LPs with `retain_tableau=False`.
 - The ratio test costs one model evaluation per trial. The steering LPs cost none.
 - `relative_move_limits` scales the move limit by `max(|x_i|, 1)`. `absolute_move_limits` scales it by the design-box width `upper_i - lower_i`.
   For `x = 5` in `[2, 8]` with move limit `0.1`, the absolute box is `[4.4, 5.6]`.
@@ -432,6 +441,7 @@ SQP curvature handling:
 - `"strict"` passes the matrix unchanged, so indefinite curvature raises `ValueError`.
 - `SqpResult` reports `curvature_modification_count` and `maximum_curvature_shift`.
 - Each `SqpIteration` keeps its `curvature_shift`, multipliers, merit weights, step size, line search, and damped BFGS `bfgs_update` record.
+  With the default `retain_derivatives=True` it also keeps `linearization` and `curvature_matrix`, the curvature matrix of the step model before the diagonal shift.
 - With `use_bfgs=True`, SQP applies `damped_bfgs_hessian_update` (Powell damping, Nocedal and Wright Procedure 18.2).
   A step with too little or negative curvature is damped, not skipped, so the matrix stays positive definite.
 - The function returns the updated matrix and a `BfgsUpdateRecord` (`skipped`, `damping`, `curvature`, `model_curvature`).
@@ -485,6 +495,10 @@ Fixed coordinates and records:
 - When every coordinate is fixed, one iteration applies the stopping rule at the unchanged design without derivatives or a subproblem, and then stops.
   The status is `CONVERGED` at a feasible design and `INFEASIBLE` when the rule passed at an infeasible design. Otherwise it is `NO_FEASIBLE_STEP`.
 - Each `MmaIteration` keeps the asymptotes, move bounds, and the `MmaSubproblemResult` with its artificial variables.
+- It also keeps the reciprocal approximation that produced the step: `positive_coefficients` (`p`) and `negative_coefficients` (`q`), shape `(1 + n_inequalities, n_variables)` with the objective row first and zero columns for fixed coordinates, and `constant` (`r`), shape `(1 + n_inequalities,)`.
+  At the design x before the iteration, `p_ij = (U_j - x_j)^2 * (max(df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, `q_ij = (x_j - L_j)^2 * (max(-df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, and `r_i = f_i(x) - sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j))`.
+  Each row matches the value and the gradient at x: `p_ij / (U_j - x_j)^2 - q_ij / (x_j - L_j)^2 = df_ij`. Equality rows are linearized separately and are not part of these arrays.
+  All three are `None` when every coordinate is fixed. `MmaOptions(retain_derivatives=False)` stores `None` in `positive_coefficients`, `negative_coefficients`, and `linearization`; `constant` stays.
 
 The default cost `c = 1000` assumes objective and constraint values of order 1 to 100.
 For larger multipliers, scale the problem or raise `c`.
@@ -810,10 +824,11 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
-| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
-| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
+| Python simplex | `SimplexOptions` `max_iterations` (`100` total pivots), `tolerance` (`1e-10`), `pivot_rule` (`"dantzig"`), `retain_tableau` (`True`), `history_limit` (`None` keeps every pivot record; `0` keeps none) |
+| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`), `retain_inner_results` (`True`; also `AugmentedLagrangianOptions`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 
@@ -940,19 +955,24 @@ An affine function is a weighted sum of variables plus a constant.
 | Solver | Entry point | Bounds | Retained evidence |
 | --- | --- | --- | --- |
 | SciPy HiGHS LP | `solve_linear_program` | Finite or infinite | Backend status; no pivot tableaux |
-| Python two-phase simplex | `simplex` | Finite or `-inf` lower bounds; finite or `+inf` upper bounds | Every pivot as a `SimplexIteration` |
-| Callback LP | `optimization_linear_programming` | As `simplex` | Recovered model, callback counts, and every simplex pivot |
+| Python two-phase simplex | `simplex` | Finite or `-inf` lower bounds; finite or `+inf` upper bounds | The pivots that `retain_tableau` and `history_limit` keep, as `SimplexIteration` records |
+| Callback LP | `optimization_linear_programming` | As `simplex` | Recovered model, callback counts, and the simplex pivots that `retain_tableau` and `history_limit` keep |
 | Active-set convex QP | `solve_quadratic_program` | Box | Active set, multipliers, start-repair pivots, optional iteration records |
 | Callback QP | `optimization_quadratic_programming` | Box | Recovered model, callback counts, and the active-set evidence |
 
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
-`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), and `save_tableau` (default `True`).
-`save_tableau=False` retains no pivot records: `history` is empty, `n_iterations` still counts every pivot, and the pivots and the result do not change.
+`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), `retain_tableau` (default `True`), and `history_limit` (default `None`).
+Two controls limit the pivot records:
+
+- `retain_tableau=False` keeps one `SimplexIteration` per pivot with `tableau=None`. One tableau holds about `rows * columns` numbers.
+- `history_limit` keeps only the newest records, with their absolute iteration numbers. `None` keeps every record, and `0` keeps none (`history` is empty).
+- Neither control changes the pivots, `n_iterations`, the pivot budget, the phase statuses, or the result.
+
 SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too.
-The stationarity check exposes no pivot history, so it always solves its LP with `save_tableau=False`.
+The stationarity check exposes no pivot history, so it always solves its LP with `retain_tableau=False` and `history_limit=0`.
 `StationarityOptions` therefore takes only the three other controls, as `simplex_max_iterations`, `simplex_tolerance`, and `simplex_pivot_rule`, with the `SimplexOptions` defaults.
 `optimization_linear_programming` solves its recovered model with this simplex and accepts `SimplexOptions` as `options`.
-By default the simplex retains every pivot. It certifies its status with relative checks.
+By default the simplex retains every pivot with its tableau. It certifies its status with relative checks.
 HiGHS uses absolute tolerances, so at a small objective scale it can report a suboptimal vertex as optimal; for example, it returns x = 0 for `min -1e-8 * x` on [0, 1].
 The tradeoff is cost: dense tableaus grow with rows times columns, so solve a large coefficient model with `solve_linear_program` instead.
 
@@ -996,6 +1016,25 @@ Certificates:
   A stop in Phase I or the artificial-basis cleanup leaves it `None`.
 - A residual cost within its own rounding error counts as zero, so a free or basic coordinate cannot fail the check at random.
 
+Returned evidence of the simplex (`LinearProgrammingResult`):
+
+| Field | Present when | Meaning |
+| --- | --- | --- |
+| `dual_certificate` | The dual certificate ran, also when it failed | `SimplexDualCertificate`: multipliers per tableau row, residual costs, coordinate limits, primal and dual objectives, gap, and `certified`, in internal units |
+| `inequality_multipliers`, `equality_multipliers` | The dual certificate ran with finite multipliers, and every caller-unit multiplier of that family is finite | Caller-unit multipliers of the supplied rows: `linear + A.T @ lambda + E.T @ nu - mu_lower + mu_upper = 0` with `lambda >= 0` |
+| `dual_lower_bound`, `duality_gap` | The dual certificate ran with a finite dual objective | Lower bound on every feasible objective in caller units, constant included, and `objective_value - dual_lower_bound` |
+| `unbounded_ray` | Status `UNBOUNDED` | The recession direction that passed the supplied-model check, in supplied coordinates |
+| `infeasibility_certificate` | Status `INFEASIBLE` | `InfeasibilityCertificate`: the verified multipliers of the supplied rows and the positive contradiction |
+| `infeasibility_candidates` | Phase I ended at an optimum with a positive sum of artificial variables | Zero to two `InfeasibilityCandidate` records in build order, each with the tested multipliers, its separation, and its verdict (`contradiction`, `stationarity_residual`) |
+
+- The multipliers cover the supplied rows only, as in DesignOptRs. `QuadraticProgrammingResult.inequality_multipliers` instead appends the bound rows.
+- The conversion to caller units multiplies binary mantissas and adds exponents, so a multiplier overflows only when its own value is outside the float64 range. Such a family is `None`, not infinite, and the status does not change.
+  For example, `1e-310 * x <= 1e-310` with objective `-x` has the multiplier `1e310`.
+- The plain candidate holds its multipliers on a short binary grid, a positive multiple of the dual multipliers; the margin candidate holds unrounded multipliers.
+  Each listed candidate holds the multipliers that the verifier tested, so its verdict can be recomputed from them.
+- A candidate whose separation is not above the tolerance has no verdict (`None`), and the search stops there. The certificate equals the last candidate.
+- The callback LP wrapper keeps these fields of the recovered coefficient model. When its callback check of the returned design turns `OPTIMAL` into `INFEASIBLE`, the result keeps the dual evidence and has no `infeasibility_certificate`, because the callback check, not a simplex proof, decided that status.
+
 The active-set QP solver works as follows.
 
 Scaling and start:
@@ -1021,6 +1060,10 @@ Stationarity and certificate:
   Here `r` and `e` are the residuals, and `m` bounds the remaining model decrease.
 - A residual passes within `tolerance * (1 + |b| + |A| @ |x|)`, and a Lagrangian-gradient entry within the stationarity tolerance counts as zero.
 - Both gap terms are nonnegative, so a multiplier on an inactive row cannot cancel a remaining descent. The gap must be at most `tolerance * max(1, |objective|)`.
+- `QuadraticProgrammingResult.optimality_certificate` returns this check as a `QuadraticOptimalityCertificate`: `primal_feasible`, `minimum_change_bound` (`m`; `-inf` without a finite box bound), `duality_gap` (caller objective units), `dual_lower_bound` (`objective_value - duality_gap`, constant included), and `certified`.
+  It is present whenever the check ran, for `OPTIMAL` and for the `NUMERICAL_ERROR` of a rejected certificate, and `None` for a failed start repair, `MAX_ITERATIONS`, `UNBOUNDED`, and a failed step guard or tangent solve.
+  A failed primal check leaves `minimum_change_bound`, `duality_gap`, and `dual_lower_bound` at `None`.
+  For `x^2 - 2x` on [0, 4], `lagrange_tolerance=1.0` keeps the lower bound active at x = 0, and the certificate reports the gap 1 and the bound -1 before the status becomes `NUMERICAL_ERROR`.
 - The solver reports mathematical QP infeasibility as `INFEASIBLE`.
 
 Step guard and the `feasible` signal:
@@ -1176,6 +1219,7 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Local `gradient_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, MMA, penalty) | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. A callback that needs a finite-difference step captures it from its own scope. |
 | Local `line_search` (steepest descent, conjugate gradient, quasi-Newton, modified Newton) and SQP `line_search_function` | `line_search(scalar, point, direction, maximum_step, *, starting_value, directional_derivative)` returns a `LineSearchResult`. The solver passes the value at `point` and the slope along `direction` that it already holds (`gradient @ direction`, or the L1 merit slope in SQP). `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly and evaluates only its trials. |
 | SLP, SQP, or MMA `jacobian_function` | `jacobian_function(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
+| Local `convergence_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, SLP, SQP, MMA) | `convergence_function(state)` returns a Boolean stop request. `state` is a `ConvergenceState`: `iteration`, the accepted `point` and the `starting_point` before the iteration, `objective_value` and `starting_objective_value`, the method's absolute `tolerance`, and the one-row `constraints` at `point` (`None` for the gradient methods). A displacement rule is `lambda state: np.max(np.abs(state.point - state.starting_point)) <= 1e-6`. A constrained method stops only at a feasible design and then runs the final stationarity check. |
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
 | Bayesian `sampling_function` | `sampling_function(bounds, count, rng, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
@@ -1344,6 +1388,18 @@ Active constraints:
 Final verification keeps the selected analytic derivative providers.
 The check depends on derivative accuracy, so it does not certify a local minimum.
 
+Returned evidence and the public check:
+
+- `ConstrainedOptimizationResult.stationarity_evidence` keeps the evidence of the final check of SLP, SQP, MMA, and the penalty and barrier methods.
+  It is `None` when the check did not run (no `CONVERGED` claim, an infeasible design, `verify=False`, or the augmented Lagrangian, which has its own KKT test) or did not complete (a budget denial).
+  With every coordinate fixed, a `CONVERGED` claim carries the trivial evidence without any evaluation: stationary, a zero direction, and the threshold `tolerance`.
+- `verify_constrained_stationarity(problem, point, ...)` runs the same check at one design.
+  Its keywords are `options` (`StationarityOptions`; `verify` is ignored), `scale` (default 1, so the threshold is `tolerance * scale`), `objective_value` and `constraint_values` (known values at the design, the stencil base values), `gradient_function` and `jacobian_function`, `derivative_policy`, and `inequality_multipliers`.
+  It validates its inputs before any callback and changes no counter of the problem.
+- `StationarityEvidence` holds `stationary`, `measure` (the descent rate, `None` when the LP value is not finite), `threshold`, `direction` (the LP direction d), `directional_derivative` (`g @ d`), `linearization` (a `ConstraintLinearization` with the point, the objective gradient, and both Jacobians), the masks `active_inequalities`, `active_lower_bounds`, and `active_upper_bounds`, `linear_program` (the LP result without pivot records), and the counts `gradient_evaluations` and `jacobian_evaluations`.
+- A count is 1 when the check computed that derivative, with an analytic callback or finite differences, and 0 when no derivative was needed, the problem has no residual column (Jacobian only), or the solver passed the derivatives of its last linearization.
+- When every direction is blocked by active bounds, the check computes the derivatives, solves no LP (`linear_program=None`), and reports stationary with a zero direction.
+
 Known derivatives:
 
 - SLP and SQP pass the gradient and the Jacobians of their last linearization to the check.
@@ -1408,6 +1464,8 @@ For a rejected trust-region trial, that endpoint remains the starting point.
 Separate trial fields preserve the rejected proposal and its model agreement.
 Python gradient records require `starting_point`, including when `history_stride` omits intermediate steps.
 These two states make each retained transition understandable without the omitted records.
+SLP, SQP, and MMA records describe the same kind of transition: `linearization.point` is the design before the iteration, where the gradient and the Jacobians were taken, and `point` is the accepted design.
+`evaluation` holds the objective decomposition of `point`. See [Retained history and plots](#retained-history-and-plots) for the switches that drop these fields.
 
 Scalar results expose `point`, `objective_value`, `initial_point`, and `initial_objective_value`.
 A gradient method records an accepted endpoint. A population method selects an incumbent, its current best candidate.
@@ -1582,9 +1640,10 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 
 `STALLED` has these uses:
 
-- Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
+- Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`, which receives a `ConvergenceState`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
 - `gauss_newton` and `levenberg_marquardt` report it when a step met `step_tolerance` but the residual gradient failed the stationarity test.
 - SLP, SQP, MMA, and `penalty_barrier` report it when the stop rule fired at a feasible design, but the final first-order check found a linearized feasible descent direction.
+  Their result keeps the evidence of that check in `stationarity_evidence` (a `StationarityEvidence`; `None` when the check did not run or the budget denied it).
 - `scipy_minimize` reports it when a SciPy success fails the stationarity check (see below).
 
 In each of these cases, a progress stop rule is separate from the first-order stationarity test that certifies convergence.
@@ -1801,8 +1860,8 @@ Retention options limit saved data. They do not reduce the model work that the s
 `history_limit` caps the retained records after stride thinning.
 Every options class with `history_stride` also has `history_limit`: the `LocalOptions` and `PopulationOptions` methods,
 trust region, L-BFGS, Nelder-Mead, CMA-ES, augmented Lagrangian, least squares, and the constrained, Bayesian,
-pattern, sampling, and Pareto methods. Solver options take `None` or a positive cap, so the newest record stays;
-the exception is `BayesianOptions`, which also accepts `0` (see below).
+pattern, sampling, and Pareto methods. Most solver options take `None` or a positive cap, so the newest record stays.
+`BayesianOptions` and the constrained methods (`SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, `PenaltyOptions`) also accept `0`, which keeps no record.
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
@@ -1810,6 +1869,16 @@ the exception is `BayesianOptions`, which also accepts `0` (see below).
 `retain_derivative_records` (default False) adds the finite-difference records of each iteration; see [Finite-difference records](#finite-difference-records).
 It is independent of `retain_derivatives` and of history thinning, and a record holds about `2 n` rows per gradient and `2 n**2` rows per Hessian.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
+The constrained methods have their own switches, all default `True`:
+
+| Switch | Methods | Effect when `False` |
+| --- | --- | --- |
+| `retain_evaluations` | SLP, SQP, MMA | Each record's `evaluation` (the `ObjectiveEvaluation` of its point, from the objective call that produced `objective_value`) is `None` |
+| `retain_derivatives` | SLP, SQP, MMA | `linearization` is `None`; SQP `curvature_matrix` and the MMA `positive_coefficients` and `negative_coefficients` are `None`; SLP elastic LPs keep no tableau |
+| `retain_inner_results` | augmented Lagrangian, penalty and barrier | Each record's `inner_result` is `None` |
+
+A record with `retain_derivatives=True` keeps about `n + n * (m + p)` more numbers for n variables, m inequality residuals, and p equality residuals; SQP adds `n * n`.
+No switch changes the points, the counts, the statuses, or a stop decision, and the stop callback sees every completed record, also with `history_limit=0`.
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
 Full retention is the default. Reduce budgets or use batch callbacks when full evaluated arrays would exceed available memory.
@@ -1932,10 +2001,10 @@ Omitted evidence and constraint plots:
 - [`differentiation.py`](src/designoptpy/point/differentiation.py) and [`line_search.py`](src/designoptpy/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
 - [`options.py`](src/designoptpy/point/options.py) and [`results.py`](src/designoptpy/point/results.py) define common input and result rules.
-  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, and `OptimizationResult`.
+  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, `OptimizationResult`, the constrained evidence records `ConstraintLinearization` and `StationarityEvidence`, the simplex evidence records, and the stop-rule state `ConvergenceState`.
 - [`program_models.py`](src/designoptpy/point/program_models.py) and [`coefficients.py`](src/designoptpy/point/coefficients.py) define LP and QP models and coefficient recovery.
 - [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
-  `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
+  `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions` and `verify_constrained_stationarity`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
 

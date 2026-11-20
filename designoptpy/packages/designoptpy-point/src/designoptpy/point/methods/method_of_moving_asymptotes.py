@@ -194,13 +194,13 @@ from designoptpy.point.methods._gradient import (
     _single_initial_point,
 )
 from designoptpy.point.methods.constrained import (
-    ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
     _objective_evaluator,
+    _objective_observation,
     _required_constraints,
 )
 from designoptpy.point.problem import (
@@ -212,6 +212,8 @@ from designoptpy.point.problem import (
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
+    ConvergenceFunction,
     EvaluationBudgetExceededError,
     OptimizationStatus,
     StopCallback,
@@ -263,8 +265,21 @@ class MmaOptions(ImmutableArrayRecord):
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. The history keeps the latest selected
-        records. Retention does not change counts or completed iterations.
+        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
+        the latest selected records. Retention does not change counts or completed iterations,
+        and ``stop_callback`` still sees every completed record.
+    retain_evaluations : bool
+        True (default) stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation`
+        of its point. It comes from the objective call that produced ``objective_value``, so it
+        costs no extra row. False stores None.
+    retain_derivatives : bool
+        True (default) stores in each record's ``linearization`` the objective gradient and the
+        constraint Jacobians of the iteration, taken at the design before the iteration, and the
+        reciprocal coefficients ``positive_coefficients`` and ``negative_coefficients``. One
+        record then keeps about ``n + n * (m + p) + 2 * n * (1 + m)`` more numbers for n
+        variables, m inequality residuals, and p equality residuals. False stores None in these
+        fields; ``constant`` stays. The finite-difference records follow the separate switch
+        ``retain_derivative_records``.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
@@ -331,6 +346,8 @@ class MmaOptions(ImmutableArrayRecord):
     retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
+    retain_evaluations: bool = True
+    retain_derivatives: bool = True
     max_iterations: int = 1000
     tolerance: float = 1e-6
     initial_asymptote_fraction: float = 1.0
@@ -385,7 +402,10 @@ class MmaOptions(ImmutableArrayRecord):
             raise TypeError("retain_derivative_records must be a boolean.")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        for name in ("retain_evaluations", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", minimum=1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
@@ -523,6 +543,32 @@ class MmaIteration(ConstrainedIteration):
         fixed. Its ``values[0]`` holds the inequality rows followed by the equality rows, and
         ``function_values`` holds the inequality residuals followed by the equality residuals
         of each evaluated design.
+    linearization : ConstraintLinearization | None
+        Objective gradient and constraint Jacobians of this iteration, taken at the design
+        before the iteration (``linearization.point``). None when every coordinate is fixed or
+        ``MmaOptions.retain_derivatives`` is False.
+    positive_coefficients : FloatArray | None
+        Reciprocal coefficients ``p``, shape (1 + n_inequalities, n_variables): the objective
+        row, then one row per inequality residual. Fixed coordinates have zero columns. None
+        when every coordinate is fixed or ``MmaOptions.retain_derivatives`` is False.
+    negative_coefficients : FloatArray | None
+        Reciprocal coefficients ``q`` with the layout of ``positive_coefficients``.
+    constant : FloatArray | None
+        Row constants ``r``, shape (1 + n_inequalities,). None when every coordinate is fixed.
+
+    The coefficients describe the approximation that produced this step. At the design x before
+    the iteration, with derivative rows df (objective gradient, then the inequality Jacobian),
+    the asymptotes L and U, and the design widths w:
+
+    - ``p_ij = (U_j - x_j)**2 * (max(df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)``,
+    - ``q_ij = (x_j - L_j)**2 * (max(-df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)``,
+    - ``r_i = f_i(x) - sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j))`` over the free
+      coordinates.
+
+    Each approximation matches the value and the gradient at x:
+    ``r_i + sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j)) = f_i(x)`` and
+    ``p_ij / (U_j - x_j)**2 - q_ij / (x_j - L_j)**2 = df_ij``. Equality rows are linearized
+    separately and are not part of these arrays.
     """
 
     lower_asymptote: FloatArray
@@ -532,6 +578,10 @@ class MmaIteration(ConstrainedIteration):
     subproblem: MmaSubproblemResult | None
     gradient_record: DerivativeResult | None = None
     constraint_jacobian_record: DerivativeResult | None = None
+    linearization: ConstraintLinearization | None = None
+    positive_coefficients: FloatArray | None = None
+    negative_coefficients: FloatArray | None = None
+    constant: FloatArray | None = None
 
 
 @account_evaluations
@@ -542,7 +592,7 @@ def method_of_moving_asymptotes(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     subproblem_solver: MmaSubproblemSolver | None = None,
-    convergence_function: ConstraintConvergence | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> ConstrainedOptimizationResult:
     """Solve a smooth constrained objective with Method of Moving Asymptotes (MMA) approximations.
 
@@ -585,12 +635,13 @@ def method_of_moving_asymptotes(
         otherwise the method raises ValueError. A reported failure (``success`` False) stops the
         run with NUMERICAL_ERROR. If omitted, the method uses the native primal-dual
         interior-point method.
-    convergence_function : ConstraintConvergence | None
-        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
-        callback. previous and next are consecutive scalar objective values;
-        constraints contains the next design's actual residuals in one row.
-        Iteration starts at one. A true decision at a feasible design triggers final
-        verification.
+    convergence_function : ConvergenceFunction | None
+        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
+        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
+        one), the accepted design ``point`` and the design ``starting_point`` before the
+        iteration (equal after a zero step), their evaluator scalars, ``tolerance`` of the
+        options, and the one-row residuals at ``point`` in ``constraints``. A true decision at a
+        feasible design triggers final verification.
 
     Returns
     -------
@@ -625,7 +676,9 @@ def method_of_moving_asymptotes(
     # Evaluate the start: the objective batch, then the constraint batch.
     initial_objective_value = float("nan")
     try:
-        initial_objective_value = evaluator.scalar(current)
+        initial_objective_value, current_evaluation = _objective_observation(
+            evaluator, current, options.retain_evaluations
+        )
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
         # The start has no complete evaluation, so no step is taken. A denied objective batch
@@ -641,6 +694,7 @@ def method_of_moving_asymptotes(
             OptimizationStatus.MAX_EVALUATIONS,
             _budget_message(error),
             evaluator,
+            n_iterations=0,
         )
     current_objective_value = initial_objective_value
     width = problem.bounds.width
@@ -652,6 +706,7 @@ def method_of_moving_asymptotes(
     upper_asymptote = current + options.initial_asymptote_fraction * width
     initial_gradient: FloatArray | None = None
     history: list[ConstrainedIteration] = []
+    completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     try:
@@ -660,6 +715,8 @@ def method_of_moving_asymptotes(
                 # Without a free coordinate no step exists. Apply the stopping rule once at the
                 # unchanged design, without derivatives or a subproblem.
                 criterion_passed = _constrained_has_converged(
+                    current,
+                    current,
                     current_objective_value,
                     current_objective_value,
                     current_constraints,
@@ -668,21 +725,22 @@ def method_of_moving_asymptotes(
                     convergence_function,
                     require_feasible=False,
                 )
-                history.append(
-                    MmaIteration(
-                        iteration=iteration,
-                        point=current.copy(),
-                        objective_value=current_objective_value,
-                        constraints=current_constraints,
-                        lower_asymptote=np.full(current.size, np.nan),
-                        upper_asymptote=np.full(current.size, np.nan),
-                        lower_bound=current.copy(),
-                        upper_bound=current.copy(),
-                        subproblem=None,
-                    )
+                fixed_record = MmaIteration(
+                    iteration=iteration,
+                    point=current.copy(),
+                    objective_value=current_objective_value,
+                    evaluation=current_evaluation,
+                    constraints=current_constraints,
+                    lower_asymptote=np.full(current.size, np.nan),
+                    upper_asymptote=np.full(current.size, np.nan),
+                    lower_bound=current.copy(),
+                    upper_bound=current.copy(),
+                    subproblem=None,
                 )
+                history.append(fixed_record)
+                completed_iterations = iteration
                 _retain_history(history, options.history_stride, options.history_limit)
-                if options.stop_callback is not None and options.stop_callback(history[-1]):
+                if options.stop_callback is not None and options.stop_callback(fixed_record):
                     status = OptimizationStatus.STOPPED
                     message = "Stopped by callback."
                 elif criterion_passed and bool(current_constraints.feasible()[0]):
@@ -809,25 +867,57 @@ def method_of_moving_asymptotes(
             candidate = current.copy()
             candidate[free] = subproblem.point
             candidate = problem.bounds.clip(candidate)[0]
-            next_objective_value = evaluator.scalar(candidate)
-            next_constraints = constraints(candidate)
-            history.append(
-                MmaIteration(
-                    iteration=iteration,
-                    point=candidate.copy(),
-                    objective_value=next_objective_value,
-                    constraints=next_constraints,
-                    # A fixed coordinate has no asymptotes; NaN marks it in the record.
-                    lower_asymptote=np.where(free, lower_asymptote, np.nan),
-                    upper_asymptote=np.where(free, upper_asymptote, np.nan),
-                    lower_bound=lower.copy(),
-                    upper_bound=upper.copy(),
-                    subproblem=subproblem,
-                    gradient_record=gradient_record,
-                    constraint_jacobian_record=constraint_jacobian_record,
-                )
+            next_objective_value, next_evaluation = _objective_observation(
+                evaluator, candidate, options.retain_evaluations
             )
+            next_constraints = constraints(candidate)
+            # The reciprocal rows of the objective and the inequalities, scattered to full width;
+            # fixed coordinates get zero columns. The constants always stay in the record.
+            inequality_count = current_constraints.inequality.shape[1]
+            positive_coefficients: FloatArray | None = None
+            negative_coefficients: FloatArray | None = None
+            linearization: ConstraintLinearization | None = None
+            if options.retain_derivatives:
+                positive_coefficients = np.zeros((1 + inequality_count, current.size))
+                negative_coefficients = np.zeros((1 + inequality_count, current.size))
+                positive_coefficients[:, free] = np.vstack(
+                    (model.objective_positive, model.positive[:inequality_count])
+                )
+                negative_coefficients[:, free] = np.vstack(
+                    (model.objective_negative, model.negative[:inequality_count])
+                )
+                linearization = ConstraintLinearization(
+                    point=current,
+                    objective_gradient=objective_gradient,
+                    inequality_jacobian=inequality_jacobian,
+                    equality_jacobian=equality_jacobian,
+                )
+            record = MmaIteration(
+                iteration=iteration,
+                point=candidate.copy(),
+                objective_value=next_objective_value,
+                evaluation=next_evaluation,
+                constraints=next_constraints,
+                # A fixed coordinate has no asymptotes; NaN marks it in the record.
+                lower_asymptote=np.where(free, lower_asymptote, np.nan),
+                upper_asymptote=np.where(free, upper_asymptote, np.nan),
+                lower_bound=lower.copy(),
+                upper_bound=upper.copy(),
+                subproblem=subproblem,
+                gradient_record=gradient_record,
+                constraint_jacobian_record=constraint_jacobian_record,
+                linearization=linearization,
+                positive_coefficients=positive_coefficients,
+                negative_coefficients=negative_coefficients,
+                constant=np.concatenate(
+                    ([model.objective_constant], model.constant[:inequality_count])
+                ),
+            )
+            history.append(record)
+            completed_iterations = iteration
             converged = _constrained_has_converged(
+                current,
+                candidate,
                 current_objective_value,
                 next_objective_value,
                 next_constraints,
@@ -842,8 +932,10 @@ def method_of_moving_asymptotes(
                 next_objective_value,
                 next_constraints,
             )
+            current_evaluation = next_evaluation
             _retain_history(history, options.history_stride, options.history_limit)
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
+            # The callback sees every completed record, also when the history keeps none.
+            if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
                 break
@@ -865,6 +957,7 @@ def method_of_moving_asymptotes(
         status,
         message,
         evaluator,
+        n_iterations=completed_iterations,
         gradient_function=gradient_function,
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,

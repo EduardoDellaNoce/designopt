@@ -19,7 +19,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -442,6 +442,77 @@ class IterationRecord(ImmutableArrayRecord):
     point: FloatArray
     objective_value: float
     evaluation: ObjectiveEvaluation | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ConvergenceState(ImmutableArrayRecord):
+    """Read-only state of one completed iteration that a custom stop rule receives.
+
+    The local gradient methods (steepest descent, conjugate gradient, quasi-Newton, modified
+    Newton) and the constrained methods SLP, SQP, and MMA call their ``convergence_function``
+    after each completed iteration with one state. The state holds both designs and both
+    objectives, so a rule can test the objective change, the displacement, or single
+    coordinates. A true return value requests a stop. A constrained method stops only when the
+    design is also feasible, and a stop then runs the final stationarity check. A gradient method
+    then runs its projected-gradient test. A small change detects stagnation; it does not prove
+    stationarity.
+
+    The arrays are read-only copies, so a rule cannot change the state of the solver.
+
+    Attributes
+    ----------
+    iteration : int
+        One-based completed iteration.
+    point : FloatArray
+        Accepted design after the iteration, shape (n_variables,).
+    starting_point : FloatArray
+        Design before the iteration, shape (n_variables,); equal to ``point`` after a zero step.
+    objective_value : float
+        Evaluator scalar at ``point``.
+    starting_objective_value : float
+        Evaluator scalar at ``starting_point``.
+    tolerance : float
+        The absolute objective-change tolerance of the method: ``LocalOptions.objective_tolerance``
+        for the gradient methods, and ``tolerance`` of ``SlpOptions``, ``SqpOptions``, and
+        ``MmaOptions``.
+    constraints : ConstraintValues | None
+        One-row residuals at ``point``; None for the unconstrained gradient methods.
+
+    Examples
+    --------
+    A displacement rule stops when no coordinate moved by more than ``1e-6``:
+
+    >>> import numpy as np
+    >>> def small_displacement(state: ConvergenceState) -> bool:
+    ...     return bool(np.max(np.abs(state.point - state.starting_point)) <= 1e-6)
+    >>> state = ConvergenceState(
+    ...     iteration=3,
+    ...     point=np.array([1.0, 2.0]),
+    ...     starting_point=np.array([1.0, 2.0 - 1e-7]),
+    ...     objective_value=0.5,
+    ...     starting_objective_value=0.5,
+    ...     tolerance=1e-6,
+    ...     constraints=None,
+    ... )
+    >>> small_displacement(state)
+    True
+    """
+
+    iteration: int
+    point: FloatArray
+    starting_point: FloatArray
+    objective_value: float
+    starting_objective_value: float
+    tolerance: float
+    constraints: ConstraintValues | None
+
+
+ConvergenceFunction = Callable[[ConvergenceState], bool]
+"""Custom stop rule ``(state) -> bool`` of the local gradient and constrained methods.
+
+The rule receives one :class:`ConvergenceState` after each completed iteration; True requests a
+stop.
+"""
 
 
 class StopCallback(Protocol):
@@ -930,6 +1001,106 @@ class PopulationOptimizationResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ConstraintLinearization(ImmutableArrayRecord):
+    """Objective gradient and constraint Jacobians of one linearization at one design.
+
+    The record holds the first derivatives that a constrained method or the stationarity check
+    used at ``point``. The row order of the Jacobians is the residual order of
+    ``OptimizationProblem.evaluate_constraints``: the linear rows first, then the nonlinear
+    callbacks. The values come from analytic callbacks or from finite differences.
+
+    Attributes
+    ----------
+    point : FloatArray
+        Design where the derivatives were taken, shape (n_variables,).
+    objective_gradient : FloatArray
+        Gradient of the evaluator scalar (the scalarized objective without constraint terms),
+        shape (n_variables,).
+    inequality_jacobian : FloatArray
+        Jacobian of the inequality residuals, shape (n_inequalities, n_variables).
+    equality_jacobian : FloatArray
+        Jacobian of the equality residuals, shape (n_equalities, n_variables).
+    """
+
+    point: FloatArray
+    objective_gradient: FloatArray
+    inequality_jacobian: FloatArray
+    equality_jacobian: FloatArray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class StationarityEvidence(ImmutableArrayRecord):
+    """Verdict and evidence of one constrained first-order stationarity check.
+
+    The check linearizes the constraints at one design and solves a linear program (LP) for
+    the direction ``d`` of steepest first-order descent inside the linearized feasible cone,
+    within ``norm(d, 1) <= radius``. The cone keeps the active inequalities, every equality,
+    and the active bounds. The design is stationary when the LP ends OPTIMAL and the descent
+    rate ``max(0, -(g @ d)) / radius`` is at most the threshold.
+
+    Theory: by Farkas' lemma, ``g @ d >= 0`` on the linearized feasible cone is the
+    Karush-Kuhn-Tucker (KKT) stationarity condition with nonnegative inequality multipliers. The
+    1-norm ball is the dual of the infinity norm, so without an active nonlinear constraint the
+    LP value is ``-radius * ||pg||_inf``, with the projected gradient pg. The test then equals the
+    projected-gradient test of the gradient methods. The evidence is tolerance-limited and
+    first-order at one design; it does not prove a local minimum.
+
+    Count rule: a derivative count is 1 when the check computed that derivative, with an
+    analytic callback or with finite differences. It is 0 when no derivative was needed (every
+    coordinate fixed), when the problem has no residual column (``jacobian_evaluations`` only),
+    and when a solver passed derivatives that it already held for the same design. In that
+    reuse case ``linearization`` holds the reused derivatives.
+
+    Attributes
+    ----------
+    stationary : bool
+        Verdict of the check.
+    measure : float | None
+        Descent rate ``max(0, -(g @ d)) / radius`` in objective units per design unit; 0 without
+        an LP. None when the LP value is not finite.
+    threshold : float
+        Acceptance threshold ``tolerance * scale``.
+    direction : FloatArray
+        LP direction d, shape (n_variables,), with ``norm(d, 1) <= radius``; zeros without an LP.
+    directional_derivative : float | None
+        ``g @ d``, the LP value; 0.0 without an LP. None when not finite.
+    linearization : ConstraintLinearization | None
+        Derivatives at the design. None when no derivative was needed (every coordinate fixed).
+    active_inequalities : BoolArray
+        Inequality rows in the cone, shape (n_inequalities,). A row is active when its residual
+        is at least ``-active_set_tolerance``, or when a supplied multiplier estimate times the
+        largest magnitude of its Jacobian row exceeds the threshold. All False when every
+        coordinate is fixed, because no inequality is examined.
+    active_lower_bounds : BoolArray
+        Coordinates at their lower bound, shape (n_variables,): within ``active_set_tolerance``
+        times the finite design width (one for an infinite width), or fixed.
+    active_upper_bounds : BoolArray
+        Coordinates at their upper bound, shape (n_variables,), with the same rule.
+    linear_program : LinearProgrammingResult | None
+        Result of the LP without pivot records. None when no LP was solved: every coordinate is
+        fixed, or every direction is blocked by active bounds (then ``d = 0`` is the only
+        direction and the design is stationary).
+    gradient_evaluations : int
+        Objective gradients that the check computed, 0 or 1 (see the count rule).
+    jacobian_evaluations : int
+        Constraint Jacobians that the check computed, 0 or 1 (see the count rule).
+    """
+
+    stationary: bool
+    measure: float | None
+    threshold: float
+    direction: FloatArray
+    directional_derivative: float | None
+    linearization: ConstraintLinearization | None
+    active_inequalities: BoolArray
+    active_lower_bounds: BoolArray
+    active_upper_bounds: BoolArray
+    linear_program: LinearProgrammingResult | None
+    gradient_evaluations: int
+    jacobian_evaluations: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ConstrainedOptimizationResult(OptimizationResult):
     """Result with final nonlinear-constraint information.
 
@@ -942,23 +1113,160 @@ class ConstrainedOptimizationResult(OptimizationResult):
         Constraint residuals at the final selected design. None means that the residuals are
         unavailable: the evaluation budget denied the initial evaluation, so no design was
         evaluated (NaN ``objective_value``).
+    stationarity_evidence : StationarityEvidence | None
+        Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
+        and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
+        design, ``StationarityOptions(verify=False)``, or a method without this check, such as the
+        augmented Lagrangian) or did not complete (an evaluation-budget denial). With every
+        coordinate fixed, a CONVERGED claim carries the trivial evidence without any evaluation:
+        stationary, zero direction, and the threshold ``tolerance``.
     """
 
     final_constraints: ConstraintValues | None
+    stationarity_evidence: StationarityEvidence | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class InfeasibilityCandidate(ImmutableArrayRecord):
+    """One Phase I multiplier candidate of the simplex infeasibility proof, with its verdict.
+
+    When Phase I of the simplex ends at an optimum with a positive sum of artificial variables,
+    the solver builds up to two multiplier candidates from the Phase I dual. A multiplier weights
+    one supplied row. The verifier combines the weighted rows into one row ``g @ x <= R`` and
+    proves infeasibility when the smallest value of ``g @ x`` over the box exceeds R. This
+    excess is the contradiction. The record holds the multipliers that the verifier tested, so
+    ``contradiction`` and ``stationarity_residual`` can be recomputed from them alone.
+
+    The plain candidate holds its multipliers rounded to a short binary grid: they are divided by
+    the smallest significant magnitude, so they are a positive multiple of the plain dual
+    multipliers, and its contradiction is in those rescaled units. The margin candidate holds
+    unrounded multipliers in supplied row units.
+
+    Attributes
+    ----------
+    separation : float
+        ``r @ w`` of the scaled Phase I rows r and the unrounded Phase I dual w, in internal
+        tableau units. The verifier runs only when it exceeds the simplex tolerance.
+    inequality_multipliers : FloatArray
+        Nonnegative multipliers of the supplied inequality rows, shape (n_inequalities,). Rows
+        that hold finite upper bounds get no multiplier, because bound rows cannot strengthen the
+        proof.
+    equality_multipliers : FloatArray
+        Signed multipliers of the supplied equality rows, shape (n_equalities,).
+    contradiction : float | None
+        Positive verified contradiction ``min(g @ x) - R`` of these multipliers. None when the
+        proof failed or did not run (separation at or below the tolerance).
+    stationarity_residual : float | None
+        Largest ``|g_j| / sum_i |A_ij| |y_i|`` over the coordinates without a finite bound in the
+        descending direction of the rounded coefficient ``g_j`` (``g_j > 0`` with
+        ``lower_j = -inf``, or ``g_j < 0`` with ``upper_j = +inf``); zero when no such coordinate
+        exists. A verified proof has zero, unless rounding leaves a coefficient of exact sign
+        zero slightly nonzero. A positive value shows how far a free coordinate was from
+        cancelling. None when it was not computed: the separation test, an unsafe product,
+        or a nonfinite combined row stopped the verifier first.
+    """
+
+    separation: float
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    contradiction: float | None
+    stationarity_residual: float | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class InfeasibilityCertificate(ImmutableArrayRecord):
+    """Verified separating multipliers that prove a linear program infeasible.
+
+    The weighted sum of the supplied rows gives ``g @ x <= R`` for every point that meets the
+    rows. The smallest value of ``g @ x`` over the box exceeds R by ``contradiction``, so no
+    point of the box meets every row. Exact coefficient signs and compensated sums make the
+    proof hold beyond rounding.
+
+    Attributes
+    ----------
+    inequality_multipliers : FloatArray
+        Verified nonnegative multipliers of the supplied inequality rows, shape (n_inequalities,).
+    equality_multipliers : FloatArray
+        Verified signed multipliers of the supplied equality rows, shape (n_equalities,).
+    contradiction : float
+        Positive excess ``min(g @ x) - R`` in the units of these multipliers.
+    """
+
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    contradiction: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SimplexDualCertificate(ImmutableArrayRecord):
+    """Dual-certificate evidence of an optimal-looking Python simplex tableau.
+
+    The simplex runs this check after its primal-feasibility and reduced-cost checks pass at
+    the end of Phase II. It solves for one multiplier w per tableau row from the final basis,
+    corrects inequality multiplier signs, and forms the residual costs ``d = c - w @ M`` of the
+    design columns. The dual objective ``r @ w + sum(d_j * limit_j)`` over the negative
+    residual costs is a lower bound on every feasible objective. The gap between the candidate
+    objective and that bound certifies the candidate when ``|gap| <= tolerance * max(1, |primal|,
+    |dual|)``.
+
+    All values are internal tableau units: the cost is divided by its largest magnitude, the
+    coordinates are scaled by their bound widths and shifted by the lower bounds, and the objective
+    constant is excluded. ``LinearProgrammingResult.dual_lower_bound`` holds the same bound in
+    caller units.
+
+    Attributes
+    ----------
+    primal_objective : float | None
+        Normalized cost of the candidate in shifted coordinates. None when the check stopped
+        before the gap (nonfinite evidence or an unbounded descent term).
+    dual_objective : float | None
+        Dual lower bound in the same units; None as for ``primal_objective``.
+    gap : float | None
+        ``primal_objective - dual_objective``; None as for ``primal_objective``.
+    multipliers : FloatArray
+        Sign-corrected multiplier per tableau row before the artificial-basis cleanup: the
+        inequality rows (supplied rows, then rows of finite upper bounds and of free-coordinate
+        upper bounds), then the equality rows.
+    residual_costs : FloatArray
+        Residual cost per tableau design column, shape (n_tableau_design_columns,). With free
+        coordinates, the split parts follow the design columns.
+    coordinate_limits : FloatArray
+        Row-implied movement limit per tableau design column, shape
+        (n_tableau_design_columns,); +inf without a limit.
+    certified : bool
+        True when the gap passed.
+    """
+
+    primal_objective: float | None
+    dual_objective: float | None
+    gap: float | None
+    multipliers: FloatArray
+    residual_costs: FloatArray
+    coordinate_limits: FloatArray
+    certified: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LinearProgrammingResult(OptimizationResult):
-    """Dense simplex result with slacks and phase summaries.
+    """Dense simplex result with slacks, phase summaries, and verification evidence.
 
-    The result adds slack values and optional simplex phase statuses to the common solver result.
-    External linear program adapters can use the same record without supplying a simplex pivot
-    trace.
+    The result adds slack values, optional simplex phase statuses, and the evidence that decided
+    the status to the common solver result. External linear program adapters can use the same
+    record without supplying a simplex pivot trace or evidence; every evidence field then keeps
+    its unavailable default.
 
     A slack value measures the remaining allowance in an inequality or a variable bound.
     Phase I seeks a feasible basis; Phase II minimizes the original linear objective.
     Every linear program solver in this package uses one slack layout, so results from the HiGHS
     adapter and the Python simplex can be compared entry by entry.
+
+    Multiplier convention: stationarity reads
+    ``linear + A.T @ inequality_multipliers + E.T @ equality_multipliers - mu_lower + mu_upper
+    = 0`` with nonnegative inequality multipliers. Here ``mu_lower`` and ``mu_upper`` are the
+    multipliers of the active bounds, which the result does not report. The multipliers cover
+    the supplied rows only, as in the DesignOptRs ``ProgramResult``. This layout differs from
+    ``QuadraticProgrammingResult.inequality_multipliers``, which appends the upper-bound and
+    lower-bound rows.
 
     Attributes
     ----------
@@ -973,11 +1281,47 @@ class LinearProgrammingResult(OptimizationResult):
     phase_two_status : OptimizationStatus | None
         Termination status of the objective optimization phase. None means unavailable:
         the solver did not reach this phase, or it does not report a separate phase result.
+    inequality_multipliers : FloatArray | None
+        Caller-unit multipliers of the supplied inequality rows, shape (n_inequalities,), from
+        the dual certificate. None when the dual certificate did not run, a multiplier of the
+        certificate is not finite, or one of these caller-unit multipliers is outside the
+        float64 range.
+    equality_multipliers : FloatArray | None
+        Caller-unit multipliers of the supplied equality rows, shape (n_equalities,); None as
+        for ``inequality_multipliers``, with the test applied to these rows.
+    dual_lower_bound : float | None
+        Lower bound on every feasible objective in caller units, constant included. None when
+        the dual certificate did not run or its dual objective is not finite.
+    duality_gap : float | None
+        ``objective_value - dual_lower_bound``; None with ``dual_lower_bound``.
+    dual_certificate : SimplexDualCertificate | None
+        Evidence of the dual certificate in internal units, also when the certificate failed.
+        None when it did not run: the run did not reach an optimal-looking Phase II tableau
+        that passed the primal and reduced-cost checks.
+    unbounded_ray : FloatArray | None
+        Recession direction in supplied coordinates, shape (n_variables,), that passed the check
+        on the supplied model. Present only for status UNBOUNDED.
+    infeasibility_certificate : InfeasibilityCertificate | None
+        Verified separating multipliers. Present only for status INFEASIBLE, and only when the
+        simplex proved it. The callback LP wrapper can report INFEASIBLE from its own callback
+        check of the returned design; that result carries no certificate.
+    infeasibility_candidates : tuple[InfeasibilityCandidate, ...]
+        Phase I multiplier candidates in the order the solver built them, zero to two entries.
+        Empty unless Phase I ended at an optimum with a positive sum of artificial variables.
+        A certificate equals the multipliers and the contradiction of the last candidate.
     """
 
     slack_values: FloatArray
     phase_one_status: OptimizationStatus | None = None
     phase_two_status: OptimizationStatus | None = None
+    inequality_multipliers: FloatArray | None = None
+    equality_multipliers: FloatArray | None = None
+    dual_lower_bound: float | None = None
+    duality_gap: float | None = None
+    dual_certificate: SimplexDualCertificate | None = None
+    unbounded_ray: FloatArray | None = None
+    infeasibility_certificate: InfeasibilityCertificate | None = None
+    infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

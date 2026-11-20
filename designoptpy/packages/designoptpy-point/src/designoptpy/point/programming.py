@@ -71,8 +71,9 @@ def optimization_linear_programming(
     objective and residuals therefore describe that model; callback counts include recovery and
     validation.
 
-    The simplex retains every pivot with its tableau, reports separate Phase I and Phase II
-    statuses, and takes its status from its own primal feasibility and dual-certificate checks.
+    The simplex retains the pivots that ``retain_tableau`` and ``history_limit`` keep, reports
+    separate Phase I and Phase II statuses, and takes its status from its own primal feasibility
+    and dual-certificate checks.
     These relative checks keep a small objective slope material: a solver with an absolute
     reduced-cost tolerance can report a suboptimal vertex as optimal at a small objective scale.
     Free coordinates (lower bound -inf) are split into two nonnegative parts. Dense tableaus grow
@@ -119,8 +120,9 @@ def optimization_linear_programming(
     constraint_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded whenever the constraint callback is probed.
     options : SimplexOptions | None
-        Simplex pivot budget, relative tolerance, and pivot rule. If omitted, the function
-        uses ``SimplexOptions()``: 100 total pivots, tolerance 1e-10, and the Dantzig rule.
+        Simplex pivot budget, relative tolerance, pivot rule, and pivot-record retention. If
+        omitted, the function uses ``SimplexOptions()``: 100 total pivots, tolerance 1e-10, the
+        Dantzig rule, and every pivot record with its tableau.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
@@ -141,9 +143,14 @@ def optimization_linear_programming(
     -------
     LinearProgrammingResult
         Simplex design/objective, slack values, Phase I and Phase II statuses, termination
-        status, evaluation counts, and every pivot as a ``SimplexIteration``. ``feasible`` is
-        False when the step-4 callback check fails, else the simplex value (None when Phase I
-        stopped first).
+        status, evaluation counts, and the pivots that ``retain_tableau`` and ``history_limit``
+        keep, as ``SimplexIteration`` records. ``feasible`` is False when the step-4 callback
+        check fails, else the simplex value (None when Phase I stopped first). The simplex
+        evidence (multipliers, dual bound, dual certificate, ray, infeasibility certificate,
+        and candidates) describes the recovered coefficient model, with the presence rules of
+        :func:`~designoptpy.point.simplex`. A step-4 INFEASIBLE keeps the dual evidence of the
+        solved model and carries no ``infeasibility_certificate``, because the callback check,
+        not a simplex proof, decided it.
 
     Raises
     ------
@@ -325,6 +332,10 @@ def optimization_quadratic_programming(
         A failed start repair returns the clipped start with its repair status and
         ``preparation_iterations``; see :func:`~designoptpy.point.solve_quadratic_program`.
         ``feasible`` is False when the step-4 callback check fails, else the solver value.
+        ``optimality_certificate`` describes the recovered coefficient model, with the
+        presence rule of :func:`~designoptpy.point.solve_quadratic_program`. A step-4
+        INFEASIBLE keeps the certificate of the solved model, because the callback check, not
+        the certificate, decided that status.
 
     Raises
     ------
