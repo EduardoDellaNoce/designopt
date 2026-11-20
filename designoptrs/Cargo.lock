@@ -633,6 +633,7 @@ version = "0.1.0"
 dependencies = [
  "designopt-core",
  "libm",
+ "log",
  "nalgebra",
  "ndarray",
  "rand",

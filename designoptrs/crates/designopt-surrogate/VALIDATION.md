@@ -255,6 +255,23 @@ candidate, or after a configuration error, runs although the serial selection sk
 Its result is dropped, and `model_fits` does not count it. The loss callback runs after all held-out fits.
 Each running fit holds its own model, so memory grows with the worker count.
 
+## Progress records
+
+`cross_validate` and `cross_validate_parallel` write progress records through the `log` crate facade,
+with the target `designopt_surrogate::validation`. A record is one call of a `log` macro.
+
+| Level | Text | When |
+| --- | --- | --- |
+| `Info` | `Training cross-validation fold K/N` | Before each fold fit. `K` is the one-based fold and `N` the fold count. |
+| `Info` | `Training the final model on all R rows` | Before the final fit, only when `refit_all_rows` is true. `R` is the accepted row count. |
+
+The crate installs no logger, so the application selects the records with its backend and the threshold `log::set_max_level`.
+Without a backend, a record costs a level comparison. DesignOptPy writes the same texts to the logger `designoptpy.surrogate.validation`.
+With one worker, the records follow the fold order. With more workers, each record appears when its fit starts,
+so the order can differ from the fold order. The records carry no elapsed time, because a fit on another thread
+has no meaningful wall time on the calling thread. They change no result, count, or error, and
+`CrossValidationOptions` has no logging option.
+
 ## Focused local checks
 
 Run `cargo test -p designopt-surrogate --test model_selection_policies --offline` for the policy behavior fixtures.
