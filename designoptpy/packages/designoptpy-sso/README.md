@@ -627,7 +627,9 @@ Ties and invalid scores:
 
 - An exact ranking tie keeps the first tied choice: the first proposal in the region's proposal order, the first component in layout order, and the incumbent pass.
 - Equal rankings mean equal observed sample consequences, so this first-tie rule needs no geometric reconstruction.
-- `trimming_orderer` sets the removal order of the trimming search only. `leanness_orderer` sets the order of the iteration and final leanness passes, with the default ascending order. A custom trimming order therefore does not change leanness.
+- `trimming_orderer` sets the removal order of the trimming search only. `leanness_orderer` sets the order of the iteration and final leanness passes. A custom trimming order therefore does not change leanness.
+- `leanness_order` (default `score-ascending`) selects the built-in leanness order: `score-ascending`, `score-descending`, or `random`. A custom `leanness_orderer` receives it as `mode`.
+  Leanness runs one order, so `score-ascending-then-descending` raises `ValueError`. `random` draws its permutation from the run generator, so the later draws of the run change.
 - A box batch without a rejected row makes no trimmer call and reports zero passes.
 - The proposal and pass orders are deterministic for given inputs, so the choice is repeatable.
 - Box trimming maximizes its configured finite measure, then prefers fewer retained requested exclusions and more viable rows.

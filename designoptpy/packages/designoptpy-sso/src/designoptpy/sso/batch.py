@@ -1269,6 +1269,7 @@ _ENUMERATED_OPTIONS: Mapping[str, type[StrEnum]] = {
     "apply_leanness": LeannessPolicy,
     "trimming_passes": TrimmingPasses,
     "trimming_order": TrimmingOrderMode,
+    "leanness_order": TrimmingOrderMode,
 }
 
 # Exact text values of growth_adaptation and the built-in policy that each one names. The

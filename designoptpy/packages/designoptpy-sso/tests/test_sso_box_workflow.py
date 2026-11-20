@@ -24,6 +24,8 @@ from designoptpy.core.geometry import Box
 from designoptpy.sso import (
     BoxSsoOptions,
     BoxTrimmingControls,
+    ComponentLayout,
+    ComponentSsoOptions,
     GrowthRateUpdate,
     LeannessPolicy,
     MappingEvaluator,
@@ -34,6 +36,7 @@ from designoptpy.sso import (
     growth_rate_adaptation_volume,
     growth_rate_adaptation_volume_conservative,
     optimize_box,
+    optimize_components,
     postprocess_box,
     trimming_order,
 )
@@ -1981,3 +1984,96 @@ def test_leanness_order_is_independent_of_the_trimming_order() -> None:
     )
     assert calls["trim"] == [TrimmingOrderMode.SCORE_DESCENDING]
     assert calls["lean"] == [TrimmingOrderMode.SCORE_ASCENDING] * 2
+
+
+@pytest.mark.parametrize("component", [False, True], ids=["box", "component"])
+def test_leanness_order_reaches_the_leanness_orderer(component: bool) -> None:
+    """The ``leanness_order`` option is the mode of every leanness order call.
+
+    Parameters
+    ----------
+    component : bool
+        Whether the run is a component run with two one-variable components.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A spy order function records its ``mode`` and delegates to
+    :func:`~designoptpy.sso.trimming_order`. With ``leanness_order="score-descending"``, every
+    iteration and final leanness call receives the descending mode; by default, every call
+    receives the ascending mode. The disk fixture accepts its batches, so leanness runs.
+
+    Regression: the leanness order ignores the option.
+    """
+    modes: list[object] = []
+
+    def spy(is_exclude: ArrayLike, score: ArrayLike, **keywords: object) -> np.ndarray:
+        """Record the mode and return the order of the built-in function.
+
+        Parameters
+        ----------
+        is_exclude, score : array-like
+            Inputs of :func:`~designoptpy.sso.trimming_order`.
+        **keywords : object
+            Keywords of :func:`~designoptpy.sso.trimming_order`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Order of the built-in function.
+        """
+        modes.append(keywords["mode"])
+        return trimming_order(is_exclude, score, **keywords)  # type: ignore[arg-type]
+
+    def disk(samples: np.ndarray) -> DesignEvaluation:
+        """Evaluate the disk requirement ``x1**2 + x2**2 <= 0.5``.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite designs, one per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance deficit per row and an empty physical matrix.
+        """
+        return DesignEvaluation(
+            np.sum(samples**2, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
+        )
+
+    for order, expected in (
+        ("score-descending", TrimmingOrderMode.SCORE_DESCENDING),
+        (TrimmingOrderMode.SCORE_ASCENDING, TrimmingOrderMode.SCORE_ASCENDING),
+    ):
+        modes.clear()
+        settings = {
+            "maximum_exploration_iterations": 2,
+            "maximum_consolidation_iterations": 1,
+            "number_samples": 20,
+            "leanness_order": order,
+            "leanness_orderer": spy,
+        }
+        if component:
+            optimize_components(
+                disk,
+                Box([-0.1, -0.1], [0.1, 0.1]),
+                Box([-1.0, -1.0], [1.0, 1.0]),
+                ComponentLayout((np.array([0]), np.array([1])), 2),
+                options=ComponentSsoOptions(**settings),  # type: ignore[arg-type]
+                rng=2,
+            )
+        else:
+            optimize_box(
+                disk,
+                Box([-0.1, -0.1], [0.1, 0.1]),
+                Box([-1.0, -1.0], [1.0, 1.0]),
+                options=BoxSsoOptions(**settings),  # type: ignore[arg-type]
+                rng=2,
+            )
+        assert modes
+        assert all(mode is expected for mode in modes)

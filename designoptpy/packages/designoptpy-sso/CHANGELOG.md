@@ -469,6 +469,12 @@ The [README](README.md) states the method, the options, the result signals, and 
   component-measure ratios, before and after trimming) is NaN where the predecessor is zero, NaN, or infinite, or where the
   quotient is not finite. The first entry is therefore always NaN. Before, a positive value after a zero predecessor gave
   `+inf`, which read as a measured, unbounded growth in ratio plots.
+- Add `CommonSsoOptions.leanness_order` (default `TrimmingOrderMode.SCORE_ASCENDING`, the earlier fixed order) and its
+  batch column. It selects the order of the iteration and final leanness passes: `score-ascending`, `score-descending`, or
+  `random`; a custom `leanness_orderer` receives it as `mode`. `score-ascending-then-descending` raises `ValueError`
+  ("leanness_order must give one order: score-ascending, score-descending, or random"), because leanness runs one order.
+  Before, the built-in leanness order was fixed to ascending scores. `random` draws from the run generator, so the later
+  draws of a seeded run change.
 
 ### Evaluation records and names
 

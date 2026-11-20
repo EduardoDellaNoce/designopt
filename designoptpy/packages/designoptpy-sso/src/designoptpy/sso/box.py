@@ -1519,8 +1519,9 @@ def _apply_box_leanness(
 ) -> tuple[Box, float, _BoxTrimTimes]:
     """Apply per-iteration leanness to one box and measure the lean box.
 
-    The function orders the rows that are not useful from low to high score. It removes the
-    boundaries that no acceptable and useful row supports (:func:`make_box_lean`). It then
+    The function orders the rows that are not useful by ``options.leanness_order`` (from low
+    to high score by default). It removes the boundaries that no acceptable and useful row
+    supports (:func:`make_box_lean`). It then
     measures the lean box with the useful fraction of the rows still inside it. A lean box
     without a row has no fraction, so the measure receives ``None``: no rows give no
     information, and a zero would state an empty box. Both the
@@ -1536,7 +1537,7 @@ def _apply_box_leanness(
     box : Box
         Box to make lean: the trimmed box, or the current box of a pure batch.
     options : BoxSsoOptions
-        Supplies the trimming slack.
+        Supplies the trimming slack and ``leanness_order``.
     rng : numpy.random.Generator
         Generator passed to the order function.
     measure : BoxMeasure
@@ -1560,7 +1561,7 @@ def _apply_box_leanness(
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.SCORE_ASCENDING,
+        mode=options.leanness_order,
         rng=rng,
     )
     lean = make_box_lean(
@@ -1700,7 +1701,7 @@ def _end_box_leanness(
     last_data : tuple[FloatArray, DesignLabels] | None
         Last evaluated samples and labels, or ``None`` when no valid sample exists.
     options : BoxSsoOptions
-        Leanness policy and trimming slack.
+        Leanness policy, ``leanness_order``, and trimming slack.
     rng : numpy.random.Generator
         Generator passed to the order function.
     orderer : callable
@@ -1726,7 +1727,7 @@ def _end_box_leanness(
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.SCORE_ASCENDING,
+        mode=options.leanness_order,
         rng=rng,
     )
     lean = make_box_lean(

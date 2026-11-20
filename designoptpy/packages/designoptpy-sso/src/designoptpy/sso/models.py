@@ -1808,8 +1808,8 @@ class CommonSsoOptions:
     leanness_orderer : TrimmingOrderStrategy or None
         Custom removal-order function of the iteration and final leanness passes, independent
         of ``trimming_orderer``. A custom trimming order therefore does not change leanness.
-        The function receives ``mode=TrimmingOrderMode.SCORE_ASCENDING``. ``None`` selects
-        :func:`~designoptpy.sso.trimming_order`, so the default leanness order is ascending.
+        The function receives ``mode=leanness_order`` and may ignore it. ``None`` selects
+        :func:`~designoptpy.sso.trimming_order`.
     evaluator_snapshot : callable or None, default=None
         Function that records evaluator values in the run record. The run calls it once, as
         ``evaluator_snapshot(evaluator)``, after input validation and before the first batch,
@@ -1880,6 +1880,14 @@ class CommonSsoOptions:
         descending score orders. Equal scores
         preserve their original sample order in both directions. The better outcome
         is kept.
+    leanness_order : TrimmingOrderMode, default=TrimmingOrderMode.SCORE_ASCENDING
+        Order in which the iteration and final leanness passes try to remove the rows that are
+        not useful, independent of ``trimming_order``. ``SCORE_ASCENDING`` tries the lowest
+        score first, ``SCORE_DESCENDING`` the highest first, and ``RANDOM`` a permutation drawn
+        from the run generator, so later draws of the run change. The exact value text, such
+        as ``"score-descending"``, is also accepted. Leanness runs one order, so
+        ``SCORE_ASCENDING_THEN_DESCENDING`` raises ``ValueError``. Sorts are stable: equal
+        scores keep their row order.
     save_geometry_change : bool, default=False
         Compute and record the boundary comparison of every accepted exploration batch, also
         under fixed iterations and, in component runs, for batches that cannot converge.
@@ -2006,6 +2014,7 @@ class CommonSsoOptions:
     fixed_exploration_iterations: bool = True
     fixed_consolidation_iterations: bool = True
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    leanness_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
     leanness_orderer: TrimmingOrderStrategy | None = None
@@ -2065,6 +2074,16 @@ class CommonSsoOptions:
             "trimming_order",
             _coerce_enum(self.trimming_order, TrimmingOrderMode),
         )
+        object.__setattr__(
+            self,
+            "leanness_order",
+            _coerce_enum(self.leanness_order, TrimmingOrderMode),
+        )
+        # Leanness runs one pass with one order, so a two-order mode has no meaning there.
+        if self.leanness_order is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING:
+            raise ValueError(
+                "leanness_order must give one order: score-ascending, score-descending, or random"
+            )
         # A Boolean passes the range checks as 1 or 0, so it is rejected first.
         for name in (
             "growth_rate",

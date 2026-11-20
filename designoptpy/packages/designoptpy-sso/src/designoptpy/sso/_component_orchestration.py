@@ -73,7 +73,6 @@ from .models import (
     LeannessPolicy,
     OptimizationPhase,
     SsoTerminationReason,
-    TrimmingOrderMode,
 )
 from .regions import (
     CandidateRegion,
@@ -731,11 +730,11 @@ def _apply_component_leanness(
     """Remove region geometry that no kept evaluated design supports.
 
     Leanness is one pass of component trimming with a different purpose. It removes the
-    evaluated rows that are not useful, in ascending score order, and it protects every
-    evaluated row that is both acceptable and useful. It uses evaluated rows only: padding
-    and shape rows do not enter, so they cannot change a cut. The per-iteration pass
-    (``LeannessPolicy.ALWAYS``) and the final
-    pass (``ALWAYS`` or ``END_ONLY``) both use this function, so both follow one rule.
+    evaluated rows that are not useful, in the order ``options.leanness_order`` (ascending
+    score by default), and it protects every evaluated row that is both acceptable and useful.
+    It uses evaluated rows only: padding and shape rows do not enter, so they cannot change a
+    cut. The per-iteration pass (``LeannessPolicy.ALWAYS``) and the final pass (``ALWAYS`` or
+    ``END_ONLY``) both use this function, so both follow one rule.
 
     Parameters
     ----------
@@ -750,7 +749,7 @@ def _apply_component_leanness(
     layout : ComponentLayout
         Mapping from components to full-design coordinate columns.
     options : ComponentSsoOptions
-        Supplies ``leanness_orderer``, the diagnostics retention choice,
+        Supplies ``leanness_orderer`` and ``leanness_order``, the diagnostics retention choice,
         ``defer_leanness_updates``, and ``fast_leanness_diagnostics``.
     rng : numpy.random.Generator
         Generator passed to the removal orderer.
@@ -777,9 +776,7 @@ def _apply_component_leanness(
     is_remove = ~useful[evaluated]
     is_keep = acceptable[evaluated] & useful[evaluated]
     orderer = trimming_order if options.leanness_orderer is None else options.leanness_orderer
-    lean_order = orderer(
-        is_remove, score[evaluated], mode=TrimmingOrderMode.SCORE_ASCENDING, rng=rng
-    )
+    lean_order = orderer(is_remove, score[evaluated], mode=options.leanness_order, rng=rng)
     measure_start: float | None = None
     try:
         lean_regions, diagnostics = _component_leanness_pass(
