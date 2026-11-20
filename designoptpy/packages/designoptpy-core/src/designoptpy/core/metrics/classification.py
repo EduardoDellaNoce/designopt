@@ -11,8 +11,9 @@ Supported numeric domain: ordinary nonnegative counts in double precision, such 
 The ratios use their plain form. For example, precision is the true-positive count divided by the
 sum of true-positive and false-positive counts. A count sum that is not finite raises ValueError
 that names the metric. The Matthews correlation coefficient of
-``classification_evaluation_metrics`` uses the counts divided by their total, so weighted
-counts cannot overflow its product of four sums.
+``classification_evaluation_metrics`` is a difference of two products of four square-root
+ratios. Each ratio lies in ``[0, 1]``, so weighted counts cannot overflow, and a tiny count
+beside a huge count does not underflow to zero.
 """
 
 from __future__ import annotations
@@ -255,6 +256,63 @@ def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> F
         return np.asarray(numerator / denominator, dtype=np.float64)
 
 
+def _matthews_correlation(
+    tp: FloatArray, tn: FloatArray, fp: FloatArray, fn: FloatArray
+) -> FloatArray:
+    """Calculate the Matthews correlation coefficient from bounded square-root ratios.
+
+    Parameters
+    ----------
+    tp, tn, fp, fn : numpy.ndarray
+        True-positive, true-negative, false-positive, and false-negative count sums with
+        equal shapes. Each entry is finite and nonnegative, and each marginal sum, such as
+        ``tp + fp``, is finite. Counts can be fractional.
+
+    Returns
+    -------
+    numpy.ndarray
+        Matthews correlation coefficient (MCC) with the common count shape, in ``[-1, 1]``
+        up to rounding. NaN where one of the four marginal sums is zero.
+
+    Notes
+    -----
+    The marginal roots are ``pp = sqrt(tp + fp)``, ``ap = sqrt(tp + fn)``,
+    ``an = sqrt(tn + fp)``, and ``pn = sqrt(tn + fn)``. The MCC is the difference of two
+    products:
+
+    ``positive = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)`` and
+    ``negative = (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)``.
+
+    In exact arithmetic ``positive - negative`` equals
+    ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. Each factor lies in
+    ``[0, 1]`` because each numerator count is part of its marginal sum. A product of such
+    factors cannot overflow, and no partial product is smaller than its final term. So a
+    tiny count beside a huge count is not lost, as it is when each count is first divided by
+    the total. A zero marginal sum gives ``0/0 = NaN`` in each term. A term below the
+    smallest subnormal number rounds to zero. Nearly equal terms lose relative accuracy when
+    they are subtracted.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        predicted_positive = np.sqrt(tp + fp)
+        actual_positive = np.sqrt(tp + fn)
+        actual_negative = np.sqrt(tn + fp)
+        predicted_negative = np.sqrt(tn + fn)
+        root_tp, root_tn, root_fp, root_fn = (np.sqrt(count) for count in (tp, tn, fp, fn))
+        positive = (
+            (root_tp / predicted_positive)
+            * (root_tp / actual_positive)
+            * (root_tn / actual_negative)
+            * (root_tn / predicted_negative)
+        )
+        negative = (
+            (root_fp / predicted_positive)
+            * (root_fn / actual_positive)
+            * (root_fp / actual_negative)
+            * (root_fn / predicted_negative)
+        )
+    return np.asarray(positive - negative, dtype=np.float64)
+
+
 def classification_metrics(expected: ArrayLike, predicted: ArrayLike) -> ClassificationMetrics:
     """Calculate binary classification metrics from expected and predicted label arrays.
 
@@ -374,13 +432,26 @@ def classification_evaluation_metrics(
 
     The MCC is ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. It is the
     correlation coefficient of the actual and the predicted labels: +1 for a perfect
-    prediction, 0 for a prediction no better than chance, and -1 for a reversed one. The
-    function evaluates it with the confusion proportions, the counts divided by the total
-    ``tp + tn + fp + fn``. The total cancels in the ratio. Each proportion lies in ``[0, 1]``,
-    so the product of the four marginal sums cannot overflow for large weighted counts. The
-    function takes the square root of each marginal sum before the product. Balanced
-    accuracy and the MCC summarize imbalanced labels: a classifier that predicts only the
-    majority class can have a high accuracy, but its balanced accuracy is 0.5.
+    prediction, 0 for a prediction no better than chance, and -1 for a reversed one.
+    Balanced accuracy and the MCC summarize imbalanced labels: a classifier that predicts only
+    the majority class can have a high accuracy, but its balanced accuracy is 0.5.
+
+    The function evaluates the MCC in a factored form. With the marginal roots
+    ``pp = sqrt(tp + fp)``, ``ap = sqrt(tp + fn)``, ``an = sqrt(tn + fp)``, and
+    ``pn = sqrt(tn + fn)``, it divides each numerator root by one marginal root before it
+    multiplies:
+
+    ``MCC = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)
+    - (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)``.
+
+    In exact arithmetic this equals the formula above. Each factor lies in ``[0, 1]``, so no
+    product can overflow for large weighted counts. No partial product is smaller than its
+    final term, so a tiny count beside a huge count keeps its value: ``tp = 1e-308``,
+    ``tn = 4.49e307``, and ``fp = fn = 0`` give MCC 1. A zero marginal sum gives ``0/0``, so
+    the MCC is NaN when one marginal sum is zero. Limits: a term below the smallest subnormal
+    number rounds to zero, and two nearly equal terms lose relative accuracy when they are
+    subtracted, as in the plain formula. The result lies in ``[-1, 1]`` up to rounding and is
+    not clamped.
     """
 
     raw = tuple(
@@ -421,17 +492,8 @@ def classification_evaluation_metrics(
         false_negative_rate = _count_ratio("false_negative_rate", fn, fn + tp)
     # NaN recall or specificity propagates, so an undefined class gives NaN.
     balanced_accuracy = (recall + specificity) / 2
-    # MCC from the confusion proportions; the accuracy check above keeps the total finite.
-    total = tp + tn + fp + fn
-    with np.errstate(divide="ignore", invalid="ignore"):
-        p_tp, p_tn, p_fp, p_fn = (count / total for count in (tp, tn, fp, fn))
-        marginal_root = (
-            np.sqrt(p_tp + p_fp)
-            * np.sqrt(p_tp + p_fn)
-            * np.sqrt(p_tn + p_fp)
-            * np.sqrt(p_tn + p_fn)
-        )
-        matthews_correlation = np.asarray((p_tp * p_tn - p_fp * p_fn) / marginal_root)
+    # The accuracy check above keeps the total finite, so every marginal sum is finite too.
+    matthews_correlation = _matthews_correlation(tp, tn, fp, fn)
     if all(scalar):
         return (
             float(accuracy),

@@ -43,6 +43,7 @@ from designoptpy.surrogate.model_protocols import (
     _measure_selection_indices,
     _real_numeric_array,
     _training_matrices,
+    _training_row_record,
     validate_prediction_batch,
 )
 
@@ -1465,6 +1466,18 @@ class SklearnRegressorSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     fitted_models : tuple
         Fitted per-output estimators that predict.
     last_search_models : tuple
@@ -1496,6 +1509,8 @@ class SklearnRegressorSurrogate:
     search_interval: int | None = 1
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     search_rows: int = field(default=0, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
     _searches: list[Any] = field(default_factory=list, init=False, repr=False)
@@ -1666,6 +1681,7 @@ class SklearnRegressorSurrogate:
         self._uncertainty_support = tuple(_supports_return_std(model) for model in self._models)
         self.design_samples = x.copy()
         self.measures = y.copy()
+        self.accepted_rows, self.discarded_rows = _training_row_record(valid)
 
     def update(
         self,

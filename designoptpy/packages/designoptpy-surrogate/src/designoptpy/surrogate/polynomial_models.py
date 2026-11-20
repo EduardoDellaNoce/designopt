@@ -24,13 +24,15 @@ from typing import Self
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     Prediction,
+    _appended_training_matrices,
     _finite_training_rows,
     _matrix,
     _real_numeric_array,
+    _training_row_record,
 )
 
 _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS = 100_000
@@ -348,6 +350,18 @@ class PolynomialSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     sample_weight : ndarray of shape (n_samples,) or None
         Observation weights of the accepted training rows, as supplied. None for an
         unweighted fit.
@@ -398,6 +412,8 @@ class PolynomialSurrogate:
     maximum_feature_bytes: int = _DEFAULT_MAXIMUM_FEATURE_BYTES
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     sample_weight: FloatArray | None = field(default=None, init=False)
     exponents: IntArray | None = field(default=None, init=False)
     coefficients: FloatArray | None = field(default=None, init=False)
@@ -488,7 +504,7 @@ class PolynomialSurrogate:
         sum of those powers.
         Least squares chooses coefficients that minimize squared prediction errors.
         """
-        x, y, weights = _weighted_training_rows(design_samples, measures, sample_weight)
+        x, y, weights, valid = _weighted_training_rows(design_samples, measures, sample_weight)
         n_terms = _checked_term_count(x.shape[1], self.degree, self.maximum_terms)
         _require_feature_byte_budget(x.shape[0], x.shape[1], n_terms, self.maximum_feature_bytes)
         exponents = polynomial_exponents(x.shape[1], self.degree, maximum_terms=self.maximum_terms)
@@ -513,6 +529,7 @@ class PolynomialSurrogate:
         self.exponents = exponents
         self.design_samples = x
         self.measures = y
+        self.accepted_rows, self.discarded_rows = _training_row_record(valid)
         self.sample_weight = weights
         return self
 
@@ -548,26 +565,32 @@ class PolynomialSurrogate:
             widths. If the new weights are invalid. If the basis exceeds
             ``maximum_terms``. If the estimated feature arrays of all retained rows exceed
             ``maximum_feature_bytes``. If a fitted coefficient is not finite.
+
+        Notes
+        -----
+        The combined data keep the new rows as passed, so the weights stay aligned with
+        them. :meth:`fit` then removes rows with NaN or infinite values and ignores their
+        weights. The new batch is first checked on its own, so it must hold a finite row
+        with a positive weight.
         """
-        x, y, weights = _weighted_training_rows(design_samples, measures, sample_weight)
+        # Apply the rules of fit to the new batch alone: a finite row and valid weights.
+        _weighted_training_rows(design_samples, measures, sample_weight)
         if self.design_samples is None or self.measures is None:
-            return self.fit(x, y, sample_weight=weights)
-        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
-            raise ValueError("new data dimensions must match the fitted data")
-        combined_weights = None
-        if weights is not None or self.sample_weight is not None:
-            previous = (
-                np.ones(self.design_samples.shape[0])
-                if self.sample_weight is None
-                else self.sample_weight
-            )
-            new = np.ones(x.shape[0]) if weights is None else weights
-            combined_weights = np.concatenate((previous, new))
-        return self.fit(
-            np.vstack((self.design_samples, x)),
-            np.vstack((self.measures, y)),
-            sample_weight=combined_weights,
+            return self.fit(design_samples, measures, sample_weight=sample_weight)
+        x, y = _appended_training_matrices(
+            design_samples, measures, self.design_samples, self.measures
         )
+        combined_weights = None
+        if sample_weight is not None or self.sample_weight is not None:
+            n_previous = self.design_samples.shape[0]
+            previous = np.ones(n_previous) if self.sample_weight is None else self.sample_weight
+            new = (
+                np.ones(x.shape[0] - n_previous)
+                if sample_weight is None
+                else _real_numeric_array(sample_weight, "sample_weight")
+            )
+            combined_weights = np.concatenate((previous, new))
+        return self.fit(x, y, sample_weight=combined_weights)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Evaluate the fitted polynomial at query designs.
@@ -615,7 +638,7 @@ def _weighted_training_rows(
     design_samples: FloatArray,
     measures: FloatArray,
     sample_weight: FloatArray | None,
-) -> tuple[FloatArray, FloatArray, FloatArray | None]:
+) -> tuple[FloatArray, FloatArray, FloatArray | None, BoolArray]:
     """Keep the finite training rows and their observation weights.
 
     Parameters
@@ -635,6 +658,8 @@ def _weighted_training_rows(
         The paired responses.
     weights : ndarray of shape (n_finite,) or None
         Weights of the retained rows, or None without weights.
+    valid : ndarray of bool, shape (n_samples,)
+        True for each retained input row.
 
     Raises
     ------
@@ -649,7 +674,7 @@ def _weighted_training_rows(
     """
     x, y, valid = _finite_training_rows(design_samples, measures)
     if sample_weight is None:
-        return x, y, None
+        return x, y, None, valid
     weights = _real_numeric_array(sample_weight, "sample_weight")
     if weights.ndim != 1 or weights.shape[0] != valid.shape[0]:
         raise ValueError("sample_weight must be a vector with one weight per input row")
@@ -658,7 +683,7 @@ def _weighted_training_rows(
         raise ValueError("sample_weight must be finite and nonnegative for every retained row")
     if not np.any(retained > 0.0):
         raise ValueError("sample_weight must hold a positive weight for a retained row")
-    return x, y, retained
+    return x, y, retained, valid
 
 
 __all__ = ["PolynomialSurrogate", "polynomial_exponents", "polynomial_features"]

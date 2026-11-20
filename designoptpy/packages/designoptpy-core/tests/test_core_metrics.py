@@ -298,6 +298,52 @@ def test_equal_counts_give_half_at_any_count_scale(count: float) -> None:
     assert_allclose(actual, [0.5] * 8 + [0.0], rtol=1e-15, atol=0.0)
 
 
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ((0.0, 0.0, 1e-308, 4.4942328371557893e307), 1.0),
+        ((1e-300, 0.0, 1.0, 1.0), 1.0),
+        ((1.0, 1.0, 1.0, 1.0), 0.0),
+        ((2.0, 1.0, 3.0, 4.0), 10 / np.sqrt(600)),
+        ((0.0, 0.0, 0.0, 5.0), np.nan),
+        ((1e200, 1e200, 1e200, 1e200), 0.0),
+    ],
+    ids=["tiny-beside-huge", "tiny-false-positive", "equal", "mixed", "no-positive", "huge"],
+)
+def test_matthews_correlation_keeps_a_tiny_count_beside_a_huge_count(
+    counts: tuple[float, float, float, float], expected: float
+) -> None:
+    """Check that the Matthews correlation keeps tiny counts beside huge counts.
+
+    Parameters
+    ----------
+    counts : tuple[float, float, float, float]
+        False-positive, false-negative, true-positive, and true-negative scalar counts.
+    expected : float
+        Exact Matthews correlation coefficient (MCC) of the counts, or NaN when undefined.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    With ``fp = fn = 0`` the prediction is perfect, so the MCC is 1 for any positive ``tp``
+    and ``tn``. The first case puts ``tp = 1e-308`` beside a quarter of the largest double.
+    Dividing each count by the total underflows ``tp`` to zero and gives ``0/0``. A false
+    positive of ``1e-300`` beside unit counts changes the MCC by less than one unit in the last
+    place. Equal counts give 0. The mixed case has the exact value
+    ``(3*4 - 2*1)/sqrt(5*4*6*5) = 10/sqrt(600)``. Without positives, the marginal sum
+    ``tp + fp`` is zero, so the MCC is NaN.
+
+    Regression: a tiny positive count next to a huge negative count must not turn a perfect
+    prediction into NaN.
+    """
+    actual = classification_evaluation_metrics(*counts)[8]
+    assert_allclose(actual, expected, rtol=1e-14, atol=0.0, equal_nan=True)
+
+
 def test_evaluation_metrics_zero_denominators_are_nan() -> None:
     """Check evaluation metrics zero denominators are NaN.
 

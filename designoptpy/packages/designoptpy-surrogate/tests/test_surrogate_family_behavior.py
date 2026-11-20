@@ -179,23 +179,32 @@ def test_update_appends_only_finite_new_rows(factory: Callable[[], SurrogateMode
     assert_allclose(model.measures, [[1.0, 3.0], [3.0, 5.0], [5.0, 7.0]], atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        pytest.param(linear_model, id="linear"),
-        pytest.param(affine_polynomial, id="polynomial"),
-        pytest.param(NonlinearSurrogate, id="nonlinear"),
-        pytest.param(
-            lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), maximum_iterations=20, rng=0),
-            id="cascade",
-        ),
-        pytest.param(
-            lambda: GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None),
-            id="gaussian-process",
-        ),
-        pytest.param(lambda: SklearnRegressorSurrogate(LinearRegression()), id="sklearn"),
-    ],
+type BuiltInSurrogate = (
+    LinearSurrogate
+    | PolynomialSurrogate
+    | NonlinearSurrogate
+    | CascadeForwardSurrogate
+    | GaussianProcessSurrogate
+    | SklearnRegressorSurrogate
 )
+
+BUILT_IN_FAMILIES = [
+    pytest.param(linear_model, id="linear"),
+    pytest.param(affine_polynomial, id="polynomial"),
+    pytest.param(NonlinearSurrogate, id="nonlinear"),
+    pytest.param(
+        lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), maximum_iterations=20, rng=0),
+        id="cascade",
+    ),
+    pytest.param(
+        lambda: GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None),
+        id="gaussian-process",
+    ),
+    pytest.param(lambda: SklearnRegressorSurrogate(LinearRegression()), id="sklearn"),
+]
+
+
+@pytest.mark.parametrize("factory", BUILT_IN_FAMILIES)
 def test_update_requires_a_finite_new_observation(factory: Callable[[], SurrogateModel]) -> None:
     """Existing data does not turn an entirely invalid new batch into a successful update.
 
@@ -218,6 +227,58 @@ def test_update_requires_a_finite_new_observation(factory: Callable[[], Surrogat
     model = factory().fit(x, np.column_stack((1 + 2 * x[:, 0], 3 + 2 * x[:, 0])))
     with pytest.raises(ValueError, match="finite"):
         model.update(np.array([[np.nan]]), np.array([[1.0, 2.0]]))
+
+
+@pytest.mark.parametrize("factory", BUILT_IN_FAMILIES)
+def test_fit_and_update_report_original_training_row_indices(
+    factory: Callable[[], BuiltInSurrogate],
+) -> None:
+    """A fit and an update report the input rows that they kept and dropped.
+
+    Parameters
+    ----------
+    factory : Callable[[], BuiltInSurrogate]
+        Zero-argument constructor for the surrogate family selected by the parameter table.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fit rows ``x = [0, 1, 2, NaN, 4]`` with ``y = [1, 3, 5, 7, inf]`` keep rows 0 to 2:
+    row 3 has a NaN design and row 4 an infinite response. The update rows
+    ``x = [NaN, 2, 3]`` with ``y = [8, 5, inf]`` form the combined matrix
+    ``[0, 1, 2, NaN, 2, 3]`` with the three retained rows. Its rows 3 and 5 are dropped, so
+    the update keeps ``[0, 1, 2, 4]``. The dropped new row comes before the kept new row,
+    so a record of the filtered new rows would report ``[0, 1, 2, 3]`` instead. A fresh
+    model's update uses the coordinates of the rows passed to it and keeps row 1 only.
+
+    Regression: a fitted model must say which original rows it used and which it dropped,
+    also after an update.
+    """
+    model = factory()
+    assert model.accepted_rows is None
+    assert model.discarded_rows is None
+    model.fit(
+        np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
+        np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
+    )
+    assert model.accepted_rows is not None
+    assert model.accepted_rows.tolist() == [0, 1, 2]
+    assert model.discarded_rows == 2
+    new_designs = np.array([[np.nan], [2.0], [3.0]])
+    new_measures = np.array([8.0, 5.0, np.inf])
+    model.update(new_designs, new_measures)
+    assert model.accepted_rows is not None
+    assert model.accepted_rows.tolist() == [0, 1, 2, 4]
+    assert model.discarded_rows == 2
+    assert_allclose(model.design_samples, [[0.0], [1.0], [2.0], [2.0]], rtol=0.0, atol=0.0)
+    fresh = factory().update(new_designs, new_measures)
+    assert fresh.accepted_rows is not None
+    assert fresh.accepted_rows.tolist() == [1]
+    assert fresh.discarded_rows == 2
 
 
 @pytest.mark.parametrize("factory", AFFINE_FAMILIES)
@@ -1458,6 +1519,137 @@ def test_native_cascade_forward_topology_fit_predict_and_update() -> None:
     model.update(x[-1:], y[-1:])
     assert model.design_samples is not None
     assert model.design_samples.shape == (17, 1)
+    # The default validation_fraction 0 holds out no row, so no validation diagnostic exists.
+    assert model.validation_rows is None
+    assert model.validation_losses is None
+    assert model.best_validation_iteration is None
+    assert model.best_validation_loss is None
+    assert model.validation_stopped is None
+
+
+def test_cascade_validation_division_returns_the_lowest_validation_loss() -> None:
+    """A validation division returns the network of the lowest validation loss.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The 40 noisy rows of ``sin(3 x)`` hold out ``floor(0.25 * 40 + 0.5) = 10`` rows. With
+    ``standardize_outputs=False``, the validation loss ``0.5 * sum(r**2) / 10`` is in response
+    units, so it equals half the mean squared prediction error of the returned network on
+    the held-out rows. The patience rule stops after 3 recorded iterates without a new
+    lowest loss, so the last 3 losses follow the best one. Such a stop is regular, so it
+    records no fit failure. The division comes from the seeded random source, so a second
+    fit holds out the same rows.
+
+    Regression: validation early stopping must return the best-validation network and report
+    why it stopped.
+    """
+    x = np.linspace(0.0, 1.0, 40)[:, None]
+    y = np.sin(3.0 * x[:, 0]) + 0.3 * np.random.default_rng(1).standard_normal(40)
+
+    def network() -> CascadeForwardSurrogate:
+        """Create the validated cascade network of this test.
+
+        No inputs.
+
+        Returns
+        -------
+        CascadeForwardSurrogate
+            Twenty hidden units, unstandardized outputs, a quarter of the rows held out, and
+            patience 3.
+        """
+        return CascadeForwardSurrogate(
+            hidden_layer_sizes=(20,),
+            standardize_outputs=False,
+            validation_fraction=0.25,
+            validation_patience=3,
+            maximum_iterations=2000,
+            rng=0,
+        )
+
+    model = network().fit(x, y)
+    rows = model.validation_rows
+    losses = model.validation_losses
+    best = model.best_validation_iteration
+    assert rows is not None and losses is not None and best is not None
+    assert rows.size == 10
+    assert np.all(np.diff(rows) > 0) and rows[0] >= 0 and rows[-1] < 40
+    assert model.best_validation_loss == np.min(losses[np.isfinite(losses)])
+    assert losses[best] == model.best_validation_loss
+    if model.validation_stopped:
+        assert losses.size - 1 - best == 3
+        assert model.fit_failures == (None,)
+    prediction = model.predict(x[rows]).mean[:, 0]
+    assert_allclose(
+        0.5 * np.mean((prediction - y[rows]) ** 2), model.best_validation_loss, rtol=1e-10
+    )
+    second = network().fit(x, y)
+    assert second.validation_rows is not None
+    np.testing.assert_array_equal(second.validation_rows, rows)
+
+
+def test_cascade_validation_fraction_needs_a_training_row() -> None:
+    """A division without a training row fails before the optimizer runs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two accepted rows with the fraction 0.8 hold out ``floor(0.8 * 2 + 0.5) = 2`` rows, so no
+    row is left to train. The fraction 0.6 would hold out ``floor(1.7) = 1`` row and is valid.
+    Fractions outside ``[0, 1)`` and NaN are rejected at construction, and a Boolean is not
+    a fraction.
+
+    Regression: a division without training rows must fail before work.
+    """
+    calls: list[int] = []
+
+    def optimizer(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        initial: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Record a call; the test expects none.
+
+        Parameters
+        ----------
+        objective : Callable[[np.ndarray], tuple[float, np.ndarray]]
+            Training loss and gradient.
+        initial : np.ndarray
+            Start vector.
+        **options : object
+            Optimizer keywords.
+
+        Returns
+        -------
+        OptimizeResult
+            The start vector as a successful result.
+        """
+        calls.append(1)
+        return OptimizeResult(x=initial, fun=objective(initial)[0], success=True)
+
+    model = CascadeForwardSurrogate(
+        hidden_layer_sizes=(2,), validation_fraction=0.8, optimizer=optimizer
+    )
+    with pytest.raises(ValueError, match="validation_fraction leaves no training row"):
+        model.fit([[0.0], [1.0]], [0.0, 1.0])
+    assert calls == []
+    for fraction in (1.0, -0.1, np.nan):
+        with pytest.raises(ValueError, match=r"validation_fraction must be finite and lie in"):
+            CascadeForwardSurrogate(validation_fraction=fraction)
+    with pytest.raises(TypeError, match="validation_fraction"):
+        CascadeForwardSurrogate(validation_fraction=True)
 
 
 def test_cascade_forward_training_is_seeded() -> None:

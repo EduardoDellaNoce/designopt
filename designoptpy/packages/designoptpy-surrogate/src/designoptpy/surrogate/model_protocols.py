@@ -167,7 +167,9 @@ def _training_matrices(
     Notes
     -----
     Every model family applies this rule to each fit and update batch. An update
-    therefore cannot report success without adding a finite row.
+    therefore cannot report success without adding a finite row. This rule is
+    complete-case filtering: one mask applies to every output column, so all outputs
+    share one set of training rows.
     """
     x, y, _ = _finite_training_rows(design_samples, measures)
     return x, y
@@ -219,34 +221,76 @@ def _finite_training_rows(
     return x, y, valid
 
 
+def _training_row_record(valid: BoolArray) -> tuple[IntArray, int]:
+    """Return the accepted row indices and the discarded row count of one fit.
+
+    Parameters
+    ----------
+    valid : ndarray of bool, shape (n_samples,)
+        True for each input row of the fit whose design and response values are all
+        finite, as :func:`_finite_training_rows` returns it.
+
+    Returns
+    -------
+    accepted_rows : ndarray of int64, shape (n_accepted,)
+        Ascending zero-based indices of the kept input rows.
+    discarded_rows : int
+        Number of input rows that the fit removed, ``n_samples - n_accepted``.
+
+    Notes
+    -----
+    The indices use the coordinates of the rows passed to the fit. The discarded indices
+    are the complement of ``accepted_rows`` in ``range(n_samples)``. An update passes
+    ``[previous accepted rows; new rows as passed]`` to its fit (see
+    :func:`_appended_training_matrices`), so its record uses the coordinates of that
+    combined matrix.
+    """
+    accepted = np.flatnonzero(valid).astype(np.int64)
+    return accepted, int(valid.size - accepted.size)
+
+
 def _appended_training_matrices(
     design_samples: FloatArray,
     measures: FloatArray,
     previous_designs: FloatArray | None,
     previous_measures: FloatArray | None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Normalize a new training batch and append compatible fitted observations.
+    """Check a new training batch and append it, as passed, to the fitted observations.
 
     Parameters
     ----------
     design_samples, measures : ndarray
-        New paired observations. Rows containing NaN or infinite values are removed;
-        at least one finite new row is required.
+        New paired observations. At least one new row must be finite in every column.
+        Rows with NaN or infinite values stay in the result; the fit removes them.
     previous_designs, previous_measures : ndarray or None
         Previously accepted training matrices. If either is unavailable, return
-        only the normalized new batch.
+        only the new batch.
 
     Returns
     -------
     tuple of ndarray
-        Combined sample-major (one row per sample) designs and measures with matching widths.
+        Combined sample-major (one row per sample) designs and measures with matching
+        widths: the previous rows first, then every new row in the order passed.
 
     Raises
     ------
     ValueError
         If the new batch has no finite row or its widths differ from the fitted widths.
+
+    Notes
+    -----
+    The fit of the combined matrix removes the same rows as a fit of the filtered batch,
+    in the same order, so the fitted model does not change. Keeping the new rows as
+    passed lets the fit record its accepted and discarded rows in the coordinates
+    ``[previous rows; new rows as passed]`` (:func:`_training_row_record`). The previous
+    rows are finite, so the fit always keeps them.
     """
-    x, y = _training_matrices(design_samples, measures)
+    x = _real_numeric_array(design_samples, "design_samples")
+    y = _real_numeric_array(measures, "measures")
+    if y.ndim == 1:
+        y = y[:, None]
+    # Apply the shared training-row rule to the new batch: an update must add a finite row.
+    _training_matrices(x, y)
     if previous_designs is None or previous_measures is None:
         return x, y
     if x.shape[1] != previous_designs.shape[1] or y.shape[1] != previous_measures.shape[1]:

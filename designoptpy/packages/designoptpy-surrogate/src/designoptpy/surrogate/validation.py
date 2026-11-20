@@ -15,11 +15,12 @@ errors.
 
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -252,9 +253,16 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     ``tested_rows`` and ``error_count`` count completed observations. The absolute
     predicted-score range describes checked rows, not a certified interval.
 
-    ``evaluation_budget`` records the caller's physical-row budget.
+    ``evaluation_budget`` records the caller's physical-row budget; None means that the
+    caller set no budget, so the search checked every candidate.
     ``evaluation_batch_size`` bounds physical rows per mapping call. Candidate
     prediction remains separate from expensive physical evaluation.
+
+    The checked designs are ``candidate_designs[checked_indices]``. ``score_strata``
+    divides the sorted pool into one rank range per checked candidate. Each range holds
+    the candidates whose rank is nearer to its checked rank than to a neighboring checked
+    rank. The strata show which band of absolute predicted scores each check represents.
+    They are not certified regions.
 
     Parameters
     ----------
@@ -283,8 +291,23 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
         Checked candidates and misclassified candidates.
     tested_absolute_score_range : tuple of float
         Smallest and largest absolute predicted score among checked candidates.
-    candidate_count, evaluation_budget, evaluation_batch_size : int
-        The requested pool size, row budget, and batch size.
+    candidate_count, evaluation_batch_size : int
+        The requested pool size and batch size.
+    evaluation_budget : int or None
+        The requested physical-row budget. None when the caller set no budget.
+    checked_indices : ndarray of int64, shape (tested_rows,)
+        Ascending zero-based ranks of the checked candidates in the sorted pool.
+    nearest_error_score : float or None
+        Smallest absolute predicted score among observed errors, so the observed errors
+        lie in ``[nearest_error_score, threshold]``. None without an observed error.
+    score_strata : ndarray of shape (tested_rows, 2)
+        Smallest and largest absolute predicted score of the rank range that each checked
+        candidate represents, in the order of ``checked_indices``. See
+        :func:`find_uncertainty_score`, Notes.
+    initial_rng_state : mapping
+        State of the bit generator of the run before the first candidate draw, a deep
+        copy of ``generator.bit_generator.state``. Assign ``dict(initial_rng_state)`` to
+        the ``state`` of a new bit generator of the same type to replay the draws.
     conversion_policy, scoring_policy : policy or None
         The policies used, with the frozen normalization.
     """
@@ -303,8 +326,12 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     error_count: int
     tested_absolute_score_range: tuple[float, float]
     candidate_count: int
-    evaluation_budget: int
+    evaluation_budget: int | None
     evaluation_batch_size: int
+    checked_indices: NDArray[np.int64]
+    nearest_error_score: float | None
+    score_strata: FloatArray
+    initial_rng_state: Mapping[str, Any]
     conversion_policy: DeficitConversionPolicy | None = None
     scoring_policy: DeficitScoringPolicy | None = None
 
@@ -877,7 +904,7 @@ def find_uncertainty_score(
     number_candidate_samples: int = 100_000,
     evaluation_batch_size: int = 64,
     rng: np.random.Generator | int | None = None,
-    maximum_evaluations: int = 500,
+    maximum_evaluations: int | None = 500,
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
     normalization_reference: FloatArray | None = None,
@@ -916,10 +943,12 @@ def find_uncertainty_score(
         Random source for candidate sampling; a new default generator is created
         when omitted.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
-    maximum_evaluations : int, default=500
-        Hard expensive-row budget over the candidate pool; unchecked results are
-        NaN. No observed misclassification returns threshold None and an explicit
-        status. The default limits cost; it is not a statistical guarantee.
+        The result records the state before the first draw in ``initial_rng_state``.
+    maximum_evaluations : int or None, default=500
+        Hard expensive-row budget over the candidate pool, a positive integer;
+        unchecked results are NaN. None sets no budget, so every candidate is checked.
+        No observed misclassification returns threshold None and an explicit status.
+        The default limits cost; it is not a statistical guarantee.
     conversion_policy : DeficitConversionPolicy, optional
         Normalization and directional limit weights. If supplied, it overrides the limit
         arguments. The function freezes normalization to the observed reference. The
@@ -942,12 +971,17 @@ def find_uncertainty_score(
         threshold, and complete iteration trace. Counts, checked absolute-score
         range, and the evaluation budget describe completed coverage. Unchecked
         entries in both evaluated arrays remain NaN. Checked rows without errors
-        report ``NoErrorsObserved`` and leave the threshold unavailable.
+        report ``NoErrorsObserved`` and leave the threshold unavailable. The search
+        evidence also holds the checked ranks (``checked_indices``), the smallest
+        absolute predicted score of an observed error (``nearest_error_score``), the
+        score range that each check represents (``score_strata``), and the random state
+        before the first draw (``initial_rng_state``).
 
     Raises
     ------
     ValueError
-        If a count is not a positive integer. If ``measure_choice`` names no response
+        If a count is not a positive integer, or ``maximum_evaluations`` is neither a
+        positive integer nor None. If ``measure_choice`` names no response
         group. If the model data, sampler output, predictions, or mapping outputs are
         invalid. If the evaluated and predicted widths differ. If ``validation_region``
         has another dimension than the training designs.
@@ -963,16 +997,34 @@ def find_uncertainty_score(
     Up to ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
     For ``n`` candidates and ``m = min(maximum_evaluations, n)`` checks, the checked
     one-based ranks are ``round(linspace(1, n, m))``, rounded half away from zero.
-    Rounding selects the rank nearest each evenly spaced position, so the checks cover
-    small and large absolute scores symmetrically. Truncation would shift every check
-    toward smaller absolute scores. Equal rounded ranks are checked once.
-    Every candidate is checked when the pool fits that budget.
+    With ``maximum_evaluations=None``, ``m = n``. Rounding selects the rank nearest each
+    evenly spaced position, so the checks cover small and large absolute scores
+    symmetrically. Truncation would shift every check toward smaller absolute scores.
+    Equal rounded ranks are checked once. Every candidate is checked when the pool fits
+    that budget. ``checked_indices`` holds the zero-based checked ranks.
 
     The threshold is the maximum observed error score, or None if none is observed,
-    consistent with the standalone validator. An unavailable threshold must not imply
+    consistent with the standalone validator. ``nearest_error_score`` is the minimum
+    observed error score, so the observed errors lie in the band of absolute scores
+    ``[nearest_error_score, threshold]``. Both are empirical score bounds, not
+    calibrated probabilities. An unavailable threshold must not imply
     trust: use physical evaluation by default. Any empirical trust policy requires an
     explicit caller decision. Unchecked NaN rows report coverage explicitly. This
     finite-sample diagnostic does not certify unsampled designs.
+
+    Score strata: let ``c_0 < ... < c_(m-1)`` be the checked zero-based ranks. The
+    stratum boundaries are ``b_0 = 0``, ``b_k = floor((c_(k-1) + c_k) / 2) + 1`` for
+    ``k = 1 .. m-1``, and ``b_m = n``. Stratum ``k`` is the rank range
+    ``b_k .. b_(k+1) - 1``: the ranks nearer to ``c_k`` than to its neighbors, with a
+    tie assigned to the lower check. Its row of ``score_strata`` is
+    ``[a[b_k], a[b_(k+1) - 1]]`` of the sorted absolute predicted scores ``a``. The
+    strata partition the pool, and each holds exactly one checked candidate. A stratum
+    says which scores a check stands for; its unchecked candidates stay unverified.
+
+    Replay: create a bit generator of the same type, assign
+    ``dict(result.initial_rng_state)`` to its ``state``, and pass
+    ``numpy.random.Generator(bit_generator)`` as ``rng`` with the same inputs. A
+    sampler that draws only from the generator then returns the same candidates.
 
     Score stratification selects evenly spaced positions across ordered absolute
     predicted scores.
@@ -987,8 +1039,13 @@ def find_uncertainty_score(
     caching: already evaluated rows avoid another expensive evaluator call.
     """
 
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, bool)
+        or not isinstance(maximum_evaluations, int)
+        or maximum_evaluations < 1
+    ):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
     for name, value in (
-        ("maximum_evaluations", maximum_evaluations),
         ("number_candidate_samples", number_candidate_samples),
         ("evaluation_batch_size", evaluation_batch_size),
     ):
@@ -1015,6 +1072,8 @@ def find_uncertainty_score(
     else:
         sampling_box = validation_region
     generator = np.random.default_rng(rng)
+    # Record the state before the first draw, so a caller can replay the candidate pool.
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     candidates = _draw_box_sample(
         sampling_function, sampling_box, number_candidate_samples, generator, sampling_options
     )
@@ -1033,17 +1092,15 @@ def find_uncertainty_score(
     evaluated_label = np.full(number_candidate_samples, np.nan, dtype=float)
     records: list[UncertaintyValidationIteration] = []
     # Evenly spaced one-based ranks, rounded half away from zero, then converted to
-    # zero-based indices. NumPy rint rounds half to even instead.
+    # zero-based indices. NumPy rint rounds half to even instead. Without a budget, every
+    # candidate is checked.
+    check_count = (
+        number_candidate_samples
+        if maximum_evaluations is None
+        else min(maximum_evaluations, number_candidate_samples)
+    )
     coverage = np.unique(
-        np.floor(
-            np.linspace(
-                1,
-                number_candidate_samples,
-                min(maximum_evaluations, number_candidate_samples),
-            )
-            + 0.5
-        ).astype(np.int64)
-        - 1
+        np.floor(np.linspace(1, number_candidate_samples, check_count) + 0.5).astype(np.int64) - 1
     )
     for iteration, start in enumerate(range(0, coverage.size, evaluation_batch_size), 1):
         check = coverage[start : start + evaluation_batch_size]
@@ -1075,11 +1132,21 @@ def find_uncertainty_score(
     tested_rows = int(np.count_nonzero(observed))
     error_count = int(np.count_nonzero(errors))
     threshold = float(np.max(np.abs(predicted_score[errors]))) if error_count else None
+    nearest_error_score = float(np.min(np.abs(predicted_score[errors]))) if error_count else None
     status: Literal["ObservedErrors", "NoErrorsObserved"] = (
         "ObservedErrors" if error_count else "NoErrorsObserved"
     )
     absolute_score = np.abs(predicted_score[observed])
     tested_absolute_score_range = (float(np.min(absolute_score)), float(np.max(absolute_score)))
+    # Stratum k holds the ranks nearer to check k than to its neighbors: it starts one
+    # rank after the midpoint to the previous check and ends at the midpoint to the next.
+    sorted_absolute_score = np.abs(predicted_score)
+    boundaries = np.concatenate(
+        ([0], (coverage[:-1] + coverage[1:]) // 2 + 1, [number_candidate_samples])
+    )
+    score_strata = np.column_stack(
+        (sorted_absolute_score[boundaries[:-1]], sorted_absolute_score[boundaries[1:] - 1])
+    )
     return UncertaintyScoreSearchResult(
         threshold=threshold,
         sampling_box=sampling_box,
@@ -1097,6 +1164,10 @@ def find_uncertainty_score(
         candidate_count=number_candidate_samples,
         evaluation_budget=maximum_evaluations,
         evaluation_batch_size=evaluation_batch_size,
+        checked_indices=coverage,
+        nearest_error_score=nearest_error_score,
+        score_strata=score_strata,
+        initial_rng_state=initial_rng_state,
         conversion_policy=conversion,
         scoring_policy=scoring,
     )

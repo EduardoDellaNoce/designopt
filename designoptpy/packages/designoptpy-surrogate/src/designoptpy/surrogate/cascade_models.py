@@ -15,24 +15,133 @@ directly to later layers.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeResult, minimize
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
     _appended_training_matrices,
     _column_mean_scale,
+    _finite_training_rows,
     _matrix,
     _OptimizerConvergenceError,
     _real_numeric_array,
-    _training_matrices,
+    _training_row_record,
 )
+
+
+@dataclass(slots=True)
+class _ValidationMonitor:
+    """Track the validation loss of the training iterates and stop on lost patience.
+
+    Parameters
+    ----------
+    loss : callable
+        ``loss(parameters) -> float`` returns the validation loss of one flat parameter
+        vector. A nonfinite value marks an unusable iterate.
+    patience : int
+        Positive number of recorded iterates without a new lowest loss that ends training.
+
+    Attributes
+    ----------
+    losses : list of float
+        Validation loss of each recorded iterate: the start first, then one entry per
+        optimizer iteration.
+    best_iteration : int or None
+        Index into ``losses`` of the lowest finite loss. None while no loss is finite.
+    best_parameters : ndarray or None
+        Copy of the parameter vector of ``best_iteration``.
+    last_parameters : ndarray or None
+        Copy of the last recorded parameter vector.
+    failures : int
+        Recorded iterates since the last new lowest loss.
+    stopped : bool
+        True when the patience rule raised ``StopIteration`` in :meth:`callback`.
+
+    Notes
+    -----
+    An iterate counts as a failure unless its loss is finite and strictly lower than the
+    best loss so far, so an equal loss (a plateau) is a failure too. A new best resets
+    the count. Keeping the best iterate and stopping after ``patience`` failures is
+    validation early stopping.
+    """
+
+    loss: Callable[[FloatArray], float]
+    patience: int
+    losses: list[float] = field(default_factory=list)
+    best_iteration: int | None = None
+    best_parameters: FloatArray | None = None
+    last_parameters: FloatArray | None = None
+    failures: int = 0
+    stopped: bool = False
+
+    @property
+    def best_loss(self) -> float | None:
+        """Return the lowest finite validation loss recorded so far.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        float or None
+            ``losses[best_iteration]``, or None while no recorded loss is finite.
+        """
+        return None if self.best_iteration is None else self.losses[self.best_iteration]
+
+    def record(self, parameters: FloatArray) -> None:
+        """Evaluate and record one iterate, and update the best iterate and the count.
+
+        Parameters
+        ----------
+        parameters : ndarray of shape (n_network_parameters,)
+            Flat parameter vector of the iterate. The method stores a copy.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        value = self.loss(parameters)
+        self.last_parameters = np.array(parameters, dtype=np.float64, copy=True)
+        self.losses.append(value)
+        best = self.best_loss
+        if math.isfinite(value) and (best is None or value < best):
+            self.best_iteration = len(self.losses) - 1
+            self.best_parameters = self.last_parameters
+            self.failures = 0
+        else:
+            self.failures += 1
+
+    def callback(self, intermediate_result: OptimizeResult) -> None:
+        """Record the iterate of one optimizer iteration and apply the patience rule.
+
+        Parameters
+        ----------
+        intermediate_result : scipy.optimize.OptimizeResult
+            Result of the current iteration. The method reads its parameter vector ``x``.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        StopIteration
+            When ``patience`` recorded iterates in a row brought no new lowest loss.
+            SciPy then ends the optimization with status 99.
+        """
+        self.record(_real_numeric_array(intermediate_result.x, "optimizer parameters"))
+        if self.failures >= self.patience:
+            self.stopped = True
+            raise StopIteration
 
 
 @dataclass(slots=True)
@@ -70,12 +179,19 @@ class CascadeForwardSurrogate:
         every unit almost linear and almost interchangeable, and it fitted smooth responses
         2 to 5 times worse in a comparison over 10 seeds.
     rng : numpy.random.Generator, int, or None, default=0
-        Random source of the initial weights. An integer seed must be nonnegative.
+        Random source of the initial weights and of the validation division. An integer
+        seed must be nonnegative.
     nonconvergence : {"use_result", "error"}, default="use_result"
         Keep or reject a fit that stops at the L-BFGS-B iteration or evaluation limit.
     optimizer : callable, optional
         Replacement for :func:`scipy.optimize.minimize` with the same call and result
-        fields (``x``, ``fun``, ``success``, ``status``, ``message``).
+        fields (``x``, ``fun``, ``success``, ``status``, ``message``). With a positive
+        ``validation_fraction``, the call also passes ``callback``, a function of one
+        ``intermediate_result`` argument whose ``x`` is the current parameter vector. The
+        optimizer calls it after each iteration. It can raise ``StopIteration``; the
+        optimizer must then stop and return its result, as SciPy does. A replacement that
+        never calls it still works: the fit then compares the start and the final vector
+        only, without the patience rule.
     optimizer_options : mapping, default={}
         Extra L-BFGS-B options. Its keys override ``maxiter``, ``ftol``, and ``gtol``.
     prediction_block_rows : int or None, default=None
@@ -91,11 +207,32 @@ class CascadeForwardSurrogate:
         new random start, when the fitted weight shapes match the current topology and
         data widths. Otherwise every fit starts from the random start of ``rng``. See
         Notes for the tradeoff.
+    validation_fraction : float, default=0.0
+        Share of the accepted rows that each fit holds out for validation early stopping,
+        finite in ``[0, 1)``. The default 0 trains on every accepted row. A positive
+        value holds out ``max(1, floor(validation_fraction * n + 0.5))`` of the ``n``
+        accepted rows; the fit raises ``ValueError`` when no training row remains. See
+        Notes for the rule and its tradeoff.
+    validation_patience : int, default=6
+        Positive number of recorded iterates without a new lowest validation loss that
+        ends training. Used only with a positive ``validation_fraction``.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     hidden_weights, hidden_biases : tuple of ndarray
         Weights of shape ``(n_dimensions + n_preceding_units, layer_size)`` and biases
         of shape ``(layer_size,)`` for each hidden layer. They act on the training
@@ -105,17 +242,36 @@ class CascadeForwardSurrogate:
     output_bias : ndarray of shape (n_measures,) or None
         Output-layer bias. None before fitting.
     fit_failures : tuple of str or None
-        One entry per output. None for a converged fit; a message when the fit stopped
-        at its limit and ``nonconvergence="use_result"`` kept it.
+        One entry per output. None for a converged fit and for a stop of the validation
+        patience rule; a message when the fit stopped at its limit and
+        ``nonconvergence="use_result"`` kept it.
     fit_failure_kinds : tuple of {"convergence", None}
         Machine-readable kind of each ``fit_failures`` entry.
     optimization_result : object or None
-        Optimizer result of the last accepted fit.
+        Optimizer result of the last accepted fit. With a validation division, it
+        describes the last optimizer iterate (``x``, ``fun``), not the returned network,
+        which is the iterate of the lowest validation loss. A patience stop gives SciPy's
+        ``success=False`` and ``status=99``.
+    validation_rows : ndarray of int64 or None
+        Ascending zero-based indices of the held-out rows of the last fit, into the
+        accepted rows (the rows of ``design_samples``). None without validation.
+    validation_losses : ndarray or None
+        Validation loss of each recorded iterate of the last fit: index 0 is the start,
+        then one entry per optimizer iteration, and one last entry when the optimizer
+        returned a vector that it did not pass to the callback. None without validation.
+    best_validation_iteration : int or None
+        Index into ``validation_losses`` of the returned network. None without validation.
+    best_validation_loss : float or None
+        Lowest finite entry of ``validation_losses``. None without validation.
+    validation_stopped : bool or None
+        True when the patience rule ended training, False when the optimizer stopped by
+        itself. None without validation.
 
     Raises
     ------
     TypeError
-        If ``optimizer_options`` is not a mapping or ``rng`` has an unsupported type.
+        If ``optimizer_options`` is not a mapping, ``rng`` has an unsupported type, or
+        ``validation_fraction`` is a Boolean or not a real number.
     ValueError
         If an option lies outside its stated domain.
 
@@ -126,12 +282,38 @@ class CascadeForwardSurrogate:
     configured activation function. Weights multiply inputs; biases add constants.
     Training adjusts them to reduce prediction error.
 
-    Training uses every accepted row. It minimizes
+    By default (``validation_fraction=0``), training uses every accepted row. It minimizes
     ``0.5 * sum(r**2) / n + 0.5 * l2_regularization * ||W||**2`` in the training
     coordinates, where ``r`` holds the residuals of the ``n`` rows and ``W`` holds every
-    weight. No rows are held out for validation or early stopping. The inputs use the
+    weight. The inputs use the
     z-score. Another affine input scaling, such as to ``[-1, 1]``, would give an
     equivalent model, because the first-layer weights absorb an affine input transform.
+
+    A positive ``validation_fraction`` turns on validation early stopping:
+
+    1. Each fit and each update draws ``n_validation`` distinct accepted rows uniformly
+       from ``rng``, before the initial weights, and sorts them (``validation_rows``).
+       The other accepted rows are the training rows.
+    2. Standardization still uses every accepted row. The training loss above uses the
+       training rows only.
+    3. The validation loss is ``0.5 * sum(r**2) / n_validation`` over the validation rows
+       and all outputs, in the training coordinates, without the weight penalty. The fit
+       evaluates it at the start and after each optimizer iteration.
+    4. An iterate whose loss is not finite or not strictly lower than the lowest loss so
+       far counts as one failure; a new lowest loss resets the count. When the count
+       reaches ``validation_patience``, training stops. So a plateau also stops training.
+    5. The fitted network is the iterate of the lowest validation loss, whatever ended
+       training. A patience stop is a regular stop: it records no fit failure, and it
+       does not claim a stationary point of the training loss. A stop at the iteration
+       limit keeps the ``nonconvergence`` rule. When no recorded loss is finite, the fit
+       raises ``RuntimeError``.
+
+    Theory: the held-out rows estimate the prediction error at unseen designs. While the
+    training loss keeps decreasing, the network can start to fit the noise of the training
+    rows; the validation loss then rises. Stopping at the lowest validation loss is early
+    stopping, a form of regularization. Tradeoff: the held-out rows do not train the
+    weights, and the result depends on the random division. The model offers no test
+    subset, because it reports no test error.
 
     ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
     evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights.
@@ -141,11 +323,12 @@ class CascadeForwardSurrogate:
     A limit-stopped fit can be useful, because L-BFGS-B decreases the loss at every
     accepted step. ``optimization_result`` keeps the final loss and gradient for review.
 
-    ``rng`` is the random number generator (RNG) of the initial weights: a NumPy
-    ``Generator``, a nonnegative integer seed (default 0), or None for fresh operating-system
-    entropy. Each fit converts it with ``numpy.random.default_rng``. An integer seed therefore
-    gives the same initial weights at every fit, so equal options and data give equal
-    networks. A Generator advances with each fit.
+    ``rng`` is the random number generator (RNG) of the initial weights and of the
+    validation division: a NumPy ``Generator``, a nonnegative integer seed (default 0), or
+    None for fresh operating-system entropy. Each fit converts it with
+    ``numpy.random.default_rng``. An integer seed therefore gives the same division and
+    initial weights at every fit, so equal options and data give equal networks. A
+    Generator advances with each fit.
 
     ``warm_start`` trades reproducibility for update speed. One update adds a few rows, so
     the optimum of the new loss usually lies near the fitted weights, and L-BFGS-B
@@ -154,7 +337,8 @@ class CascadeForwardSurrogate:
     a little, so the start only approximates the previous network. The loss is not
     convex, so a warm-started fit can end in another local minimum than a fit from the
     random start. The fitted network then depends on the update history, not only on the
-    data, and a Generator ``rng`` does not advance at a warm-started update. In a
+    data. A Generator ``rng`` advances at a warm-started update only for the validation
+    division, so it does not advance with the default ``validation_fraction=0``. In a
     measurement with 40 rows, 2 inputs, and 2 outputs, ten one-row updates took 0.54 s
     with 27 to 124 iterations each, instead of 5.6 s with 387 to 500 iterations; the
     root-mean-square test error was 0.0061 instead of 0.0053. ``fit`` always uses the
@@ -175,6 +359,8 @@ class CascadeForwardSurrogate:
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     hidden_weights: tuple[FloatArray, ...] = field(default=(), init=False)
     hidden_biases: tuple[FloatArray, ...] = field(default=(), init=False)
     output_weights: FloatArray | None = field(default=None, init=False)
@@ -191,6 +377,13 @@ class CascadeForwardSurrogate:
     optimizer_options: Mapping[str, object] = field(default_factory=dict)
     prediction_block_rows: int | None = None
     warm_start: bool = False
+    validation_fraction: float = 0.0
+    validation_patience: int = 6
+    validation_rows: IntArray | None = field(default=None, init=False)
+    validation_losses: FloatArray | None = field(default=None, init=False)
+    best_validation_iteration: int | None = field(default=None, init=False)
+    best_validation_loss: float | None = field(default=None, init=False)
+    validation_stopped: bool | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         """Validate cascade-network architecture and optimizer controls.
@@ -199,16 +392,29 @@ class CascadeForwardSurrogate:
 
         The method reads the optimizer options, nonconvergence policy, hidden-layer
         sizes, activation, iteration cap, regularization, tolerance, initial weight
-        scale, random source, and prediction block size. Layer sizes, the iteration cap,
-        and a prediction block size are positive integers. Regularization is nonnegative
-        finite; tolerance and initial scale are positive finite. A random source is a
-        Generator, a nonnegative integer seed, or None. These checks preserve the
-        configured training policy without claiming the later optimizer will converge.
+        scale, random source, prediction block size, validation fraction, and validation
+        patience. Layer sizes, the iteration cap, a prediction block size, and the
+        validation patience are positive integers. Regularization is nonnegative
+        finite; tolerance and initial scale are positive finite. The validation fraction is
+        finite in ``[0, 1)``. A random source is a Generator, a nonnegative integer seed,
+        or None. These checks preserve the configured training policy without claiming the
+        later optimizer will converge.
 
         Returns
         -------
         None
             No return value.
+
+        Raises
+        ------
+        TypeError
+            If ``optimizer_options`` is not a mapping, ``warm_start`` is not a bool,
+            ``rng`` has an unsupported type, or ``validation_fraction`` is a Boolean or not
+            a real number.
+        ValueError
+            If another option lies outside its stated domain, for example
+            ``"validation_fraction must be finite and lie in [0, 1)"`` or
+            ``"validation_patience must be a positive integer"``.
         """
         if not isinstance(self.optimizer_options, Mapping):
             raise TypeError("optimizer_options must be a mapping")
@@ -248,6 +454,20 @@ class CascadeForwardSurrogate:
                 raise TypeError("rng must be a numpy.random.Generator, an integer seed, or None")
             if self.rng < 0:
                 raise ValueError("rng integer seed must be nonnegative")
+        # A caller can set any object, so the type check reads the field as an object.
+        fraction: object = self.validation_fraction
+        if isinstance(fraction, bool) or not isinstance(
+            fraction, (int, float, np.integer, np.floating)
+        ):
+            raise TypeError("validation_fraction must be a real number")
+        if not (math.isfinite(fraction) and 0.0 <= fraction < 1.0):
+            raise ValueError("validation_fraction must be finite and lie in [0, 1)")
+        if (
+            isinstance(self.validation_patience, bool)
+            or not isinstance(self.validation_patience, int)
+            or self.validation_patience < 1
+        ):
+            raise ValueError("validation_patience must be a positive integer")
 
     def _activate(self, value: FloatArray, activation: str | None = None) -> FloatArray:
         """Apply the configured cascade-network hidden activation.
@@ -532,10 +752,12 @@ class CascadeForwardSurrogate:
         ------
         RuntimeError
             If L-BFGS-B fails, returns NaN or infinite parameters, or stops at its
-            iteration or evaluation limit while ``nonconvergence`` is ``"error"``.
+            iteration or evaluation limit while ``nonconvergence`` is ``"error"``. With a
+            validation division, also if no recorded validation loss is finite.
         ValueError
-            If an option is invalid, no training row is finite, or the optimizer returns
-            a parameter vector or objective of the wrong shape.
+            If an option is invalid, no training row is finite, the validation division
+            leaves no training row (``"validation_fraction leaves no training row: ..."``),
+            or the optimizer returns a parameter vector or objective of the wrong shape.
 
         Notes
         -----
@@ -544,7 +766,9 @@ class CascadeForwardSurrogate:
         configured random source, and minimize regularized squared error with a
         formula-based gradient. Commit fitted state only after an accepted optimizer
         result, so a failed refit keeps the previous network. ``fit`` always starts from
-        the random start; only :meth:`update` can start from the fitted weights.
+        the random start; only :meth:`update` can start from the fitted weights. With a
+        positive ``validation_fraction``, the fit first draws the validation rows, then
+        trains with validation early stopping (see the class Notes).
 
         Standardization subtracts column means and divides by column standard
         deviations.
@@ -584,7 +808,23 @@ class CascadeForwardSurrogate:
             As described in :meth:`fit`.
         """
         self.__post_init__()
-        x, y = _training_matrices(design_samples, measures)
+        x, y, valid = _finite_training_rows(design_samples, measures)
+        # Validation division: hold out a sorted random subset of the accepted rows.
+        # With the default fraction 0, nothing is drawn and every row trains.
+        generator: np.random.Generator | None = None
+        validation_rows: IntArray | None = None
+        if self.validation_fraction > 0.0:
+            n_rows = x.shape[0]
+            n_validation = max(1, math.floor(self.validation_fraction * n_rows + 0.5))
+            if n_validation >= n_rows:
+                raise ValueError(
+                    "validation_fraction leaves no training row: "
+                    f"{n_rows} accepted rows and {n_validation} validation rows"
+                )
+            generator = np.random.default_rng(self.rng)
+            validation_rows = np.sort(
+                generator.choice(n_rows, size=n_validation, replace=False)
+            ).astype(np.int64)
         x_mean, x_scale = (
             _column_mean_scale(x)
             if self.standardize_inputs
@@ -595,13 +835,21 @@ class CascadeForwardSurrogate:
             if self.standardize_outputs
             else (np.zeros(y.shape[1]), np.ones(y.shape[1]))
         )
+        # Standardization uses every accepted row; it is a change of coordinates, not a fit.
         normalized_x = (x - x_mean) / x_scale
         normalized_y = (y - y_mean) / y_scale
+        if validation_rows is None:
+            train_x, train_y = normalized_x, normalized_y
+        else:
+            is_training = np.ones(x.shape[0], dtype=bool)
+            is_training[validation_rows] = False
+            train_x, train_y = normalized_x[is_training], normalized_y[is_training]
         hidden_shapes, output_shape = self._parameter_shapes(x.shape[1], y.shape[1])
         if start is not None:
             initial = start
         else:
-            generator = np.random.default_rng(self.rng)
+            if generator is None:
+                generator = np.random.default_rng(self.rng)
             initial_parts: list[FloatArray] = []
             # Glorot (Xavier) uniform start: every weight and bias of a layer is uniform on
             # [-b, b], with b = initial_weight_scale * sqrt(6 / (fan_in + fan_out)). Random
@@ -637,23 +885,24 @@ class CascadeForwardSurrogate:
             its derivative for every network parameter.
             Direct derivative formulas produce an analytic gradient.
             Backpropagation applies the chain rule through all direct and cascading
-            connections.
+            connections. The loss uses the training rows only; without a validation
+            division, these are all accepted rows.
             """
             hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
                 parameters, x.shape[1], y.shape[1]
             )
             prediction, output_features, layer_inputs, preactivations, activations = self._forward(
-                normalized_x,
+                train_x,
                 hidden_weights,
                 hidden_biases,
                 output_weights,
                 output_bias,
             )
-            n_inputs = normalized_x.shape[1]
+            n_inputs = train_x.shape[1]
             penalty = self.l2_regularization
-            residual = prediction - normalized_y
-            loss = 0.5 * float(np.sum(residual**2)) / x.shape[0]
-            output_gradient = residual / x.shape[0]
+            residual = prediction - train_y
+            loss = 0.5 * float(np.sum(residual**2)) / train_x.shape[0]
+            output_gradient = residual / train_x.shape[0]
             gradient_output_weights = output_features.T @ output_gradient
             gradient_output_bias = np.sum(output_gradient, axis=0)
             if penalty != 0.0:
@@ -696,21 +945,66 @@ class CascadeForwardSurrogate:
             gradient_parts.extend((gradient_output_weights.reshape(-1), gradient_output_bias))
             return loss, np.concatenate(gradient_parts)
 
-        solution = (self.optimizer or minimize)(
-            objective,
-            initial,
-            method="L-BFGS-B",
-            jac=True,
-            options={
-                "maxiter": self.maximum_iterations,
-                "ftol": self.tolerance,
-                "gtol": self.tolerance,
-                **dict(self.optimizer_options),
-            },
-        )
+        options = {
+            "maxiter": self.maximum_iterations,
+            "ftol": self.tolerance,
+            "gtol": self.tolerance,
+            **dict(self.optimizer_options),
+        }
+        monitor: _ValidationMonitor | None = None
+        if validation_rows is None:
+            # The default call passes no callback, so default fits stay unchanged.
+            solution = (self.optimizer or minimize)(
+                objective, initial, method="L-BFGS-B", jac=True, options=options
+            )
+        else:
+            validation_x = normalized_x[validation_rows]
+            validation_y = normalized_y[validation_rows]
+            n_validation = int(validation_rows.size)
+
+            def validation_loss(parameters: FloatArray) -> float:
+                """Return the validation loss of one parameter vector.
+
+                Parameters
+                ----------
+                parameters : ndarray of shape (n_network_parameters,)
+                    Flattened hidden- and output-layer weights and biases.
+
+                Returns
+                -------
+                float
+                    ``0.5 * sum(r**2) / n_validation`` over the validation rows and all
+                    outputs, in the training coordinates, without the weight penalty.
+                    NaN or infinity when the network output is not finite.
+                """
+                with np.errstate(over="ignore", invalid="ignore"):
+                    prediction = self._forward(
+                        validation_x,
+                        *self._unpack(parameters, x.shape[1], y.shape[1]),
+                        keep_intermediates=False,
+                    )[0]
+                    residual = prediction - validation_y
+                    return 0.5 * float(np.sum(residual**2)) / n_validation
+
+            monitor = _ValidationMonitor(validation_loss, self.validation_patience)
+            monitor.record(initial)
+            solution = (self.optimizer or minimize)(
+                objective,
+                initial,
+                method="L-BFGS-B",
+                jac=True,
+                options=options,
+                callback=monitor.callback,
+            )
         # SciPy reports status 1 when L-BFGS-B stops at its iteration or evaluation limit.
+        # A stop of the validation patience rule (SciPy status 99) is a regular stop.
         stopped_at_limit = not solution.success and getattr(solution, "status", None) == 1
-        if not solution.success and not (stopped_at_limit and self.nonconvergence == "use_result"):
+        stopped_by_patience = monitor is not None and monitor.stopped
+        if (
+            not solution.success
+            and not stopped_by_patience
+            and not (stopped_at_limit and self.nonconvergence == "use_result")
+        ):
             raise _OptimizerConvergenceError(
                 f"cascade-forward optimizer did not converge: {solution.message}"
             )
@@ -722,8 +1016,21 @@ class CascadeForwardSurrogate:
             raise ValueError("optimizer objective must be a scalar")
         if np.any(~np.isfinite(solution_parameters)) or not np.isfinite(solution_objective):
             raise _OptimizerConvergenceError("cascade-forward optimizer returned nonfinite results")
+        fitted_parameters = solution_parameters
+        if monitor is not None:
+            # A replacement optimizer can ignore the callback; then its final vector is one
+            # more candidate beside the start.
+            if monitor.last_parameters is None or not np.array_equal(
+                solution_parameters, monitor.last_parameters
+            ):
+                monitor.record(solution_parameters)
+            if monitor.best_parameters is None:
+                raise _OptimizerConvergenceError(
+                    "cascade-forward validation loss is not finite at any recorded iterate"
+                )
+            fitted_parameters = monitor.best_parameters
         hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
-            solution_parameters, x.shape[1], y.shape[1]
+            fitted_parameters, x.shape[1], y.shape[1]
         )
         self._fitted_activation = self.activation
         self.hidden_weights = tuple(weights.copy() for weights in hidden_weights)
@@ -733,7 +1040,7 @@ class CascadeForwardSurrogate:
         self.optimization_result = solution
         failure = (
             None
-            if solution.success
+            if solution.success or stopped_by_patience
             else f"cascade-forward optimizer stopped at its limit: {solution.message}"
         )
         self.fit_failures = (failure,) * y.shape[1]
@@ -744,6 +1051,18 @@ class CascadeForwardSurrogate:
         self._y_scale = y_scale
         self.design_samples = x.copy()
         self.measures = y.copy()
+        self.accepted_rows, self.discarded_rows = _training_row_record(valid)
+        self.validation_rows = validation_rows
+        if monitor is None:
+            self.validation_losses = None
+            self.best_validation_iteration = None
+            self.best_validation_loss = None
+            self.validation_stopped = None
+        else:
+            self.validation_losses = np.asarray(monitor.losses, dtype=np.float64)
+            self.best_validation_iteration = monitor.best_iteration
+            self.best_validation_loss = monitor.best_loss
+            self.validation_stopped = monitor.stopped
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
@@ -776,6 +1095,12 @@ class CascadeForwardSurrogate:
         the refit starts from the fitted weights when their shapes match the topology of
         the combined data; see the class Notes. That warm-started refit does not call
         :meth:`fit`. Without compatible fitted weights, the refit calls :meth:`fit`.
+
+        The combined data keep the new rows as passed, and the fit removes rows with NaN or
+        infinite values. ``accepted_rows`` and ``discarded_rows`` therefore use the
+        coordinates ``[previous design_samples; new rows as passed]``. With a positive
+        ``validation_fraction``, the refit draws a new validation division of all accepted
+        rows, also when it starts from the fitted weights.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures

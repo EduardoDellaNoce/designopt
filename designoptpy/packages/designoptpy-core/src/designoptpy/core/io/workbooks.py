@@ -24,7 +24,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
 from designoptpy.core.input_limits import InputLimits
 
 
@@ -104,12 +104,117 @@ class WorkbookModelData(ImmutableArrayRecord):
     -----
     Store independent read-only array copies. Each row must pair a design with its measures;
     matching name counts keep column metadata aligned. NaN preserves unavailable cells.
+
+    Row diagnostics: five read-only properties report the data rows that hold a nonfinite
+    value. A nonfinite value is NaN, positive infinity, or negative infinity.
+    :attr:`invalid_design_rows` and :attr:`invalid_measure_rows` list the rows with at least
+    one nonfinite design or measure value. :attr:`complete_rows` lists the rows that are finite
+    in every column. :attr:`invalid_design_rows_by_column` and
+    :attr:`invalid_measure_rows_by_column` list the nonfinite rows of each column, in the order
+    of :attr:`design_variable_names` and :attr:`measure_names`. Each list holds ascending
+    zero-based data-row indices: index 0 is the first row after the header row, when there is
+    one. The properties compute the lists from the stored matrices, so they cannot disagree
+    with them, and they never change the matrices.
+
+    Theory: a model fit uses only complete rows, because one nonfinite value leaves the
+    design or its response undefined. This rule is complete-case filtering. The complete rows
+    therefore tell, before any fit, which rows a fit will use. The per-column lists locate the
+    empty or unparseable cells that made a row invalid, so a reader can correct the workbook.
     """
 
     design_samples: FloatArray
     measure_samples: FloatArray
     design_variable_names: tuple[str, ...]
     measure_names: tuple[str, ...]
+
+    @property
+    def invalid_design_rows(self) -> IntArray:
+        """Return the data rows with at least one nonfinite design value.
+
+        No input arguments. The property reads ``design_samples``.
+
+        Returns
+        -------
+        numpy.ndarray of int64
+            Ascending zero-based data-row indices, shape ``(n_invalid,)``. NaN and both
+            infinities count as nonfinite. A design matrix with zero columns or zero rows
+            gives an empty array. Each call returns a new array.
+        """
+        finite = np.isfinite(self.design_samples).all(axis=1)
+        return np.flatnonzero(~finite).astype(np.int64)
+
+    @property
+    def invalid_measure_rows(self) -> IntArray:
+        """Return the data rows with at least one nonfinite measure value.
+
+        No input arguments. The property reads ``measure_samples``.
+
+        Returns
+        -------
+        numpy.ndarray of int64
+            Ascending zero-based data-row indices, shape ``(n_invalid,)``. NaN and both
+            infinities count as nonfinite. A measure matrix with zero columns or zero rows
+            gives an empty array. Each call returns a new array.
+        """
+        finite = np.isfinite(self.measure_samples).all(axis=1)
+        return np.flatnonzero(~finite).astype(np.int64)
+
+    @property
+    def complete_rows(self) -> IntArray:
+        """Return the data rows that are finite in every design and every measure column.
+
+        No input arguments. The property reads ``design_samples`` and ``measure_samples``.
+
+        Returns
+        -------
+        numpy.ndarray of int64
+            Ascending zero-based data-row indices, shape ``(n_complete,)``. These are the rows
+            that complete-case filtering keeps. With zero measure columns, they are the rows
+            with a finite design. With zero rows, the array is empty. Each call returns a new
+            array.
+        """
+        finite = np.isfinite(self.design_samples).all(axis=1) & np.isfinite(
+            self.measure_samples
+        ).all(axis=1)
+        return np.flatnonzero(finite).astype(np.int64)
+
+    @property
+    def invalid_design_rows_by_column(self) -> tuple[IntArray, ...]:
+        """Return, for each design column, the data rows whose value is nonfinite.
+
+        No input arguments. The property reads ``design_samples``.
+
+        Returns
+        -------
+        tuple of numpy.ndarray of int64
+            One array per design column, in the order of ``design_variable_names``. Each array
+            holds ascending zero-based data-row indices whose value is NaN or infinite. A
+            design matrix with zero columns gives an empty tuple. Each call returns new arrays.
+        """
+        nonfinite = ~np.isfinite(self.design_samples)
+        return tuple(
+            np.flatnonzero(nonfinite[:, column]).astype(np.int64)
+            for column in range(nonfinite.shape[1])
+        )
+
+    @property
+    def invalid_measure_rows_by_column(self) -> tuple[IntArray, ...]:
+        """Return, for each measure column, the data rows whose value is nonfinite.
+
+        No input arguments. The property reads ``measure_samples``.
+
+        Returns
+        -------
+        tuple of numpy.ndarray of int64
+            One array per measure column, in the order of ``measure_names``. Each array holds
+            ascending zero-based data-row indices whose value is NaN or infinite. A measure
+            matrix with zero columns gives an empty tuple. Each call returns new arrays.
+        """
+        nonfinite = ~np.isfinite(self.measure_samples)
+        return tuple(
+            np.flatnonzero(nonfinite[:, column]).astype(np.int64)
+            for column in range(nonfinite.shape[1])
+        )
 
     def __post_init__(self) -> None:
         """Validate sample matrices and require one name per column.
@@ -183,7 +288,10 @@ def read_workbook_model_data(
     Returns
     -------
     WorkbookModelData
-        Design/measure matrices and their column names.
+        Design/measure matrices and their column names. Its row diagnostics
+        ``invalid_design_rows``, ``invalid_measure_rows``, ``complete_rows``,
+        ``invalid_design_rows_by_column``, and ``invalid_measure_rows_by_column`` report the
+        data rows with nonfinite values, as zero-based indices that skip the header row.
 
     Raises
     ------

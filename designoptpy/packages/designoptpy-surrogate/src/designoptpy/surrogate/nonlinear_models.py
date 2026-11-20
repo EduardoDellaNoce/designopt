@@ -19,7 +19,7 @@ from typing import Any, Literal, Self
 import numpy as np
 from scipy.optimize import least_squares
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
@@ -27,6 +27,7 @@ from designoptpy.surrogate.model_protocols import (
     _matrix,
     _OptimizerConvergenceError,
     _real_numeric_array,
+    _training_row_record,
 )
 
 NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
@@ -137,6 +138,18 @@ class NonlinearSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    accepted_rows : ndarray of int64 or None
+        Ascending zero-based indices of the input rows that the last fit or update kept,
+        because every design and measure value of the row is finite. After :meth:`fit`,
+        they index the rows passed to it. After :meth:`update` of a fitted model, they
+        index ``[previous design_samples; new rows as passed]``, so the previous rows are
+        ``0 .. n_previous - 1``. None before the first successful fit. A failed fit or
+        update keeps the previous value.
+    discarded_rows : int or None
+        Number of input rows of the last fit or update that held a NaN or infinite value.
+        The discarded indices are the complement of ``accepted_rows`` in
+        ``range(accepted_rows.size + discarded_rows)``. None before the first successful
+        fit.
     parameters : tuple of ndarray
         One fitted parameter vector per output. A fallback output holds the
         ``1 + n_dimensions`` linear coefficients instead.
@@ -194,6 +207,8 @@ class NonlinearSurrogate:
     fit_failure_action: Literal["fallback", "error"] = "fallback"
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    accepted_rows: IntArray | None = field(default=None, init=False)
+    discarded_rows: int | None = field(default=None, init=False)
     parameters: tuple[FloatArray, ...] = field(default=(), init=False)
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
     fit_failures: tuple[str | None, ...] = field(default=(), init=False)
@@ -502,6 +517,7 @@ class NonlinearSurrogate:
             failure_kinds.append(failure_kind)
         self.design_samples = x.copy()
         self.measures = y.copy()
+        self.accepted_rows, self.discarded_rows = _training_row_record(valid)
         self.parameters = tuple(parameters)
         self.used_fallback = tuple(fallback)
         self.fit_failures = tuple(failures)
@@ -528,6 +544,12 @@ class NonlinearSurrogate:
         ------
         ValueError
             If shapes disagree or no new row is finite in every column.
+
+        Notes
+        -----
+        The combined data keep the new rows as passed. :meth:`fit` then removes rows with
+        NaN or infinite values, so ``accepted_rows`` and ``discarded_rows`` use the
+        coordinates ``[previous design_samples; new rows as passed]``.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures

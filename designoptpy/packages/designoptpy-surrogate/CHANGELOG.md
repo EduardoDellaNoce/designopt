@@ -177,6 +177,33 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   The score is an uncertainty bonus minus the distance to a response limit, rather than a probability.
 - Learning records name mapping diagnostics `response_metadata`; the top-down result uses `initial_response_metadata`.
   `ModelSelectionPolicy` names custom scorer keyword options `score_options` instead of `scoring_options`.
+- `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `CascadeForwardSurrogate`, `GaussianProcessSurrogate`, and
+  `SklearnRegressorSurrogate` have the attributes `accepted_rows` (ascending zero-based `int64` indices of the input rows that the
+  last fit or update kept) and `discarded_rows` (the count of dropped rows with a NaN or infinite value). After `update` of a fitted
+  model, the indices refer to `[previous design_samples; new rows as passed]`. Both are `None` before the first fit. Before, the
+  models kept only the filtered matrices, so a caller could not tell which of its rows a fit dropped. Every update now passes the
+  new rows unfiltered to its fit, which removes the same rows in the same order, so fitted values do not change.
+  `GaussianProcessSurrogate.update` with a wrong design or measure width now raises "new data dimensions must match the fitted
+  data", as the other models do, instead of the NumPy concatenation error. Both are `ValueError`.
+- `find_uncertainty_score` accepts `maximum_evaluations=None`, which checks every candidate. Before, the budget had to be a
+  positive integer, so a full check needed a budget equal to the pool size. A Boolean, a float (also `math.inf`), zero, or a
+  negative budget raises `ValueError("maximum_evaluations must be a positive integer or None")`.
+  `UncertaintyScoreSearchResult.evaluation_budget` is `int | None`, and the result has four new fields of search evidence:
+  `checked_indices` (the checked ranks in the sorted pool), `nearest_error_score` (the smallest absolute predicted score of an
+  observed error, or `None`), `score_strata` (the score range of the rank stratum that each check represents), and
+  `initial_rng_state` (the bit-generator state before the first candidate draw, for replay). Before, the checked ranks were
+  only in the batch records, and the random state was not kept. Search values and signals do not change.
+- `CascadeForwardSurrogate` options `validation_fraction` (default 0.0, domain `[0, 1)`) and `validation_patience` (default 6).
+  A positive fraction holds out `max(1, floor(validation_fraction * n + 0.5))` of the `n` accepted rows, drawn from `rng` before
+  the initial weights, and trains on the others. The fit evaluates the validation loss at the start and after each L-BFGS-B
+  iteration, stops when `validation_patience` iterates in a row bring no strictly lower loss, and returns the iterate of the
+  lowest validation loss. A patience stop (SciPy status 99) records no fit failure. New attributes: `validation_rows`,
+  `validation_losses`, `best_validation_iteration`, `best_validation_loss`, and `validation_stopped`; all are `None` without
+  validation. Before, every fit trained on all accepted rows until the optimizer stopped. The default 0 draws nothing and passes
+  no optimizer callback, so default fits do not change. With validation, `optimization_result` describes the last optimizer
+  iterate, not the returned network, and a Generator `rng` also advances at a warm-started update. Tradeoff: the held-out rows
+  do not train the weights, and the network depends on the random division. A division that leaves no training row raises
+  `ValueError` before the optimizer runs.
 
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
   `PolynomialSurrogate.fit` and `update` accept `sample_weight` (weighted least squares with rows scaled by `sqrt(w) / max(sqrt(w))`),

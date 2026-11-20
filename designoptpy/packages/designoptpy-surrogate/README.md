@@ -64,6 +64,23 @@ These capability interfaces are protocols: a class satisfies one by providing it
 
 ## Prediction and training
 
+### Accepted training rows
+
+Each built-in model (`LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `CascadeForwardSurrogate`, `GaussianProcessSurrogate`, and `SklearnRegressorSurrogate`) records which input rows its last fit or update used.
+A fit keeps a row only when every design value and every measure value of the row is finite.
+This rule is complete-case filtering. One mask applies to every output, so all outputs share one set of training rows.
+
+- `accepted_rows` holds the ascending zero-based indices of the kept rows (`int64`). `discarded_rows` counts the dropped rows.
+  The dropped indices are the complement of `accepted_rows` in `range(accepted_rows.size + discarded_rows)`.
+- After `fit`, the indices refer to the rows passed to `fit`.
+- After `update` of a fitted model, they refer to the combined matrix `[previous design_samples; new rows as passed]`.
+  The previous rows are finite, so they are always rows `0` to `n_previous - 1`. The dropped rows are the nonfinite new rows.
+  For example, a model fitted on 3 kept rows and updated with `x = [[NaN], [2], [3]]`, `y = [8, 5, inf]` reports `accepted_rows = [0, 1, 2, 4]` and `discarded_rows = 2`.
+- After `update` of an unfitted model, they refer to the rows passed to `update`.
+- Both are `None` before the first successful fit. They change only together with `design_samples` and `measures`, so a failed fit keeps the previous record.
+
+The record tells which observations of a caller's table entered the model, for example to report the rows of a workbook that a fit dropped.
+
 ### Selecting outputs
 
 `predict_measures` and `select_prediction` accept zero-based numeric output indices or a Boolean vector.
@@ -362,7 +379,16 @@ Weights that are large near a response limit give a fit that is accurate near th
 
 Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
 Hidden activations are unit outputs after applying their configured activation functions.
-Training uses every accepted row and minimizes the mean squared error.
+By default, training uses every accepted row and minimizes the mean squared error.
+`validation_fraction` (default 0, domain `[0, 1)`) turns on validation early stopping.
+Each fit holds out `max(1, floor(validation_fraction * n + 0.5))` of the `n` accepted rows, drawn from `rng`, and trains on the others.
+After each iteration, the fit evaluates the validation loss `0.5 * sum(r**2) / n_validation` of the held-out rows.
+An iteration that does not set a new lowest loss counts as a failure, and `validation_patience` (default 6) failures in a row end training.
+The fitted network is the iterate of the lowest validation loss. A patience stop is a regular stop and records no fit failure.
+The model reports `validation_rows`, `validation_losses` (index 0 is the start), `best_validation_iteration`, `best_validation_loss`, and `validation_stopped`; all are `None` without validation.
+The held-out rows estimate the error at unseen designs, so stopping at their lowest loss limits the fit to noise. This is early stopping, a form of regularization.
+Tradeoff: the held-out rows do not train the weights, and the network depends on the random division.
+`optimization_result` then describes the last optimizer iterate, not the returned network.
 `l2_regularization` (default 0) optionally adds a squared-weight penalty.
 This is L2 regularization, also called weight decay.
 It reduces overfitting on noisy data and biases the weights toward zero.
@@ -877,11 +903,25 @@ That range describes the checked designs. It does not certify an interval.
 The checked one-based ranks are `round(linspace(1, n, m))`, rounded half away from zero, so the checks cover small and large scores symmetrically.
 It samples the training-derived box by default. `validation_region`, a `Box` of the training dimension, replaces that box, for example to probe extrapolation beyond the training designs.
 It limits expensive physical evaluations to `maximum_evaluations=500` rows by default and checks every candidate when the pool fits.
+`maximum_evaluations=None` sets no budget, so every candidate is checked; the result then reports `evaluation_budget=None`.
 The evaluation budget and the candidate count are positive, so the search always checks at least one row.
 Its `evaluation_batch_size` defaults to 64 rows per mapping call.
 The evaluation budget is separate from cheap candidate prediction and batch storage.
 Unchecked candidates keep NaN evaluated scores and labels, so the result shows its coverage explicitly.
 These defaults control cost; they do not guarantee statistical reliability.
+
+The search result also keeps the evidence needed to review or repeat the search:
+
+- `checked_indices`: the ascending zero-based ranks of the checked candidates in the sorted pool. The checked designs are `candidate_designs[checked_indices]`.
+- `nearest_error_score`: the smallest absolute predicted score of an observed error, or `None` without an error.
+  The observed errors lie in the score band `[nearest_error_score, threshold]`.
+- `score_strata`: one row `[smallest, largest]` of absolute predicted scores per checked candidate.
+  With the checked ranks `c_0 < ... < c_(m-1)`, stratum `k` holds the ranks from `floor((c_(k-1) + c_k) / 2) + 1` to `floor((c_k + c_(k+1)) / 2)`, the first stratum starts at rank 0, and the last ends at rank `n - 1`.
+  The strata partition the pool, and each holds one checked candidate, so they show which scores each check stands for. They are not certified regions.
+- `initial_rng_state`: a deep copy of the bit-generator state before the first candidate draw.
+  Assign `dict(initial_rng_state)` to the `state` of a new bit generator of the same type, such as `numpy.random.PCG64()`, and pass `numpy.random.Generator(bit_generator)` as `rng` to replay the draws.
+
+For example, a line `y = x` fitted on `[0, 1]`, the upper limit 2, nine evenly spaced candidates, and a mapping with errors at `x = 0.25` and `x = 0.75` give, with `maximum_evaluations=5`, the checked ranks `[0, 2, 4, 6, 8]`, `threshold = 0.875`, `nearest_error_score = 0.625`, and the strata `[[0.5, 0.5625], [0.625, 0.6875], [0.75, 0.8125], [0.875, 0.9375], [1, 1]]`.
 
 Both validators accept the core `DeficitConversionPolicy` and `DeficitScoringPolicy`, and retain the effective policies.
 Observed and predicted measures use the same conversion and scoring policies.

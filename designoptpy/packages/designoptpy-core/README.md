@@ -782,6 +782,23 @@ The limits reduce accidental or hostile resource exhaustion. They do not sandbox
 Treat a larger limit as a trusted-workload decision.
 Understand the data and the expected work before you raise one.
 
+### Workbook model data
+
+`read_workbook_model_data` returns a `WorkbookModelData` record with the design and measure matrices and their column names.
+Empty, unparseable, and complex cells become NaN, and numeric text such as `"inf"` becomes an infinity.
+The matrices keep these values for inspection.
+Five read-only properties report the data rows with a nonfinite value (NaN or an infinity):
+
+- `invalid_design_rows` and `invalid_measure_rows`: the rows with at least one nonfinite design or measure value.
+- `complete_rows`: the rows that are finite in every design and every measure column.
+- `invalid_design_rows_by_column` and `invalid_measure_rows_by_column`: one array per column, in name order, with the nonfinite rows of that column.
+
+Each array holds ascending zero-based data-row indices of type `int64`.
+Index 0 is the first row after the header row, when there is one.
+A model fit keeps only complete rows, because a nonfinite value leaves a design or its response undefined.
+This rule is complete-case filtering, so `complete_rows` tells before a fit which rows the fit will use.
+The per-column lists locate the cells to correct in the workbook.
+
 ### Staged output files
 
 `designoptpy.core.io.staged_output_files` writes outputs to temporary sibling files.
@@ -878,6 +895,7 @@ A subnormal number is smaller and has fewer significant bits.
 - Classification ratios divide plain count sums. For example, precision is the true-positive count divided by the sum of true-positive and false-positive counts.
   These count ratios return `NaN` when their denominator is zero.
   A count sum that is not finite raises `ValueError` that names the metric.
+  The Matthews correlation of `classification_evaluation_metrics` divides each count root by a marginal root before it multiplies, so every factor lies in `[0, 1]`: weighted counts cannot overflow, and a tiny count such as `1e-308` beside a huge count still gives the correlation 1 for a perfect prediction.
 - Facet classification in [`convex_hull.py`](src/designoptpy/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
   A facet projection that is not finite raises and names its facet and query row.
   With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
