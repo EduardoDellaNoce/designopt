@@ -157,9 +157,11 @@ class ProbeGeometry(ImmutableArrayRecord):
 
     The record describes the affine map ``x = center + z * scale`` between the normalized probe
     coordinates ``z`` and the physical design coordinates ``x``. The extractor recovers the model
-    in ``z`` and transforms it back to ``x`` with this map. Every probe ``center +/- scale`` lies
-    inside ``bounds`` up to rounding, so the callback is never evaluated outside the declared
-    domain. A caller can therefore place independent validation designs in the same domain.
+    in ``z`` and transforms it back to ``x`` with this map. In a record that an extractor returns,
+    every probe ``center +/- scale`` lies inside ``bounds`` up to rounding, so the callback is
+    never evaluated outside the declared domain. A caller can therefore place independent
+    validation designs in the same domain. A hand-built record is checked only for finite
+    vectors of the bound dimension and a nonnegative scale, not for containment.
 
     The record reproduces its probes: ``CoefficientProbeOptions(bounds=g.bounds,
     center=g.center, scale=g.scale)`` gives the same probe rows, because an explicit center and
