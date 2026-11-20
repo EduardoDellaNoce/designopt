@@ -35,6 +35,23 @@ See the [workspace documentation](../../README.md) for development and release p
   A function that needs SciPy, such as a hull, a distance, or the default interpolator, imports it on its first call.
   SciPy is a required dependency, so this changes only when its import cost is paid.
 
+### Masked subsets
+
+A Boolean mask over a full list selects a subset: its true entries, in their order.
+`designoptpy.core.arrays.convert_index_base(is_in_subset, index_query, direction)` translates zero-based positions between the two lists.
+
+- `"subset-to-full"` maps subset positions to full positions with the lookup table `numpy.flatnonzero(is_in_subset)`.
+- `"full-to-subset"` maps full positions to subset positions with the running count of true entries, a prefix sum.
+  A full position outside the subset has no subset position and returns `NaN`.
+- On the selected entries the two maps are inverse, so a round trip returns the original positions.
+- `index_query` holds positions (shape, order, and repetitions stay) or a Boolean mask over the source list.
+  Each column of a two-dimensional query is one query. Boolean columns of different true counts end with `NaN` padding.
+- The function also returns a Boolean destination mask per query column. A mask cannot show order or repetition.
+- `IndexBaseDirection` names the two directions. Their text is exact, without letter-case folding.
+
+For the mask `[True, False, True, False, True]`, the subset positions `[0, 2]` map to the full positions `[0, 4]`,
+and the full positions `[0, 1, 4]` map to the subset positions `[0, NaN, 2]`.
+
 ## Requirements, deficits, and scores
 
 A requirement limits a measured response, such as a stress or a distance.
@@ -309,6 +326,17 @@ The section "Supported numeric domain" states the radius and `quadratic_form` si
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 
+The affine rank of a point set is the dimension of the smallest affine subspace (a point, a line, a plane, and so on) that contains every point.
+`compute_affine_rank(points)` returns it as an integer in `[0, d]` for `d` coordinates, or `None` when it is unavailable.
+
+- One coordinate: the rank is 1 when `min < max` and 0 otherwise.
+- More coordinates: the rank counts the singular values of the offsets `x_i - x_0` above `s_max * (max(n_points, d) * eps)`, the default tolerance of `numpy.linalg.matrix_rank`.
+  Smaller singular values describe directions that the arithmetic cannot tell apart from zero.
+- The coordinates are not scaled, and the tolerance grows with the row count.
+  Repeated points can therefore lower the rank of a thin set.
+- `convex_hull` applies the rank test to the unique rows, in the lexicographic order of `numpy.unique`.
+  A rank below `d` raises `ValueError` that states the rank.
+
 Consistency checks of `ConvexPolytope`:
 
 - `ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside, within a rounding allowance.
@@ -326,6 +354,13 @@ Facet planes from `convex_hull`:
 - `convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
   Each plane then passes through the outermost point, and every point satisfies every facet inequality.
 - Membership changes only for points within this rounding distance of a facet.
+- Above three coordinates, Qhull splits each face with more than `d` vertices into simplices of `d` points, and some of them have zero volume.
+  A zero-volume facet has `d` vertices that span fewer than `d - 1` directions, so it has no unique plane.
+  `convex_hull` removes these facets with the edge and rank test of `find_facet_reference_point_normal`: unit edges from the first vertex must have rank `d - 1`.
+  The kept facets still cover every face, so the hull set, its measure, and its membership stay the same.
+  For the 16 corners of `[0, 1]^4`, 48 of the 58 Qhull simplices remain, and `find_convex_hull_facet_normal_inside` succeeds on them.
+- A plane guard checks the removal: each removed equation row must equal a kept row in every entry.
+  Otherwise the kept facets would miss a supporting plane, and `convex_hull` raises `HullConsistencyError`.
 - `convex_hull` also raises `HullConsistencyError` when Qhull fails.
   For nearly degenerate points, the rounded normal can also leave a facet vertex farther inside its plane than the allowance.
   A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
@@ -340,6 +375,7 @@ Classification with `ConvexPolytope.classify`:
   A fixed factor of ten covers only `d <= 8`; the floor 10 keeps the earlier labels there.
   Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
 - `is_in_convex_hull_with_facet_normal` uses the same tolerance.
+  In place of `ptp(points)`, it uses the range of its facet reference points, or the supplied `coordinate_range`.
 - Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.
 - `ConvexPolytope.facet_deficits` returns the full sample-by-facet deficit matrix.
 
@@ -352,6 +388,17 @@ Facet offsets and scores:
 - With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores the deficit matrix with `variant_score_policy`.
   This is a `DeficitScoringPolicy` with weights and named or custom scorers. `None` selects `DeficitScoringPolicy()`.
   The labels do not change. The score then combines every facet instead of the closest one.
+- `coordinate_range` (default `None`) gives one finite nonnegative range per coordinate for the inferred tolerance.
+  It replaces the range `ptp(facet_points)` of the facet reference points in the term `|n| @ w`.
+  Pass the range of the hull points, so the allowance does not depend on which reference points the facets use.
+  It applies only to the inferred tolerance; together with an explicit `tolerance` it raises `ValueError`.
+- `membership_batch_size` (default `None`) is a positive maximum number of query rows per deficit batch.
+  Each batch forms its own deficit matrix, and the variant policy scores each batch separately.
+  A custom scorer must therefore score each row from its own deficits. `None` gives the policy every row in one call.
+  Without the variant score, a batch also holds at most `max(1, 2**21 // n_facets)` rows, about 16 MiB per float64 matrix.
+  Each deficit uses the fixed-order projection of its own row and facet, so labels and scores do not depend on the batch size.
+- Inputs that define no half-space raise `ValueError`: no facet, no coordinate, or a normal row of zeros.
+  A deficit that is not finite, for example after a large offset and tolerance overflow, also raises.
 
 Overflow and degenerate facets:
 
@@ -394,6 +441,22 @@ Parameter forwarding:
   Other metrics ignore them.
 - `boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
 - `designoptpy.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
+
+Distance functions:
+
+- A distance function, also called a custom metric, is a callable `metric(first, second)` that follows the protocol `designoptpy.core.regions.DistanceFunction`.
+  It receives two read-only float64 blocks `(n_first, d)` and `(n_second, d)` and returns their `(n_first, n_second)` finite nonnegative distances.
+- `closest_points_with_different_labels`, `select_max_distance`, `sort_min_distance`, and `prepare_distance_metric` accept one as `metric`.
+  `boundary_samples` accepts distance functions in `metrics`, alone or beside metric names, and returns the union of the selections.
+- The selection rules do not change: nearest opposite-label rows with ties to the lower index, farthest-point picks, and the greedy path with the smallest longest segment.
+- The function receives the coordinates after the optional normalization of `select_max_distance` and `sort_min_distance`.
+- The selectors pass blocks of rows, and the block size is not part of the contract.
+  Each entry must therefore depend only on its own two rows. A row-independent function gives the same selections for every block size.
+- Bind extra settings with a closure or `functools.partial`. With a distance function, `distance_options` may hold only `V` and `VI`, which it ignores; any other key raises `ValueError`.
+- A result of another shape raises `ValueError`. NaN, infinity, or a negative distance raises `DistanceMetricError`.
+- A distance function covers metrics that have no SciPy name, such as a rank correlation distance.
+  It also gives a metric its own meaning where the SciPy name differs, for example a `jaccard` distance over real values instead of the Boolean SciPy `"jaccard"`.
+- Hit-and-run thinning (`HitAndRunOptions.thinning_distance_metric`) keeps metric names and pooled statistics; it accepts no distance function.
 
 Distance rankings:
 
@@ -804,6 +867,10 @@ A subnormal number is smaller and has fewer significant bits.
   With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
   Each facet edge is divided by its largest entry before its Euclidean norm, so edge lengths such as 1e200 and 1e-200 give unit directions.
   An edge that is zero or not finite raises as a degenerate facet.
+- `compute_affine_rank` in [`convex_hull.py`](src/designoptpy/core/geometry/convex_hull.py) uses the plain offsets `x_i - x_0`, or the length `max - min` for one coordinate.
+  An offset, a length, or a singular value that is not finite gives `None`, the unavailable rank, never a rank that is too low.
+  For example, the row `(0, 0)`, ten rows `(8e307, 0)`, and the row `(0, 8e307)` have finite offsets, but their first singular value exceeds the float64 range.
+  `convex_hull` raises `ValueError` for an unavailable rank and names the float64 range in the message.
 - `region_limit_line_search` in [`regions.py`](src/designoptpy/core/regions.py) uses the plain face distances and the quotient by the direction.
   A face distance on a nonzero direction component, a box-boundary step, or a ray point that is not finite raises.
 

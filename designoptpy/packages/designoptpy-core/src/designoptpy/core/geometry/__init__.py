@@ -22,6 +22,7 @@ from designoptpy.core.geometry.box import (
 from designoptpy.core.geometry.convex_hull import (
     ConvexPolytope,
     HullConsistencyError,
+    compute_affine_rank,
     compute_convex_hull,
     convex_hull,
     find_convex_hull_facet_normal_inside,
@@ -46,6 +47,7 @@ __all__: list[str] = [
     "box_measure",
     "box_volumes",
     "circle_2d",
+    "compute_affine_rank",
     "compute_convex_hull",
     "convex_hull",
     "ellipse_2d",

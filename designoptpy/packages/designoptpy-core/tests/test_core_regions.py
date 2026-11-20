@@ -14,6 +14,7 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.spatial.distance import cdist
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import (
     DistanceMetricError,
@@ -544,6 +545,167 @@ def test_wide_point_path_segments_have_euclidean_length() -> None:
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
     assert set(order) == {0, 1, 2}
     assert_allclose(distances[1:], np.sqrt(1_000.0), atol=1e-12)
+
+
+def _weighted_city_block(first: FloatArray, second: FloatArray) -> FloatArray:
+    """Return the city-block distance with weight 1 on the first and 10 on the second coordinate.
+
+    Parameters
+    ----------
+    first, second : numpy.ndarray
+        Point blocks of shape ``(n_first, 2)`` and ``(n_second, 2)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Distances ``|x1 - y1| + 10 * |x2 - y2|`` of shape ``(n_first, n_second)``.
+    """
+    differences = np.abs(first[:, np.newaxis, :] - second[np.newaxis, :, :])
+    return np.asarray(differences[:, :, 0] + 10.0 * differences[:, :, 1], dtype=np.float64)
+
+
+def test_distance_function_changes_selections_like_a_named_metric() -> None:
+    """Check that every selector accepts a distance function and applies its distances.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The weighted city-block distance ``|x1 - y1| + 10 |x2 - y2|`` makes the second coordinate
+    ten times as long. From the reference ``[0, 0]``, the queries ``[1, 0]``, ``[0, 0.5]``, and
+    ``[0.5, 0.2]`` are at 1, 5, and 2.5, so the farthest-point order is ``[1, 2, 0]``; Euclidean
+    distance gives ``[0, 2, 1]``. For the path through ``[0, 0]``, ``[0, 0.3]``, and ``[1, 0]``,
+    the segments are 3, 1, and 4. The start at row 1 gives the longest segment 3, so the order is
+    ``[1, 0, 2]`` with the segments ``[0, 3, 1]``. For the labels ``[True, False, False]``, the
+    nearest negative row of row 0 is row 1 (distance 1 against 5); Euclidean distance selects
+    row 2 (0.5 against 1). The boundary union with the Euclidean metric marks all three rows.
+
+    Regression: A callable ignored or rejected, or a selection rule changed by the metric form.
+    """
+    assert_array_equal(
+        select_max_distance(
+            [[0.0, 0.0]],
+            [[1.0, 0.0], [0.0, 0.5], [0.5, 0.2]],
+            3,
+            normalize_dimensions=False,
+            metric=_weighted_city_block,
+        ),
+        [1, 2, 0],
+    )
+    assert_array_equal(
+        select_max_distance(
+            [[0.0, 0.0]], [[1.0, 0.0], [0.0, 0.5], [0.5, 0.2]], 3, normalize_dimensions=False
+        ),
+        [0, 2, 1],
+    )
+    order, path = sort_min_distance(
+        [[0.0, 0.0], [0.0, 0.3], [1.0, 0.0]],
+        normalize_dimensions=False,
+        metric=_weighted_city_block,
+    )
+    assert_array_equal(order, [1, 0, 2])
+    assert_allclose(path, [0.0, 3.0, 1.0], rtol=1e-12)
+    samples = [[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]]
+    labels = [True, False, False]
+    assert_array_equal(
+        closest_points_with_different_labels(samples, labels, metric=_weighted_city_block),
+        [True, True, False],
+    )
+    assert_array_equal(closest_points_with_different_labels(samples, labels), [True, False, True])
+    assert_array_equal(
+        boundary_samples(samples, labels, metrics=[_weighted_city_block]), [True, True, False]
+    )
+    assert_array_equal(
+        boundary_samples(samples, labels, metrics=["euclidean", _weighted_city_block]),
+        [True, True, True],
+    )
+
+
+def test_distance_function_results_are_checked() -> None:
+    """Check that the selectors reject wrong shapes, undefined distances, and unused options.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A distance function must return one finite nonnegative distance per pair of rows. A wrong
+    shape cannot be matched to the rows, and NaN or a negative value cannot rank points. Only
+    ``V`` and ``VI`` may come with a distance function, because they belong to named metrics,
+    which ignore them elsewhere too. Any other option would be silently ignored.
+
+    Regression: A malformed distance accepted, or a named-metric option silently dropped.
+    """
+    points = [[0.0, 0.0], [0.0, 0.3], [1.0, 0.0]]
+
+    def transposed(first: FloatArray, second: FloatArray) -> FloatArray:
+        """Return the first column of the transposed distance matrix, a wrong shape.
+
+        Parameters
+        ----------
+        first, second : numpy.ndarray
+            Point blocks of shape ``(n_first, 2)`` and ``(n_second, 2)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            Distances of shape ``(n_second, 1)`` instead of ``(n_first, n_second)``.
+        """
+        return _weighted_city_block(first, second).T[:, :1]
+
+    def negative(first: FloatArray, second: FloatArray) -> FloatArray:
+        """Return the negated weighted city-block distances.
+
+        Parameters
+        ----------
+        first, second : numpy.ndarray
+            Point blocks of shape ``(n_first, 2)`` and ``(n_second, 2)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            Nonpositive values of shape ``(n_first, n_second)``, negative off the diagonal.
+        """
+        return -_weighted_city_block(first, second)
+
+    def undefined(first: FloatArray, second: FloatArray) -> FloatArray:
+        """Return a matrix of NaN values in place of distances.
+
+        Parameters
+        ----------
+        first, second : numpy.ndarray
+            Point blocks of shape ``(n_first, 2)`` and ``(n_second, 2)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            NaN values of shape ``(n_first, n_second)``.
+        """
+        return np.full((first.shape[0], second.shape[0]), np.nan)
+
+    with pytest.raises(ValueError, match=r"shape \(n_first, n_second\)"):
+        sort_min_distance(points, metric=transposed)
+    for invalid in (negative, undefined):
+        with pytest.raises(DistanceMetricError, match="distance function"):
+            sort_min_distance(points, metric=invalid)
+    with pytest.raises(ValueError, match="named metrics"):
+        sort_min_distance(points, metric=_weighted_city_block, distance_options={"p": 3})
+    order, _ = sort_min_distance(
+        points,
+        normalize_dimensions=False,
+        metric=_weighted_city_block,
+        distance_options={"V": [1.0, 1.0]},
+    )
+    assert_array_equal(order, [1, 0, 2])
 
 
 @pytest.mark.parametrize(

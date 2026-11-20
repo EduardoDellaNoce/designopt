@@ -95,6 +95,60 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   A function or adapter can now return `FunctionEvaluation(values, metadata)`. `FunctionEvaluation` moved to
   `designoptpy.core.numdiff` from `designoptpy.point.coefficients`, because core cannot import point; coefficient recovery
   accepts the same record.
+- New function `compute_affine_rank(points)` in `designoptpy.core.geometry`. It returns the number of independent directions
+  that a point set spans, an integer in `[0, d]`, or `None` when an offset or a singular value exceeds the float64 range.
+  The rank counts the singular values of the offsets from the first row above `s_max * (max(n_points, d) * eps)`; one
+  coordinate uses `max - min`. Before, no public function returned the rank; `convex_hull` tested it inline.
+- Result-signal change: `convex_hull` (and with it `compute_convex_hull` and `find_convex_hull_facet_normal_inside`)
+  applies `compute_affine_rank` to the unique rows. Point offsets above the float64 range now raise
+  `ValueError("point offsets exceed the float64 range; rescale the coordinates")`. Before, they raised the misleading rank
+  error "points must span their ambient dimension" (for example for `[[-1e308, 0], [1e308, 0], [0, 1]]` and
+  `[[-1e308], [1e308]]`), after the NumPy `RuntimeWarning` "overflow encountered in subtract"; that warning no longer
+  appears. The rank error now also states the rank. Both errors are `ValueError`. The rank decision changes only for a
+  singular value within one rounding of the tolerance, because the tolerance multiplies `s_max * (max(n, d) * eps)`
+  instead of `(s_max * max(n, d)) * eps`. Reason: one rank rule for the public function and the hull.
+- Result-signal change: above three coordinates, `convex_hull` removes the zero-volume facets of the Qhull triangulation:
+  simplices of a flat face whose unit edges from the first vertex have a rank below `d - 1`. The facet rows of
+  `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` change (48 instead of 58 for the
+  corners of `[0, 1]^4`), and `find_convex_hull_facet_normal_inside` succeeds on hulls with flat faces where it raised
+  "facet 1 is degenerate" before. The measure stays the Qhull measure. `ConvexPolytope.classify` labels and
+  largest-deficit scores change at most at the rounding level, because each removed row repeats the plane of a kept
+  facet. A plane guard raises `HullConsistencyError` if a removed equation row equals no kept row. Variant scores of
+  `ConvexPolytope.facet_deficits` change, because a face no longer counts once per redundant simplex. One to three
+  coordinates: no change. Reason: each facet must define a unique normal. `find_facet_reference_point_normal` uses the
+  same edge and rank test, so these checks pass for every returned facet.
+- `is_in_convex_hull_with_facet_normal` gains two keyword options. `coordinate_range` (default `None`) supplies one finite
+  nonnegative range per coordinate for the inferred tolerance, in place of the range of the facet reference points; a
+  caller that knows the hull points passes their range, so the allowance does not depend on the chosen reference points.
+  It raises `ValueError` together with an explicit `tolerance`, so no input is ignored. `membership_batch_size` (default
+  `None`) bounds the query rows of one deficit batch; the variant policy scores each batch separately, so a custom scorer
+  receives at most that many rows per call. Without the variant score, a batch also holds at most `2**21 // n_facets`
+  rows (at least one), about 16 MiB per float64 matrix. Labels and scores do not depend on the batch size, because each
+  deficit uses the fixed-order projection of its own row and facet. Before, the range always came from the facet
+  references, and one deficit matrix held every query row. An error now names the query row of the whole call also
+  when it occurs in a later batch.
+- Result-signal change: `is_in_convex_hull_with_facet_normal` raises `ValueError` for inputs that define no half-space.
+  Before, a normal row of zeros passed every query at that facet (for example `facet_points=[[0, 0]]`,
+  `inward_normals=[[0, 0]]`, and the query `[[1, 1]]` gave the label true and the score `-5e-323`), and zero facets raised
+  a NumPy `ValueError` with the unrelated message "zero-size array to reduction operation maximum which has no
+  identity". A deficit that is not finite now also raises; only `-inf` can occur, from a large offset and tolerance, and
+  before, such a row was labeled inside with the score `-inf`. Reason: a zero normal defines no half-space, and an
+  overflowing deficit is an arithmetic failure, not a label.
+- Distance functions (custom metrics) in the region selectors. `closest_points_with_different_labels`,
+  `select_max_distance`, `sort_min_distance`, and `prepare_distance_metric` accept a callable `metric(first, second)`
+  that returns the `(n_first, n_second)` distances of two read-only row blocks; `boundary_samples` accepts such callables
+  in `metrics`. The new protocol `designoptpy.core.regions.DistanceFunction` states the contract: each entry depends only
+  on its own two rows, because the block size is not part of the contract. Before, `metric` had to be a SciPy distance
+  name, and a callable raised `ValueError`. A result of another shape raises `ValueError`, and NaN, infinity, or a negative
+  entry raises `DistanceMetricError`. With a distance function, `distance_options` may hold only `V` and `VI`, which it
+  ignores; another key raises `ValueError`. Named metrics and their results do not change. A distance function also covers
+  metrics without a SciPy name, such as a rank correlation distance. Hit-and-run thinning keeps metric names.
+- New function `convert_index_base(is_in_subset, index_query, direction)` and enumeration `IndexBaseDirection` in
+  `designoptpy.core.arrays`. They translate zero-based positions between a full list and the subset that a Boolean mask
+  selects: `"subset-to-full"` through the list of true positions, `"full-to-subset"` through the running count of true
+  entries. A full position outside the subset returns NaN. A query holds positions (shape, order, and repetitions stay) or
+  a Boolean mask over the source list, one query per column; shorter Boolean columns end with NaN padding. A second output
+  marks the converted positions in a Boolean destination mask. Directions are exact names without letter-case folding.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
