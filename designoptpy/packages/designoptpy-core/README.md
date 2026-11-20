@@ -309,6 +309,17 @@ The section "Supported numeric domain" states the radius and `quadratic_form` si
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 
+The affine rank of a point set is the dimension of the smallest affine subspace (a point, a line, a plane, and so on) that contains every point.
+`compute_affine_rank(points)` returns it as an integer in `[0, d]` for `d` coordinates, or `None` when it is unavailable.
+
+- One coordinate: the rank is 1 when `min < max` and 0 otherwise.
+- More coordinates: the rank counts the singular values of the offsets `x_i - x_0` above `s_max * (max(n_points, d) * eps)`, the default tolerance of `numpy.linalg.matrix_rank`.
+  Smaller singular values describe directions that the arithmetic cannot tell apart from zero.
+- The coordinates are not scaled, and the tolerance grows with the row count.
+  Repeated points can therefore lower the rank of a thin set.
+- `convex_hull` applies the rank test to the unique rows, in the lexicographic order of `numpy.unique`.
+  A rank below `d` raises `ValueError` that states the rank.
+
 Consistency checks of `ConvexPolytope`:
 
 - `ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside, within a rounding allowance.
@@ -778,6 +789,10 @@ A subnormal number is smaller and has fewer significant bits.
   With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
   Each facet edge is divided by its largest entry before its Euclidean norm, so edge lengths such as 1e200 and 1e-200 give unit directions.
   An edge that is zero or not finite raises as a degenerate facet.
+- `compute_affine_rank` in [`convex_hull.py`](src/designoptpy/core/geometry/convex_hull.py) uses the plain offsets `x_i - x_0`, or the length `max - min` for one coordinate.
+  An offset, a length, or a singular value that is not finite gives `None`, the unavailable rank, never a rank that is too low.
+  For example, the row `(0, 0)`, ten rows `(8e307, 0)`, and the row `(0, 8e307)` have finite offsets, but their first singular value exceeds the float64 range.
+  `convex_hull` raises `ValueError` for an unavailable rank and names the float64 range in the message.
 - `region_limit_line_search` in [`regions.py`](src/designoptpy/core/regions.py) uses the plain face distances and the quotient by the direction.
   A face distance on a nonzero direction component, a box-boundary step, or a ray point that is not finite raises.
 

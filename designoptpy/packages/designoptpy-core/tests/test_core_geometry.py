@@ -11,6 +11,7 @@ values.
 from __future__ import annotations
 
 import pickle
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -28,6 +29,7 @@ from designoptpy.core.geometry import (
     box_measure,
     box_volumes,
     circle_2d,
+    compute_affine_rank,
     compute_convex_hull,
     convex_hull,
     ellipse_2d,
@@ -821,6 +823,93 @@ def test_facet_indices_reject_raw_noninteger_data(invalid: ArrayLike) -> None:
     """
     with pytest.raises(ValueError, match="facet_indices"):
         find_facet_reference_point_normal([[0, 0], [2, 0], [0, 2]], invalid)
+
+
+@pytest.mark.parametrize(
+    ("points", "expected"),
+    [
+        (np.empty((0, 2)), 0),
+        ([[1.0, 2.0]], 0),
+        ([[0.0], [1.0], [0.5]], 1),
+        ([[2.0], [2.0]], 0),
+        ([[-1e308], [1e308]], None),
+        ([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], 1),
+        ([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], 2),
+        ([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], 2),
+        ([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 3),
+        ([[-1e308, 0.0], [1e308, 0.0]], None),
+        ([[0.0, 0.0]] + 10 * [[8e307, 0.0]] + [[0.0, 8e307]], None),
+        ([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], 1),
+    ],
+    ids=[
+        "no-point",
+        "one-point",
+        "interval",
+        "repeated-value",
+        "overflowing-length",
+        "line",
+        "triangle",
+        "planar-square",
+        "tetrahedron",
+        "overflowing-offset",
+        "overflowing-singular-value",
+        "repeated-point",
+    ],
+)
+def test_affine_rank_counts_independent_point_offsets(
+    points: ArrayLike, expected: int | None
+) -> None:
+    """Check that the affine rank counts the independent offsets or reports them unavailable.
+
+    Parameters
+    ----------
+    points : ArrayLike
+        Point matrix with one point per row.
+    expected : int | None
+        Number of independent directions that the points span, or ``None`` when the offsets
+        or the singular values exceed the float64 range.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The offsets from the first point span the affine subspace of the points: a line through
+    collinear points, a plane through four coplanar corners, and the whole space for a
+    tetrahedron. The length ``2e308`` of ``[-1e308, 1e308]`` overflows. The ten rows
+    ``(8e307, 0)`` have finite offsets, but the first singular value ``sqrt(10) * 8e307`` exceeds
+    the float64 range, so a computed rank would be too low.
+
+    Regression: A rank that ignores overflow, or that counts rounding-level directions.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert compute_affine_rank(points) == expected
+
+
+def test_convex_hull_reports_overflowing_offsets_as_a_range_error() -> None:
+    """Check that a hull of points with overflowing offsets raises a range error.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The offset ``1e308 - (-1e308)`` exceeds the float64 range, so the affine rank of these
+    points is unavailable. They span the plane, so a rank error would misstate the cause.
+
+    Regression: An overflow reported as a rank deficiency.
+    """
+    with pytest.raises(ValueError, match="float64 range"):
+        convex_hull([[-1e308, 0.0], [1e308, 0.0], [0.0, 1.0]])
+    with pytest.raises(ValueError, match="affine rank is 1"):
+        convex_hull([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]])
 
 
 def test_geometry_value_records_compare_exact_array_values() -> None:

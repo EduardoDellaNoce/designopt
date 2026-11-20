@@ -732,6 +732,100 @@ class ConvexPolytope(ImmutableArrayRecord):
         )
 
 
+def compute_affine_rank(points: ArrayLike) -> int | None:
+    """Return the number of independent directions that a point set spans.
+
+    The affine rank is the dimension of the smallest affine subspace (a point, a line, a plane,
+    and so on) that contains every point. A full-dimensional convex hull needs points whose
+    affine rank equals their coordinate count.
+
+    Parameters
+    ----------
+    points : array_like
+        Finite real coordinate matrix of shape ``(n_points, n_dimensions)``, one point per row,
+        with ``n_dimensions >= 1``. Zero rows are allowed.
+
+    Returns
+    -------
+    int or None
+        The affine rank, an integer in ``[0, n_dimensions]``. ``None`` means that the rank is
+        unavailable, because an offset or a singular value exceeds the float64 range. ``None``
+        is never a rank of zero.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not real, not finite, not two-dimensional, or has no column.
+
+    Notes
+    -----
+    Steps:
+
+    1. No point: the rank is 0.
+    2. One coordinate: the length ``max - min`` decides. An infinite length is unavailable.
+       Otherwise the rank is 1 when ``min < max`` and 0 when all points are equal. No tolerance
+       is needed.
+    3. More coordinates: form the offsets ``x_i - x_0`` from the first row and their singular
+       values ``s``. A nonfinite offset or singular value is unavailable. The rank is the count
+       of ``s_k > s_max * (max(n_points, n_dimensions) * eps)``, with the machine epsilon
+       ``eps = numpy.finfo(numpy.float64).eps``.
+
+    Theory: the offsets from any one point span the directions of the affine subspace, so the
+    affine rank equals the matrix rank of the offsets. The singular value decomposition (SVD)
+    computes the singular values with a rounding error of about ``eps * s_max`` times a factor
+    that grows with the matrix size. A smaller singular value describes a direction that the
+    arithmetic cannot tell apart from zero, so it does not count. The tolerance is the default
+    of ``numpy.linalg.matrix_rank``. Its small factor ``max(n_points, n_dimensions) * eps`` is
+    formed first, so a finite ``s_max`` cannot overflow the product.
+
+    Limits:
+
+    - Finite offsets can give an infinite singular value. For example, the row ``(0, 0)``, ten
+      rows ``(8e307, 0)``, and the row ``(0, 8e307)`` have finite offsets, but the first
+      singular value ``sqrt(10) * 8e307`` exceeds the float64 range. The rank would come out
+      too low, so the function returns ``None`` instead.
+    - The tolerance grows with the row count, so repeated points can lower the rank of a thin
+      set. At the tolerance boundary, the choice of the first row can also change the result.
+    - The coordinates are not scaled. Coordinates with strongly different units can hide a
+      small independent direction. Scale the coordinates first when their units differ.
+
+    Examples
+    --------
+    >>> compute_affine_rank([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]])
+    1
+    >>> compute_affine_rank([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    2
+    >>> compute_affine_rank([[-1e308], [1e308]]) is None
+    True
+    """
+
+    samples = as_samples(points, name="points")
+    n_points, dimension = samples.shape
+    if dimension == 0:
+        raise ValueError("points must have at least one coordinate")
+    if n_points == 0:
+        return 0
+    if dimension == 1:
+        # The length max - min can overflow; the check below reports it as unavailable.
+        with np.errstate(over="ignore", invalid="ignore"):
+            length = float(np.max(samples) - np.min(samples))
+        if not np.isfinite(length):
+            return None
+        return 1 if length > 0.0 else 0
+    # An offset or a singular value above the float64 range makes the rank unavailable.
+    with np.errstate(over="ignore", invalid="ignore"):
+        offsets = samples - samples[0]
+        if not np.all(np.isfinite(offsets)):
+            return None
+        singular = np.linalg.svd(offsets, compute_uv=False)
+    if not np.all(np.isfinite(singular)):
+        return None
+    largest = float(np.max(singular))
+    # The small factor comes first, so a finite largest singular value cannot overflow.
+    tolerance = largest * (max(n_points, dimension) * np.finfo(np.float64).eps)
+    return int(np.count_nonzero(singular > tolerance))
+
+
 def convex_hull(points: ArrayLike) -> ConvexPolytope:
     """Construct a convex hull whose points span all coordinate directions.
 
@@ -753,7 +847,9 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     ------
     ValueError
         If points are empty or confined to an affine space with fewer independent directions
-        than coordinate columns.
+        than coordinate columns. The rank test is :func:`compute_affine_rank` on the unique
+        rows; the message states the rank. Also if that rank is unavailable, because the point
+        offsets exceed the float64 range.
     HullConsistencyError
         If Qhull cannot construct a nondegenerate hull, or its facets fail the
         :class:`ConvexPolytope` checks. Rounding in the facet computation causes both failures
@@ -772,10 +868,13 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     samples = as_samples(points)
     if samples.shape[0] == 0 or samples.shape[1] == 0:
         raise ValueError("points must be nonempty")
-    unique = np.unique(samples, axis=0)
     dimension = samples.shape[1]
-    if np.linalg.matrix_rank(unique - unique[0]) < dimension:
-        raise ValueError("points must span their ambient dimension")
+    # The unique rows keep repeated points from lowering the rank of a thin set.
+    rank = compute_affine_rank(np.unique(samples, axis=0))
+    if rank is None:
+        raise ValueError("point offsets exceed the float64 range; rescale the coordinates")
+    if rank < dimension:
+        raise ValueError(f"points must span their ambient dimension; their affine rank is {rank}")
     if dimension == 1:
         lower_index = int(np.argmin(samples[:, 0]))
         upper_index = int(np.argmax(samples[:, 0]))

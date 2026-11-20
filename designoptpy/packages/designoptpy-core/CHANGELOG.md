@@ -82,6 +82,18 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   dimensions. It bounds the rounding error `gamma_(d+1)` of the facet projection, so a query exactly on a facet plane stays inside
   in every dimension. Labels with `d <= 8` do not change; for `d >= 9`, a query within the wider tolerance of a facet is now inside.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
+- New function `compute_affine_rank(points)` in `designoptpy.core.geometry`. It returns the number of independent directions
+  that a point set spans, an integer in `[0, d]`, or `None` when an offset or a singular value exceeds the float64 range.
+  The rank counts the singular values of the offsets from the first row above `s_max * (max(n_points, d) * eps)`; one
+  coordinate uses `max - min`. Before, no public function returned the rank; `convex_hull` tested it inline.
+- Result-signal change: `convex_hull` (and with it `compute_convex_hull` and `find_convex_hull_facet_normal_inside`)
+  applies `compute_affine_rank` to the unique rows. Point offsets above the float64 range now raise
+  `ValueError("point offsets exceed the float64 range; rescale the coordinates")`. Before, they raised the misleading rank
+  error "points must span their ambient dimension" (for example for `[[-1e308, 0], [1e308, 0], [0, 1]]` and
+  `[[-1e308], [1e308]]`), after the NumPy `RuntimeWarning` "overflow encountered in subtract"; that warning no longer
+  appears. The rank error now also states the rank. Both errors are `ValueError`. The rank decision changes only for a
+  singular value within one rounding of the tolerance, because the tolerance multiplies `s_max * (max(n, d) * eps)`
+  instead of `(s_max * max(n, d)) * eps`. Reason: one rank rule for the public function and the hull.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
