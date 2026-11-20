@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Truss figures and component panels
+
+- Interface change: `TrussPlotOptions` gains four fields. A struct literal that lists every field must add them or
+  end with `..TrussPlotOptions::default()`.
+- Add `TrussLineStyle { color, linewidth, linestyle }` and the `TrussPlotOptions` fields `truss_options`,
+  `undeformed_options`, and `deformed_options` (default: every field `None`, no change). For each field, the layer
+  option wins over `truss_options`, which wins over the layer default. The displayed truss defaults to `BLUE` (or the
+  response colors), area-scaled widths, and solid lines; with a displacement, the undeformed reference defaults to
+  `PHASE_COLOR`, 1.2 pixels, and dashed lines. `deformed_options` is used only with a displacement.
+  With responses, members with a finite response keep their response colors, and the style color applies only to
+  the reference. An explicit width replaces the area-scaled widths of its layer and, on the displayed truss, removes
+  the area keys. The legend keys copy the effective styles. In a 3D scene the pattern also sets the draw order:
+  dashed segments are references, drawn before the data. DesignOptPy `plot_truss_deformation` has the same option
+  names and precedence.
+- Add `TrussTextStyle { fontsize, color, bbox }` and `TrussPlotOptions::bar_number_options` (default 12 pixels,
+  `NEUTRAL_COLOR`, white chip; no change). It styles the member numbers in 2D and in 3D scenes. Without the chip,
+  the text has no box and no halo. The 3D label overlap test uses the styled font size.
+- Validation: a style line width outside (0,32] is an input error ("truss line width must lie in (0,32]"), and a
+  member-number font size outside (0,64] is an input error ("truss label font size must lie in (0,64]").
+- Add `LinePattern::as_str` and `LinePattern::from_name` with the exact names `"solid"`, `"dashed"`, and `"dotted"`
+  (no case folding, no aliases), the names that the Python interface shares.
+- Result signal: none. `TrussPlotOptions::default()` draws the same SVG text as before; `plotted`, `skipped`, and
+  the count notes do not change.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

@@ -1,0 +1,260 @@
+//! Truss diagram layer and label styles override defaults in a fixed precedence.
+//! The stroke pattern names that cross the Python interface read back exactly.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::collections::BTreeMap;
+
+use designopt_plotting::{
+    Camera3d, DesignOptError, LinePattern, PlotOptions, SvgPlot, TrussData, TrussLineStyle,
+    TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+};
+use ndarray::{Array2, array};
+
+/// Node rows of the fixture: a two-member truss in the plane.
+fn fixture_nodes() -> Array2<f64> {
+    array![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]]
+}
+
+/// Displacement rows of the fixture, matching [`fixture_nodes`].
+fn fixture_displacement() -> Array2<f64> {
+    array![[0.0, 0.0], [0.0, 0.2], [0.0, 0.5]]
+}
+
+/// Borrow the fixture: members `[0,1]` and `[1,2]`, unequal areas 1 and 2, the displacement, and
+/// no responses.
+fn fixture<'a>(nodes: &'a Array2<f64>, displacement: &'a Array2<f64>) -> TrussData<'a> {
+    TrussData {
+        nodes: nodes.view(),
+        members: &[[0, 1], [1, 2]],
+        areas: Some(&[1.0, 2.0]),
+        responses: None,
+        displacement: Some(displacement.view()),
+    }
+}
+
+/// Parse the complete SVG document and return the attributes of every element called `name`.
+/// Malformed XML fails the test.
+fn elements(plot: &SvgPlot, name: &str) -> Vec<BTreeMap<String, String>> {
+    let mut reader = quick_xml::Reader::from_str(&plot.svg);
+    let mut found = Vec::new();
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) => {
+                if tag.name().as_ref() == name.as_bytes() {
+                    found.push(
+                        tag.attributes()
+                            .map(|attribute| {
+                                let attribute = attribute.unwrap();
+                                (
+                                    std::str::from_utf8(attribute.key.as_ref())
+                                        .unwrap()
+                                        .to_owned(),
+                                    std::str::from_utf8(&attribute.value).unwrap().to_owned(),
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Return whether `element` carries every attribute of `expected` with the expected value.
+fn has(element: &BTreeMap<String, String>, expected: &[(&str, &str)]) -> bool {
+    expected
+        .iter()
+        .all(|(key, value)| element.get(*key).is_some_and(|found| found == value))
+}
+
+/// A layer field wins over the shared field, which wins over the layer default, on 2D axes and
+/// in a 3D scene.
+///
+/// Fixture: the two-member truss with a displacement and unequal areas. The shared color is
+/// `#112233`; the undeformed layer sets `#223344` and a dotted pattern; the deformed layer sets
+/// a 5-pixel width. The undeformed reference must be `#223344` and dotted ("1.5 3"), at the
+/// default reference width of 1.2 pixels. The deformed members must be `#112233` at 5 pixels
+/// ("5.00" on 2D axes, "5" in the scene). The default blue `#4477aa` must not appear, and the
+/// "smallest area" key must be absent, because the explicit width replaces the area widths.
+/// Regression: a layer option that does not override the shared option, a shared option that
+/// does not reach both layers, or area keys that describe widths no longer drawn.
+#[test]
+fn layer_styles_override_shared_and_default_styles() {
+    let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
+    let mut style = TrussPlotOptions {
+        truss_options: TrussLineStyle {
+            color: Some([0x11, 0x22, 0x33]),
+            ..TrussLineStyle::default()
+        },
+        undeformed_options: TrussLineStyle {
+            color: Some([0x22, 0x33, 0x44]),
+            linestyle: Some(LinePattern::Dotted),
+            ..TrussLineStyle::default()
+        },
+        deformed_options: TrussLineStyle {
+            linewidth: Some(5.0),
+            ..TrussLineStyle::default()
+        },
+        ..TrussPlotOptions::default()
+    };
+    for (camera, member_width) in [(None, "5.00"), (Some(Camera3d::default()), "5")] {
+        style.camera = camera;
+        let plot = truss_diagnostic_svg(
+            &fixture(&nodes, &displacement),
+            &style,
+            &PlotOptions::default(),
+        )
+        .unwrap();
+        let paths = elements(&plot, "path");
+        assert!(
+            paths.iter().any(|path| has(
+                path,
+                &[
+                    ("stroke", "#223344"),
+                    ("stroke-dasharray", "1.5 3"),
+                    ("stroke-width", "1.2"),
+                ]
+            )),
+            "styled undeformed reference missing"
+        );
+        assert!(
+            paths.iter().any(|path| has(
+                path,
+                &[
+                    ("stroke", "#112233"),
+                    ("stroke-width", member_width),
+                    ("stroke-linecap", "round"),
+                ]
+            )),
+            "styled deformed members missing"
+        );
+        assert!(
+            paths
+                .iter()
+                .all(|path| path.get("stroke").is_none_or(|color| color != "#4477aa")),
+            "a default blue line remains"
+        );
+        assert!(!plot.svg.contains("smallest area"));
+    }
+}
+
+/// `bar_number_options` sets the font size, the color, and the chip of the member numbers, on 2D
+/// axes and in a 3D scene.
+///
+/// Fixture: the two-member truss with member numbers at 16 pixels in `#223344` without a chip.
+/// Exactly two `<text>` elements must carry both `font-size="16"` and `fill="#223344"` (3D axis
+/// names also use `font-size="16"`, so both attributes are checked on one element). These texts
+/// must have no halo (`stroke`), and no chip `<rect>` with `fill-opacity="0.92"` may appear.
+/// Regression: label styles ignored in 2D or in 3D scenes.
+#[test]
+fn bar_number_style_sets_size_color_and_chip() {
+    let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
+    let mut style = TrussPlotOptions {
+        member_numbers: true,
+        bar_number_options: TrussTextStyle {
+            fontsize: Some(16.0),
+            color: Some([0x22, 0x33, 0x44]),
+            bbox: false,
+        },
+        ..TrussPlotOptions::default()
+    };
+    for camera in [None, Some(Camera3d::default())] {
+        style.camera = camera;
+        let plot = truss_diagnostic_svg(
+            &fixture(&nodes, &displacement),
+            &style,
+            &PlotOptions::default(),
+        )
+        .unwrap();
+        let numbers: Vec<_> = elements(&plot, "text")
+            .into_iter()
+            .filter(|text| has(text, &[("font-size", "16"), ("fill", "#223344")]))
+            .collect();
+        assert_eq!(numbers.len(), 2);
+        assert!(numbers.iter().all(|text| !text.contains_key("stroke")));
+        assert!(
+            !elements(&plot, "rect")
+                .iter()
+                .any(|rect| has(rect, &[("fill-opacity", "0.92")]))
+        );
+    }
+}
+
+/// Style widths outside (0,32] and member-number font sizes outside (0,64] are input errors.
+///
+/// Fixture: the two-member truss. Each line width 0, 33, and NaN is tried in each of the three
+/// line styles; each font size 0, 64.5, and NaN is tried in `bar_number_options`. Every case must
+/// return `InvalidInput` with the documented message.
+/// Regression: invalid SVG attributes.
+#[test]
+fn invalid_truss_styles_are_input_errors() {
+    let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
+    let data = fixture(&nodes, &displacement);
+    let width_message = "truss line width must lie in (0,32]";
+    for width in [0.0, 33.0, f64::NAN] {
+        let line = TrussLineStyle {
+            linewidth: Some(width),
+            ..TrussLineStyle::default()
+        };
+        for style in [
+            TrussPlotOptions {
+                truss_options: line.clone(),
+                ..TrussPlotOptions::default()
+            },
+            TrussPlotOptions {
+                undeformed_options: line.clone(),
+                ..TrussPlotOptions::default()
+            },
+            TrussPlotOptions {
+                deformed_options: line.clone(),
+                ..TrussPlotOptions::default()
+            },
+        ] {
+            let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+            assert!(
+                matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == width_message),
+                "width {width}: {result:?}"
+            );
+        }
+    }
+    for size in [0.0, 64.5, f64::NAN] {
+        let style = TrussPlotOptions {
+            member_numbers: true,
+            bar_number_options: TrussTextStyle {
+                fontsize: Some(size),
+                ..TrussTextStyle::default()
+            },
+            ..TrussPlotOptions::default()
+        };
+        let result = truss_diagnostic_svg(&data, &style, &PlotOptions::default());
+        assert!(
+            matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "truss label font size must lie in (0,64]"),
+            "font size {size}: {result:?}"
+        );
+    }
+}
+
+/// The three stroke pattern names read back to their patterns, and other spellings are rejected.
+///
+/// Fixture: `"solid"`, `"dashed"`, and `"dotted"`, and the near misses `"Solid"`, `"--"`, and `""`.
+/// Regression: a name that does not round-trip through `as_str` and `from_name`, or case folding
+/// and aliases that the shared interface names do not allow.
+#[test]
+fn line_pattern_names_round_trip_exactly() {
+    for (name, pattern) in [
+        ("solid", LinePattern::Solid),
+        ("dashed", LinePattern::Dashed),
+        ("dotted", LinePattern::Dotted),
+    ] {
+        assert_eq!(pattern.as_str(), name);
+        assert_eq!(LinePattern::from_name(name), Some(pattern));
+    }
+    for name in ["Solid", "--", ""] {
+        assert_eq!(LinePattern::from_name(name), None);
+    }
+}

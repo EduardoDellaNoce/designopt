@@ -668,6 +668,9 @@ pub(crate) fn halo_text(
     .unwrap();
 }
 
+/// Font size, in pixels, of annotation labels on chips, such as member numbers.
+pub(crate) const LABEL_FONT_SIZE: f64 = 12.0;
+
 /// Draw text centered on a screen point over an opaque white chip (a small rounded box), in a
 /// darker shade of `color` for light colors. The chip hides the line under the text, so a line
 /// does not show between the characters, as it would with a halo around the glyphs only.
@@ -677,9 +680,28 @@ pub(crate) fn label_chip(svg: &mut String, x: f64, y: f64, text: &str, color: [u
     let height = size + 3.0;
     write!(
         svg,
-        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" rx=\"3\" fill=\"#ffffff\" fill-opacity=\"0.92\"/><text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{size}\" fill=\"{}\">{text}</text>",
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" rx=\"3\" fill=\"#ffffff\" fill-opacity=\"0.92\"/>",
         x - width / 2.0,
         y - height / 2.0,
+    )
+    .unwrap();
+    centered_label(svg, x, y, text, color, size);
+}
+
+/// Draw text centered on a screen point without a chip or a halo, in a darker shade of `color`
+/// (channels scaled by 0.6) for light colors. `text` is escaped markup; `size` is the font size
+/// in pixels. The baseline sits 0.35 font sizes below `y`, so the text is centered vertically.
+pub(crate) fn centered_label(
+    svg: &mut String,
+    x: f64,
+    y: f64,
+    text: &str,
+    color: [u8; 3],
+    size: f64,
+) {
+    write!(
+        svg,
+        "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{size}\" fill=\"{}\">{text}</text>",
         y + size * 0.35,
         rgb(if is_light_color(color) {
             crate::style::darker_color(color, 0.6)

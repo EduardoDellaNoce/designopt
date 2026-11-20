@@ -568,7 +568,11 @@ pub fn truss_svg(
                 text: format!("deformed, displacement × {}", number(deformation_scale)),
                 // The key copies the member colors: a ramp for colored members, else blue.
                 handle: if member_values.is_some() {
-                    Handle::Ramp { map, width: 3.0 }
+                    Handle::Ramp {
+                        map,
+                        width: 3.0,
+                        dash: None,
+                    }
                 } else {
                     Handle::Line {
                         color: BLUE,

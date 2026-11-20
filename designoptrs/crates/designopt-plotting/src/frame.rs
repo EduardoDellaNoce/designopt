@@ -64,8 +64,13 @@ pub(crate) enum Handle {
     OutlinedMarker { color: [u8; 3], shape: Shape },
     /// A marker with a vertical error bar, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
-    /// A line in three tones of a color map, for lines colored by value, such as truss members.
-    Ramp { map: ColorMap, width: f64 },
+    /// A line in three tones of a color map, for lines colored by value, such as truss members,
+    /// with an optional dash pattern.
+    Ramp {
+        map: ColorMap,
+        width: f64,
+        dash: Option<&'static str>,
+    },
     /// A near-black ring around an empty center, for samples marked by a ring.
     Ring,
     /// An unfilled rectangle outline, for box overlays, solid or dashed as drawn.
@@ -1289,13 +1294,15 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             )
             .unwrap();
         }
-        Handle::Ramp { map, width } => {
+        Handle::Ramp { map, width, dash } => {
             for (i, fraction) in [0.1, 0.5, 0.9].into_iter().enumerate() {
                 write!(
                     svg,
-                    "<path d=\"M{:.2},{middle:.2}h10\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"/>",
+                    "<path d=\"M{:.2},{middle:.2}h10\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                     x + 10.0 * i as f64,
-                    hex(map.color(fraction))
+                    hex(map.color(fraction)),
+                    dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
+                        .unwrap_or_default()
                 )
                 .unwrap();
             }

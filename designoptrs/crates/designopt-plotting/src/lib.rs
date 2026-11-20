@@ -52,7 +52,9 @@ pub use scene::{
     Triangle3d, isosurface_scene, scene3d_svg,
 };
 use std::io::Write as _;
-pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
+pub use truss_diagnostic::{
+    TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+};
 
 /// Linear Cartesian plot appearance and resource limits.
 #[derive(Clone, Debug)]

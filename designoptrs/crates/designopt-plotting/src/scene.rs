@@ -84,6 +84,31 @@ impl LinePattern {
             Self::Dotted => Some("1.5 3"),
         }
     }
+
+    /// Return the interface name of the pattern: `"solid"`, `"dashed"`, or `"dotted"`.
+    ///
+    /// Input: the pattern. Output: its exact name, which DesignOptPy and the bindings share.
+    /// [`LinePattern::from_name`] reads the name back.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dashed => "dashed",
+            Self::Dotted => "dotted",
+        }
+    }
+
+    /// Return the pattern of an exact interface name.
+    ///
+    /// Input: `"solid"`, `"dashed"`, or `"dotted"`. Output: the pattern, or `None` for any other
+    /// text. The match is exact: it does no case folding and accepts no alias such as `"--"`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "solid" => Some(Self::Solid),
+            "dashed" => Some(Self::Dashed),
+            "dotted" => Some(Self::Dotted),
+            _ => None,
+        }
+    }
 }
 
 /// One triangle with a constant face color.
@@ -284,21 +309,67 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Intersecting triangles can have imperfect occlusion.
 /// No perspective, hidden-surface proof, or inferred numerical feasibility is claimed.
 pub fn scene3d_svg(scene: &Scene3d, camera: &Camera3d, options: &PlotOptions) -> Result<SvgPlot> {
-    render_scene(scene, camera, options, Vec::new(), None, "", None)
+    render_scene(scene, camera, options, SceneRenderExtras::default())
 }
 
-/// Draw a scene with extra legend entries, an optional color key, an optional escaped note that
-/// follows the camera note, and an optional count note that replaces the note of the scene
-/// primitives. See [`scene3d_svg`] for the drawing rules.
+/// Crate-private additions to a scene figure that [`scene3d_svg`] leaves at their defaults.
+///
+/// Figure functions that build a scene, such as `truss_diagnostic_svg`, use these fields to add
+/// their own legend, color key, notes, and label style. The defaults draw the plain scene.
+pub(crate) struct SceneRenderExtras {
+    /// Legend entries drawn before the entries of `Scene3d::legend`. Default: none.
+    pub(crate) legend: Vec<LegendEntry>,
+    /// Optional color key beside the scene. Default: none.
+    pub(crate) colorbar: Option<Colorbar>,
+    /// Escaped note that follows the camera note. Default: empty, which adds nothing.
+    pub(crate) extra_note: String,
+    /// Count note that replaces the note of the scene primitives. Default: none, which keeps it.
+    pub(crate) count_note: Option<String>,
+    /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
+    /// uses it. Default: [`crate::diagnostic::LABEL_FONT_SIZE`] (12 pixels).
+    pub(crate) label_font_size: f64,
+    /// Text color of the scene labels. A light color is drawn with its channels scaled by 0.6.
+    /// Default: [`crate::style::NEUTRAL_COLOR`].
+    pub(crate) label_color: [u8; 3],
+    /// Draw a white chip (rounded box, opacity 0.92) behind each label. Without the chip, the
+    /// text has no box and no halo. Default: true.
+    pub(crate) label_chip: bool,
+}
+
+impl Default for SceneRenderExtras {
+    /// Add no legend, color key, or note, and draw 12-pixel neutral grey labels on white chips.
+    fn default() -> Self {
+        Self {
+            legend: Vec::new(),
+            colorbar: None,
+            extra_note: String::new(),
+            count_note: None,
+            label_font_size: crate::diagnostic::LABEL_FONT_SIZE,
+            label_color: crate::style::NEUTRAL_COLOR,
+            label_chip: true,
+        }
+    }
+}
+
+/// Draw a scene with the additions of `extras`: extra legend entries, an optional color key, an
+/// optional escaped note that follows the camera note, an optional count note that replaces the
+/// note of the scene primitives, and the label text style. See [`scene3d_svg`] for the drawing
+/// rules.
 pub(crate) fn render_scene(
     scene: &Scene3d,
     camera: &Camera3d,
     options: &PlotOptions,
-    legend: Vec<LegendEntry>,
-    colorbar: Option<Colorbar>,
-    extra_note: &str,
-    count_note: Option<String>,
+    extras: SceneRenderExtras,
 ) -> Result<SvgPlot> {
+    let SceneRenderExtras {
+        legend,
+        colorbar,
+        extra_note,
+        count_note,
+        label_font_size,
+        label_color,
+        label_chip,
+    } = extras;
     options.validate()?;
     if !camera.azimuth.is_finite() || !camera.elevation.is_finite() || camera.elevation.abs() > 90.0
     {
@@ -530,7 +601,7 @@ pub(crate) fn render_scene(
     );
     if !extra_note.is_empty() {
         note.push_str("; ");
-        note.push_str(extra_note);
+        note.push_str(&extra_note);
     }
     // One screen scale in both directions preserves angles and the projected shape.
     // Point keys copy the drawn point size (the median radius of the finite points); scene
@@ -727,7 +798,8 @@ pub(crate) fn render_scene(
             }
             Primitive::Label(p, label) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
-                let half = crate::frame::text_width(&escape(&label.text), 12.0) / 2.0 + 4.0;
+                let half =
+                    crate::frame::text_width(&escape(&label.text), label_font_size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross.
@@ -749,22 +821,34 @@ pub(crate) fn render_scene(
                     px += dx * (half + 5.0);
                     py += dy * 12.0;
                 }
-                // A label that would overlap an earlier label is left out and counted.
+                // A label that would overlap an earlier label is left out and counted. The test
+                // uses the label font size: a label box is about one font size high.
                 if placed.iter().any(|&(x, y, w): &(f64, f64, f64)| {
-                    (x - px).abs() < w + half && (y - py).abs() < 13.0
+                    (x - px).abs() < w + half && (y - py).abs() < label_font_size + 1.0
                 }) {
                     hidden += 1;
                     continue;
                 }
                 placed.push((px, py, half));
-                crate::diagnostic::label_chip(
-                    &mut canvas.svg,
-                    px,
-                    py,
-                    &escape(&label.text),
-                    crate::style::NEUTRAL_COLOR,
-                    12.0,
-                );
+                if label_chip {
+                    crate::diagnostic::label_chip(
+                        &mut canvas.svg,
+                        px,
+                        py,
+                        &escape(&label.text),
+                        label_color,
+                        label_font_size,
+                    );
+                } else {
+                    crate::diagnostic::centered_label(
+                        &mut canvas.svg,
+                        px,
+                        py,
+                        &escape(&label.text),
+                        label_color,
+                        label_font_size,
+                    );
+                }
             }
         }
     }
