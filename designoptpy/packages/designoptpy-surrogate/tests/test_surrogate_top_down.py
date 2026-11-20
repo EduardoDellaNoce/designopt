@@ -582,6 +582,78 @@ def test_top_down_stops_after_an_empty_requested_round_only_on_request(
     assert route_options["stop_without_progress"] is stop_without_progress
 
 
+@pytest.mark.parametrize("stop_without_progress", [False, True])
+@pytest.mark.parametrize("retain_trace", [True, False])
+def test_top_down_counts_requested_rounds_also_without_a_trace(
+    retain_trace: bool,
+    stop_without_progress: bool,
+) -> None:
+    """Every round that calls a strategy counts, with or without a retained trace.
+
+    Parameters
+    ----------
+    retain_trace : bool
+        Trace option of the run under test.
+    stop_without_progress : bool
+        Stop option of the run under test.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Exploration runs every second round, so rounds 1, 3, and 5 call no strategy. Each
+    exploration round requests the interval and the upper exterior of the limit 0.5,
+    so it pops two scripted designs. Rounds 2 and 6 find novel designs, and round 4
+    proposes the known designs again. Without the stop, rounds 2, 4, and 6 call the
+    strategy and rounds 2 and 6 update the model. With the stop, the run ends after
+    round 4, so two rounds requested proposals and one updated the model. A run
+    without a trace keeps no records, so only the counters show the requests.
+
+    Regression: Prevent the counter from skipping empty requested rounds, from counting
+    the rounds that the cadences skip, or from depending on trace retention.
+    """
+    proposals = {2: [0.1, 0.2], 4: [0.1, 0.2], 6: [0.8, 0.9]}
+
+    def explore(request: CandidateRequest) -> CandidateSelection:
+        """Return the next scripted design of the requested round.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Candidate request; only its round number selects the design.
+
+        Returns
+        -------
+        CandidateSelection
+            One scripted design of that round.
+        """
+        return CandidateSelection(np.array([[proposals[request.iteration].pop(0)]]))
+
+    result = train_top_down(
+        CoordinateSurrogate,
+        response,
+        np.array([[0.5]]),
+        UNIT_BOX,
+        upper_limits=0.5,
+        iterations=6,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=2,
+        exploration_strategy=explore,
+        stop_without_progress=stop_without_progress,
+        retain_trace=retain_trace,
+    )
+    assert (result.proposal_rounds, result.completed_rounds) == (
+        (2, 1) if stop_without_progress else (3, 2)
+    )
+    if retain_trace:
+        assert result.proposal_rounds == len(result.iterations)
+    else:
+        assert result.iterations == ()
+
+
 def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     """A mapping that returns +Inf for one new design trains on the other rows.
 

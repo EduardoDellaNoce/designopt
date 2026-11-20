@@ -566,7 +566,9 @@ Learning results retain `evaluated_rows`, `model_fits`, `completed_rounds`, `sto
 - `evaluated_rows` counts only rows evaluated in the current call, including initialization. Resumed observations are not charged again.
 - `completed_rounds` counts the rounds that evaluated at least one design and updated the model, in every trainer.
   A round that requested designs but evaluated none keeps its record in the trace, where it shows what was requested, but it does not count.
-- `train_active` also reports `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+- `train_active` and the top-down trainers also report `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+  In `train_top_down` and `train_top_down_mapping`, `proposal_rounds` counts every round that called at least one candidate strategy, also without a retained trace.
+  A round that the cadences skip calls no strategy and makes no record, so it does not count. With a retained trace, `proposal_rounds` equals `len(result.iterations)`.
 - `elapsed_seconds` is the wall-clock time of the whole call, including initialization, measured with `time.perf_counter`.
 - `effective_options` is an immutable `LearningRunOptions` record.
   It holds the effective budgets, candidate count, repetition policy, trace retention, initial random-generator state, and route options.

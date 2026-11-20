@@ -1573,6 +1573,12 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     the model, also when the trace is not retained. A round that requested proposals
     but evaluated none keeps its record in ``iterations`` but does not count. The run
     continues after it unless ``stop_without_progress`` is true.
+    ``proposal_rounds`` counts every round that called at least one candidate strategy,
+    also when the trace is not retained. It includes the rounds that evaluated nothing.
+    It excludes the rounds that the cadences skip, because such a round calls no
+    strategy and makes no record. With ``retain_trace=True`` it therefore equals
+    ``len(iterations)``, and ``proposal_rounds - completed_rounds`` is the number of
+    requesting rounds that found no novel design.
     ``stop_reason`` names the rule that stopped the run.
     ``elapsed_seconds`` is the wall-clock time of the whole call, including
     initialization and, for :func:`train_top_down_mapping`, initial sampling. It is None
@@ -1622,6 +1628,9 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
         Effective shared stop controls and route options.
     completed_rounds : int, default=0
         Rounds that evaluated at least one design and updated the model.
+    proposal_rounds : int, default=0
+        Rounds that called at least one candidate strategy, with or without a novel
+        design. Zero when the run received no initial design.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
@@ -1654,6 +1663,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
+    proposal_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: TopDownIteration | None = None
     elapsed_seconds: float | None = None
@@ -1774,8 +1784,9 @@ def train_top_down(
     -------
     TopDownActiveLearningResult
         Final model, complete training matrices, and normalized limits. It also holds the
-        initial random number generator (RNG) state, effective controls, completed round
-        count, stop reason, elapsed wall-clock time, and optionally retained records.
+        initial random number generator (RNG) state, effective controls, the completed
+        and proposal round counts, stop reason, elapsed wall-clock time, and optionally
+        retained records.
 
     Raises
     ------
@@ -1953,6 +1964,8 @@ def train_top_down(
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
+    # Rounds that call a strategy, counted also without a retained trace.
+    proposal_rounds = 0
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
@@ -1964,6 +1977,7 @@ def train_top_down(
             progress.warning("No candidate request scheduled. Skipping iteration %d.", iteration)
             continue
         progress.report("Starting iteration %d...", iteration)
+        proposal_rounds += 1
         # Every request of this round shares the model and the ledger.
         request = functools.partial(
             CandidateRequest,
@@ -2160,6 +2174,7 @@ def train_top_down(
         model_fits=fits,
         effective_options=effective,
         completed_rounds=history.completed_rounds,
+        proposal_rounds=proposal_rounds,
         evaluation_ledger=known,
         final_checkpoint=history.final_checkpoint,
         elapsed_seconds=time.perf_counter() - started,

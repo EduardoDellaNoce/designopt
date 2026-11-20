@@ -428,3 +428,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   update history; the test error of the measurement was 0.0061 instead of 0.0053. A Generator `rng` does not advance at
   a warm-started update. `fit` and the `fit_failures` rule do not change. The default `update` still refits through
   `fit`, so a subclass override of `fit` applies; a warm-started `update` does not call `fit`.
+
+### Active learning and hyperparameter search (P14)
+
+- `TopDownActiveLearningResult.proposal_rounds` (new, default 0): the rounds of `train_top_down` and
+  `train_top_down_mapping` that called at least one candidate strategy. Before, the top-down result reported only
+  `completed_rounds`, so a round that requested proposals but found no novel design was visible only in a retained
+  trace. The count includes such rounds, excludes the rounds that the cadences skip (they call no strategy and make no
+  record), and does not depend on `retain_trace`. With a retained trace it equals `len(iterations)`. DesignOptRs
+  `LearningWorkflowResult::proposal_rounds` has the same meaning.
