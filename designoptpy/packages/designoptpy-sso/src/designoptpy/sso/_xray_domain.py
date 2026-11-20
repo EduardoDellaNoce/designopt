@@ -207,9 +207,9 @@ class XRayDomain:
         with a notable fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.
         With a sampler that only draws from the generator, the samples and the markers stay
-        the same for both marker criteria. Tradeoffs: the samples
-        of all evaluated pairs are in memory at once. The pairs complete together after the
-        last batch, so progress reports them then. Threads over pairs are not offered: Python
+        the same for both marker criteria. Tradeoffs: the samples of all evaluated pairs are
+        in memory at once. The pairs complete together after the last batch, so progress
+        reports them then. Threads over pairs are not offered: Python
         threads share the interpreter lock, and an evaluator without
         ``clone_configuration`` would be shared between threads. A computation choice, not
         an input: a change of this option leaves every retained result current. A model

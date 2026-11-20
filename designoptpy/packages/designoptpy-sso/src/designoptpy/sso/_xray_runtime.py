@@ -936,9 +936,9 @@ class XRaySession:
         derives from the initial state of ``rng``
         (:func:`designoptpy.sso._projection.marker_generator`). The marker draws do not
         advance ``rng``, so the samples do not depend on the criterion. ``None`` computes with
-        ``"worst"``. The result records the
-        criterion and ``batch_across_pairs`` in ``evaluation_options``, so the recorded
-        options and the initial generator state repeat the computation.
+        ``"worst"``. The result records the criterion and ``batch_across_pairs`` in
+        ``evaluation_options``, so the recorded options and the initial generator state
+        repeat the computation.
 
         Quantity activation is a labeling decision, not a model result. The records keep the
         raw deficits, so an inactive quantity keeps its finite margin for inspection and

@@ -1667,9 +1667,9 @@ def evaluate_selective_projection(
         Tradeoffs: the retained metadata of a pair is a row slice of the combined
         evaluation: known numeric arrays are sliced, and ``source_row_indices`` gives the
         rows of the combined batch. ``source_evaluation_metadata`` is one read-only record
-        whose ``metadata``
-        field holds the combined metadata. Every pair refers to the same record, so the
-        combined metadata is retained once. The rows of all pairs are in memory at once.
+        whose ``metadata`` field holds the combined metadata. Every pair refers to the same
+        record, so the combined metadata is retained once. The rows of all pairs are in
+        memory at once.
         Supplied ``design_samples`` ignore this option.
 
     maximum_evaluation_batch_size : int
