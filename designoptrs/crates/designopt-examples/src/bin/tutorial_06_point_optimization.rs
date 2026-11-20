@@ -1,23 +1,33 @@
 //! Minimize a convex quadratic with steepest descent and a line search, and inspect a budget-limited search.
 //! Steepest descent moves along the negative gradient. A line search then selects how far to move.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
-//! A plain run saves its console lines and `point_history.svg` in a new run folder below `RESULTS`,
-//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! A plain run saves its console lines, `point_history.svg`, and the result dashboard `dashboard.svg`
+//! in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show` to keep the
+//! viewer closed, or `--no-save` to write no file.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::{HistoryLine, HistoryOrder, PlotOptions, history_xy_svg};
+use designopt_plotting::{
+    GradientArrow, HistoryLine, HistoryOrder, LandscapeData, PlotOptions, PointHistoryData,
+    PointResultData, PointResultPlotOptions, history_xy_svg, point_optimization_results_svg,
+};
+use designopt_point::differentiation::finite_difference_gradient;
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
-use designopt_point::{PatternSearchOptions, PointBounds, pattern_search};
-use ndarray::{ArrayView1, array};
+use designopt_point::trajectory::RetainedTrajectory;
+use designopt_point::{
+    CoordinateControl, DEFAULT_GRADIENT_STEP, PatternSearchOptions, PointBounds, pattern_search,
+};
+use ndarray::{Array1, Array2, ArrayView1, array};
 
 /// Minimize squared distance to `[1, -2]` in finite dimensionless bounds.
 /// Print convergence, feasibility, stationarity evidence, and actual work separately.
 /// The search starts at `[4, 3]` in `[-5, 5]^2` and allows 40 iterations, as the Python lesson does.
 /// A one-call pattern-search result demonstrates that a feasible incumbent can lack optimality evidence.
+/// A saved run also draws the result dashboard from the retained trajectory; its grid and gradient
+/// probes are extra objective calls, which the lesson counts and prints.
 fn main() -> Result<()> {
     let out = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -120,6 +130,74 @@ fn main() -> Result<()> {
                 },
             )?,
         )?;
+        // The dashboard reads the initial design and every retained record as plain arrays.
+        // An unavailable scalar is None in the trajectory and NaN (missing) in the figure.
+        let trajectory = result.trajectory();
+        let objective_values: Vec<f64> = trajectory
+            .objective_values
+            .iter()
+            .map(|v| v.unwrap_or(f64::NAN))
+            .collect();
+        // The contour and surface panels need the objective on a grid: 100 by 100 nodes over the
+        // bounds, indexed [y, x]. These calls lie outside the solver counts printed above.
+        let nodes = Array1::linspace(-5.0, 5.0, 100);
+        let mut grid_evaluations = 0;
+        let mut landscape = Array2::zeros((nodes.len(), nodes.len()));
+        for ((j, i), value) in landscape.indexed_iter_mut() {
+            *value = objective(array![nodes[i], nodes[j]].view())?;
+            grid_evaluations += 1;
+        }
+        // The schematic arrow shows the finite-difference gradient at the start design. The
+        // function returns no count, so a counting closure counts its probe calls.
+        let start = trajectory.points.row(0).to_owned();
+        let mut probes = 0;
+        let mut counted = |point: ArrayView1<'_, f64>| {
+            probes += 1;
+            objective(point)
+        };
+        let gradient = finite_difference_gradient(
+            &mut counted,
+            start.view(),
+            Some(&bounds),
+            &CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
+            &CoordinateControl::Scalar(1.0),
+            None,
+        )?;
+        let data = PointResultData {
+            history: PointHistoryData {
+                iterations: &trajectory.iterations,
+                designs: trajectory.points.view(),
+                objective_values: &objective_values,
+                lower_bounds: &[-5.0, -5.0],
+                upper_bounds: &[5.0, 5.0],
+                feasible: None,
+            },
+            landscape: Some(LandscapeData {
+                x: nodes.as_slice().expect("linspace is contiguous"),
+                y: nodes.as_slice().expect("linspace is contiguous"),
+                objective: Some(landscape.view()),
+                inequality: Vec::new(),
+                equality: Vec::new(),
+            }),
+            gradient: Some(GradientArrow {
+                origin: [start[0], start[1]],
+                gradient: [gradient[0], gradient[1]],
+                label: "gradient at the start (ascent, schematic)".into(),
+            }),
+        };
+        let dashboard = point_optimization_results_svg(
+            &data,
+            &PointResultPlotOptions {
+                design_variable_names: vec!["x1".into(), "x2".into()],
+                ..Default::default()
+            },
+            &PlotOptions::default(),
+        )?;
+        out.write_svg("dashboard.svg", &dashboard.figure)?;
+        say!(
+            out,
+            "Dashboard background: {grid_evaluations} grid evaluations and {probes} gradient-probe evaluations outside the solver counts."
+        );
     }
     let partial = pattern_search(
         &mut objective,

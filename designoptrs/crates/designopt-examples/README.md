@@ -351,6 +351,11 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 The point tutorial's SVG history (`point_history.svg`, written by a saved run) uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
 A saved run retains the steepest-descent history that the figure needs, also without `--diagnostics`.
 It preserves gaps between retained records rather than assigning equally spaced record indices.
+A saved run also writes the result dashboard `dashboard.svg`: design and objective histories, the objective contour with the
+design path and a schematic gradient arrow at the start, and the objective surface.
+The lesson converts the result with `designopt_point::trajectory`, evaluates the objective on 100 by 100 grid nodes, and
+computes the arrow with a finite-difference gradient. These grid and gradient-probe evaluations lie outside the solver counts;
+the lesson prints both numbers. A run with `--no-save` builds no figure.
 
 Run the shipped workbook from any current directory by passing the absolute manifest path, or from the repository root:
 

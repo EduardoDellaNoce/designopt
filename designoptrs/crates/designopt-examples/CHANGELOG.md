@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Tutorial 06 dashboard
+
+- A saved run of `tutorial_06_point_optimization` also writes `dashboard.svg`, the Rust counterpart of the DesignOptPy
+  lesson's `dashboard.png`. The lesson converts the steepest-descent result with `designopt_point::trajectory`,
+  evaluates the objective on 100 by 100 nodes of the bounds, computes the schematic gradient arrow at the start design
+  with `finite_difference_gradient`, and draws `point_optimization_results_svg`. It prints the counted grid and
+  gradient-probe evaluations, which lie outside the solver counts. A run with `--no-save` builds no figure, so its
+  output and cost do not change.
+
 ### Generators of the product-family helpers own their state (breaking)
 
 - The `rng` parameters of `uav_product_family::box_solution_space`, `component_solution_space`, and
