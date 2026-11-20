@@ -8,11 +8,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::DesignBox;
-use designopt_regions::{CandidateRegion, CornerCut, CornerRemovalRegion, PlanarCut, PlanarRegion};
+use designopt_regions::{
+    BoundingBoxRegion, CandidateRegion, CornerCut, CornerRemovalRegion, PlanarCut, PlanarRegion,
+};
 use designopt_sso::family::*;
-use ndarray::{Array1, array};
+use ndarray::{Array1, Array2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::Value;
+use std::path::Path;
 
 /// Return the unit square.
 fn square() -> DesignBox {
@@ -325,4 +329,174 @@ fn region_without_linear_membership_gives_no_emptiness_proof() {
     let evidence = result.linear_program.unwrap();
     assert_eq!(evidence.outcome, PolyhedralOutcome::NotApplicable);
     assert!(!evidence.is_applicable);
+}
+
+/// Read one reference vector file of this crate's test data.
+fn reference_vectors(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    let text = std::fs::read_to_string(&path).expect("reference vector file exists");
+    serde_json::from_str(&text).expect("reference vector file is JSON")
+}
+
+/// Return true for the tag `{state: unavailable}`, the DesignOptPy `None`.
+fn unavailable(value: &Value) -> bool {
+    value
+        .get("state")
+        .is_some_and(|state| state == "unavailable")
+}
+
+/// Decode a number, or the tag `{state: nonfinite, value: NAME}`, as in `general_number_format.rs`.
+fn number(value: &Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unknown value tag {value}");
+    match value["value"].as_str() {
+        Some("nan") => f64::NAN,
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        other => panic!("unknown nonfinite value {other:?}"),
+    }
+}
+
+/// Decode a vector of numbers, or `None` for the unavailable tag.
+fn optional_vector(value: &Value) -> Option<Array1<f64>> {
+    (!unavailable(value)).then(|| value.as_array().unwrap().iter().map(number).collect())
+}
+
+/// Decode a matrix stored as `{shape: [rows, columns], data: row-major values}`.
+fn matrix(value: &Value) -> Array2<f64> {
+    let shape: Vec<usize> = serde_json::from_value(value["shape"].clone()).unwrap();
+    let data = value["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(number)
+        .collect();
+    Array2::from_shape_vec((shape[0], shape[1]), data).unwrap()
+}
+
+/// Decode caller rows `{matrix, rhs}`, or `None` for the unavailable tag.
+fn caller_rows(value: &Value) -> Option<(Array2<f64>, Array1<f64>)> {
+    (!unavailable(value)).then(|| {
+        (
+            matrix(&value["matrix"]),
+            optional_vector(&value["rhs"]).unwrap(),
+        )
+    })
+}
+
+/// Return one bounding-box region whose domain and box are `[lower, upper]`, and those bounds.
+fn bounds_region(case: &Value) -> (BoundingBoxRegion, DesignBox) {
+    let bounds = DesignBox::new(
+        optional_vector(&case["lower"]).unwrap(),
+        optional_vector(&case["upper"]).unwrap(),
+    )
+    .unwrap();
+    (BoundingBoxRegion::new(bounds.clone()).unwrap(), bounds)
+}
+
+/// Assert that an optional vector equals its reference within the absolute tolerance 1e-9.
+fn assert_optional_vector(actual: Option<&Array1<f64>>, expected: &Value, label: &str) {
+    match (actual, optional_vector(expected)) {
+        (None, None) => {}
+        (Some(actual), Some(expected)) => {
+            assert_eq!(actual.len(), expected.len(), "{label}");
+            for (a, e) in actual.iter().zip(&expected) {
+                assert!(
+                    (a - e).abs() <= 1e-9,
+                    "{label}: {actual} differs from {expected}"
+                );
+            }
+        }
+        (actual, expected) => panic!("{label}: {actual:?} differs from {expected:?}"),
+    }
+}
+
+/// Run the linear-program test of every case of one reference file and compare its evidence.
+///
+/// Each case has one bounding-box region whose domain and box equal the bounds, optional caller
+/// inequality and equality rows, and a feasibility tolerance. The decision, the row counts, and the sign
+/// of the certificate residual compare exactly; `point`, `minimax_point`, and the optimum `s` compare with
+/// the absolute tolerance 1e-9. `row_count` of DesignOptPy counts every inequality row and compares with
+/// `number_rows`, which counts the rows after constant rows are removed; no case has a constant row.
+fn check_polyhedral_cases(file: &str) {
+    for case in reference_vectors(file)["cases"].as_array().unwrap() {
+        let label = case["name"].as_str().unwrap();
+        let (region, bounds) = bounds_region(case);
+        let inequalities = caller_rows(&case["inequalities"])
+            .map(|(matrix, rhs)| LinearInequalities { matrix, rhs });
+        let equalities =
+            caller_rows(&case["equalities"]).map(|(matrix, rhs)| LinearEqualities { matrix, rhs });
+        let regions: [&dyn CandidateRegion; 1] = [&region];
+        let evidence = polyhedral_intersection_with_equalities(
+            &regions,
+            &bounds,
+            inequalities.as_ref(),
+            equalities.as_ref(),
+            number(&case["feasibility_tolerance"]),
+        )
+        .unwrap();
+        let expected = &case["expected"];
+        assert_eq!(
+            serde_json::to_value(evidence.outcome).unwrap(),
+            expected["decision"],
+            "{label}"
+        );
+        assert_eq!(
+            evidence.number_rows as u64,
+            expected["row_count"].as_u64().unwrap(),
+            "{label}"
+        );
+        assert_eq!(
+            evidence.equality_count as u64,
+            expected["equality_count"].as_u64().unwrap(),
+            "{label}"
+        );
+        assert_optional_vector(evidence.point.as_ref(), &expected["point"], label);
+        assert_optional_vector(
+            evidence.minimax_point.as_ref(),
+            &expected["minimax_point"],
+            label,
+        );
+        let value = &expected["largest_normalized_residual"];
+        match evidence.largest_normalized_residual {
+            None => assert!(unavailable(value), "{label}: s is unavailable"),
+            Some(actual) => assert!(
+                !unavailable(value) && (actual - number(value)).abs() <= 1e-9,
+                "{label}: s = {actual}, expected {value}"
+            ),
+        }
+        let negative = &expected["certificate_residual_negative"];
+        match evidence.certificate_residual {
+            None => assert!(unavailable(negative), "{label}: no certificate was checked"),
+            Some(residual) => assert_eq!(Some(residual < 0.0), negative.as_bool(), "{label}"),
+        }
+    }
+}
+
+/// Caller equality rows join the program and the certificate; their allowance is the feasibility tolerance.
+///
+/// Cases of `G059-polyhedral-equality-rows.json`: (A) the equality `x0 + x1 = 0.5` gives the interior point
+/// `[0.25, 0.25]`; (B) `x0 <= 0.1` with `x0 = 0.6` is certified empty; (C) `x0 = 3` in `[0, 1]` has no
+/// program solution and stays undecided without a point; (D) a gap of `5e-7` between two inequality rows
+/// is undecided with the tolerance `1e-6` and empty with the tolerance 0.
+/// Regression: equality rows ignored, a wrong equality multiplier sign, or a certificate that excludes a
+/// design that the physical check accepts within the tolerance.
+#[test]
+fn equality_rows_match_reference_vectors() {
+    check_polyhedral_cases("G059-polyhedral-equality-rows.json");
+}
+
+/// Every program optimum keeps its point as `minimax_point`, also for an empty or undecided test.
+///
+/// Cases of `G060-minimax-point.json`: (E) `x0 <= 0.2` and `x0 >= 0.6` is empty with the minimax point
+/// 0.4 and `s = 0.2`; (F) `x0 <= 0.4` and `x0 >= 0.4` is undecided with the minimax point 0.4 and `s = 0`;
+/// and the minimax points of the equality cases A and B. `point` stays the interior center only.
+/// Regression: the diagnostic point is dropped, or reported as the interior witness.
+#[test]
+fn minimax_point_matches_reference_vectors() {
+    check_polyhedral_cases("G060-minimax-point.json");
 }

@@ -196,8 +196,8 @@ Result signal: a group that ended as a search miss can now be feasible or certif
 `check_with_linear_program = false` keeps the sampled and numerical search alone.
 
 The program has one variable per free coordinate and one for `t = -s`; a fixed coordinate has no variable.
-It minimizes `-t`. Its simplex then starts at the lower bounds, a point that meets every row, so it needs no
-feasibility phase. With more than `max(2 f, 8)` rows for `f` free coordinates, the program is solved by
+It minimizes `-t`. Without equality rows, its simplex starts at the lower bounds, a point that meets every row,
+so it needs no feasibility phase. With more than `max(2 f, 8)` rows for `f` free coordinates, the program is solved by
 constraint generation: the first program holds the box-face rows only, each solve adds the most violated
 left-out rows (at most `max(2 f, 8)`), and a solve with `s >= 0` first tries its own multipliers as a
 certificate. The loop stops at a passing certificate or when the point meets every row. A row subset has a
@@ -205,6 +205,24 @@ larger feasible set, so its minimum is a lower bound; a point that meets every r
 multipliers of any subset that pass the check prove emptiness. The decision is therefore that of one program
 with all rows; only the returned point can differ when several points are optimal. The evidence records
 `active_rows` and `program_solves`.
+
+`polyhedral_intersection_with_equalities` also takes caller equality rows `E x = e` (`LinearEqualities`);
+`polyhedral_intersection` is the form without them. Every physically feasible design meets an equality row
+within the feasibility tolerance, so the certificate gives it the allowance
+`delta_e = tol + K (|e_row| · reach + |e|)` with `reach = max(|lower|, |upper|)`, the form of the caller
+inequality rows. The normalized equality rows hold exactly in every program, without an `s` term. The simplex
+then needs its feasibility phase, and the program can be infeasible, for example `x = 3` in the box `[0, 1]`;
+the test is then `Undecided` without a point. The certificate combines the inequality multipliers `y >= 0` and
+the equality multipliers `z` of any sign: `g = y'A + z'E` and `R = y'(b + delta) + z'e + |z|'delta_e`.
+Equality rows own no region in `certificate_regions`. An equality row without a free coefficient is dropped at
+an offset of exactly zero and makes the test `Undecided` otherwise. An interior point meets the equality rows
+only up to the simplex tolerance, so a direct caller checks `|E x - e| <= feasibility_tolerance` before use.
+`equality_count` reports the equality rows. The common-design search passes no equality rows.
+
+Every program optimum keeps its point in `minimax_point`, for every decision: the design of smallest largest
+normalized residual `s`, mapped and clamped to the bounds as the interior point. It equals `point` for
+`Interior`. It is `None` when no program ran, when the last program has no optimum, or when the point is not
+finite. With constraint generation it is the minimax point of the active rows of the last program.
 
 `linear_program_placement` selects when the test runs. `AfterScoreSearch` is the default.
 `BeforeScoreSearch` runs it after the retained rows and before the score search. A certificate then ends the

@@ -1,0 +1,192 @@
+{
+  "description": "PolyhedralIntersection.minimax_point: the LP point of every optimum, for every decision (equal to point for interior; unavailable without an LP optimum). Decisions compare exactly; points and the optimum s with absolute tolerance 1e-9.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "E: x0 <= 0.2 and x0 >= 0.6",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.2,
+          -0.6
+        ]
+      },
+      "equalities": {
+        "state": "unavailable"
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "empty",
+        "row_count": 2,
+        "equality_count": 0,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.4
+        ],
+        "largest_normalized_residual": 0.2,
+        "certificate_residual_negative": true
+      }
+    },
+    {
+      "name": "F: x0 <= 0.4 and x0 >= 0.4",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.4
+        ]
+      },
+      "equalities": {
+        "state": "unavailable"
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "undecided",
+        "row_count": 2,
+        "equality_count": 0,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.4
+        ],
+        "largest_normalized_residual": 0.0,
+        "certificate_residual_negative": false
+      }
+    },
+    {
+      "name": "A: equality x0 + x1 = 0.5",
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        1.0,
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "state": "unavailable"
+      },
+      "equalities": {
+        "matrix": {
+          "shape": [
+            1,
+            2
+          ],
+          "data": [
+            1.0,
+            1.0
+          ]
+        },
+        "rhs": [
+          0.5
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "interior",
+        "row_count": 0,
+        "equality_count": 1,
+        "point": [
+          0.25,
+          0.25
+        ],
+        "minimax_point": [
+          0.25,
+          0.25
+        ],
+        "largest_normalized_residual": -0.25,
+        "certificate_residual_negative": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "B: x0 <= 0.1 and x0 = 0.6",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            1.0
+          ]
+        },
+        "rhs": [
+          0.1
+        ]
+      },
+      "equalities": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            1.0
+          ]
+        },
+        "rhs": [
+          0.6
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "empty",
+        "row_count": 1,
+        "equality_count": 1,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.6
+        ],
+        "largest_normalized_residual": 0.5,
+        "certificate_residual_negative": true
+      }
+    }
+  ]
+}
