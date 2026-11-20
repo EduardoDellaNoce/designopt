@@ -65,8 +65,13 @@ saves the `2n` gradient rows.
 Defaults match the Python trust-region policy:
 
 - `max_iterations=100`, with an optional unlimited `max_evaluations=None`.
-- `gradient_tolerance=1e-6` and relative `gradient_step=cbrt(f64::EPSILON)`.
-- Relative `hessian_step=1e-4`, with `typical_x=1`.
+- `gradient_tolerance=1e-6` and `gradient_step=cbrt(f64::EPSILON)`.
+- `hessian_step=1e-4`, with `typical_x=1`. Both steps are relative with the default
+  `use_relative_step_size=true`, and absolute with false.
+- `gradient_relative_points=None` and `hessian_relative_points=None` keep the nominal stencils.
+  Offsets select general core stencils; then the gradient and the Hessian are computed separately.
+- `evaluation_batch_size=None` admits one sweep per counted batch; `Some(k)` admits chunks of `k` rows.
+- `retain_derivative_records=false`; true keeps `gradient_record` and `hessian_record` per trial.
 - `gradient_stencil=FirstDerivativeStencil::Central`. `Forward` halves the gradient rows with O(h) error;
   use `gradient_step=DEFAULT_FORWARD_GRADIENT_STEP` with it.
 - `hessian_differences=HessianDifferences::ObjectiveFourProbe`. `ObjectiveTwoProbe` uses `n(n-1)` instead of

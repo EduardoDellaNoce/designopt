@@ -130,6 +130,7 @@ pub struct LeastSquaresOptions {
 
 impl Default for LeastSquaresOptions {
     /// Return 100 attempted steps, 1e-8 stationarity tolerance, and central numerical derivatives.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             max_iterations: 100,

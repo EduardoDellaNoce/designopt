@@ -166,6 +166,7 @@ pub struct LimitedMemoryBfgsOptions {
 
 impl Default for LimitedMemoryBfgsOptions {
     /// Return Python-method defaults, unlimited objective calls, and retained history.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             memory_size: 10,

@@ -98,6 +98,7 @@ pub struct TrustRegionOptions {
 
 impl Default for TrustRegionOptions {
     /// Return Python trust-region defaults with unlimited objective calls and retained diagnostics.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             max_iterations: 100,

@@ -47,6 +47,12 @@ Numerical Jacobians use bounded nominal three-point probes by default.
 They reuse the known center residual and use `cbrt(EPSILON)` by default.
 `jacobian_stencil = FirstDerivativeStencil::Forward` evaluates one probe per free variable with O(h) error.
 Set `jacobian_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
+`jacobian_relative_points` selects a general core stencil instead; it requires the central stencil.
+The Jacobian step is relative, `jacobian_step * max(abs(x_i), typical_x_i)` with `typical_x = 1` by default,
+or absolute with `use_relative_step_size = false`. It stays scalar; a per-coordinate `typical_x` gives
+per-coordinate relative steps. `evaluation_batch_size = Some(k)` admits each Jacobian sweep in chunks of
+`k` residual rows. `retain_derivative_records` keeps `jacobian_record` in each attempt record that
+computed a new Jacobian.
 Every probe remains inside the optional bounds.
 The finite-difference helper preflights finite, distinct, sufficiently accurate nominal offsets.
 The physical residual boundary admits every explicit Jacobian probe before the first callback.

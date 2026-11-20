@@ -1180,6 +1180,7 @@ pub struct ConstrainedOptions {
 
 impl Default for ConstrainedOptions {
     /// Use 50 outer iterations and independent first-order checks with unlimited callback counts.
+    /// Derivatives use nominal stencils, relative steps with typical_x = 1, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             objective_tolerance: 1e-6,
