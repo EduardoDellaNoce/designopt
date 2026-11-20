@@ -129,6 +129,10 @@ This distribution provides point optimization: the search for one best design. I
   and `PopulationOptimizationResult.initial_population_evaluations` and `final_evaluation`. Each entry explains the value at the same index; `None` marks a skipped objective.
   `ObjectiveEvaluator.values_constraints_and_records` and `constraints_then_feasible_records` are the record paths of `values_and_constraints` and `constraints_then_feasible_values`; they make the same callback calls.
   Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row. Counts, draws, designs, and statuses do not change.
+- `NelderMeadOptions.retain_evaluations` (default False) keeps `NelderMeadIteration.trial_evaluations` (one record per trial) and fills `evaluation` with the record of the best vertex.
+  `nelder_mead` returns the new `NelderMeadResult`, a subclass of `ConstrainedOptimizationResult`, so existing readers keep working.
+  With the option, the result also keeps `initial_simplex` (the evaluated initial vertices in construction order, before the first update sorts them), `initial_simplex_objectives`, and `initial_simplex_evaluations`.
+  Zero rows mean that no vertex was evaluated; None means not retained. Under `defer_constraint_witness=True` the records hold `constraints=None` and zero penalty sums. Counts, designs, and statuses do not change.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

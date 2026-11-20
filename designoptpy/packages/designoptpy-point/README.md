@@ -821,7 +821,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
-| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table) |
+| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table), `retain_evaluations` (`False`; `True` keeps the trial and initial-simplex records) |
 | CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level), `retain_evaluations` (`False`) |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
@@ -1440,6 +1440,16 @@ and `GeneticIteration.crossover_factors` (one per couple) and `mutation_factors`
 `DifferentialEvolutionIteration.base_vectors` and `difference_vectors` give the mutation vectors before scaling and projection, computed from `starting_population` and `donor_indices`.
 With `retain_evaluations=True`, population records also explain their values: `population_evaluations` holds one `ObjectiveEvaluation` per population row,
 `evaluation` holds the record of `point`, and differential evolution adds `trial_evaluations`, one per trial. By default these fields are None.
+
+`nelder_mead` returns a `NelderMeadResult`, a `ConstrainedOptimizationResult` with three more fields.
+With `NelderMeadOptions(retain_evaluations=True)`, each `NelderMeadIteration` keeps `trial_evaluations` (one record per row of `trial_points`) and `evaluation` (the best vertex),
+and the result keeps the initial simplex before the first update sorts it:
+
+- `initial_simplex`: the evaluated initial vertices in construction order, shape `(n_vertices, n_variables)`. Row 0 is the start, and row `k + 1` steps the k-th free coordinate toward its farther face.
+  Only complete observations appear, so a row cap can truncate it; zero rows mean that no vertex was evaluated, and None means not retained.
+- `initial_simplex_objectives`: the merit of each vertex, the values that the simplex compares. Entry 0 equals `initial_objective_value`.
+- `initial_simplex_evaluations`: one `ObjectiveEvaluation` per vertex from the same callback batch. With `defer_constraint_witness=True` the records hold `constraints=None` and zero penalty sums, because no constraint callback runs at the vertices.
+- The best initial vertex is `initial_simplex[np.argmin(initial_simplex_objectives)]`, the first minimum.
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
@@ -1771,7 +1781,8 @@ pattern, sampling, and Pareto methods. Solver options take `None` or a positive 
 the exception is `BayesianOptions`, which also accepts `0` (see below).
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
-`PopulationOptions` and `CovarianceMatrixAdaptationOptions` have `retain_evaluations` too, default False: it keeps one decomposition record per evaluated population row, so its memory grows with the evaluated rows.
+`PopulationOptions`, `CovarianceMatrixAdaptationOptions`, and `NelderMeadOptions` have `retain_evaluations` too, default False: it keeps one decomposition record per evaluated row (and, for Nelder-Mead, the initial simplex), so its memory grows with the evaluated rows.
+`history_stride` and `history_limit` thin the iteration records but not the initial-simplex fields of `NelderMeadResult`.
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
 `LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).

@@ -21,6 +21,8 @@ from designoptpy.point import (
     DifferentialEvolutionOptions,
     EvaluationOptions,
     GeneticAlgorithmOptions,
+    NelderMeadIteration,
+    NelderMeadOptions,
     NonlinearConstraints,
     OptimizationProblem,
     ParticleSwarmOptions,
@@ -28,6 +30,7 @@ from designoptpy.point import (
     covariance_matrix_adaptation,
     differential_evolution,
     genetic_algorithm,
+    nelder_mead,
     particle_swarm,
 )
 from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
@@ -248,6 +251,52 @@ def test_retained_evaluations_change_no_search_result(method: str) -> None:
         assert iteration.population_evaluations is None
         if isinstance(iteration, DifferentialEvolutionIteration):
             assert iteration.trial_evaluations is None
+
+
+def test_nelder_mead_trial_records_align_with_trials() -> None:
+    """Each Nelder-Mead trial record explains the trial at the same index.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The quadratic ``(x0 - 0.3)**2 + 2 * (x1 - 0.6)**2`` on the unit square runs five updates.
+    Every evaluated trial of an update has one record, whose design and value are the trial
+    point and its objective. The incumbent record of each update explains its best vertex, and
+    the last one explains the value of the result.
+
+    Regression: a trial record does not explain its trial, or the incumbent record is missing.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.3) ** 2 + 2.0 * (points[:, 1] - 0.6) ** 2,
+        [[0.9, 0.1]],
+        [0.0, 0.0],
+        [1.0, 1.0],
+    )
+    result = nelder_mead(
+        problem, options=NelderMeadOptions(max_iterations=5, retain_evaluations=True)
+    )
+    assert len(result.history) == 5
+    for iteration in result.history:
+        assert isinstance(iteration, NelderMeadIteration)
+        assert iteration.trial_evaluations is not None
+        assert len(iteration.trial_evaluations) == iteration.trial_points.shape[0]
+        for record, point, value in zip(
+            iteration.trial_evaluations,
+            iteration.trial_points,
+            iteration.trial_objectives,
+            strict=True,
+        ):
+            _assert_record_explains(record, point, float(value))
+        _assert_record_explains(iteration.evaluation, iteration.point, iteration.objective_value)
+    last = result.history[-1].evaluation
+    assert last is not None
+    assert last.objective == result.objective_value
 
 
 def test_skipped_objectives_have_no_record() -> None:

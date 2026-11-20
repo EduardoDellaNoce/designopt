@@ -1001,6 +1001,103 @@ def test_nelder_mead_deferred_witness_keeps_the_path_and_calls_constraints_once(
         )
 
 
+def test_nelder_mead_initial_simplex_records_follow_the_evaluation_order() -> None:
+    """The retained initial simplex keeps the construction order and only complete observations.
+
+    This test takes no arguments. Its fixture is the P12 reference vector
+    ``G340-nelder-mead-initial-simplex.json``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start ``[0.25, 3.0]`` on ``[0, 1] x [0, 4]`` has normalized coordinates ``[0.25, 0.75]``.
+    The first step moves coordinate 0 up by 0.05 (toward the farther face), so vertex 1 is
+    ``[0.3, 3.0]``. The second step moves coordinate 1 down by 0.05 of the width 4, so vertex 2
+    is ``[0.25, 2.8]``. With ``max_iterations=0`` no update sorts them. One design costs two rows
+    (objective and constraint), so a cap of four rows evaluates two vertices and a cap of one row
+    evaluates none. The default merit adds no constraint term, so each value is the objective,
+    and each record holds the default squared inequality penalty ``max(c, 0)**2``.
+
+    Regression: the records lose the construction order, include a vertex without a complete
+    observation, or change the run.
+    """
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return ``(x0 - 0.3)**2 + 2 * (x1 - 1)**2`` for each row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Objective of each row, shape (n_rows,).
+        """
+        return (points[:, 0] - 0.3) ** 2 + 2.0 * (points[:, 1] - 1.0) ** 2
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [[0.25, 3.0]],
+        [0.0, 0.0],
+        [1.0, 4.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: points[:, 0] + points[:, 1] - 3.0
+        ),
+    )
+    vertices = np.array([[0.25, 3.0], [0.3, 3.0], [0.25, 2.8]])
+    for cap, rows, status in (
+        (10_000, 3, OptimizationStatus.MAX_ITERATIONS),
+        (4, 2, OptimizationStatus.MAX_EVALUATIONS),
+        (1, 0, OptimizationStatus.MAX_EVALUATIONS),
+    ):
+        result = nelder_mead(
+            problem,
+            options=NelderMeadOptions(
+                max_iterations=0, max_evaluations=cap, retain_evaluations=True
+            ),
+        )
+        assert result.status is status
+        assert result.initial_simplex is not None
+        assert result.initial_simplex_objectives is not None
+        assert result.initial_simplex_evaluations is not None
+        assert result.initial_simplex.shape == (rows, 2)
+        np.testing.assert_array_equal(result.initial_simplex, vertices[:rows])
+        np.testing.assert_array_equal(result.initial_simplex_objectives, objective(vertices[:rows]))
+        assert len(result.initial_simplex_evaluations) == rows
+        for record, row, value in zip(
+            result.initial_simplex_evaluations,
+            result.initial_simplex,
+            result.initial_simplex_objectives,
+            strict=True,
+        ):
+            np.testing.assert_array_equal(record.point, row)
+            assert record.objective == value
+            assert record.constraints is not None
+            residual = float(record.constraints.inequality[0, 0])
+            assert_allclose(residual, row[0] + row[1] - 3.0, rtol=1e-15)
+            assert_allclose(record.inequality_penalty, max(residual, 0.0) ** 2, rtol=1e-15)
+        if rows:
+            assert result.initial_simplex_objectives[0] == result.initial_objective_value
+
+    retained = nelder_mead(
+        problem, options=NelderMeadOptions(max_iterations=0, retain_evaluations=True)
+    )
+    default = nelder_mead(problem, options=NelderMeadOptions(max_iterations=0))
+    assert default.initial_simplex is None
+    assert default.initial_simplex_objectives is None
+    assert default.initial_simplex_evaluations is None
+    np.testing.assert_array_equal(default.point, retained.point)
+    assert default.objective_value == retained.objective_value
+    assert default.status is retained.status
+    assert default.counts == retained.counts
+
+
 @pytest.mark.parametrize(
     "factory, keywords, error",
     [
