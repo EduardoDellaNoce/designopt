@@ -1080,6 +1080,9 @@ Measure estimates:
 - Each read-only geometry stores its own reusable estimates. Reusing an estimate for the same sample-count and seed key is memoization.
 - Changing the requested sample count or seed refines the estimate independently of the configured scalar `measure` property.
 - Estimates use a local random generator and have no sample cap: the requested count is the work. They leave the optimizer's or caller's generator unchanged.
+- `evaluation_batch_size` (default `None`, one batch) caps the rows drawn and classified per batch, which bounds temporary memory.
+  The batches continue one row-major generator stream, and a row's membership does not depend on the other rows of its batch, so every batch size gives the same estimate, counts, and intervals, bit for bit.
+  `MeasureEstimate.evaluation_batch_size` echoes the request on every return, also for an exact measure, undefined geometry, and a cache hit.
 - The standard error estimates sampling uncertainty. It does not prove feasibility.
   It is zero when no sample or every sample is inside, although such a sample cannot certify an empty or a full box.
 - The Wilson interval keeps a positive width there: with `n` samples and no hit, its upper end is `z**2 / (n + z**2)`.

@@ -1138,6 +1138,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         seed: int = MEASURE_ESTIMATION_SEED,
         confidence_level: float = 0.95,
         refresh: bool = False,
+        evaluation_batch_size: int | None = None,
     ) -> MeasureEstimate:
         """Return the exact cell measure, or a Monte Carlo estimate with its uncertainty.
 
@@ -1162,23 +1163,26 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Coverage of the Wilson score intervals, strictly between zero and one.
         refresh : bool
             Whether to recompute an existing count-and-seed estimate.
+        evaluation_batch_size : int or None, default=None
+            Positive cap on the rows drawn and classified per batch, which bounds temporary
+            memory. ``None`` draws all rows in one batch. The estimate does not depend on it.
 
         Returns
         -------
         MeasureEstimate
-            Measure, row counts, cache flag, seed, standard error, inside count, and Wilson
-            intervals of the inside fraction and of the measure. Undefined geometry returns
-            ``None`` values and zero work. A region without cuts, or with cells under the cap,
-            returns its exact measure without sampling: zero work, ``accepted_count=None``, and
-            zero-width intervals.
+            Measure, row counts, cache flag, seed, standard error, inside count, Wilson
+            intervals of the inside fraction and of the measure, and the requested batch size.
+            Undefined geometry returns ``None`` values and zero work. A region without cuts, or
+            with cells under the cap, returns its exact measure without sampling: zero work,
+            ``accepted_count=None``, and zero-width intervals.
 
         Raises
         ------
         TypeError
-            ``number_samples`` or ``seed`` is not an integer.
+            ``number_samples``, ``seed``, or ``evaluation_batch_size`` is not an integer.
         ValueError
-            ``number_samples`` is below one, ``confidence_level`` is not strictly between zero
-            and one, or the region has no envelope.
+            ``number_samples`` or ``evaluation_batch_size`` is below one, ``confidence_level``
+            is not strictly between zero and one, or the region has no envelope.
 
         Notes
         -----
@@ -1186,13 +1190,25 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
         these cases; see :class:`~designoptpy.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
+
+        The batches continue one row-major generator stream, and the membership of a row does
+        not depend on the other rows of its batch. Every batch size therefore gives the same
+        estimate, counts, and intervals, bit for bit.
         """
         exact = None
         if self.cuts and (self.definition is not None or self.sampling_bounds is not None):
             exact = _exact_corner_measure(
                 self.membership_box, self.cuts, self.measure_maximum_cells
             )
-        return _estimate_measure(self, number_samples, seed, confidence_level, refresh, exact)
+        return _estimate_measure(
+            self,
+            number_samples,
+            seed,
+            confidence_level,
+            refresh,
+            exact,
+            evaluation_batch_size=evaluation_batch_size,
+        )
 
     def classify(
         self,
