@@ -28,6 +28,7 @@ from designoptpy.truss import (
     evaluate_movable_node_truss,
     evaluate_truss_bar_properties,
     evaluate_truss_bar_properties_fixed_material,
+    movable_node_positions,
     truss_performance_names,
     two_bar_definition,
 )
@@ -1040,6 +1041,41 @@ def test_movable_coordinates_fill_nan_and_omit_absent_measures(
     assert_allclose(result.performance, [[1.4142135623730951, 10.0, 10.0]], atol=1e-12)
     assert result.metadata == ("displacement_in_load_direction", "stress[0]", "stress[1]")
     np.testing.assert_array_equal(result.physical_feasibility, [[-np.inf]])
+
+
+def test_movable_node_positions_fill_nan_coordinates_in_row_order() -> None:
+    """Verify that each design fills the NaN coordinates in row-major order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The base ``[[0, NaN], [NaN, 2], [NaN, NaN]]`` has four NaN entries. Row-major order visits
+    node 0 column 1, node 1 column 0, then node 2 columns 0 and 1, so the design ``[1, 3, 4, 5]``
+    gives ``[[0, 1], [3, 2], [4, 5]]``. The fixed entries 0 and 2 stay. A design with three
+    values cannot fill four entries. This fixture is case A of the reference vector file
+    ``G284-movable-node-positions.json``.
+
+    Regression: Prevent plots that show another geometry than the model evaluates.
+    """
+    definition = TrussApplicationDefinition(
+        [[0.0, np.nan], [np.nan, 2.0], [np.nan, np.nan]],
+        [[True, True], [False, False], [False, False]],
+        np.zeros((3, 2)),
+        [[0, 1], [1, 2]],
+    )
+    positions = movable_node_positions([[1.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0]], definition)
+    np.testing.assert_array_equal(
+        positions,
+        [[[0.0, 1.0], [3.0, 2.0], [4.0, 5.0]], [[0.0, 6.0], [7.0, 2.0], [8.0, 9.0]]],
+    )
+    with pytest.raises(ValueError, match="one finite value per movable node coordinate"):
+        movable_node_positions([[1.0, 3.0, 4.0]], definition)
 
 
 @pytest.mark.parametrize("complex_parameter", ["node_positions", "designs"])
