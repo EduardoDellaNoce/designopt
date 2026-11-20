@@ -319,6 +319,8 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         max_data_height: None,
         integer_x: false,
         x_tick_labels: true,
+        // Contours draw linear axes only; a scale that is not linear is an input error.
+        axis_scales: false,
     };
     let mut plot = diagnostic_layout(&series, &[], &[], &expanded, &extras)?;
     plot.svg = plot.svg.replace(

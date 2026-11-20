@@ -16,6 +16,18 @@
 - `diagnostic_svg` honors `PlotOptions::equal_aspect`: `Some(true)` draws one screen scale on both axes. `None`,
   the default, keeps independent scales, so no current figure changes. Before, the option had no effect on
   `diagnostic_svg`.
+- Add `AxisScale` (`Linear`, `Log`, `SymmetricLog { linear_threshold }`) and the `PlotOptions` fields `x_scale` and
+  `y_scale` (default `Linear`: no visible change). `history_svg`, `history_xy_svg`, and `diagnostic_svg` draw base-10
+  logarithmic and symmetric logarithmic axes (the Matplotlib `log` and `symlog` scales with the DesignOptPy
+  `linscale` 0.6); the other plot functions reject them. A value that a logarithmic axis cannot show is omitted,
+  counted in `skipped`, and named in the count note. `PlotOptions::validate` rejects a symmetric logarithmic
+  threshold that is not finite and positive, logarithmic limits at or below zero, and `equal_aspect: Some(true)`
+  with a scale that is not linear. Result signal: `skipped` and the count note also count values that a
+  logarithmic axis cannot show; with the default linear axes, no count changes.
+- Add `HistoryLine::Stem` and `HistoryLine::as_str` and `from_name` (`line`, `stairs`, `stem`). A stem history
+  draws one stem from zero per record over a baseline at zero; a logarithmic vertical axis is an input error.
+- Add `HistoryRenderer`, the six DesignOptPy history renderers, and `AxisScale::log_if_wide`, the DesignOptPy
+  rule for wide positive values.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
   vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
 

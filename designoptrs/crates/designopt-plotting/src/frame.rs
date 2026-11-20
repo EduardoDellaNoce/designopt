@@ -9,9 +9,19 @@
 //! right of the data area. Tick values are "nice" numbers (1, 2, or 5 times a power of ten),
 //! so a reader can interpolate between ticks. Very large or very small values share one
 //! power-of-ten factor written at the end of the axis, instead of an exponent on every label.
+//!
+//! Logarithmic axes ([`AxisScale::Log`]) put labeled ticks at the decades `10^k` inside the
+//! range, written "10" with the exponent as a superscript. When the decades exceed the tick count
+//! of the axis, only the exponents that are multiples of the smallest fitting stride stay. With
+//! fewer than two decades the ticks are `1, 2, 5 × 10^k`, and with fewer than two of those the
+//! linear rule applies. Symmetric logarithmic axes ([`AxisScale::SymmetricLog`]) put ticks at 0
+//! and at `±10^k` beyond the threshold, thinned with one stride on both signs. Where neighboring
+//! labeled decades are one decade apart, unlabeled 3-pixel minor ticks without grid lines mark
+//! `2, ..., 9 × 10^k` (on a symmetric logarithmic axis only beyond the threshold). A logarithmic
+//! axis has no shared power-of-ten factor.
 
 use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, TEXT, hex, is_light_color};
-use crate::{Axis, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, AxisScale, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
 /// Base text size of tick labels and legend entries, in pixels.
@@ -284,6 +294,10 @@ pub(crate) struct Decor {
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
+    /// Draw the axis scales of `PlotOptions::x_scale` and `y_scale`. The caller then passes its
+    /// axes in scaled values and omits values without a position. False rejects a scale that is
+    /// not linear, so a plot that draws linear axes only never ignores a scale silently.
+    pub(crate) axis_scales: bool,
 }
 
 impl Default for Decor {
@@ -308,15 +322,24 @@ impl Default for Decor {
             items: "items",
             reserve_x_label: false,
             colorbar_max_height: None,
+            axis_scales: false,
         }
     }
 }
 
-/// An SVG document under construction with linear axes and a clipped data group.
+/// An SVG document under construction with a clipped data group.
+///
+/// `x` and `y` hold the axis ranges in scaled values (see [`AxisScale`]); with linear scales,
+/// these are data values. [`Canvas::point`] and [`Canvas::try_point`] map data values through
+/// the scales; [`Canvas::screen`] maps scaled values.
 pub(crate) struct Canvas {
     pub(crate) svg: String,
     pub(crate) x: Axis,
     pub(crate) y: Axis,
+    /// Scale of the horizontal axis; `Linear` unless the plot honors axis scales.
+    pub(crate) x_scale: AxisScale,
+    /// Scale of the vertical axis; `Linear` unless the plot honors axis scales.
+    pub(crate) y_scale: AxisScale,
     pub(crate) left: f64,
     pub(crate) top: f64,
     pub(crate) width: f64,
@@ -363,6 +386,27 @@ pub(crate) fn count_note(items: &str, shown: usize, omitted: usize) -> String {
     format!("{items} shown: {shown}; omitted as nonfinite: {omitted}")
 }
 
+/// Return the count note of [`count_note`], followed by the count of items omitted because a
+/// logarithmic axis cannot show their zero or negative value, when there are any:
+/// "; omitted as nonpositive on a log axis: {nonpositive}". Without such items, the note is
+/// exactly the note of [`count_note`].
+pub(crate) fn scaled_count_note(
+    items: &str,
+    shown: usize,
+    nonfinite: usize,
+    nonpositive: usize,
+) -> String {
+    let mut note = count_note(items, shown, nonfinite);
+    if nonpositive > 0 {
+        write!(
+            note,
+            "; omitted as nonpositive on a log axis: {nonpositive}"
+        )
+        .unwrap();
+    }
+    note
+}
+
 /// Smallest figure height in pixels after a figure shrinks to fit its content.
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
 
@@ -376,7 +420,20 @@ impl Canvas {
     /// the content; `options.height` is then an upper bound. `max_data_height` shortens the
     /// figure in the same way. Tall content keeps the figure width and is centered, so text keeps
     /// one size in every figure of the same width.
+    ///
+    /// With `decor.axis_scales`, `x` and `y` are ranges of scaled values, and the ticks follow
+    /// `options.x_scale` and `options.y_scale`. Without it, a scale that is not linear is the input
+    /// error "this plot draws linear axes only: set x_scale and y_scale to linear".
     pub(crate) fn new(options: &PlotOptions, x: Axis, y: Axis, decor: &Decor) -> Result<Self> {
+        let (x_scale, y_scale) = if decor.axis_scales {
+            (options.x_scale, options.y_scale)
+        } else if options.x_scale == AxisScale::Linear && options.y_scale == AxisScale::Linear {
+            (AxisScale::Linear, AxisScale::Linear)
+        } else {
+            return Err(invalid(
+                "this plot draws linear axes only: set x_scale and y_scale to linear",
+            ));
+        };
         let figure_width = options.width as f64;
         let mut figure_height = options.height as f64;
         // Vertical layout of the header.
@@ -489,7 +546,7 @@ impl Canvas {
         let base_y = pad(y, options.y_limits.is_some());
         let (mut x, mut y) = (base_x, base_y);
         let mut left = 70.0;
-        let mut y_ticks = Ticks::new(y, 6, decor.integer_y);
+        let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;
             if width < 80.0 {
@@ -540,7 +597,7 @@ impl Canvas {
                     .tick_count
                     .unwrap_or(((height / 48.0).floor() as usize).clamp(4, 10))
             };
-            y_ticks = Ticks::new(y, count, decor.integer_y);
+            y_ticks = Ticks::for_scale(y_scale, y, count, decor.integer_y);
             left = if let Some(margin) = decor.left_margin {
                 margin
             } else if !decor.axes {
@@ -585,7 +642,8 @@ impl Canvas {
                 }
             }
         }
-        let mut x_ticks = Ticks::new(
+        let mut x_ticks = Ticks::for_scale(
+            x_scale,
             x,
             decor
                 .tick_count
@@ -593,13 +651,14 @@ impl Canvas {
             decor.integer_x,
         );
         // Reduce the tick count until the horizontal labels leave a gap of at least 16 pixels.
+        // On a logarithmic axis, fewer ticks means a larger stride between labeled decades.
         while x_ticks.values.len() > 2 {
             let spacing = width / (x.high - x.low) * x_ticks.step;
             if spacing >= x_ticks.max_width() + 16.0 {
                 break;
             }
             let fewer = x_ticks.values.len() - 1;
-            let next = Ticks::new(x, fewer.max(2), decor.integer_x);
+            let next = Ticks::for_scale(x_scale, x, fewer.max(2), decor.integer_x);
             if next.values.len() >= x_ticks.values.len() {
                 break;
             }
@@ -736,10 +795,17 @@ impl Canvas {
             for &value in &x_ticks.values {
                 write!(ticks, "M{:.2},{:.2}v5", canvas_x(value), top + height).unwrap();
             }
+            // Minor ticks of logarithmic axes: shorter, unlabeled, and without grid lines.
+            for &value in &x_ticks.minor {
+                write!(ticks, "M{:.2},{:.2}v3", canvas_x(value), top + height).unwrap();
+            }
             if decor.vertical_axis {
                 write!(ticks, "M{left:.2},{top:.2}v{height:.2}").unwrap();
                 for &value in &y_ticks.values {
                     write!(ticks, "M{left:.2},{:.2}h-5", canvas_y(value)).unwrap();
+                }
+                for &value in &y_ticks.minor {
+                    write!(ticks, "M{left:.2},{:.2}h-3", canvas_y(value)).unwrap();
                 }
             }
             write!(
@@ -836,6 +902,8 @@ impl Canvas {
             svg,
             x,
             y,
+            x_scale,
+            y_scale,
             left,
             top,
             width,
@@ -845,8 +913,43 @@ impl Canvas {
         })
     }
 
-    /// Map one finite Cartesian pair into SVG screen coordinates.
+    /// Map one finite Cartesian pair of data values into SVG screen coordinates.
+    ///
+    /// Every value must have a position on its axis, which holds for every finite value on a
+    /// linear or symmetric logarithmic axis. A value without a position (zero or negative on a
+    /// logarithmic axis) maps far beyond the lower or left edge, outside the clip rectangle; the
+    /// plots that honor axis scales omit such values with [`Canvas::try_point`] instead.
     pub(crate) fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        let fraction = |axis: Axis, scale: AxisScale, value: f64| {
+            scale.scaled(value).map_or(-1.0e12, |s| axis.fraction(s))
+        };
+        (
+            self.left + self.width * fraction(self.x, self.x_scale, x),
+            self.top + self.height * (1.0 - fraction(self.y, self.y_scale, y)),
+        )
+    }
+
+    /// Map a Cartesian pair of data values into SVG screen coordinates, or return `None` when a
+    /// value is not finite or has no position on its axis (zero or negative on a logarithmic axis).
+    pub(crate) fn try_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        Some((self.x_screen(x)?, self.y_screen(y)?))
+    }
+
+    /// Return the horizontal screen coordinate of a data value, or `None` as for [`Canvas::try_point`].
+    pub(crate) fn x_screen(&self, x: f64) -> Option<f64> {
+        let scaled = self.x_scale.scaled(x).filter(|s| s.is_finite())?;
+        Some(self.screen(scaled, self.y.low).0)
+    }
+
+    /// Return the vertical screen coordinate of a data value, or `None` as for [`Canvas::try_point`].
+    pub(crate) fn y_screen(&self, y: f64) -> Option<f64> {
+        let scaled = self.y_scale.scaled(y).filter(|s| s.is_finite())?;
+        Some(self.screen(self.x.low, scaled).1)
+    }
+
+    /// Map a pair of scaled values (the coordinates of `x` and `y`) into SVG screen coordinates.
+    /// With linear scales this is [`Canvas::point`].
+    pub(crate) fn screen(&self, x: f64, y: f64) -> (f64, f64) {
         (
             self.left + self.width * self.x.fraction(x),
             self.top + self.height * (1.0 - self.y.fraction(y)),
@@ -857,6 +960,20 @@ impl Canvas {
     pub(crate) fn finish(self, plotted: usize, skipped: usize) -> SvgPlot {
         let note = count_note(self.items, plotted, skipped);
         self.finish_with_note(&note, plotted, skipped)
+    }
+
+    /// Close the data group and the document as [`Canvas::finish`] does, with separate counts of
+    /// nonfinite items and of items whose zero or negative value a logarithmic axis cannot show.
+    /// `skipped` is their sum; the count note names the second count only when it is not zero
+    /// (see [`scaled_count_note`]).
+    pub(crate) fn finish_scaled(
+        self,
+        plotted: usize,
+        nonfinite: usize,
+        nonpositive: usize,
+    ) -> SvgPlot {
+        let note = scaled_count_note(self.items, plotted, nonfinite, nonpositive);
+        self.finish_with_note(&note, plotted, nonfinite + nonpositive)
     }
 
     /// Close the data group and the document with a given count note (escaped markup).
@@ -969,14 +1086,35 @@ fn equal_aspect(
 
 /// Nice tick values, their labels, and an optional shared power-of-ten factor.
 pub(crate) struct Ticks {
+    /// Tick positions in the scaled values of the axis; data values on a linear axis.
     pub(crate) values: Vec<f64>,
     pub(crate) labels: Vec<String>,
+    /// Smallest distance between neighboring ticks, in scaled values.
     pub(crate) step: f64,
     /// Markup such as "×10<sup>5</sup>" for very large or small values.
     pub(crate) factor: Option<String>,
+    /// Unlabeled minor tick positions in scaled values, for logarithmic axes. Empty otherwise.
+    pub(crate) minor: Vec<f64>,
 }
 
 impl Ticks {
+    /// Choose about `count` ticks of `scale` inside `axis`, whose ends are scaled values.
+    ///
+    /// `Linear` gives [`Ticks::new`]. `Log` gives the decades `10^k`, thinned to at most `count`
+    /// by the smallest stride of exponents that fits (at least two ticks), with minor ticks at
+    /// `2, ..., 9 × 10^k` for stride one; with fewer than two decades, the values `1, 2, 5 × 10^k`;
+    /// with fewer than two of those, the linear rule on the data range. `SymmetricLog` gives 0
+    /// and `±10^k` for `10^k` at or above the threshold, thinned with one stride on both signs,
+    /// with minor ticks beyond the threshold for stride one; with fewer than two such ticks, the
+    /// linear rule on the data range. `integer` keeps only zero and values of magnitude at least 1.
+    pub(crate) fn for_scale(scale: AxisScale, axis: Axis, count: usize, integer: bool) -> Self {
+        match scale {
+            AxisScale::Linear => Self::new(axis, count, integer),
+            AxisScale::Log | AxisScale::SymmetricLog { .. } => {
+                logarithmic_ticks(scale, axis, count.max(2), integer)
+            }
+        }
+    }
     /// Choose about `count` ticks at multiples of 1, 2, or 5 times a power of ten inside `axis`.
     /// When fewer than two such ticks fit, the count grows until two fit. `integer` keeps only
     /// integer ticks. An axis whose span is not representable keeps its two end values, labeled
@@ -1019,6 +1157,7 @@ impl Ticks {
                 labels,
                 step: (axis.high / 2.0 - axis.low / 2.0) * 2.0,
                 factor: None,
+                minor: Vec::new(),
             };
         }
         Self::labeled(axis, values, step, integer)
@@ -1077,6 +1216,7 @@ impl Ticks {
             labels,
             step,
             factor,
+            minor: Vec::new(),
         }
     }
 
@@ -1086,6 +1226,192 @@ impl Ticks {
             .iter()
             .map(|label| text_width(label, FONT_SIZE))
             .fold(0.0, f64::max)
+    }
+}
+
+/// Return the ticks of a logarithmic or symmetric logarithmic axis; see [`Ticks::for_scale`].
+///
+/// Inputs: the scale, the axis range in scaled values, the largest wanted tick count (at least
+/// two), and whether only zero and values of magnitude at least 1 may carry a tick.
+/// Output: ticks at scaled positions, labeled with data values, and minor ticks.
+fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) -> Ticks {
+    // A tolerance of 1e-9 decades keeps a decade on the axis end despite rounding.
+    let inside = |s: f64| s >= axis.low - 1e-9 && s <= axis.high + 1e-9;
+    let allowed = |value: f64| !integer || value == 0.0 || value.abs() >= 1.0 - 1e-12;
+    // Labeled decades: (scaled position, exponent, negative sign).
+    let mut decades: Vec<(f64, i32, bool)> = Vec::new();
+    let mut zero = false;
+    // The exponent range of the decades that can lie on the axis, bounded by the f64 range.
+    let (first, last) = match scale {
+        AxisScale::SymmetricLog { linear_threshold } => {
+            let largest = scale
+                .unscaled(axis.low)
+                .abs()
+                .max(scale.unscaled(axis.high).abs())
+                .min(f64::MAX);
+            zero = inside(0.0);
+            (
+                (linear_threshold.log10() - 1e-9).ceil(),
+                largest.log10().floor() + 1.0,
+            )
+        }
+        _ => ((axis.low - 1e-9).ceil(), (axis.high + 1e-9).floor()),
+    };
+    let (first, last) = (
+        first.clamp(-330.0, 330.0) as i32,
+        last.clamp(-330.0, 330.0) as i32,
+    );
+    for k in first..=last {
+        let value = 10f64.powi(k);
+        if !value.is_finite() || !allowed(value) {
+            continue;
+        }
+        if scale == AxisScale::Log {
+            // The scaled value of 10^k is k exactly.
+            if inside(f64::from(k)) {
+                decades.push((f64::from(k), k, false));
+            }
+            continue;
+        }
+        for negative in [true, false] {
+            let signed_value = if negative { -value } else { value };
+            if let Some(s) = scale.scaled(signed_value).filter(|&s| inside(s)) {
+                decades.push((s, k, negative));
+            }
+        }
+    }
+    let decade_count = decades.len() + usize::from(zero);
+    if decade_count >= 2 {
+        // The smallest stride of exponents that keeps at most `count` ticks, and at least two.
+        let kept = |stride: i32| -> Vec<(f64, i32, bool)> {
+            decades
+                .iter()
+                .copied()
+                .filter(|(_, k, _)| k.rem_euclid(stride) == 0)
+                .collect()
+        };
+        let mut stride = 1;
+        let mut chosen = decades.clone();
+        for candidate in 2..=(last - first + 1).max(1) {
+            if chosen.len() + usize::from(zero) <= count {
+                break;
+            }
+            let next = kept(candidate);
+            if next.len() + usize::from(zero) < 2 {
+                break;
+            }
+            stride = candidate;
+            chosen = next;
+        }
+        let mut ticks: Vec<(f64, String)> = chosen
+            .iter()
+            .map(|&(s, k, negative)| {
+                let label = format!(
+                    "{}10<tspan baseline-shift=\"super\" font-size=\"75%\">{}</tspan>",
+                    if negative { "\u{2212}" } else { "" },
+                    signed(f64::from(k), 0)
+                );
+                (s, label)
+            })
+            .collect();
+        if zero {
+            ticks.push((0.0, "0".into()));
+        }
+        // Minor ticks at 2..9 × 10^k, beyond the threshold of a symmetric logarithmic axis, when
+        // the labeled decades are one decade apart.
+        let mut minor = Vec::new();
+        if stride == 1 {
+            let threshold = match scale {
+                AxisScale::SymmetricLog { linear_threshold } => linear_threshold,
+                _ => 0.0,
+            };
+            for k in (first - 1)..=last {
+                for j in 2..=9 {
+                    let value = f64::from(j) * 10f64.powi(k);
+                    if !value.is_finite() || value <= threshold || !allowed(value) {
+                        continue;
+                    }
+                    let signs: &[f64] = if scale == AxisScale::Log {
+                        &[1.0]
+                    } else {
+                        &[-1.0, 1.0]
+                    };
+                    for &sign in signs {
+                        let position = if scale == AxisScale::Log {
+                            Some(f64::from(k) + f64::from(j).log10())
+                        } else {
+                            scale.scaled(sign * value)
+                        };
+                        if let Some(s) = position.filter(|&s| inside(s)) {
+                            minor.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        return scaled_ticks(ticks, None, minor);
+    }
+    if scale == AxisScale::Log {
+        // Fewer than two decades: the values 1, 2, 5 × 10^k, or 1, 5 × 10^k when those crowd.
+        let mantissa_ticks = |mantissas: &[i32]| -> Vec<(f64, String)> {
+            let mut ticks = Vec::new();
+            for k in (first - 1)..=(last + 1) {
+                for &j in mantissas {
+                    let value = f64::from(j) * 10f64.powi(k);
+                    let s = f64::from(k) + f64::from(j).log10();
+                    if value.is_finite() && allowed(value) && inside(s) {
+                        ticks.push((s, number(value)));
+                    }
+                }
+            }
+            ticks
+        };
+        let dense = mantissa_ticks(&[1, 2, 5]);
+        let sparse = mantissa_ticks(&[1, 5]);
+        if dense.len() >= 2 {
+            let ticks = if dense.len() > count && sparse.len() >= 2 {
+                sparse
+            } else {
+                dense
+            };
+            return scaled_ticks(ticks, None, Vec::new());
+        }
+    }
+    // Fewer than two such ticks: the linear rule on the data range, with its labels.
+    let data = Axis {
+        low: scale.unscaled(axis.low).clamp(-f64::MAX, f64::MAX),
+        high: scale.unscaled(axis.high).clamp(-f64::MAX, f64::MAX),
+    };
+    let linear = Ticks::new(data, count, integer);
+    let ticks = linear
+        .values
+        .iter()
+        .zip(linear.labels)
+        .filter_map(|(&value, label)| {
+            scale
+                .scaled(value)
+                .filter(|s| s.is_finite())
+                .map(|s| (s, label))
+        })
+        .collect();
+    scaled_ticks(ticks, linear.factor, Vec::new())
+}
+
+/// Sort ticks at scaled positions and give them the smallest distance between neighbors as
+/// their step, for the label-spacing rules of the horizontal axis.
+fn scaled_ticks(mut ticks: Vec<(f64, String)>, factor: Option<String>, minor: Vec<f64>) -> Ticks {
+    ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let step = ticks
+        .windows(2)
+        .map(|pair| pair[1].0 - pair[0].0)
+        .fold(f64::INFINITY, f64::min);
+    let (values, labels) = ticks.into_iter().unzip();
+    Ticks {
+        values,
+        labels,
+        step: if step.is_finite() { step } else { 1.0 },
+        factor,
+        minor,
     }
 }
 
