@@ -67,8 +67,6 @@ from designoptpy.surrogate.learning_snapshots import (
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designoptpy.surrogate.logging_options import ProgressLog
-from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import (
     Prediction,
     SurrogateModel,
@@ -76,6 +74,8 @@ from designoptpy.surrogate.model_protocols import (
     _real_numeric_array,
     validate_prediction_batch,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 MeasureFunction = Callable[[FloatArray], FloatArray]
 AcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
@@ -876,6 +876,28 @@ def train_active(
     model fit, and stops the run with ``no-novel-designs``. The next pool would come from
     the same sampler and the same model, so it is unlikely to hold a novel design. This
     preserves the basic trainer's accepted-design trace meaning.
+
+    Progress records. The run writes live records to the logger
+    ``designoptpy.surrogate.active_learning`` while it works:
+
+    - INFO ``Initial model fitted: new evaluations N; evaluation T s, fitting T s`` after
+      the initial evaluation and fit.
+    - INFO ``Starting iteration N...`` when a round starts.
+    - WARNING ``No new points to evaluate found in iteration N. Stopping.`` for an
+      all-known candidate pool.
+    - INFO ``Done with iteration N: new evaluations N; proposal T s, evaluation T s,
+      fitting T s`` at the end of each round, also of the all-known round.
+    - INFO ``Completed N rounds; <stop reason>`` once at the end.
+
+    Each ``T`` is a stage time in wall-clock seconds (:func:`time.perf_counter`). The
+    proposal stage covers the candidate sampling, the scoring, and the novelty filter.
+    The evaluation stage covers the measure call and its output checks, and the fitting
+    stage covers the fresh model fit. A skipped stage reports 0. The library adds no log
+    handler, so the application decides what is displayed. Python writes WARNING records
+    to standard error through :data:`logging.lastResort` when no handler exists.
+    ``logging.basicConfig(level=logging.INFO)`` displays every record, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    INFO progress. The records change no result, count, or random draw.
     """
     started = time.perf_counter()
     for name, value, minimum in (
@@ -917,10 +939,19 @@ def train_active(
         x, np.empty((0, design_space.dimension), dtype=np.float64), allow_repeated_evaluations
     )
     x = x[: _initial_evaluation_count(effective, x.shape[0])]
+    evaluation_started = time.perf_counter()
     y = _evaluate_measure(measure_function, x)
+    evaluation_seconds = time.perf_counter() - evaluation_started
     known = _stable_unique_rows(x)
+    fitting_started = time.perf_counter()
     model = model_factory().fit(x, y)
     evaluated_rows, fits = x.shape[0], 1
+    _LOGGER.info(
+        "Initial model fitted: new evaluations %d; evaluation %.3g s, fitting %.3g s",
+        evaluated_rows,
+        evaluation_seconds,
+        time.perf_counter() - fitting_started,
+    )
 
     history = _RoundHistory[ActiveLearningIteration](retain_trace, trace_sink)
     proposal_rounds = 0
@@ -930,6 +961,8 @@ def train_active(
         if budget_stop is not None:
             stop_reason = budget_stop
             break
+        _LOGGER.info("Starting iteration %d...", iteration)
+        proposal_started = time.perf_counter()
 
         # Score a fresh candidate pool with the current model.
         proposal_rounds += 1
@@ -956,6 +989,18 @@ def train_active(
         if not allow_repeated_evaluations:
             existing = _existing_rows(candidates, known)
             if np.all(existing):
+                _LOGGER.warning(
+                    "No new points to evaluate found in iteration %d. %s.", iteration, "Stopping"
+                )
+                _LOGGER.info(
+                    "Done with iteration %d: new evaluations %d; proposal %.3g s, "
+                    "evaluation %.3g s, fitting %.3g s",
+                    iteration,
+                    0,
+                    time.perf_counter() - proposal_started,
+                    0.0,
+                    0.0,
+                )
                 stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
                 break
             acquisition[existing] = -np.inf
@@ -963,7 +1008,10 @@ def train_active(
         # Evaluate the largest score, record the round, and refit a fresh model.
         selected_index = int(np.argmax(acquisition))
         selected = candidates[selected_index : selected_index + 1]
+        proposal_seconds = time.perf_counter() - proposal_started
+        evaluation_started = time.perf_counter()
         measured = _evaluate_measure(measure_function, selected, y.shape[1])
+        evaluation_seconds = time.perf_counter() - evaluation_started
         history.add(
             ActiveLearningIteration(
                 iteration=iteration,
@@ -978,9 +1026,21 @@ def train_active(
         x = np.vstack((x, selected))
         known = _stable_unique_rows(np.vstack((known, selected)))
         y = np.vstack((y, measured))
+        fitting_started = time.perf_counter()
         model = model_factory().fit(x, y)
+        fitting_seconds = time.perf_counter() - fitting_started
         evaluated_rows += selected.shape[0]
         fits += 1
+        _LOGGER.info(
+            "Done with iteration %d: new evaluations %d; proposal %.3g s, evaluation %.3g s, "
+            "fitting %.3g s",
+            iteration,
+            selected.shape[0],
+            proposal_seconds,
+            evaluation_seconds,
+            fitting_seconds,
+        )
+    _LOGGER.info("Completed %d rounds; %s", history.completed_rounds, stop_reason.value)
     return ActiveLearningResult(
         model,
         x,
@@ -1265,8 +1325,6 @@ def train_bayesian_uncertainty(
     optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
-    logging_level: int | str | None = "info",
-    logger: logging.Logger | None = None,
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
@@ -1329,10 +1387,6 @@ def train_bayesian_uncertainty(
         ``ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY)`` keeps no model copy.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
         each mode.
-    logging_level : int, str, or None, default="info"
-        Standard logging level, ``"off"``, or ``None``.
-    logger : logging.Logger, optional
-        Destination logger; defaults to a module-level logger.
     rng : numpy.random.Generator | int | None
         Random source for sampling. A new generator is created when omitted and
         its pre-training state is retained in the result.
@@ -1392,6 +1446,29 @@ def train_bayesian_uncertainty(
     information. The round evaluates, counts, and records it, and the model fit or
     update leaves it out.
 
+    Progress records. The run writes live records to the logger
+    ``designoptpy.surrogate.active_learning`` while it works:
+
+    - INFO ``Performing initial sampling...`` before it draws the initial designs, and
+      INFO ``Initial model fitted: new evaluations N; evaluation T s, fitting T s`` after
+      the initial fit. A resumed ``initial_model`` writes neither record.
+    - INFO ``Starting iteration N...`` when a round starts.
+    - WARNING ``No new points to evaluate found in iteration N. Stopping.`` for a round
+      without a novel proposal.
+    - INFO ``Done with iteration N: new evaluations N; proposal T s, evaluation T s,
+      fitting T s`` at the end of each round, also of the empty last round.
+    - INFO ``Completed N rounds; <stop reason>`` once at the end.
+
+    Each ``T`` is a stage time in wall-clock seconds (:func:`time.perf_counter`). The
+    proposal stage covers the start sampling, the uncertainty optimization, the novelty
+    filter, and the budget truncation. The evaluation stage covers the bottom-up mapping
+    call and its output checks, and the fitting stage covers the model fit or update.
+    No stage includes the snapshot copy. A skipped stage reports 0. The library
+    adds no log handler, so the application decides what is displayed.
+    ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides the
+    INFO progress. The records change no result, count, or random draw.
+
     A Gaussian process models unknown responses using covariance between observed and
     queried designs.
     A model factory creates a new model. A mapping stores option names and their values.
@@ -1412,9 +1489,6 @@ def train_bayesian_uncertainty(
         initial_region_growth,
         batch_size,
         resolved_snapshot_policy,
-    )
-    progress = ProgressLog(
-        logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
     )
     generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -1449,7 +1523,7 @@ def train_bayesian_uncertainty(
     evaluated_rows, fits = 0, 0
     if initial_model is None:
         initial_count = _initial_evaluation_count(effective, number_initial_evaluations)
-        progress.report("Performing initial random sampling...")
+        _LOGGER.info("Performing initial sampling...")
         initial_designs = _initial_sample(
             initial_sampling_function,
             region,
@@ -1459,12 +1533,20 @@ def train_bayesian_uncertainty(
             allow_repeated_evaluations,
         )
         # Signed infinity marks a rejected design; the fit leaves that row out.
+        evaluation_started = time.perf_counter()
         initial_evaluation = _evaluate_bottom_up(
             bottom_up_mapping, initial_designs, allow_infinite=True
         )
         measures = _chosen_measure(initial_evaluation, use_performance)
+        fitting_started = time.perf_counter()
         model = model_factory(**model_settings).fit(initial_designs, measures)
         evaluated_rows, fits = initial_designs.shape[0], 1
+        _LOGGER.info(
+            "Initial model fitted: new evaluations %d; evaluation %.3g s, fitting %.3g s",
+            evaluated_rows,
+            fitting_started - evaluation_started,
+            time.perf_counter() - fitting_started,
+        )
     else:
         model = initial_model
     # The result training data are the rows that the model fitted.
@@ -1484,7 +1566,8 @@ def train_bayesian_uncertainty(
         if budget_stop is not None:
             stop_reason = budget_stop
             break
-        progress.report("Starting iteration %d...", iteration)
+        _LOGGER.info("Starting iteration %d...", iteration)
+        proposal_started = time.perf_counter()
 
         # Propose one design per output: the novel optimized design with the largest deviation.
         selections: list[BayesianMeasureSelection] = []
@@ -1601,16 +1684,20 @@ def train_bayesian_uncertainty(
             _remaining_evaluations(effective, evaluated_rows),
         )
         proposed = proposed[rows]
+        proposal_seconds = time.perf_counter() - proposal_started
         is_final = _is_final_round(
             effective, iteration, evaluated_rows, proposed.shape[0], stop_without_progress=True
         )
         parameters_before: object | None = None
         model_before: SurrogateModel | None = None
+        evaluation_seconds = fitting_seconds = 0.0
         if proposed.shape[0]:
             # A row with an infinite selected response stays in the record; the update
             # leaves it out of the fit and raises only when no new row is finite.
+            evaluation_started = time.perf_counter()
             evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed, allow_infinite=True)
             evaluated_measure = _chosen_measure(evaluation, use_performance)
+            evaluation_seconds = time.perf_counter() - evaluation_started
             known = _stable_unique_rows(np.vstack((known, proposed)))
             # Only an update keeps a snapshot: the cadence counts completed updates.
             # With retain_final, the history also holds the state of an update that the
@@ -1618,10 +1705,16 @@ def train_bayesian_uncertainty(
             parameters_before, model_before = history.snapshot_before_update(
                 resolved_snapshot_policy, model, iterations, actual_final=is_final
             )
+            fitting_started = time.perf_counter()
             model = model.update(proposed, evaluated_measure)
+            fitting_seconds = time.perf_counter() - fitting_started
             evaluated_rows += proposed.shape[0]
             fits += 1
         else:
+            # The round keeps its record, and the run stops after it (see below).
+            _LOGGER.warning(
+                "No new points to evaluate found in iteration %d. %s.", iteration, "Stopping"
+            )
             evaluation = BottomUpEvaluation(None, None)
         designs, measures = _model_training_data(model, "model")
         history.add(
@@ -1640,14 +1733,21 @@ def train_bayesian_uncertainty(
             evaluated=bool(proposed.shape[0]),
             has_snapshot=model_before is not None or parameters_before is not None,
         )
-        progress.report("Done with iteration %d!", iteration)
+        _LOGGER.info(
+            "Done with iteration %d: new evaluations %d; proposal %.3g s, evaluation %.3g s, "
+            "fitting %.3g s",
+            iteration,
+            proposed.shape[0],
+            proposal_seconds,
+            evaluation_seconds,
+            fitting_seconds,
+        )
         # The first round without a novel proposal stops the run.
         if not proposed.shape[0]:
-            progress.warning("No new points to evaluate found in iteration %d", iteration)
             stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
-    progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
+    _LOGGER.info("Completed %d rounds; %s", history.completed_rounds, stop_reason.value)
     return BayesianUncertaintyResult(
         model,
         designs,

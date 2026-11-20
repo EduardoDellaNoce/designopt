@@ -344,7 +344,6 @@ def test_bayesian_ranks_eligible_candidates_before_selecting(
         sampling_function=lambda box, count, rng: np.resize(np.array([[0.25], [0.75]]), (count, 1)),
         optimizer=keep_starts,
         allow_repeated_evaluations=allow_repeats,
-        logging_level="off",
     )
     assert_allclose(result.iterations[0].evaluated_designs, [[expected]], atol=1e-12)
 
@@ -375,20 +374,15 @@ def test_bayesian_uncertainty_resumes_initial_model_without_mapping_initializati
     assert result.initial_designs.shape == (0, 1)
 
 
-@pytest.mark.parametrize("level,emits", [("info", True), (None, False), ("off", False)])
-def test_bayesian_uncertainty_logging_level_controls_emitted_records(
-    caplog: pytest.LogCaptureFixture, level: str | None, emits: bool
+def test_bayesian_uncertainty_writes_progress_to_its_module_logger(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An info level emits progress records; None and off emit none at any severity.
+    """A resumed run without rounds writes only its completion record to the module logger.
 
     Parameters
     ----------
     caplog : pytest.LogCaptureFixture
         Pytest fixture that captures emitted logging records and restores its logging changes.
-    level : str | None
-        Case value: ``'info'``, ``None``, ``'off'``.
-    emits : bool
-        Case value: ``True``, ``False``.
 
     Returns
     -------
@@ -397,19 +391,23 @@ def test_bayesian_uncertainty_logging_level_controls_emitted_records(
 
     Notes
     -----
-    Regression: Prevent disabled Bayesian logging from emitting records or enabled logging from
-    suppressing progress.
+    The run resumes a fitted model, so it samples and fits nothing at the start, and it has no
+    round. The only progress record is therefore the INFO completion record with zero rounds.
+
+    Regression: Prevent Bayesian progress from leaving its module logger, from changing severity,
+    or from reporting an initial fit or a round that did not occur.
     """
-    caplog.set_level(logging.DEBUG, logger="designoptpy.surrogate.active_learning")
+    caplog.set_level(logging.INFO, logger="designoptpy.surrogate.active_learning")
     train_bayesian_uncertainty(
         forbidden,
         UNIT_BOX,
         iterations=0,
         initial_model=CoordinateSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])),
-        logging_level=level,
     )
     records = [r for r in caplog.records if r.name == "designoptpy.surrogate.active_learning"]
-    assert bool(records) is emits
+    assert [(r.levelno, r.getMessage()) for r in records] == [
+        (logging.INFO, "Completed 0 rounds; iterations-completed")
+    ]
 
 
 def test_bayesian_rejects_complex_sampler_output_before_evaluation() -> None:
@@ -434,7 +432,6 @@ def test_bayesian_rejects_complex_sampler_output_before_evaluation() -> None:
             model_factory=lambda: GaussianProcessSurrogate(optimize_hyperparameters=False),
             initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.5 + 0.1j),
             iterations=0,
-            logging_level="off",
         )
 
 

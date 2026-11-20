@@ -132,20 +132,23 @@ def test_cross_validation_rejects_invalid_partitions(
         cross_validate(LinearSurrogate, x, y[:rows], data_validation_partition=partition)
 
 
-@pytest.mark.parametrize("level,emits", [("info", True), (None, False), ("off", False)])
-def test_cross_validation_logging_level_controls_fold_progress_records(
-    caplog: pytest.LogCaptureFixture, level: str | None, emits: bool
+@pytest.mark.parametrize(
+    "refit_all_rows,final_messages",
+    [(True, ["Training the final model on all 4 rows"]), (False, [])],
+)
+def test_cross_validation_reports_each_fold_and_the_final_fit(
+    caplog: pytest.LogCaptureFixture, refit_all_rows: bool, final_messages: list[str]
 ) -> None:
-    """An info level reports fold progress; None and off report nothing at any severity.
+    """Every call reports each fold fit and, when it refits, the final all-rows fit.
 
     Parameters
     ----------
     caplog : pytest.LogCaptureFixture
         Pytest fixture that captures emitted logging records and restores its logging changes.
-    level : str | None
-        Case value: ``'info'``, ``None``, ``'off'``.
-    emits : bool
-        Case value: ``True``, ``False``.
+    refit_all_rows : bool
+        Case value: ``True`` fits the final model, ``False`` skips it.
+    final_messages : list of str
+        Expected record after the fold records: the final-fit record, or none.
 
     Returns
     -------
@@ -154,16 +157,28 @@ def test_cross_validation_logging_level_controls_fold_progress_records(
 
     Notes
     -----
-    Regression: Prevent disabled logging from emitting fold progress or enabled logging from
-    suppressing it.
+    Four rows in two folds give two fold fits. The final fit uses all four rows, and it runs only
+    when ``refit_all_rows`` is True. Every record has the INFO severity.
+
+    Regression: Prevent missing fold progress, a missing final-fit record, or a final-fit record
+    for a fit that did not run.
     """
-    caplog.set_level(logging.DEBUG, logger="designoptpy.surrogate.validation")
+    caplog.set_level(logging.INFO, logger="designoptpy.surrogate.validation")
     x = np.arange(4.0)[:, None]
     cross_validate(
-        LinearSurrogate, x, 2.0 * x + 1.0, data_validation_partition=2, logging_level=level
+        LinearSurrogate,
+        x,
+        2.0 * x + 1.0,
+        data_validation_partition=2,
+        refit_all_rows=refit_all_rows,
     )
     records = [r for r in caplog.records if r.name == "designoptpy.surrogate.validation"]
-    assert bool(records) is emits
+    assert all(record.levelno == logging.INFO for record in records)
+    assert [record.getMessage() for record in records] == [
+        "Training cross-validation fold 1/2",
+        "Training cross-validation fold 2/2",
+        *final_messages,
+    ]
 
 
 @pytest.mark.parametrize("pool", ["thread", "process"])

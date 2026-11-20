@@ -124,6 +124,30 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
     than 2 % of the axis range, hardly visible: f2"). In the 3-D progress view, the outline of a cap on the box faces
     is as strong as a near cut, so the cap reads as a cut face of the solid.
 - Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
+- **Breaking:** the surrogate workflows have no logging option. `train_top_down`, `train_top_down_mapping`,
+  `train_bayesian_uncertainty`, and `train_svm_active` lose the keywords `logging_level` and `logger`, `cross_validate`
+  loses `logging_level`, `TopDownActiveLearningResult` loses the field `logging_level`, and the module
+  `designoptpy.surrogate.logging_options` (with `ProgressLog` and `logging_level()`) is removed. Before, `logging_level`
+  set the severity of the progress records, not a threshold, and `logger` chose their destination. Now every record has
+  a fixed severity and goes to the module logger of its workflow: `designoptpy.surrogate.top_down`,
+  `designoptpy.surrogate.active_learning`, `designoptpy.surrogate.classification`, or `designoptpy.surrogate.validation`.
+  The application selects records with the logger level and its handlers, for example
+  `logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`. No alias keeps the old keywords.
+- Progress records of the learning workflows (README "Progress records"). The record after each round that requests
+  proposals states its new evaluations and three stage times in seconds: proposal, evaluation, and fitting
+  (`Done with iteration N: new evaluations N; proposal T s, evaluation T s, fitting T s`; before: `Done with
+  iteration N!`). A new INFO record after the initial fit states the initial evaluations and the evaluation and fitting
+  times. The texts are the same in every trainer: `Performing initial sampling...` (before: `Performing initial random
+  sampling...` and `Performing initial top-down sampling`), `No new unique samples to evaluate in iteration N. Trying a
+  candidate pool of R rows...` (before: `  No new unique samples to evaluate. Trying with larger candidate pool...`), and
+  the WARNING `No new points to evaluate found in iteration N. Stopping.` (before: `No new points to evaluate found in
+  iteration N` and `No distinct replacement candidate in iteration N`). The Bayesian trainer now writes this warning
+  before the `Done with iteration` record of the round instead of after it. `train_active` writes the same records as the other trainers (before:
+  none). `cross_validate` adds `Training the final model on all N rows` before the all-rows fit. The records change no
+  result, count, or random draw. Two consequences are visible: `cross_validate` now writes its fold and final-fit
+  records on every call (before, its default `None` wrote nothing), and the new `train_active` WARNING appears on
+  standard error when the application configures no handler, because Python then writes WARNING and higher records
+  through `logging.lastResort`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
   box-boundary step could round one unit in the last place past a face, for example to `-6.000000000000001` for the bound `-6`,
   and `train_top_down_mapping` then stopped with "regional sampling returned invalid designs". The Rust samplers already clip.

@@ -12,6 +12,7 @@ and the in-run ledger excludes past observations without inventing their respons
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Never
@@ -788,18 +789,15 @@ def test_svm_options_reject_zero_new_samples_per_iteration() -> None:
         SvmActiveLearningOptions(number_new_samples_per_iteration=0)
 
 
-@pytest.mark.parametrize("level,emits", [("info", True), (None, False), ("off", False)])
-def test_svm_logging_level_controls_records_on_an_injected_logger(
-    level: str | None, emits: bool
+def test_svm_records_the_retry_and_the_unified_empty_round_warning(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An info level emits progress records; None and off emit none at any logger severity.
+    """A round without a novel design records the retry pool, the stop warning, and its times.
 
     Parameters
     ----------
-    level : str | None
-        Case value: ``'info'``, ``None``, ``'off'``.
-    emits : bool
-        Case value: ``True``, ``False``.
+    caplog : pytest.LogCaptureFixture
+        Pytest fixture that captures emitted logging records and restores its logging changes.
 
     Returns
     -------
@@ -808,32 +806,18 @@ def test_svm_logging_level_controls_records_on_an_injected_logger(
 
     Notes
     -----
-    Regression: Prevent disabled classifier logging from emitting records or enabled logging from
-    suppressing progress.
+    Both initial rows are the design 0.2, so the run evaluates one distinct initial design.
+    Every candidate of the first pool and of the retry pool is the known design 0.2, so round 1
+    finds nothing, evaluates nothing, and stops the run. The retry pool holds
+    ``max(2, min(10 * 2, 2_000_000, 67_108_864 // (3 * 1 + 8))) = 20`` rows. A measured stage
+    time depends on the machine, so the pattern ``seconds`` checks only its number form. The
+    skipped evaluation and fitting stages report exactly 0.
+
+    Regression: Prevent lost retry progress, a stop warning whose text differs from the other
+    learners, or a lost round summary for an empty round.
     """
-    records: list[logging.LogRecord] = []
-
-    class Handler(logging.Handler):
-        """Collect emitted logging records to verify classifier-learning progress messages."""
-
-        def emit(self, record: logging.LogRecord) -> None:
-            """Append each emitted logging record to the test's captured record list.
-
-            Parameters
-            ----------
-            record : logging.LogRecord
-                Iteration or logging record whose saved data or message is inspected.
-
-            Returns
-            -------
-            None
-                No return value.
-            """
-            records.append(record)
-
-    logger = logging.Logger("svm-progress", level=logging.DEBUG)
-    logger.addHandler(Handler())
-    train_svm_active(
+    caplog.set_level(logging.INFO, logger="designoptpy.surrogate.classification")
+    result = train_svm_active(
         lambda designs: designs[:, :1],
         UNIT_BOX,
         0.5,
@@ -844,11 +828,36 @@ def test_svm_logging_level_controls_records_on_an_injected_logger(
         candidate_count=2,
         initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
         sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
-        logging_level=level,
-        logger=logger,
         rng=np.random.default_rng(4),
     )
-    assert bool(records) is emits
+    assert result.stop_reason == "no-novel-designs"
+    records = [r for r in caplog.records if r.name == "designoptpy.surrogate.classification"]
+    seconds = r"[0-9.e+-]+"
+    expected = [
+        (logging.INFO, r"Performing initial sampling\.\.\."),
+        (
+            logging.INFO,
+            rf"Initial model fitted: new evaluations 1; evaluation {seconds} s, "
+            rf"fitting {seconds} s",
+        ),
+        (logging.INFO, r"Starting iteration 1\.\.\."),
+        (
+            logging.INFO,
+            r"No new unique samples to evaluate in iteration 1\. "
+            r"Trying a candidate pool of 20 rows\.\.\.",
+        ),
+        (logging.WARNING, r"No new points to evaluate found in iteration 1\. Stopping\."),
+        (
+            logging.INFO,
+            rf"Done with iteration 1: new evaluations 0; proposal {seconds} s, "
+            r"evaluation 0 s, fitting 0 s",
+        ),
+        (logging.INFO, r"Completed 0 rounds; no-novel-designs"),
+    ]
+    assert len(records) == len(expected)
+    for record, (level, pattern) in zip(records, expected, strict=True):
+        assert record.levelno == level
+        assert re.fullmatch(pattern, record.getMessage()), record.getMessage()
 
 
 def test_completion_log_reports_actual_budget_limited_round(
@@ -964,7 +973,6 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
         sampling_function=lambda box, count, rng: np.linspace(0.2, 0.8, count)[:, None],
         retain_candidates=False,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY),
-        logging_level="off",
     )
     assert result.iterations[0].performance.shape[1] == 2
     assert result.iterations[0].model_before_update is None
@@ -1025,7 +1033,6 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
             iterations=1,
             candidate_count=2,
             sampling_function=lambda box, count, rng: np.full((count, 1), 0.25),
-            logging_level="off",
         )
 
 
@@ -1073,7 +1080,6 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
             resume_predicate=predicate,
             classifier_trainer=forbidden,
             sampling_function=forbidden,
-            logging_level="off",
         )
 
 
@@ -1103,7 +1109,6 @@ def test_resume_accepts_a_matching_predicate_and_returns_the_current_one() -> No
         resume_predicate=ClassificationPredicate(1, [-np.inf], [0.0]),
         classifier_trainer=fit_boundary_classifier,
         iterations=0,
-        logging_level="off",
     )
     assert result.predicate is not None
     assert result.predicate.matches(AT_MOST_ZERO)
@@ -1162,7 +1167,6 @@ def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterati
         candidate_count=1,
         sampling_function=lambda box, count, rng: np.array([[0.6]]),
         iterations=iterations,
-        logging_level="off",
     )
     expected_designs = [[0.0], [1.0]] if iterations == 0 else [[0.0], [1.0], [0.6]]
     assert_allclose(result.design_samples, expected_designs, atol=1e-12)
@@ -1206,7 +1210,6 @@ def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None
             candidate_count=1,
             sampling_function=lambda box, count, rng: np.array([[0.9]]),
             iterations=1,
-            logging_level="off",
         )
 
 
@@ -1244,7 +1247,6 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
         candidate_count=2,
         number_new_samples_per_iteration=2,
         allow_repeated_evaluations=True,
-        logging_level="off",
     )
     assert result.evaluated_rows == 2
     assert_array_equal(result.labels[-2:], [True, False])
@@ -1306,7 +1308,6 @@ def test_duplicate_retry_pool_is_ten_times_the_candidate_count_and_finds_a_novel
         candidate_count=2,
         sampling_function=sample,
         iterations=1,
-        logging_level="off",
     )
     assert result.iterations[0].used_duplicate_retry
     assert result.iterations[0].candidate_designs.shape == (20, 1)
@@ -1340,7 +1341,6 @@ def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
         candidate_count=2,
         sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
         iterations=2,
-        logging_level="off",
     )
     assert result.evaluated_rows == 0
     assert result.iterations[0].used_duplicate_retry
@@ -1395,7 +1395,6 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
         number_new_samples_per_iteration=2,
         iterations=3,
         max_evaluations=1,
-        logging_level="off",
     )
     assert_allclose(evaluated[0], [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
@@ -1426,7 +1425,6 @@ def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None
             number_initial_evaluations=2,
             classifier_trainer=forbidden,
             initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
-            logging_level=None,
             rng=np.random.default_rng(4),
         )
 
@@ -1491,7 +1489,6 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
         candidate_count=3,
         number_new_samples_per_iteration=3,
         iterations=0 if initial else 1,
-        logging_level="off",
     )
     evaluated = result.initial_designs if initial else result.iterations[0].evaluated_designs
     labels = result.labels if initial else result.iterations[0].labels
@@ -1559,7 +1556,6 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
         number_initial_evaluations=1,
         initial_sampling_function=lambda box, count, rng: np.array([[0.5]]),
         iterations=0,
-        logging_level="off",
     )
     assert_array_equal(result.labels, [True])
 
@@ -1599,5 +1595,4 @@ def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
             initial_sampling_function=lambda box, count, rng: np.array([[0.5]]),
             sampling_function=lambda box, count, rng: np.array([[0.5]]),
             iterations=0 if initial else 1,
-            logging_level="off",
         )

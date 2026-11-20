@@ -43,8 +43,6 @@ from designoptpy.surrogate.learning_boundaries import (
     _model_training_data,
     _use_performance,
 )
-from designoptpy.surrogate.logging_options import ProgressLog
-from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.metrics import RegressionMetrics, regression_metrics
 from designoptpy.surrogate.model_protocols import (
     PredictionModel,
@@ -54,6 +52,8 @@ from designoptpy.surrogate.model_protocols import (
     _real_numeric_array,
     validate_prediction_batch,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 ModelFactory = Callable[[], TrainableModel]
 FitAdapter = Callable[
@@ -368,7 +368,6 @@ def cross_validate(
     save_only_performance_metrics: bool = False,
     shuffle: bool = True,
     rng: np.random.Generator | int | None = None,
-    logging_level: int | str | None = None,
     n_predictors: int | None = None,
     training_weights: FloatArray | None = None,
     diagnostic_weights: FloatArray | None = None,
@@ -410,10 +409,6 @@ def cross_validate(
         generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED`, so the
         partition is reproducible across calls. An integer seed creates a new
         generator through ``numpy.random.default_rng``.
-    logging_level : int, str, or None, optional
-        Standard logging severity used for one progress message per fold. No
-        progress messages are emitted when omitted or ``"off"``. An invalid value
-        raises ``ValueError``, as in the learning trainers.
     training_weights : ndarray, optional
         Observation vector or covariance matrix passed to each fit as the keyword
         ``sample_weight``. Covariance matrices are subset on both training-row axes;
@@ -458,7 +453,7 @@ def cross_validate(
     ValueError
         If the data are not finite paired matrices. If the partition is invalid. If the
         weights are misaligned or invalid. If a fold has no positive diagnostic weight.
-        If ``logging_level`` is invalid. If a fold prediction is malformed.
+        If a fold prediction is malformed.
     TypeError
         If ``save_only_performance_metrics`` or ``refit_all_rows`` is not Boolean.
 
@@ -482,14 +477,22 @@ def cross_validate(
     every fit first and then collects the models in fold order. The predictions,
     metrics, and records therefore keep their order and their values for a
     deterministic model. A model factory that draws from a shared random generator
-    gives order-dependent models under concurrency. A fold progress message then marks
-    the collection of its model, not the start of its fit. A failed fit raises its error
-    at collection, and the function first cancels the fits that have not started.
+    gives order-dependent models under concurrency. A progress record then marks the
+    collection of its model, not the start of its fit. A failed fit raises its error at
+    collection, and the function first cancels the fits that have not started.
     A process pool (``concurrent.futures.ProcessPoolExecutor``) runs Python-heavy fits
     in parallel. A thread pool helps only when the fit releases the interpreter lock for
     most of its work. In a measurement with five Gaussian-process fold fits (48 rows,
     3 design variables, 2 outputs), five processes took 18 s instead of 66 s, while five
     threads took 83 s.
+
+    Progress records. The function writes INFO records to the logger
+    ``designoptpy.surrogate.validation`` on every call: ``Training cross-validation fold
+    K/F`` before fold ``K`` of ``F`` (one-based), and ``Training the final model on all N
+    rows`` before the all-rows fit, only when ``refit_all_rows`` is True. The library adds
+    no log handler. ``logging.basicConfig(level=logging.INFO)`` displays the records, and
+    ``logging.getLogger("designoptpy.surrogate").setLevel(logging.WARNING)`` hides them.
+    The records change no result.
 
     A scalar partition specification creates that many balanced folds. A
     one-dimensional integer specification assigns each sample to a fold;
@@ -551,8 +554,6 @@ def cross_validate(
         if number_folds < 2:
             raise ValueError("partition assignments must identify at least two folds")
         folds = np.asarray(fold_values, dtype=np.int64)
-
-    progress = ProgressLog(logging.getLogger(__name__), _logging_level(logging_level))
 
     if np.any(~np.isfinite(x)) or np.any(~np.isfinite(y)):
         raise ValueError("cross-validation data must be finite")
@@ -620,7 +621,7 @@ def cross_validate(
     try:
         for fold in range(number_folds):
             held_out = folds == fold
-            progress.report("Training cross-validation fold %d/%d", fold + 1, number_folds)
+            _LOGGER.info("Training cross-validation fold %d/%d", fold + 1, number_folds)
             model = (
                 submitted[fold].result()
                 if submitted
@@ -656,6 +657,7 @@ def cross_validate(
                 )
         fitted: TrainableModel | None = None
         if refit_all_rows:
+            _LOGGER.info("Training the final model on all %d rows", x.shape[0])
             fitted = (
                 submitted[-1].result()
                 if submitted
