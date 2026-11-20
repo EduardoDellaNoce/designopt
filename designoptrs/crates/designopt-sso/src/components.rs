@@ -8,7 +8,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::models::{GrowthRateUpdate, SsoTerminationReason, TerminationFacts, TrimmingTimings};
+use crate::models::{
+    GrowthRateUpdate, IterationTimings, SsoTerminationReason, TerminationFacts, TrimmingTimings,
+};
 use crate::{
     BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LeannessPolicy,
     OptimizationPhase, PerformanceScorers, RandomProvenance, RequirementSpace, TrimmingOrderMode,
@@ -2005,31 +2007,6 @@ pub enum ComponentTerminationReason {
     Stopped,
 }
 
-/// Measured stage durations in seconds for one completed iteration.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ComponentIterationTimings {
-    /// Source growth adaptation duration.
-    pub adapt_growth: f64,
-    /// Complete geometry/purity convergence check duration.
-    pub convergence: f64,
-    /// Shape completion and trimming-evidence preparation duration.
-    pub prepare: f64,
-    /// Per-iteration leanness duration.
-    pub leanness: f64,
-    /// Region growth duration.
-    pub grow: f64,
-    /// Candidate-region sampling duration.
-    pub sample: f64,
-    /// Model evaluator duration.
-    pub evaluate: f64,
-    /// Label construction duration.
-    pub label: f64,
-    /// Component trimming duration.
-    pub trim: f64,
-    /// Complete iteration duration, including region measures.
-    pub total: f64,
-}
-
 /// Completed iteration evidence with independently optional retained arrays.
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentIterationRecord {
@@ -2135,8 +2112,10 @@ pub struct ComponentIterationRecord {
     pub trimming_rank_deficient_trials: usize,
     /// Local proposal/filler rows plus full-design minimum-padding supplements used during this iteration.
     pub sampler_proposals: usize,
-    /// Measured stage durations.
-    pub timings: ComponentIterationTimings,
+    /// Measured stage durations, with the stage definitions of `IterationTimings`.
+    /// Component trimming measures its selected regions inside `trim` when `retain_trimming` keeps the trim,
+    /// when leanness does not follow every trim, or when a custom trimmer runs. Otherwise `measure` holds them.
+    pub timings: IterationTimings,
 }
 
 /// Selected native component regions and all requested run evidence.
@@ -2740,7 +2719,7 @@ fn run_components(
             let pre_growth_measure =
                 proposal_product_measure(&regions, &measures).map_err(region_error)?;
             let iteration_start = Instant::now();
-            let mut timings = ComponentIterationTimings::default();
+            let mut timings = IterationTimings::default();
             let stage = Instant::now();
             let before = if phase == OptimizationPhase::Exploration {
                 match regions
@@ -2759,7 +2738,9 @@ fn run_components(
             } else {
                 regions.clone()
             };
-            timings.grow = stage.elapsed().as_secs_f64();
+            // The grown regions are measured inside `grow`. Consolidation does not grow, so its pre-trim
+            // measure belongs to `measure`.
+            let measure_stage = Instant::now();
             // In consolidation `before` is a copy of `regions`, and `measures` holds their checked measures from
             // the same controls. An exact native measure gives the same estimate, bit for bit, on a new call,
             // so it is reused. A Monte Carlo estimate or a dynamic measure is requested again, as before.
@@ -2786,6 +2767,11 @@ fn run_components(
                 }
                 Err(error) => return Err(region_error(error)),
             };
+            if phase == OptimizationPhase::Exploration {
+                timings.grow = stage.elapsed().as_secs_f64();
+            } else {
+                timings.measure = measure_stage.elapsed().as_secs_f64();
+            }
             let stage = Instant::now();
             let sampling_controls = RegionSamplingOptions {
                 maximum_padding: if options.use_padding {
@@ -2803,7 +2789,6 @@ fn run_components(
                 &sampling_controls,
                 &mut callbacks.sampler,
             )?;
-            timings.sample = stage.elapsed().as_secs_f64();
             sampler_proposals += sampled.attempted_count;
             if sampled.termination != RegionSamplingTermination::Complete
                 || sampled.samples.nrows() != requested
@@ -2843,6 +2828,7 @@ fn run_components(
                 sampled.attempted_count += missing;
                 sampler_proposals += missing;
             }
+            timings.generate = stage.elapsed().as_secs_f64();
             let mut iteration_proposals = sampled.attempted_count;
             let stage = Instant::now();
             let evaluation = evaluator.evaluate(sampled.samples.view())?;
@@ -2850,12 +2836,12 @@ fn run_components(
             phase_evaluations += sampled.samples.nrows();
             facts.phase_rows[phase_index] = phase_evaluations;
             calls += 1;
-            timings.evaluate = stage.elapsed().as_secs_f64();
             if evaluation.n_samples() != sampled.samples.nrows() {
                 return Err(DesignOptError::Evaluation(
                     "component evaluator must return one row per design".into(),
                 ));
             }
+            timings.evaluate = stage.elapsed().as_secs_f64();
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -2877,6 +2863,7 @@ fn run_components(
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
             timings.label = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
             let good = labels.is_good_performance.iter().filter(|v| **v).count();
             let physically_feasible = labels.is_physically_feasible.iter().filter(|v| **v).count();
             let acceptable = labels.is_acceptable.iter().filter(|v| **v).count();
@@ -2888,6 +2875,7 @@ fn run_components(
                 .filter(|(a, u)| **a && **u)
                 .count();
             let purity = acceptable as f64 / sampled.samples.nrows() as f64;
+            timings.count = stage.elapsed().as_secs_f64();
             let rollback = jointly == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
@@ -2926,7 +2914,7 @@ fn run_components(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
             }
             let mut pure_reused = 0;
 
@@ -2953,7 +2941,7 @@ fn run_components(
                 let considered = &*last_trimming_data.insert(considered);
                 if options.apply_leanness == LeannessPolicy::Always {
                     let stage = Instant::now();
-                    let lean = apply_component_leanness(
+                    let (lean, measure_seconds) = apply_component_leanness(
                         &mut regions,
                         &mut measures,
                         layout,
@@ -2972,7 +2960,8 @@ fn run_components(
                         note_incomplete_trim(&mut facts, lean.status);
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
-                    timings.leanness = stage.elapsed().as_secs_f64();
+                    timings.leanness = (stage.elapsed().as_secs_f64() - measure_seconds).max(0.0);
+                    timings.measure += measure_seconds;
                     lean_result = Some(lean);
                 }
                 phase_converged = !options.fixed_consolidation_iterations;
@@ -2999,7 +2988,8 @@ fn run_components(
                 )?;
                 sampler_proposals += prepared.sampler_proposals;
                 iteration_proposals += prepared.sampler_proposals;
-                timings.prepare = stage.elapsed().as_secs_f64();
+                timings.shape = prepared.shape_seconds;
+                timings.prepare = (stage.elapsed().as_secs_f64() - prepared.shape_seconds).max(0.0);
                 if !prepared.complete {
                     termination = ComponentTerminationReason::WorkLimit;
                     break 'phases;
@@ -3012,25 +3002,26 @@ fn run_components(
                 let defer_trim_measure = callbacks.trimming.trimmer.is_none()
                     && options.apply_leanness == LeannessPolicy::Always
                     && !options.retain_trimming;
-                let outcome = crate::component_strategies::trim_components_measured(
-                    crate::component_strategies::ComponentTrimmingInput {
-                        regions: &before,
-                        layout,
-                        samples: prepared.data.samples.view(),
-                        acceptable: prepared.data.acceptable.view(),
-                        useful: prepared.data.useful.view(),
-                        scores: prepared.data.score.view(),
-                        protected: None,
-                    },
-                    &options.trimming,
-                    rng,
-                    callbacks
-                        .ordering
-                        .as_mut()
-                        .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
-                    &mut callbacks.trimming,
-                    !defer_trim_measure,
-                )?;
+                let (outcome, order_seconds) =
+                    crate::component_strategies::trim_components_measured(
+                        crate::component_strategies::ComponentTrimmingInput {
+                            regions: &before,
+                            layout,
+                            samples: prepared.data.samples.view(),
+                            acceptable: prepared.data.acceptable.view(),
+                            useful: prepared.data.useful.view(),
+                            scores: prepared.data.score.view(),
+                            protected: None,
+                        },
+                        &options.trimming,
+                        rng,
+                        callbacks
+                            .ordering
+                            .as_mut()
+                            .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
+                        &mut callbacks.trimming,
+                        !defer_trim_measure,
+                    )?;
                 if configured {
                     iteration_strategy_work = Some(outcome.work.clone());
                     trimming_strategy_work.push(outcome.work.clone());
@@ -3042,7 +3033,8 @@ fn run_components(
                         geometry_termination(geometry_status.unwrap_or(GeometryStatus::WorkLimit));
                     break 'phases;
                 };
-                timings.trim = stage.elapsed().as_secs_f64();
+                timings.trimming_order = order_seconds;
+                timings.trim = (stage.elapsed().as_secs_f64() - order_seconds).max(0.0);
                 // Shape and padding rows exist only during this trim. Leanness and later iterations use evaluated rows.
                 let considered = prepared
                     .considered
@@ -3056,15 +3048,16 @@ fn run_components(
                 geometry_status = geometry_status.or(selected.geometry_status);
                 // Accept the trimmed regions, or their lean regions, only with an available measure.
                 // `trim_unavailable` holds the status when the trimmed regions have no measure.
-                // The leanness time includes a deferred fallback measure, but not the measure before leanness.
+                // The measures of the trimmed and the lean regions, also a deferred fallback measure, belong to `measure`.
                 let mut stage = Instant::now();
                 let mut trim_unavailable = None;
+                let mut lean_measure_seconds = 0.0;
                 let leanness_order = callbacks
                     .leanness_ordering
                     .as_mut()
                     .map(|ordering| &mut **ordering as &mut dyn BoxOrdering);
                 let lean = if defer_trim_measure {
-                    let (lean, unavailable) = lean_deferred_trim(
+                    let (lean, unavailable, measure_seconds) = lean_deferred_trim(
                         &selected.candidate_regions,
                         &mut regions,
                         &mut measures,
@@ -3075,6 +3068,7 @@ fn run_components(
                         leanness_order,
                     )?;
                     trim_unavailable = unavailable;
+                    lean_measure_seconds = measure_seconds;
                     Some(lean)
                 } else {
                     let trimmed_measures = match strategy_component_measures {
@@ -3088,13 +3082,14 @@ fn run_components(
                             &options.trimming.geometry_work,
                         ),
                     };
+                    timings.measure += stage.elapsed().as_secs_f64();
                     match trimmed_measures {
                         Ok(values) => {
                             regions = selected.candidate_regions.clone();
                             measures = values;
                             if options.apply_leanness == LeannessPolicy::Always {
                                 stage = Instant::now();
-                                Some(apply_component_leanness(
+                                let (lean, measure_seconds) = apply_component_leanness(
                                     &mut regions,
                                     &mut measures,
                                     layout,
@@ -3102,7 +3097,9 @@ fn run_components(
                                     &options.trimming,
                                     rng,
                                     leanness_order,
-                                )?)
+                                )?;
+                                lean_measure_seconds = measure_seconds;
+                                Some(lean)
                             } else {
                                 None
                             }
@@ -3124,7 +3121,9 @@ fn run_components(
                             selected.geometry_status.or(lean.geometry_status);
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
-                    timings.leanness = stage.elapsed().as_secs_f64();
+                    timings.leanness =
+                        (stage.elapsed().as_secs_f64() - lean_measure_seconds).max(0.0);
+                    timings.measure += lean_measure_seconds;
                     lean_result = Some(lean);
                 }
                 // A trimmed region without an available measure keeps the last accepted regions, and the run continues.
@@ -3348,7 +3347,7 @@ fn run_components(
     if options.apply_leanness != LeannessPolicy::Never
         && let Some(data) = &last_trimming_data
     {
-        let lean = apply_component_leanness(
+        let (lean, _) = apply_component_leanness(
             &mut regions,
             &mut measures,
             layout,
@@ -3528,6 +3527,8 @@ struct PreparedComponentEvidence {
     /// Evaluated rows of this iteration, reused rows included. The run takes them once for leanness and later iterations.
     considered: Option<ComponentTrimData>,
     shapes: Array2<f64>,
+    /// Nonnegative seconds spent building and checking the boundary-shape rows; zero without shape rows.
+    shape_seconds: f64,
     padding_used: usize,
     reused: usize,
     sampler_proposals: usize,
@@ -3632,6 +3633,7 @@ fn prepare_component_evidence(
         data: considered.clone(),
         considered: Some(considered),
         shapes: Array2::zeros((0, layout.dimension)),
+        shape_seconds: 0.0,
         padding_used: 0,
         sampler_proposals: 0,
         complete: true,
@@ -3642,6 +3644,7 @@ fn prepare_component_evidence(
         options.shape_consolidation
     };
     if let Some(policy) = policy {
+        let shape_start = Instant::now();
         let controls = RegionSamplingOptions {
             maximum_padding: 0,
             ..options.sampling.clone()
@@ -3679,6 +3682,7 @@ fn prepare_component_evidence(
         }
         result.sampler_proposals = shaped.attempted_count;
         result.shapes = shaped.samples;
+        result.shape_seconds = shape_start.elapsed().as_secs_f64();
         if shaped.termination != RegionSamplingTermination::Complete {
             result.complete = false;
             return Ok(result);
@@ -3857,6 +3861,8 @@ fn measure_checked(
 /// Inputs are the accepted regions, their measures, and the evaluated evidence. On return, both hold the regions to keep.
 /// A leaner region without an available measure keeps the input regions and their measures, and the result reports an incomplete search.
 /// The evidence and the input regions stay valid, so the run continues.
+/// Output: the leanness result and the nonnegative seconds spent measuring the lean regions, which the
+/// iteration timings report in `measure` instead of `leanness`.
 fn apply_component_leanness(
     regions: &mut Vec<Region>,
     measures: &mut Vec<MeasureEstimate>,
@@ -3865,14 +3871,17 @@ fn apply_component_leanness(
     options: &ComponentTrimmingOptions,
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
-) -> Result<ComponentLeannessResult> {
+) -> Result<(ComponentLeannessResult, f64)> {
     let mut lean =
         make_components_lean_with_ordering(regions, layout, data, options, rng, ordering)?;
-    match measure_checked(
+    let stage = Instant::now();
+    let measured = measure_checked(
         &lean.candidate_regions,
         &options.measure,
         &options.geometry_work,
-    ) {
+    );
+    let measure_seconds = stage.elapsed().as_secs_f64();
+    match measured {
         Ok(values) => {
             *regions = lean.candidate_regions.clone();
             *measures = values;
@@ -3882,7 +3891,7 @@ fn apply_component_leanness(
         }
         Err(error) => return Err(region_error(error)),
     }
-    Ok(lean)
+    Ok((lean, measure_seconds))
 }
 
 /// Run leanness on trimmed regions whose measure was deferred, and measure the trimmed regions only as the fallback.
@@ -3895,6 +3904,9 @@ fn apply_component_leanness(
 ///    are measured. With an available measure they become the accepted regions.
 /// 4. Otherwise `regions` and `measures` stay unchanged, and the second output holds the status of the
 ///    unavailable trimmed measure. The caller then rejects the trim, as for an unavailable measure before leanness.
+///
+/// The third output holds the nonnegative seconds of the lean and the fallback measures, which the iteration
+/// timings report in `measure` instead of `leanness`.
 ///
 /// Theory: leanness replaces the trimmed regions whenever it can measure its own regions, so the measure
 /// of the trimmed regions is needed only in steps 3 and 4. Steps 2 and 3 accept the regions and measures that
@@ -3913,30 +3925,38 @@ fn lean_deferred_trim(
     options: &ComponentTrimmingOptions,
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
-) -> Result<(ComponentLeannessResult, Option<GeometryStatus>)> {
+) -> Result<(ComponentLeannessResult, Option<GeometryStatus>, f64)> {
     let mut lean =
         make_components_lean_with_ordering(trimmed, layout, data, options, rng, ordering)?;
-    let lean_status = match measure_checked(
+    let stage = Instant::now();
+    let measured = measure_checked(
         &lean.candidate_regions,
         &options.measure,
         &options.geometry_work,
-    ) {
+    );
+    let mut measure_seconds = stage.elapsed().as_secs_f64();
+    let lean_status = match measured {
         Ok(values) => {
             *regions = lean.candidate_regions.clone();
             *measures = values;
-            return Ok((lean, None));
+            return Ok((lean, None, measure_seconds));
         }
         Err(RegionError::GeometryUnavailable { status, .. }) => status,
         Err(error) => return Err(region_error(error)),
     };
     keep_leanness_input(&mut lean, trimmed, layout, data, lean_status)?;
-    match measure_checked(trimmed, &options.measure, &options.geometry_work) {
+    let stage = Instant::now();
+    let measured = measure_checked(trimmed, &options.measure, &options.geometry_work);
+    measure_seconds += stage.elapsed().as_secs_f64();
+    match measured {
         Ok(values) => {
             *regions = trimmed.to_vec();
             *measures = values;
-            Ok((lean, None))
+            Ok((lean, None, measure_seconds))
         }
-        Err(RegionError::GeometryUnavailable { status, .. }) => Ok((lean, Some(status))),
+        Err(RegionError::GeometryUnavailable { status, .. }) => {
+            Ok((lean, Some(status), measure_seconds))
+        }
         Err(error) => Err(region_error(error)),
     }
 }

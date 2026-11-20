@@ -694,31 +694,64 @@ pub struct TrimmingTimings {
     pub apply: f64,
 }
 
-/// Nonnegative elapsed seconds for the defining stages of one box iteration.
+/// Nonnegative elapsed seconds for the defining stages of one box or component iteration.
 ///
-/// Stages do not overlap. Their sum can be less than `total` because other iteration work is not timed separately.
-/// Skipped stages remain zero. `total` excludes the progress callback.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Box and component records share this type and the DesignOptPy field names. Each field times one stage:
+///
+/// | Field | Work |
+/// | --- | --- |
+/// | `adapt_growth_rate` | rollback decision and growth-rate update of an exploration batch |
+/// | `grow` | growth of the accepted region; component runs include the measurement of the grown regions |
+/// | `generate` | sampling, including padding rows and the sampler output checks |
+/// | `evaluate` | the evaluator call and its output checks |
+/// | `label` | deficits to labels and scores |
+/// | `count` | counting the label populations |
+/// | `shape` | building boundary-shape rows (component) |
+/// | `prepare` | assembling the trimming rows: reused, padding, and shape rows (component) |
+/// | `trimming_order` | the removal order of the trimming search |
+/// | `trim` | the trimming function and the checks of its order and result |
+/// | `leanness` | iteration leanness with its own order |
+/// | `measure` | region measurement outside growth and outside the trimming search: the pre-trim measure, and the measures of trimmed and lean regions |
+/// | `convergence` | the convergence test: geometry comparison and purity test of exploration, purity test of consolidation |
+/// | `total` | the whole iteration, before the progress callback and record retention |
+///
+/// The stages do not overlap, so their sum is at most `total`. Other iteration work, such as building the record
+/// copies, is not timed separately. A stage that did not run, such as `shape` and `prepare` of a box iteration,
+/// stays zero. A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its
+/// candidate boxes, and component trimming measures its selected regions when a record keeps the trim or the
+/// cut ranking needs measures. In exploration, the component pre-trim measure is the measure of the grown regions,
+/// so it belongs to `grow`. In consolidation, it belongs to `measure`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IterationTimings {
-    /// Sampling elapsed seconds.
+    /// Rollback decision and growth-rate update seconds of an exploration batch.
+    pub adapt_growth_rate: f64,
+    /// Growth seconds of the accepted region. Component runs include the measurement of the grown regions.
+    pub grow: f64,
+    /// Sampling seconds, including padding rows and the sampler output checks.
     pub generate: f64,
-    /// Growth adaptation elapsed seconds.
-    pub adapt_growth: f64,
-    /// Evaluator elapsed seconds.
+    /// Evaluator seconds, including the check of its output rows.
     pub evaluate: f64,
-    /// Label construction elapsed seconds.
+    /// Seconds that turn deficits into labels and scores.
     pub label: f64,
-    /// Removal-order generation elapsed seconds, excluding the leanness order.
+    /// Seconds that count the label populations and the sampled purity.
+    pub count: f64,
+    /// Seconds that build the boundary-shape rows of a component iteration.
+    pub shape: f64,
+    /// Seconds that assemble the reused, padding, and shape rows of a component trim.
+    pub prepare: f64,
+    /// Removal-order seconds of the trimming search, excluding the leanness order.
     pub trimming_order: f64,
-    /// Trimmer elapsed seconds, including its input/order checks and the result checks.
-    /// Order generation and iteration leanness are separate stages.
+    /// Trimming seconds, including the input, order, and result checks.
+    /// Order generation, iteration leanness, and measures outside the search are separate stages.
     pub trim: f64,
-    /// Iteration leanness elapsed seconds, including its own order but excluding lean-box measurement.
+    /// Iteration leanness seconds, including its own order but excluding the measure of the lean geometry.
     pub leanness: f64,
-    /// Candidate measurement elapsed seconds, including lean-box membership and useful-fraction calculation.
-    /// Measures evaluated inside the trimmer remain part of `trim`.
+    /// Region measurement seconds outside growth and outside the trimming search: the pre-trim measure, and the
+    /// measures of trimmed and lean geometry, with the lean-box membership and useful fraction.
     pub measure: f64,
-    /// Full iteration elapsed seconds before the progress callback and history retention.
+    /// Convergence test seconds: geometry comparison and purity test.
+    pub convergence: f64,
+    /// Whole-iteration seconds before the progress callback and record retention.
     pub total: f64,
 }
 

@@ -348,7 +348,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 break;
             }
             let before = if phase == OptimizationPhase::Exploration {
-                current.grow(domain, rate)?
+                let stage = Instant::now();
+                let grown = current.grow(domain, rate)?;
+                timings.grow = stage.elapsed().as_secs_f64();
+                grown
             } else {
                 current.clone()
             };
@@ -408,6 +411,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
+            timings.label = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
+            let good_count = labels.is_good_performance.iter().filter(|v| **v).count();
+            let feasible_count = labels.is_physically_feasible.iter().filter(|v| **v).count();
             let acceptable_count = labels.is_acceptable.iter().filter(|v| **v).count();
             let useful_count = labels.is_useful.iter().filter(|v| **v).count();
             let joint = Array1::from_iter(
@@ -420,7 +427,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             let joint_count = joint.iter().filter(|v| **v).count();
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
-            timings.label = stage.elapsed().as_secs_f64();
+            timings.count = stage.elapsed().as_secs_f64();
             let rollback = joint_count == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
@@ -455,7 +462,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
             }
             let mut trimming = None;
             let mut after = current.clone();
@@ -632,6 +639,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                     }
                 }
             }
+            let stage = Instant::now();
             let geometry_change = if phase == OptimizationPhase::Exploration
                 && !rollback
                 && (!options.fixed_exploration_iterations || options.save_geometry_change)
@@ -665,17 +673,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                             && purity >= options.consolidation_purity
                     }
                 };
+            timings.convergence = stage.elapsed().as_secs_f64();
             timings.total = start_iteration.elapsed().as_secs_f64();
             let record = BoxIterationRecord {
                 iteration: iteration + 1,
                 phase,
                 number_samples: requested,
-                number_good: labels.is_good_performance.iter().filter(|v| **v).count(),
-                number_physically_feasible: labels
-                    .is_physically_feasible
-                    .iter()
-                    .filter(|v| **v)
-                    .count(),
+                number_good: good_count,
+                number_physically_feasible: feasible_count,
                 number_acceptable: acceptable_count,
                 number_useful: useful_count,
                 number_joint: joint_count,

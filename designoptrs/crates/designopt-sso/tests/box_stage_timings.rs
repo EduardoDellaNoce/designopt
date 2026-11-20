@@ -15,16 +15,22 @@ use rand_chacha::ChaCha8Rng;
 /// Check finite nonnegative seconds against the containing iteration and run, with clock slack.
 /// The inputs are one completed iteration's stage summary and its containing run's elapsed seconds.
 /// This checks accounting bounds without requiring any stage to take a minimum time.
+/// Every stage of the shared `IterationTimings` takes part, also `grow`, `count`, and `convergence`.
 fn assert_stage_accounting(timings: &IterationTimings, run_seconds: f64) {
     let stages = [
+        timings.adapt_growth_rate,
+        timings.grow,
         timings.generate,
-        timings.adapt_growth,
         timings.evaluate,
         timings.label,
+        timings.count,
+        timings.shape,
+        timings.prepare,
         timings.trimming_order,
         timings.trim,
         timings.leanness,
         timings.measure,
+        timings.convergence,
     ];
     for seconds in stages {
         assert!(seconds.is_finite() && seconds >= 0.0);

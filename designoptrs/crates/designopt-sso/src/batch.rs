@@ -2249,8 +2249,8 @@ pub struct ComponentIterationMetrics {
     pub shape_samples: usize,
     /// Actual component-membership proposal rows used by the sampler.
     pub sampler_proposals: usize,
-    /// Stage durations of this iteration in seconds.
-    pub timings: crate::components::ComponentIterationTimings,
+    /// Stage durations of this iteration in seconds, with the stage names of box records.
+    pub timings: crate::IterationTimings,
     /// Recorded wall time in seconds.
     pub elapsed_seconds: f64,
     /// Cumulative recorded iteration wall time in seconds.

@@ -12,6 +12,17 @@
   not finite and positive, also for `Linear`.
 - Batch tables accept the shared cell `growth_adaptation_options` with the one key `minimum_growth_exponent`, as DesignOptPy
   does. Another key and the `linear` policy fail before the first case runs; DesignOptPy finds them at the first growth update.
+- **Breaking; result signal:** one `IterationTimings` with the DesignOptPy stage names replaces the box `IterationTimings`
+  and `ComponentIterationTimings`, without an alias. The stages are `adapt_growth_rate` (was `adapt_growth`), `grow`,
+  `generate` (was component `sample`), `evaluate`, `label`, `count`, `shape`, `prepare`, `trimming_order`, `trim`,
+  `leanness`, `measure`, `convergence`, and `total`. `BoxIterationRecord`, `ComponentIterationRecord`, and both batch
+  iteration metrics use it, and the type derives `PartialEq`. Reason: the two languages report the same stages.
+- Result signal: the box workflow now times `grow`, `count`, and `convergence`, and `label` no longer includes counting.
+  The component workflow times `count`; `grow` includes the measurement of the grown regions; `shape` is separate from
+  `prepare`, and `trimming_order` from `trim`; `generate` includes the padding supplement, and `evaluate` the row check;
+  `measure` holds the consolidation pre-trim measure and the measures of trimmed and lean regions, which `leanness` no
+  longer includes. Serialized component records carry the new timing keys at once. The hand-written box dictionary of the
+  Python binding keeps its `adapt_growth` key until the binding package renames it.
 
 ### Performance work from the audit of 2026-11-11
 

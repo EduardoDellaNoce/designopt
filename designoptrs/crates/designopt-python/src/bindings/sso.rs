@@ -414,7 +414,7 @@ fn iteration_to_python<'py>(
     )?;
     let timings = PyDict::new(py);
     timings.set_item("generate", record.timings.generate)?;
-    timings.set_item("adapt_growth", record.timings.adapt_growth)?;
+    timings.set_item("adapt_growth", record.timings.adapt_growth_rate)?;
     timings.set_item("evaluate", record.timings.evaluate)?;
     timings.set_item("label", record.timings.label)?;
     timings.set_item("trimming_order", record.timings.trimming_order)?;

@@ -408,7 +408,13 @@ Summary trim status, completion, residual count, pass count, and candidate count
 Work counters remain valid when history retention is disabled.
 Retained metrics include generated/used padding counts, shape counts, reused counts, and leanness work.
 `phase_converged` records the active phase decision. `geometry_evidence` keeps each requested comparison and its availability.
-Stage times also include growth adaptation and convergence checks.
+Stage times use the `IterationTimings` of box records, with the DesignOptPy stage names. The stages do not overlap.
+`grow` includes the measurement of the grown regions. In consolidation, the pre-trim measure counts in `measure`.
+`shape` builds the boundary-shape rows, and `prepare` assembles the reused, shape, and padding rows of the trim.
+`trimming_order` builds the removal orders, and `trim` runs the search.
+`measure` holds the measures of the trimmed and the lean regions outside the search. A trim measures its selected
+regions inside `trim` when `retain_trimming` keeps the trim, when leanness does not follow every trim, or with a custom trimmer.
+`leanness` excludes the measure of the lean regions. `convergence` times the geometry comparison and the purity test.
 Comparison records retain actual linear-program calls, simplex pivots, and reconstruction work.
 Result-level `geometry_linear_programs`, `geometry_linear_program_iterations`, and `geometry_cells` remain available without stored iteration history.
 Complete leanness results follow `retain_trimming`; final completion remains in `final_leanness_status`.

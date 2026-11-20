@@ -125,11 +125,20 @@ Custom geometry-change callbacks receive prior and current geometry and must ret
 History keeps scalar metrics by default. Flags select copied samples, evaluation data, labels, and box snapshots.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.
 `elapsed_seconds` and per-iteration timings use seconds.
-Box timing stages do not overlap. `trimming_order` measures ordinary removal-order generation.
+Box and component records share one `IterationTimings` with the DesignOptPy stage names:
+`adapt_growth_rate`, `grow`, `generate`, `evaluate`, `label`, `count`, `shape`, `prepare`, `trimming_order`, `trim`,
+`leanness`, `measure`, `convergence`, and `total`. The stages do not overlap.
+`grow` times the growth of the accepted geometry; a component run also measures the grown regions there.
+`generate` includes padding rows and the sampler checks, and `evaluate` includes the check of the evaluator rows.
+`label` turns deficits into labels and scores, and `count` counts the label populations.
+`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both zero.
+`trimming_order` measures ordinary removal-order generation.
 `trim` measures the trimmer, its input/order checks, and its result checks.
 `leanness` measures iteration leanness, including its own removal order.
-`measure` combines pre-trim measurement and lean-box measurement, including its membership calculation.
-Measurements inside the trimmer remain in `trim`. Skipped stages remain zero.
+`measure` combines the pre-trim measurement outside growth and the measures of trimmed and lean geometry,
+including the lean-box membership calculation.
+Measurements inside the trimmer remain in `trim`. `convergence` times the geometry comparison and the purity test.
+Skipped stages remain zero.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
 The result records the final candidate, effective options, termination, evaluated rows, batches, and optional history.

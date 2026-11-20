@@ -443,6 +443,7 @@ pub fn trim_components_with_strategies(
     strategies: &mut ComponentTrimmingStrategies<'_>,
 ) -> Result<ComponentStrategyOutcome> {
     trim_components_measured(input, options, rng, ordering, strategies, true)
+        .map(|(outcome, _)| outcome)
 }
 
 /// Run `trim_components_with_strategies`, and measure the selected regions only when `measure_selected` is true.
@@ -452,6 +453,8 @@ pub fn trim_components_with_strategies(
 /// The caller then owns the measure: the component run measures these regions later only when it needs them.
 /// The proposal box of each region is still computed here, as the measure would compute it, so the
 /// stored planar optima that later updates reuse stay the same, and so do all later boxes and draws.
+/// Output: the outcome and the nonnegative seconds that built the removal orders. The component run
+/// reports these seconds as its `trimming_order` stage and the rest of the call as its `trim` stage.
 pub(crate) fn trim_components_measured(
     input: ComponentTrimmingInput<'_>,
     options: &ComponentTrimmingOptions,
@@ -459,11 +462,13 @@ pub(crate) fn trim_components_measured(
     ordering: Option<&mut dyn BoxOrdering>,
     strategies: &mut ComponentTrimmingStrategies<'_>,
     measure_selected: bool,
-) -> Result<ComponentStrategyOutcome> {
+) -> Result<(ComponentStrategyOutcome, f64)> {
     let native_timings_available = strategies.trimmer.is_none();
     validate_input(input, options)?;
+    let order_start = Instant::now();
     let exclude = input.acceptable.mapv(|value| !value);
     let orders = trimming_order_with(exclude.view(), input.scores, options.order, rng, ordering)?;
+    let order_seconds = order_start.elapsed().as_secs_f64();
     let mut tracker = Tracker::new(options);
     let mut prepared_regions = Vec::with_capacity(input.regions.len());
     for (component, region) in input.regions.iter().enumerate() {
@@ -480,11 +485,12 @@ pub(crate) fn trim_components_measured(
             Err(ComponentStrategyError::Callback(error)) => return Err(error),
             Err(ComponentStrategyError::GeometryUnavailable(status)) => {
                 tracker.note(status);
-                return Ok(ComponentStrategyOutcome {
+                let outcome = ComponentStrategyOutcome {
                     trimming: None,
                     component_measures: None,
                     work: tracker.work,
-                });
+                };
+                return Ok((outcome, order_seconds));
             }
         }
     }
@@ -493,11 +499,12 @@ pub(crate) fn trim_components_measured(
         Err(ComponentStrategyError::Callback(error)) => return Err(error),
         Err(ComponentStrategyError::GeometryUnavailable(status)) => {
             tracker.note(status);
-            return Ok(ComponentStrategyOutcome {
+            let outcome = ComponentStrategyOutcome {
                 trimming: None,
                 component_measures: None,
                 work: tracker.work,
-            });
+            };
+            return Ok((outcome, order_seconds));
         }
     };
     // A custom whole trimmer receives its regions unchanged, so it owns every update.
@@ -650,11 +657,12 @@ pub(crate) fn trim_components_measured(
         rank_deficient_trials: tracker.rank_deficient_trials,
         diagnostics: options.retain_diagnostics.then_some(selected.diagnostics),
     };
-    Ok(ComponentStrategyOutcome {
+    let outcome = ComponentStrategyOutcome {
         trimming: Some(result),
         component_measures,
         work: tracker.work,
-    })
+    };
+    Ok((outcome, order_seconds))
 }
 
 /// Update each region once with the supplied rows and no cut, so that ranking and output start from the same evidence.
