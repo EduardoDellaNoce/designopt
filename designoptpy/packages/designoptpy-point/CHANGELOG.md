@@ -582,3 +582,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   status can only change to `INFEASIBLE` and status and `feasible` stay consistent. A value selects the policy path, whose final
   check of each judged design costs one counted constraint query unless a selected row, a witness, or a matching observation decides.
   It applies to scalar solvers only; a Pareto solver and a custom callable raise `ValueError`.
+- `solve` has the new workflow options `constraint_backoff` (default 0.0, no tightening) and `backoff_tolerance` (default None),
+  and the new function `backed_off_bounds(lower, upper, backoff)`. With `constraint_backoff=d > 0`, the solver solves a tightened
+  problem: inequalities `c(x) + d <= 0` and `A x <= b - d`, bounds moved inward by `min(d, 1/2) * (ub - lb)` (two finite bounds)
+  or `d` (one finite bound), the start clipped into them, and the tolerance `backoff_tolerance` or `s_min / 10`. With `refinement`,
+  only the refinement phase is tightened. The returned design is judged with one counted query of the original constraints, so
+  `feasible` keeps its meaning. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
+  meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
+  a design on the original boundary, and each tightened phase costs one more constraint query.

@@ -116,6 +116,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     observation is then judged from its raw residual excess, which the wrapper keeps next to its
     flags. None, the default, keeps the source tolerances.
 
+    A workflow that solved a tightened problem passes the keyword ``constraint_backoff`` with a
+    positive value. The wrapper then ignores the selected row, ``final_constraints``, and the
+    verified observations, because the records of the result describe the tightened problem, and
+    one counted query of the original constraints decides ``feasible``. A denied query gives
+    MAX_EVALUATIONS with ``feasible=None``, as above.
+
     The wrapper also reports ``constraint_violation``: the largest raw excess (tolerance zero) of
     the returned design over its bound, integer, linear, and nonlinear requirements, from the same
     evidence as the verdict, and None when the verdict is unavailable.
@@ -428,6 +434,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             # A workflow can pass one returned-design tolerance for every residual column; None
             # keeps the tolerance of each constraint source.
             tolerance = cast(float | None, kwargs.get("return_constraint_tolerance"))
+            # A workflow that solved a tightened problem (a constraint back-off) returns records
+            # of that problem, so only a query of the original constraints can decide.
+            original_query = cast(float, kwargs.get("constraint_backoff", 0.0)) > 0.0
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
             # Raw residual excess (tolerance zero) of the evidence that decides the verdict; it
@@ -453,6 +462,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     )
                 ):
                     evidence_unavailable = True
+                elif original_query:
+                    # The selected row describes the tightened problem; the query below decides.
+                    captured_feasibility = None
                 elif isinstance(result, BayesianOptimizationResult):
                     captured_feasibility = bool(
                         result.selected_constraints.feasible(
@@ -466,7 +478,11 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                         result.selected_constraints.feasible(tolerance)[0]
                     ) and bool(np.isfinite(result.objective_value))
                     evidence_excess = float(result.selected_constraints.violation(0.0)[0])
-            elif problem.evaluation_budget is not None and not evidence_unavailable:
+            elif (
+                problem.evaluation_budget is not None
+                and not evidence_unavailable
+                and not original_query
+            ):
                 # Under a finite budget, take the constraint witness of the returned design in
                 # this order: (1) the result's own record of that design (final_constraints of
                 # a constrained, pattern-search, Nelder-Mead, or CMA-ES result), the witness of

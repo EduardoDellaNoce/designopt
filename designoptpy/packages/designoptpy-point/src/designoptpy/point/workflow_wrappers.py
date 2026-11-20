@@ -16,6 +16,8 @@ and adds one policy before or after it:
 - Refinement starts a second scalar solver from the design that the first solver returns.
 - A returned-design tolerance judges every returned design of the workflow with one residual
   tolerance.
+- A constraint back-off solves a tightened problem, whose inequalities and bounds move inward,
+  and judges the returned design against the original constraints.
 
 Evaluation logs only record callback calls. They do not change the returned design or the counts.
 When a workflow returns, ``solve`` gives its retained phase and recovery results the caller's
@@ -45,9 +47,12 @@ from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
+    Bounds,
     ConstraintValues,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_scalar,
+    _normalize_constraint_output,
     as_points,
 )
 from designoptpy.point.results import (
@@ -193,6 +198,285 @@ class _RecoveryViolation:
         )
 
 
+def backed_off_bounds(
+    lower: ArrayLike, upper: ArrayLike, backoff: float
+) -> tuple[FloatArray, FloatArray, float]:
+    """Return bounds moved inward by a constraint back-off, and the smallest back-off.
+
+    Each coordinate moves inward by its back-off ``s``, with ``d = backoff``:
+
+    - Two finite bounds ``lb < ub``: ``lb + s <= x <= ub - s`` with the relative back-off
+      ``s = min(d, 1/2) * (ub - lb)``.
+    - One finite bound: ``lb + d <= x`` or ``x <= ub - d``, the absolute back-off ``s = d``.
+    - A fixed coordinate (``lb = ub``) and a coordinate without a finite bound stay unchanged.
+
+    The two-sided back-off is computed as ``s = share * ub - share * lb`` with
+    ``share = min(d, 1/2)``, then ``lb + s`` and ``ub - s``. This product form cannot overflow
+    for finite bounds, while the width ``ub - lb`` could. For ``d >= 1/2``, or when rounding makes
+    the moved bounds cross, both bounds become the midpoint ``lb / 2 + ub / 2``. The smallest
+    back-off is ``min(d, every two-sided s)``; it is ``d`` without a two-sided coordinate. A zero
+    back-off returns copies of the bounds and 0.0.
+
+    Theory: ``solve(constraint_backoff=d)`` solves the problem with these bounds and with each
+    inequality moved inward by ``d``, and it accepts that problem within the tolerance
+    ``t = s_min / 10`` by default. A design that meets the tightened problem within ``t`` meets
+    each original requirement with the margin ``s - t >= 0.9 s``, so a small model error or a
+    later rounding cannot make it infeasible. A two-sided bound uses a back-off relative to the
+    width, so a narrow coordinate keeps a feasible interval. Tradeoff: the tightened design can
+    cost more than a design on the original boundary; to first order, the extra cost is the sum
+    of each active back-off times its Lagrange multiplier.
+
+    Parameters
+    ----------
+    lower, upper : ArrayLike
+        Lower and upper bounds, one per design variable, with the rules of ``Bounds``: real,
+        not NaN, ``lower <= upper``, and infinite only outward (``-inf`` lower, ``+inf`` upper).
+    backoff : float
+        Finite nonnegative back-off ``d``, in units of the design variables for one-sided
+        bounds and as a fraction of the width for two-sided bounds.
+
+    Returns
+    -------
+    tightened_lower, tightened_upper : FloatArray
+        Moved bounds, shape (n_variables,), with ``tightened_lower <= tightened_upper``.
+    smallest_backoff : float
+        Smallest back-off ``s_min``, finite and nonnegative.
+
+    Raises
+    ------
+    ValueError
+        ``backoff`` is negative, NaN, or infinite; the bounds have different shapes; or the
+        bounds violate the rules of ``Bounds``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> lower, upper, smallest = backed_off_bounds([0.0, -np.inf], [10.0, 5.0], 0.1)
+    >>> lower.tolist(), upper.tolist(), smallest
+    ([1.0, -inf], [9.0, 4.9], 0.1)
+    """
+    backoff = _as_real_scalar(backoff, name="constraint_backoff")
+    if not np.isfinite(backoff) or backoff < 0.0:
+        raise ValueError("constraint_backoff must be finite and nonnegative.")
+    lower_values = as_float_array(lower, name="lower").reshape(-1)
+    upper_values = as_float_array(upper, name="upper").reshape(-1)
+    if lower_values.shape != upper_values.shape:
+        raise ValueError("lower and upper bounds must have identical shapes.")
+    # NaN, inward infinite, and reversed bounds raise the errors of Bounds.
+    Bounds(lower_values, upper_values)
+    tightened_lower, tightened_upper = lower_values.copy(), upper_values.copy()
+    if backoff == 0.0:
+        return tightened_lower, tightened_upper, 0.0
+    lower_finite, upper_finite = np.isfinite(lower_values), np.isfinite(upper_values)
+    two_sided = lower_finite & upper_finite & (lower_values < upper_values)
+    share = min(backoff, 0.5)
+    shift = share * upper_values[two_sided] - share * lower_values[two_sided]
+    moved_lower = lower_values[two_sided] + shift
+    moved_upper = upper_values[two_sided] - shift
+    midpoint = lower_values[two_sided] / 2.0 + upper_values[two_sided] / 2.0
+    collapse = (backoff >= 0.5) | (moved_lower > moved_upper)
+    tightened_lower[two_sided] = np.where(collapse, midpoint, moved_lower)
+    tightened_upper[two_sided] = np.where(collapse, midpoint, moved_upper)
+    tightened_lower[lower_finite & ~upper_finite] += backoff
+    tightened_upper[upper_finite & ~lower_finite] -= backoff
+    return tightened_lower, tightened_upper, float(min(backoff, np.min(shift, initial=np.inf)))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ShiftedInequality:
+    """Separate inequality callback moved inward by a constraint back-off: ``c(x) + d``.
+
+    A module-level callable record replaces a local function, so a result whose problem has
+    module-level callbacks can be saved with ``pickle``.
+
+    Attributes
+    ----------
+    callback : Callable[[FloatArray], FloatArray | float]
+        Inequality callback ``c``, possibly counted or logged.
+    backoff : float
+        Finite positive back-off ``d``.
+    """
+
+    callback: Callable[[FloatArray], FloatArray | float]
+    backoff: float
+
+    def __call__(self, points: FloatArray, /) -> FloatArray:
+        """Return ``c(points) + d``.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, n_variables).
+
+        Returns
+        -------
+        FloatArray
+            Shifted finite residuals, shape (n_samples, n_inequalities).
+        """
+        count = as_points(points).shape[0]
+        residuals = _normalize_constraint_output(
+            self.callback(points), sample_count=count, name="inequality"
+        )
+        return residuals + self.backoff
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _ShiftedCombined:
+    """Combined constraint callback whose inequality group moves inward by a back-off.
+
+    The equality group stays unchanged. A module-level callable record keeps results picklable.
+
+    Attributes
+    ----------
+    callback : Callable[[FloatArray], tuple[FloatArray | float, FloatArray | float]]
+        Combined callback ``(c, h)``, possibly counted or logged.
+    backoff : float
+        Finite positive back-off ``d``.
+    """
+
+    callback: Callable[[FloatArray], tuple[FloatArray | float, FloatArray | float]]
+    backoff: float
+
+    def __call__(self, points: FloatArray, /) -> tuple[FloatArray, FloatArray | float]:
+        """Return ``(c(points) + d, h(points))``.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, n_variables).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray | float]
+            Shifted inequality residuals, shape (n_samples, n_inequalities), and the equality
+            output of the callback, unchanged.
+        """
+        count = as_points(points).shape[0]
+        inequality, equality = self.callback(points)
+        residuals = _normalize_constraint_output(inequality, sample_count=count, name="inequality")
+        return residuals + self.backoff, equality
+
+
+@dataclass(frozen=True, slots=True)
+class _BackedOffConstraints(NonlinearConstraints):
+    """Nonlinear constraint source of a tightened problem; it records its back-off.
+
+    The inequality callbacks are :class:`_ShiftedInequality` or :class:`_ShiftedCombined`
+    wrappers, the equalities are unchanged, and ``tolerance`` is the back-off tolerance. The
+    record keeps ``backoff`` so that :func:`_with_caller_callbacks` can rebuild the same
+    tightened source over the caller's callbacks.
+
+    Attributes
+    ----------
+    backoff : float
+        Finite positive back-off ``d`` of the inequalities.
+    """
+
+    backoff: float = 0.0
+
+
+def _backed_off_constraints(
+    source: NonlinearConstraints, backoff: float, tolerance: float
+) -> _BackedOffConstraints:
+    """Return a nonlinear constraint source whose inequalities move inward by a back-off.
+
+    Parameters
+    ----------
+    source : NonlinearConstraints
+        Constraint source with residuals ``c(x) <= 0`` and ``h(x) = 0``.
+    backoff : float
+        Finite positive back-off ``d``.
+    tolerance : float
+        Finite nonnegative acceptance tolerance of the tightened source.
+
+    Returns
+    -------
+    _BackedOffConstraints
+        Source with ``c(x) + d <= 0``, the unchanged ``h(x) = 0``, and ``tolerance``. Its
+        wrappers call the callbacks of ``source``, so counts and logs record the residuals ``c``.
+    """
+    return _BackedOffConstraints(
+        inequality=None
+        if source.inequality is None
+        else _ShiftedInequality(source.inequality, backoff),
+        equality=source.equality,
+        combined=None if source.combined is None else _ShiftedCombined(source.combined, backoff),
+        tolerance=tolerance,
+        backoff=backoff,
+    )
+
+
+def _backed_off_problem(
+    problem: OptimizationProblem, backoff: float, tolerance: float | None
+) -> OptimizationProblem:
+    """Return the tightened problem of a constraint back-off.
+
+    The tightened problem has the bounds of :func:`backed_off_bounds`, the start rows clipped
+    into them, nonlinear inequalities ``c(x) + d <= 0`` (the separate ``inequality`` callback or
+    the inequality part of ``combined``), linear inequalities ``A x <= b - d``, and unchanged
+    equalities. Both constraint sources accept residuals within ``tolerance``, by default
+    ``s_min / 10`` with the smallest back-off ``s_min``.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem to tighten, with continuous variables.
+    backoff : float
+        Finite positive back-off ``d``.
+    tolerance : float | None
+        Acceptance tolerance of the tightened sources, or None for ``s_min / 10``.
+
+    Returns
+    -------
+    OptimizationProblem
+        Tightened copy of ``problem``. Its objective, metadata, and budget are unchanged.
+    """
+    lower, upper, smallest = backed_off_bounds(problem.bounds.lower, problem.bounds.upper, backoff)
+    effective_tolerance = smallest / 10.0 if tolerance is None else tolerance
+    constraints = (
+        None
+        if problem.constraints is None
+        else _backed_off_constraints(problem.constraints, backoff, effective_tolerance)
+    )
+    linear = problem.linear_constraints
+    if linear is not None:
+        linear = replace(
+            linear,
+            inequality_rhs=np.asarray(linear.inequality_rhs, dtype=np.float64) - backoff,
+            tolerance=effective_tolerance,
+        )
+    return replace(
+        problem,
+        bounds=Bounds(lower, upper),
+        initial_design=np.clip(problem.initial_design, lower, upper),
+        constraints=constraints,
+        linear_constraints=linear,
+    )
+
+
+def _caller_constraints(
+    retained: NonlinearConstraints | None, caller: NonlinearConstraints | None
+) -> NonlinearConstraints | None:
+    """Return the caller's constraint source in the form that a retained problem used.
+
+    Parameters
+    ----------
+    retained : NonlinearConstraints | None
+        Constraint source of a retained phase or recovery problem, with counted callbacks.
+    caller : NonlinearConstraints | None
+        Constraint source of the caller's problem.
+
+    Returns
+    -------
+    NonlinearConstraints | None
+        ``caller`` itself, or, when ``retained`` is a tightened source, the same back-off and
+        tolerance applied to ``caller``.
+    """
+    if caller is None or not isinstance(retained, _BackedOffConstraints):
+        return caller
+    return _backed_off_constraints(caller, retained.backoff, retained.tolerance)
+
+
 def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationResult)](
     result: R, problem: OptimizationProblem
 ) -> R:
@@ -214,12 +498,21 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     caller's constraints as its objective. Designs, values, statuses, histories, logs, and
     counts do not change, because the run is complete.
 
+    A retained problem describes the problem that its solver received. A tightened phase of a
+    constraint back-off, and its recovery result, solved the tightened problem: their constraint
+    source records the back-off and the back-off tolerance (:class:`_BackedOffConstraints`).
+    The rebuild then applies the same back-off and tolerance to the caller's constraints, and
+    the phase keeps its tightened bounds and linear rows. The top-level result keeps the
+    caller's problem, because its verdict describes the original constraints.
+
     The rebuild is recursive. A custom ``SolverSpec`` solver can itself return a workflow
     result, so a phase can hold its own phases and recovery results; they get the same callbacks.
     This assumes the contract of ``SequentialOptimizationResult``: each phase solves the problem
-    of its parent from another start. The workflows already assume that a solver result
-    describes the problem that the solver received: they set its ``problem`` field to the
-    workflow problem.
+    of its parent from another start, possibly tightened by a back-off. The workflows already
+    assume that a solver result describes the problem that the solver received: they set its
+    ``problem`` field to the workflow problem. A custom solver that calls ``solve`` with its own
+    back-off inside a tightened phase records only its own back-off, so its nested phases are
+    rebuilt without the outer one.
 
     Parameters
     ----------
@@ -255,11 +548,22 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
             if retained.feasibility_options is None
             else retained.feasibility_options.equality_residual_weight
         )
+        violation = retained.problem.objective
+        # A recovery of a tightened phase measured the tightened constraints.
+        constraints = _caller_constraints(
+            violation.problem.constraints if isinstance(violation, _RecoveryViolation) else None,
+            problem.constraints,
+        )
+        measured = (
+            problem
+            if constraints is problem.constraints
+            else replace(problem, constraints=constraints)
+        )
         return replace(
             retained,
             problem=replace(
                 retained.problem,
-                objective=_RecoveryViolation(problem, equality_residual_weight=weight),
+                objective=_RecoveryViolation(measured, equality_residual_weight=weight),
             ),
         )
 
@@ -284,7 +588,9 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
         restored = replace(
             retained,
             problem=replace(
-                retained.problem, objective=problem.objective, constraints=problem.constraints
+                retained.problem,
+                objective=problem.objective,
+                constraints=_caller_constraints(retained.problem.constraints, problem.constraints),
             ),
         )
         return _with_caller_callbacks(restored, problem)
@@ -312,15 +618,18 @@ def _run_scalar_workflow(
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
     return_constraint_tolerance: float | None = None,
+    constraint_backoff: float = 0.0,
+    backoff_tolerance: float | None = None,
 ) -> OptimizationResult:
     """Run one scalar solver with the requested logging, recovery, and selection policies.
 
-    Without recovery, selection, and a returned-design tolerance, the function wraps only the
-    callbacks with loggers and calls the solver. The solver counts its own callback work at the
-    logged callbacks. The loggers keep the callback layout: each logged callback runs its user
-    callback once per call. Thus the counts equal the user-callback rows, and a logged run reports
-    the same design and counts as a plain solver call. Otherwise the function counts recovery,
-    the main solve, selection, and the final check as one solver call (the policy path).
+    Without recovery, selection, a returned-design tolerance, and a back-off, the function wraps
+    only the callbacks with loggers and calls the solver. The solver counts its own callback work
+    at the logged callbacks. The loggers keep the callback layout: each logged callback runs its
+    user callback once per call. Thus the counts equal the user-callback rows, and a logged run
+    reports the same design and counts as a plain solver call. Otherwise the function counts
+    recovery, the main solve, selection, and the final check as one solver call (the policy
+    path).
 
     Parameters
     ----------
@@ -349,13 +658,23 @@ def _run_scalar_workflow(
         Residual tolerance of the returned-design decisions, or None (default) for the source
         tolerances. A value selects the policy path, whose accounting boundary judges the
         returned design with it.
+    constraint_backoff : float
+        Finite nonnegative back-off; default 0.0 (no tightening). A positive value selects the
+        policy path, which solves the tightened problem (:func:`_backed_off_problem`).
+    backoff_tolerance : float | None
+        Tolerance of the tightened problem, or None (default) for ``s_min / 10``.
 
     Returns
     -------
     OptimizationResult
         Solver result with ``problem`` set to the caller's problem and the requested logs.
     """
-    if feasible_start is None and not return_best_feasible and return_constraint_tolerance is None:
+    if (
+        feasible_start is None
+        and not return_best_feasible
+        and return_constraint_tolerance is None
+        and constraint_backoff == 0.0
+    ):
         logged, objective_logger, constraint_logger = _logged_problem(
             problem, enabled=log_evaluations, history_limit=log_history_limit
         )
@@ -378,6 +697,8 @@ def _run_scalar_workflow(
         recovery_generator=recovery_generator,
         evaluation_policy=evaluation_policy,
         return_constraint_tolerance=return_constraint_tolerance,
+        constraint_backoff=constraint_backoff,
+        backoff_tolerance=backoff_tolerance,
     )
 
 
@@ -414,6 +735,8 @@ def _run_scalar_policies(
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
     return_constraint_tolerance: float | None = None,
+    constraint_backoff: float = 0.0,
+    backoff_tolerance: float | None = None,
 ) -> OptimizationResult:
     """Recover a feasible start, run the solver, and select the best retained feasible design.
 
@@ -422,6 +745,13 @@ def _run_scalar_policies(
     The loggers wrap the counted callbacks inside this call. Thus the logs record the
     recovery and main-solver calls but not the selection and final-check calls.
     Recovery evidence stays on the result. ``feasible_start=None`` skips recovery.
+
+    With a positive ``constraint_backoff``, recovery, the solver, and the best-feasible selection
+    run on the tightened problem (:func:`_backed_off_problem`). The shift wraps the counted and
+    logged callbacks, so counts and logs record the original residuals ``c``. The accounting
+    decorator also reads ``constraint_backoff``: the records of the result describe the
+    tightened problem, so it ignores them and judges the returned design with one counted query
+    of the original constraints.
 
     Parameters
     ----------
@@ -448,7 +778,12 @@ def _run_scalar_policies(
         it, as the final check of a direct solver call records it.
     return_constraint_tolerance : float | None
         Residual tolerance of the best-feasible candidates and of the final check, or None
-        (default) for the source tolerances. Recovery keeps the source tolerances.
+        (default) for the source tolerances. Recovery keeps the source tolerances. With a
+        back-off, the selection judges the tightened problem with its own tolerance instead.
+    constraint_backoff : float
+        Finite nonnegative back-off; default 0.0 (no tightening).
+    backoff_tolerance : float | None
+        Tolerance of the tightened problem, or None (default) for ``s_min / 10``.
 
     Returns
     -------
@@ -459,6 +794,13 @@ def _run_scalar_policies(
     prepared, objective_logger, constraint_logger = _logged_problem(
         problem, enabled=log_evaluations, history_limit=log_history_limit
     )
+    selection_problem = problem
+    selection_tolerance = return_constraint_tolerance
+    if constraint_backoff > 0.0:
+        # The shift wraps the counted (and logged) callbacks, so the logs keep the residuals c.
+        prepared = _backed_off_problem(prepared, constraint_backoff, backoff_tolerance)
+        selection_problem = _backed_off_problem(problem, constraint_backoff, backoff_tolerance)
+        selection_tolerance = None
     feasibility: OptimizationResult | None = None
     if feasible_start is not None:
         prepared, feasibility = _find_feasible_initial(
@@ -477,10 +819,10 @@ def _run_scalar_policies(
     if not return_best_feasible:
         return result
     return _return_best_feasible(
-        problem,
+        selection_problem,
         result,
         reuse_history_residuals=reuse_history_residuals,
-        tolerance=return_constraint_tolerance,
+        tolerance=selection_tolerance,
     )
 
 
@@ -500,6 +842,8 @@ def _run_sequential_workflow(
     search_policy: EvaluationOptions,
     refinement_policy: EvaluationOptions,
     return_constraint_tolerance: float | None = None,
+    refinement_backoff: float = 0.0,
+    backoff_tolerance: float | None = None,
 ) -> SequentialOptimizationResult:
     """Run a search solver, then refine its returned design with a second scalar solver.
 
@@ -556,6 +900,15 @@ def _run_sequential_workflow(
         Residual tolerance of both phase verdicts, of the best-feasible candidates of both
         phases, and of the final check of the returned design, or None (default) for the source
         tolerances.
+    refinement_backoff : float
+        Constraint back-off of the refinement phase only; default 0.0 (no tightening). The
+        refinement phase then solves the tightened problem, and its own accounting boundary
+        judges its design with one counted query of the original constraints, which is its
+        verdict in the phase selection. The keyword is not named ``constraint_backoff``, because
+        the accounting decorator of this function keeps its ordinary evidence rules: the combined
+        result holds no record of the tightened problem.
+    backoff_tolerance : float | None
+        Tolerance of the tightened refinement problem, or None (default) for ``s_min / 10``.
 
     Returns
     -------
@@ -588,7 +941,15 @@ def _run_sequential_workflow(
         recovery_generator=refinement_generator,
         evaluation_policy=refinement_policy,
         return_constraint_tolerance=return_constraint_tolerance,
+        constraint_backoff=refinement_backoff,
+        backoff_tolerance=backoff_tolerance,
     )
+    if refinement_backoff > 0.0:
+        # The refinement solver received the tightened problem, so its result describes it.
+        refinement = replace(
+            refinement,
+            problem=_backed_off_problem(refinement.problem, refinement_backoff, backoff_tolerance),
+        )
     refinement_is_returned = _refinement_is_returned(
         search,
         refinement,

@@ -724,7 +724,7 @@ Stationarity test of both methods:
 
 ## Workflow options of solve
 
-Five independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
+Six independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
 The solver itself runs unchanged. Custom and residual solvers reject these options.
 
 - `log_evaluations=True` records every objective and nonlinear constraint call in `objective_log` and `constraint_log`.
@@ -779,6 +779,18 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Then the returned check can only be stricter than the search: a design that the search judged infeasible never becomes feasible, and a converged status can only become `INFEASIBLE`.
   Each judged design runs the final check of its accounting boundary with `t`: a sampling or Bayesian result reads its selected row, and under a finite budget a result reuses its own record or matching observations; otherwise the check costs one counted constraint query.
   It applies to scalar solvers only. The mapped workflows keep `constraint_tolerance` for their noisy final observation.
+- `constraint_backoff=d` (default `0.0`, no tightening) solves a tightened problem and judges the returned design against the original constraints.
+  Each nonlinear and linear inequality becomes `c(x) + d <= 0`. A coordinate with two finite bounds moves inward by `s = min(d, 1/2) * (ub - lb)`, a coordinate with one finite bound by `d`;
+  equalities, fixed coordinates, and infinite bounds stay unchanged (`backed_off_bounds(lower, upper, d)` returns the tightened bounds and `s_min = min(d, every two-sided s)`).
+  For `d >= 1/2`, or bounds that would cross, both bounds become the midpoint. The start rows are clipped into the tightened bounds.
+  The tightened problem accepts residuals within `backoff_tolerance`, by default `s_min / 10`.
+  Theory: a design that meets the tightened problem within `t = s_min / 10` meets each original requirement with the margin `s - t >= 0.9 s`.
+  Tradeoff: the design can cost more than a design on the original boundary; to first order, the extra cost is each active back-off times its Lagrange multiplier.
+  Without `refinement` the solver phase is tightened; with `refinement` only the refinement phase is. Recovery and best-feasible selection of a tightened phase run on the tightened problem.
+  The records of a tightened phase describe the tightened problem, so one counted query of the original constraints decides `feasible` (with `return_constraint_tolerance` when set).
+  A tightened phase reports its own status: `INFEASIBLE` there means that the run did not meet the tightened constraints, while `feasible` describes the original constraints.
+  Counts and logs record the original residuals. A retained tightened phase keeps its tightened bounds, linear rows, shifted constraints, and tolerance over the caller's callbacks.
+  The option applies to scalar solvers and requires a problem without integer variables.
 
 Recovery is an attempt, not a feasibility certificate.
 The main solver continues from the recovered design even when recovery does not reach constraint feasibility.

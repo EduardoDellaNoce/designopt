@@ -13,6 +13,8 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 import pickle
+import re
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
@@ -48,6 +50,7 @@ from designoptpy.point import (
     SqpOptions,
     StationarityOptions,
     TrustRegionOptions,
+    backed_off_bounds,
     describe_solver,
     list_solvers,
     sampling_optimization,
@@ -2455,3 +2458,210 @@ def test_return_constraint_tolerance_must_not_exceed_the_source_tolerance() -> N
         ValueError, match=r"^return_constraint_tolerance applies only to scalar solvers\.$"
     ):
         solve(problem, "pareto-search", return_constraint_tolerance=0.0)
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "backoff", "expected_lower", "expected_upper", "expected_smallest"),
+    [
+        (
+            [0.0, -np.inf, 1.0, -2.0],
+            [10.0, 5.0, 1.0, np.inf],
+            0.1,
+            [1.0, -np.inf, 1.0, -1.9],
+            [9.0, 4.9, 1.0, np.inf],
+            0.1,
+        ),
+        ([0.0, 0.0], [1.0, 0.001], 0.6, [0.5, 0.0005], [0.5, 0.0005], 0.0005),
+        ([0.0, 0.0], [0.01, 100.0], 0.002, [2e-05, 0.2], [0.009980000000000001, 99.8], 2e-05),
+        ([-1.0], [1.0], 0.0, [-1.0], [1.0], 0.0),
+        ([-1e308], [1e308], 0.25, [-5e307], [5e307], 0.25),
+    ],
+)
+def test_backed_off_bounds_follow_the_width_rule(
+    lower: list[float],
+    upper: list[float],
+    backoff: float,
+    expected_lower: list[float],
+    expected_upper: list[float],
+    expected_smallest: float,
+) -> None:
+    """Bounds move inward by a width-relative or an absolute back-off, without crossing.
+
+    Regression: a wrong width scale, a missed one-sided bound, a crossing interval, or an
+    overflow of the width ``ub - lb``.
+
+    Parameters
+    ----------
+    lower, upper : list[float]
+        Bounds of the case.
+    backoff : float
+        Back-off ``d``.
+    expected_lower, expected_upper : list[float]
+        Exact float64 results of the product rule, from the reference vector
+        ``G113-backed-off-bounds.json``.
+    expected_smallest : float
+        Exact smallest back-off.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Case 1: the width-10 coordinate moves by ``0.1 * 10 = 1``, the one-sided coordinates by 0.1,
+    and the fixed coordinate stays. Case 2: ``d >= 1/2`` collapses both coordinates to their
+    midpoints, and the narrow coordinate gives ``s_min = 0.0005``. Case 3: the narrow coordinate
+    moves by ``0.002 * 0.01 = 2e-5``, which is ``s_min``. Case 4: zero back-off returns copies.
+    Case 5: ``0.25 * 1e308 - 0.25 * (-1e308) = 5e307`` stays finite, while the width would
+    overflow.
+    """
+    tightened_lower, tightened_upper, smallest = backed_off_bounds(lower, upper, backoff)
+    assert tightened_lower.tolist() == expected_lower
+    assert tightened_upper.tolist() == expected_upper
+    assert smallest == expected_smallest
+
+
+def test_constraint_backoff_returns_a_design_inside_the_original_constraints() -> None:
+    """A back-off returns a design with a margin inside the original constraint.
+
+    Regression: the back-off is ignored, or the final check uses the tightened constraints.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem minimizes ``x`` subject to ``0.5 - x <= 0`` on ``[0, 2]`` from ``x = 1.5``. The
+    back-off ``1e-3`` tightens the constraint to ``x >= 0.501`` and the bounds to
+    ``[0.002, 1.998]``; ``s_min = 1e-3`` gives the tolerance ``1e-4``. SQP therefore ends within
+    ``1e-4`` of 0.501. That design meets the original constraint exactly, so it is feasible also
+    with ``return_constraint_tolerance=0.0``, and its raw constraint violation is zero. The logs
+    hold the original residuals ``0.5 - x``, which are negative at the tightened designs.
+    """
+    problem = _half_bound_problem(upper=2.0)
+    problem = replace(problem, initial_design=np.array([[1.5]]))
+    result = solve(
+        problem,
+        "sqp",
+        constraint_backoff=1e-3,
+        return_constraint_tolerance=0.0,
+        log_evaluations=True,
+    )
+    assert isinstance(result, OptimizationResult)
+    assert 0.5009 <= result.point[0] <= 0.5011
+    assert result.feasible is True
+    assert result.constraint_violation == 0.0
+    assert result.constraint_log is not None
+    assert np.max(result.constraint_log.inequality) < 0.0
+    assert result.problem is problem
+
+
+def test_constraint_backoff_rejects_invalid_requests() -> None:
+    """Invalid back-off requests fail before any callback call.
+
+    Regression: an invalid back-off fails late, after model work, or is silently ignored.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A negative back-off has no meaning, a back-off tolerance without a back-off would be an
+    unused input, a Pareto archive has no single returned design to qualify, and a back-off of an
+    integer coordinate would move it off the integer lattice.
+    """
+    calls = {"count": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count the call and return the first coordinate.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            First coordinate of each row.
+        """
+        calls["count"] += 1
+        return points[:, 0]
+
+    problem = OptimizationProblem(objective, [[1.0]], Bounds([0.0], [2.0]))
+    integer = replace(problem, integer_variables=np.array([0]))
+    requests: list[tuple[Callable[[], object], str]] = [
+        (
+            lambda: solve(problem, "sqp", constraint_backoff=-1e-3),
+            "constraint_backoff must be finite and nonnegative.",
+        ),
+        (
+            lambda: solve(problem, "sqp", backoff_tolerance=1e-4),
+            "backoff_tolerance requires constraint_backoff > 0.",
+        ),
+        (
+            lambda: solve(problem, "pareto-search", constraint_backoff=1e-3),
+            "constraint_backoff applies only to scalar solvers.",
+        ),
+        (
+            lambda: solve(integer, "differential-evolution", constraint_backoff=1e-3),
+            "constraint_backoff requires a problem without integer_variables.",
+        ),
+    ]
+    for request, message in requests:
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            request()
+    assert calls["count"] == 0
+
+
+def test_tightened_refinement_phase_keeps_its_tightened_problem() -> None:
+    """With refinement, only the refinement phase is tightened, and its result describes that.
+
+    Regression: the search phase is tightened too, or the retained refinement phase mixes the
+    tightened bounds with the original constraints after the workflow returns.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The search samples 0.5 on the original constraint ``0.5 - x <= 0``. The tightened refinement
+    phase solves ``0.5 - x + 1e-3 <= 0`` on ``[0.002, 1.998]``. After the run, its retained
+    problem evaluates the shifted residual through the caller's callback, so the residual at
+    ``x = 0.5`` is ``1e-3``, while the search phase and the top-level result keep the original
+    problem. The refinement design costs more than the exact search design, so the search is
+    returned.
+    """
+    problem = _half_bound_problem(upper=2.0)
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[0.5]])),
+        refinement="sqp",
+        constraint_backoff=1e-3,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.returned_phase == "search"
+    assert result.problem is problem
+    refined = result.refinement_result
+    assert 0.5009 <= refined.point[0] <= 0.5011
+    assert refined.feasible is True
+    assert_allclose(refined.problem.bounds.lower, [0.002], rtol=0.0, atol=1e-15)
+    shifted = refined.problem.evaluate_constraints([[0.5]])
+    assert_allclose(shifted.inequality, [[1e-3]], rtol=1e-12)
+    assert_allclose(shifted.inequality_tolerance, [1e-4], rtol=1e-12)
+    original = result.search_result.problem.evaluate_constraints([[0.5]])
+    assert_allclose(original.inequality, [[0.0]], atol=0.0)
