@@ -60,7 +60,8 @@ This distribution provides truss analysis, plotting, and parametric design model
   Young's modulus of every bar, then the movable node coordinates, so one design chooses both. Before, an evaluator
   took either tube properties on a fixed geometry or fixed bar properties with movable nodes. `density`,
   `yield_strength`, and the optional `poisson_ratio` are fixed values or material relations of the modulus
-  (`ModulusFunction`), called once per nonempty batch with the modulus matrix. With `poisson_ratio`, the performance
+  (`ModulusFunction`), called once per nonempty batch with the modulus matrix. An empty batch calls no relation and no
+  material-feasibility estimator. With `poisson_ratio`, the performance
   gains one local (thin-shell) buckling ratio per bar, `max(-stress, 0) / (E / sqrt(3*(1 - nu**2)) * t / r)`, named
   `local_buckling_ratio[index]`; the new keyword `truss_performance_names(..., local_buckling=True)` names this layout,
   and its default keeps the former names. The evaluator takes `material_feasibility_estimator`,

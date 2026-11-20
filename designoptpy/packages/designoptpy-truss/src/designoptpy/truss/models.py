@@ -773,8 +773,9 @@ def evaluate_truss_bar_properties_movable_nodes(
         finite. ``metadata`` is :func:`truss_performance_names` with ``normalized_stress=True``
         and ``local_buckling=poisson_ratio is not None``. A rejected design has ``+inf`` in
         every performance column and in the structural-rejection column; an evaluated design
-        has ``-inf`` there. An empty batch returns arrays of shape ``(0, width)`` and calls no
-        material function.
+        has ``-inf`` there. An empty batch returns arrays of shape ``(0, width)``, with the
+        material-score columns when an estimator is given, and calls no material function and
+        no estimator.
 
     Raises
     ------
@@ -818,6 +819,7 @@ def evaluate_truss_bar_properties_movable_nodes(
        ``sum(density * A * L)``, the stress ratios, the Euler ratios
        ``max(-N, 0) / (pi**2 E I / L**2)``, and the local buckling ratios.
     10. Score the materials with the estimator, if one is given, under the nonfinite policy.
+        An empty batch has no design to score, so no estimator is called.
 
     Without movable coordinates, with fixed density and yield strength, and without a Poisson
     ratio, the result equals that of :func:`evaluate_truss_bar_properties_fixed_material`.
@@ -957,6 +959,7 @@ def evaluate_truss_bar_properties_movable_nodes(
             False,
             nonfinite_material_policy=nonfinite_material_policy,
             poisson_ratio=element_poisson_ratio,
+            score_empty_batch=False,
         )
     return _evaluate_tubes_with_movable_nodes(
         definition,
@@ -1061,6 +1064,7 @@ def _evaluate_tubes(
     *,
     nonfinite_material_policy: NonfiniteMaterialPolicy,
     poisson_ratio: FloatArray | None = None,
+    score_empty_batch: bool = True,
 ) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
 
@@ -1089,6 +1093,11 @@ def _evaluate_tubes(
     poisson_ratio : ndarray of shape (n_samples, n_elements), optional
         Poisson ratio of every element. ``None`` omits the local buckling columns. Values in
         rows that are not kept are not used.
+    score_empty_batch : bool, default=True
+        Call the batch estimator also for an empty batch, as the fixed-geometry tube
+        evaluators do. :func:`evaluate_truss_bar_properties_movable_nodes` passes False,
+        because it calls no callback for an empty batch. The material-score columns stay in
+        the output either way.
 
     Returns
     -------
@@ -1144,7 +1153,8 @@ def _evaluate_tubes(
     5. It calls the material-feasibility estimator for every design, or the batch estimator
        once for the batch, when one is supplied, and applies the nonfinite material policy.
        The estimator depends only on the materials, so it also scores designs with an
-       invalid tube. Its scores never gate the solve of step 4.
+       invalid tube. Its scores never gate the solve of step 4. With ``score_empty_batch``
+       false, an empty batch calls no estimator.
     """
     names = truss_performance_names(
         definition, normalized_stress=True, local_buckling=poisson_ratio is not None
@@ -1236,16 +1246,18 @@ def _evaluate_tubes(
             measures.append(np.maximum(-stress, 0.0) / critical_stress[position])
         performance[index] = np.concatenate(measures)
         _require_finite_performance(performance[index], names)
-    # Step 5: material scores, from one batch call or from one call per design.
-    scores = _material_scores(
-        modulus,
-        density,
-        material_feasibility_estimator,
-        material_feasibility_estimator_batch,
-        nonfinite_material_policy,
-    )
-    if scores is not None:
-        feasibility[:, number_elements:-1] = scores
+    # Step 5: material scores, from one batch call or from one call per design. An empty
+    # batch without scoring keeps its (0, n_elements) material columns.
+    if number_samples or score_empty_batch:
+        scores = _material_scores(
+            modulus,
+            density,
+            material_feasibility_estimator,
+            material_feasibility_estimator_batch,
+            nonfinite_material_policy,
+        )
+        if scores is not None:
+            feasibility[:, number_elements:-1] = scores
     return MappingResult(performance, feasibility, names)
 
 
@@ -1302,7 +1314,8 @@ def _evaluate_tubes_with_movable_nodes(
     coordinates; every design then fills its own coordinates. A geometry or equilibrium
     rejection (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`) therefore rejects
     only its design, as in :func:`evaluate_movable_node_truss`. The Euler load depends on the
-    bar lengths of each design, so its range check follows the solve of that design.
+    bar lengths of each design, so its range check follows the solve of that design. An
+    empty batch calls no estimator.
     """
     names = truss_performance_names(
         definition, normalized_stress=True, local_buckling=poisson_ratio is not None
@@ -1377,16 +1390,18 @@ def _evaluate_tubes_with_movable_nodes(
             measures.append(np.maximum(-result.stress, 0.0) / critical_stress[position])
         performance[index] = np.concatenate(measures)
         _require_finite_performance(performance[index], names)
-    # Step 5: material scores, from one batch call or from one call per design.
-    scores = _material_scores(
-        modulus,
-        density,
-        material_feasibility_estimator,
-        material_feasibility_estimator_batch,
-        nonfinite_material_policy,
-    )
-    if scores is not None:
-        feasibility[:, number_elements:-1] = scores
+    # Step 5: material scores, from one batch call or from one call per design. An empty
+    # batch calls no estimator and keeps its (0, n_elements) material columns.
+    if number_samples:
+        scores = _material_scores(
+            modulus,
+            density,
+            material_feasibility_estimator,
+            material_feasibility_estimator_batch,
+            nonfinite_material_policy,
+        )
+        if scores is not None:
+            feasibility[:, number_elements:-1] = scores
     return MappingResult(performance, feasibility, names)
 
 

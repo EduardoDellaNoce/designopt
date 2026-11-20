@@ -223,6 +223,7 @@ The keywords `density`, `yield_strength`, and the optional `poisson_ratio` take 
 A fixed value is a scalar, one value per bar, or one value per design and bar.
 A material relation is a `ModulusFunction`: it maps the `(n_samples, n_elements)` modulus matrix of the batch to one value per design and bar.
 The evaluator calls each relation once per nonempty batch.
+An empty batch calls no relation and no material-feasibility estimator; its outputs keep their widths.
 A relation must be elementwise: each row must get the values that it would get alone.
 
 The performance and physical feasibility groups have the layout of the tube models.

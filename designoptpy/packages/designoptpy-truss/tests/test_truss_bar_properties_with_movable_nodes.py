@@ -242,6 +242,70 @@ def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
     assert empty.physical_feasibility.shape == (0, 5)
 
 
+@pytest.mark.parametrize(
+    ("definition", "number_elements", "number_movable"),
+    [(_four_bar(), 4, 2), (two_bar_definition(), 2, 0)],
+    ids=["movable-nodes", "fixed-geometry"],
+)
+def test_empty_batch_calls_no_material_estimator(
+    definition: TrussApplicationDefinition, number_elements: int, number_movable: int
+) -> None:
+    """Verify that an empty batch skips the batch estimator and keeps its material columns.
+
+    Parameters
+    ----------
+    definition : TrussApplicationDefinition
+        Case value: the four-bar truss with one movable node, or the two-bar truss without one.
+    number_elements : int
+        Number of bars of ``definition``.
+    number_movable : int
+        Number of movable coordinates of ``definition``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An empty batch has no design to score, so the evaluator calls no callback. The physical
+    feasibility still holds the geometry deficits, the material scores, and the structural
+    column. Both cases matter: without movable coordinates, the rows share one geometry and
+    take another evaluation path.
+
+    Regression: a batch estimator called with a ``(0, n_elements)`` modulus matrix, or the
+    material-score columns lost from an empty result.
+    """
+    calls: list[tuple[int, ...]] = []
+
+    def estimator(modulus: FloatArray, density: FloatArray) -> FloatArray:
+        """Record the call and return satisfied scores.
+
+        Parameters
+        ----------
+        modulus, density : ndarray of shape (n_samples, n_elements)
+            Young's modulus and density of every element.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_elements)
+            Scores of minus one.
+        """
+        calls.append(modulus.shape)
+        return -np.ones_like(density)
+
+    result = evaluate_truss_bar_properties_movable_nodes(
+        np.empty((0, 3 * number_elements + number_movable)),
+        definition,
+        density=7850.0,
+        yield_strength=250e6,
+        material_feasibility_estimator_batch=estimator,
+    )
+    assert calls == []
+    assert result.performance.shape == (0, 2 + 2 * number_elements)
+    assert result.physical_feasibility.shape == (0, 2 * number_elements + 1)
+
+
 def test_fixed_geometry_without_poisson_equals_the_fixed_material_evaluator() -> None:
     """Verify that the combined evaluator without movable nodes repeats the tube evaluator.
 
