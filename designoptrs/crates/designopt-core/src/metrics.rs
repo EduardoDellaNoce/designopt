@@ -64,7 +64,19 @@ impl ClassificationCounts {
     /// Every metric with a zero denominator is unavailable and returns NaN, following Python.
     /// Balanced accuracy is unavailable when either class recall is unavailable.
     /// Ordinary finite count sums are supported. Unrepresentable count sums return numerical errors.
-    /// Matthews correlation uses count proportions. Scaling cancels without forming products of large counts.
+    ///
+    /// Matthews correlation coefficient (MCC): with the marginal roots `pp = sqrt(tp + fp)`, `ap = sqrt(tp + fn)`,
+    /// `an = sqrt(tn + fp)`, and `pn = sqrt(tn + fn)`, the MCC is `positive - negative` with
+    /// `positive = (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn)` and
+    /// `negative = (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn)`.
+    /// The result lies in `[-1, 1]` up to rounding and is not clamped. It is NaN when one marginal sum is zero.
+    ///
+    /// Theory: in exact arithmetic the factored form equals `(tp*tn - fp*fn) / sqrt((tp+fp)*(tp+fn)*(tn+fp)*(tn+fn))`.
+    /// Each factor lies in `[0, 1]`, because each numerator count is part of its marginal sum. So the products cannot
+    /// overflow, and no partial product is smaller than its final term: a tiny count beside a huge count is kept
+    /// (`tp = 1e-308` with `tn = f64::MAX / 4` gives 1). A zero marginal sum gives `0/0 = NaN` in each term.
+    /// Limits: a term below the smallest subnormal number rounds to zero, and nearly equal terms lose relative
+    /// accuracy when they are subtracted, as in the textbook form.
     pub fn metrics(&self) -> Result<ClassificationMetrics> {
         let tp = self.true_positive;
         let tn = self.true_negative;
@@ -82,22 +94,24 @@ impl ClassificationCounts {
         } else {
             f64::NAN
         };
-        let total = tp + tn + fp + fn_count;
-        let matthews_correlation = if total == 0.0 {
-            f64::NAN
-        } else {
-            let (p_tp, p_tn, p_fp, p_fn) = (tp / total, tn / total, fp / total, fn_count / total);
-            // Each proportion is in [0,1]. Take each square root before multiplying the marginal sums.
-            let denominator = (p_tp + p_fp).sqrt()
-                * (p_tp + p_fn).sqrt()
-                * (p_tn + p_fp).sqrt()
-                * (p_tn + p_fn).sqrt();
-            ratio(
-                p_tp * p_tn - p_fp * p_fn,
-                denominator,
-                "Matthews correlation",
-            )?
-        };
+        // The accuracy ratio rejected a nonfinite total, and each marginal sum is at most the total,
+        // so every marginal root is finite. Plain IEEE division gives NaN for a zero marginal sum.
+        let predicted_positive = (tp + fp).sqrt();
+        let actual_positive = (tp + fn_count).sqrt();
+        let actual_negative = (tn + fp).sqrt();
+        let predicted_negative = (tn + fn_count).sqrt();
+        let (root_tp, root_tn, root_fp, root_fn) =
+            (tp.sqrt(), tn.sqrt(), fp.sqrt(), fn_count.sqrt());
+        // Each factor is in [0, 1], so a product of factors neither overflows nor drops a tiny count.
+        let positive = (root_tp / predicted_positive)
+            * (root_tp / actual_positive)
+            * (root_tn / actual_negative)
+            * (root_tn / predicted_negative);
+        let negative = (root_fp / predicted_positive)
+            * (root_fn / actual_positive)
+            * (root_fp / actual_negative)
+            * (root_fn / predicted_negative);
+        let matthews_correlation = positive - negative;
         Ok(ClassificationMetrics {
             accuracy,
             precision,

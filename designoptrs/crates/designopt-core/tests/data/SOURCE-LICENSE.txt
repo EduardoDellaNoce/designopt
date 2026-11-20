@@ -1,0 +1,17 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G014-format-general.json: the text of Python '%.*g' % (precision, value), the
+  general number format of the DesignOptPy progress records. The test
+  general_number_format.rs reads it.
+- G159-matthews-correlation-extreme-counts.json:
+  classification_evaluation_metrics of designoptpy.core.metrics, for scalar
+  counts and for membership arrays, with the factored Matthews correlation. The
+  test grid_and_classification.rs reads it.
+
+The native tests read these files, so DesignOptRs keeps the DesignOptPy behavior
+without a Python runtime. Each test states its tolerance.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

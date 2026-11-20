@@ -405,7 +405,7 @@ The metric parameters, defaults, and logical comparison counts do not change.
 Membership diagnostics reduce the sample axis and preserve remaining dimensions.
 They expose accuracy, precision, recall, specificity, F1, balanced accuracy, false-positive rate,
 false-negative rate, and Matthews correlation.
-Undefined populations remain NaN. Matthews correlation uses normalized finite counts to avoid count-product overflow.
+Undefined populations remain NaN. Matthews correlation multiplies bounded factors `sqrt(count) / sqrt(marginal sum)`, so it neither overflows nor drops a tiny count beside a huge count.
 
 ```python
 class ClassificationEvaluationArrays(TypedDict):

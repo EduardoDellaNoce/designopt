@@ -1,0 +1,244 @@
+{
+ "description": "Nine binary classification metrics from four counts (false positive, false negative, true positive, true negative). The Matthews correlation coefficient (MCC) is the factored form (sqrt(tp)/pp)*(sqrt(tp)/ap)*(sqrt(tn)/an)*(sqrt(tn)/pn) - (sqrt(fp)/pp)*(sqrt(fn)/ap)*(sqrt(fp)/an)*(sqrt(fn)/pn) with pp = sqrt(tp+fp), ap = sqrt(tp+fn), an = sqrt(tn+fp), pn = sqrt(tn+fn). It keeps a tiny count beside a huge count (tp = 1e-308, tn = largest double / 4 gives 1) and is NaN when a marginal sum is zero. scalar_cases hold scalar counts and scalar metrics. membership_cases hold binary membership arrays of shape (samples, test columns); the counts are sums over axis 0 and each metric holds one value per test column. Compare with rtol 1e-14 and atol 1e-15; NaN equals NaN.",
+ "tolerance": {
+  "rtol": 1e-14,
+  "atol": 1e-15
+ },
+ "metric_order": [
+  "accuracy",
+  "precision",
+  "recall",
+  "specificity",
+  "f1_score",
+  "balanced_accuracy",
+  "false_positive_rate",
+  "false_negative_rate",
+  "matthews_correlation"
+ ],
+ "scalar_cases": [
+  {
+   "name": "tiny-beside-huge",
+   "false_positive": 0.0,
+   "false_negative": 0.0,
+   "true_positive": 1e-308,
+   "true_negative": 4.4942328371557893e+307,
+   "metrics": {
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "f1_score": 1.0,
+    "balanced_accuracy": 1.0,
+    "false_positive_rate": 0.0,
+    "false_negative_rate": 0.0,
+    "matthews_correlation": 1.0
+   }
+  },
+  {
+   "name": "tiny-false-positive",
+   "false_positive": 1e-300,
+   "false_negative": 0.0,
+   "true_positive": 1.0,
+   "true_negative": 1.0,
+   "metrics": {
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "specificity": 1.0,
+    "f1_score": 1.0,
+    "balanced_accuracy": 1.0,
+    "false_positive_rate": 1e-300,
+    "false_negative_rate": 0.0,
+    "matthews_correlation": 1.0
+   }
+  },
+  {
+   "name": "equal",
+   "false_positive": 1.0,
+   "false_negative": 1.0,
+   "true_positive": 1.0,
+   "true_negative": 1.0,
+   "metrics": {
+    "accuracy": 0.5,
+    "precision": 0.5,
+    "recall": 0.5,
+    "specificity": 0.5,
+    "f1_score": 0.5,
+    "balanced_accuracy": 0.5,
+    "false_positive_rate": 0.5,
+    "false_negative_rate": 0.5,
+    "matthews_correlation": 0.0
+   }
+  },
+  {
+   "name": "mixed",
+   "false_positive": 2.0,
+   "false_negative": 1.0,
+   "true_positive": 3.0,
+   "true_negative": 4.0,
+   "metrics": {
+    "accuracy": 0.7,
+    "precision": 0.6,
+    "recall": 0.75,
+    "specificity": 0.6666666666666666,
+    "f1_score": 0.6666666666666666,
+    "balanced_accuracy": 0.7083333333333333,
+    "false_positive_rate": 0.3333333333333333,
+    "false_negative_rate": 0.25,
+    "matthews_correlation": 0.40824829046386296
+   }
+  },
+  {
+   "name": "no-positive",
+   "false_positive": 0.0,
+   "false_negative": 0.0,
+   "true_positive": 0.0,
+   "true_negative": 5.0,
+   "metrics": {
+    "accuracy": 1.0,
+    "precision": {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    "recall": {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    "specificity": 1.0,
+    "f1_score": {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    "balanced_accuracy": {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    "false_positive_rate": 0.0,
+    "false_negative_rate": {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    "matthews_correlation": {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   }
+  },
+  {
+   "name": "huge",
+   "false_positive": 1e+200,
+   "false_negative": 1e+200,
+   "true_positive": 1e+200,
+   "true_negative": 1e+200,
+   "metrics": {
+    "accuracy": 0.5,
+    "precision": 0.5,
+    "recall": 0.5,
+    "specificity": 0.5,
+    "f1_score": 0.5,
+    "balanced_accuracy": 0.5,
+    "false_positive_rate": 0.5,
+    "false_negative_rate": 0.5,
+    "matthews_correlation": 0.0
+   }
+  }
+ ],
+ "membership_cases": [
+  {
+   "name": "two-test-columns",
+   "false_positive": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "false_negative": [
+    [
+     1,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "true_positive": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "true_negative": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "metrics": {
+    "accuracy": [
+     0.5,
+     0.5
+    ],
+    "precision": [
+     1.0,
+     0.5
+    ],
+    "recall": [
+     0.5,
+     1.0
+    ],
+    "specificity": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     0.0
+    ],
+    "f1_score": [
+     0.6666666666666666,
+     0.6666666666666666
+    ],
+    "balanced_accuracy": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     0.5
+    ],
+    "false_positive_rate": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     1.0
+    ],
+    "false_negative_rate": [
+     0.5,
+     0.0
+    ],
+    "matthews_correlation": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ]
+   }
+  }
+ ]
+}

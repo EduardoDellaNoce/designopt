@@ -37,7 +37,9 @@ pub struct ClassificationEvaluationArrays {
 /// Empty sample axes are valid and give NaN wherever a ratio has no participating population.
 /// Empty remaining test dimensions remain empty. Inputs need not be mutually exclusive, following Python's membership interface.
 /// Each test entry independently uses the usual true-positive, true-negative, false-positive, and false-negative count formulas.
-/// Matthews correlation uses normalized counts to avoid overflowing count products. Undefined class ratios remain NaN.
+/// Matthews correlation uses the factored form of [`ClassificationCounts::metrics`](crate::ClassificationCounts::metrics):
+/// each factor `sqrt(count) / sqrt(marginal sum)` lies in `[0, 1]`, so a product neither overflows nor drops a tiny count.
+/// Undefined class ratios remain NaN.
 pub fn classification_membership_metrics(
     false_positive: ArrayViewD<'_, bool>,
     false_negative: ArrayViewD<'_, bool>,
