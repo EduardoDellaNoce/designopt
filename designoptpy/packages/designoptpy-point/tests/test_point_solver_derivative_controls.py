@@ -5,8 +5,10 @@
 
 The solver options select a general stencil of :mod:`designoptpy.core.numdiff`
 (``*_relative_points``), absolute steps (``use_relative_step_size=False``), and the largest
-number of probe rows in one objective call (``evaluation_batch_size``). The tests use small
-quadratic and quartic objectives whose derivatives are known in closed form.
+number of probe rows in one objective call (``evaluation_batch_size``). With
+``retain_derivative_records=True`` the iteration records keep the finite-difference records of
+their derivatives. The tests use small quadratic, quartic, and linear models whose derivatives
+are known in closed form.
 """
 
 from collections.abc import Callable

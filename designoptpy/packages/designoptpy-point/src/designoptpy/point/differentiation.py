@@ -166,7 +166,9 @@ class DerivativePolicy(ImmutableArrayRecord):
     hessian_relative_points : tuple[int, ...] | None
         None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
         distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
-        for the numerical SQP Hessian, with ``hessian_step``. It raises ValueError with
+        for the numerical SQP Hessian, with ``hessian_step``, the step mode, ``typical_x``, the
+        row cap, the problem bounds, and the known center value when
+        ``SqpOptions.reuse_observations`` is True. It raises ValueError with
         ``two_probe_mixed_derivatives=True``. Tradeoff: a wider stencil costs about
         ``(k - 1)**2`` rows per coordinate pair for ``k`` offsets.
     typical_x : float | FloatArray
