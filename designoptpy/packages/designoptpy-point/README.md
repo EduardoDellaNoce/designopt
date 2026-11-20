@@ -394,6 +394,7 @@ Each SLP iteration:
 
 - Solves the elastic linear program of the linearized merit inside a move box, with the Python `simplex` (`SlpOptions.simplex_options`, default `SimplexOptions(tolerance=1e-6)`).
 - Uses elastic variables, so the linear program is always feasible. The method therefore restores feasibility from infeasible starts and moves through infeasible designs.
+  Each elastic variable has a finite upper bound, twice the largest magnitude of its linearized residual in the move box. An optimum never needs more, and the finite bound lets the simplex certify an optimum whose reduced costs keep rounding noise.
 - At an infeasible design, multiplies the penalty weight `nu` (initial value `initial_penalty_weight=1`) by ten, at most ten times per subproblem, until the step makes enough linearized feasibility progress.
   A second LP without the objective gives the largest possible violation reduction. SLP solves it only when a step keeps a linearized violation above the constraint tolerance, because a step that removes the violation already makes enough progress.
 - Accepts a trial when the ratio of actual to predicted merit decrease is at least 0.1.
@@ -1018,13 +1019,15 @@ Returned evidence of the simplex (`LinearProgrammingResult`):
 | Field | Present when | Meaning |
 | --- | --- | --- |
 | `dual_certificate` | The dual certificate ran, also when it failed | `SimplexDualCertificate`: multipliers per tableau row, residual costs, coordinate limits, primal and dual objectives, gap, and `certified`, in internal units |
-| `inequality_multipliers`, `equality_multipliers` | The dual certificate ran with finite multipliers | Caller-unit multipliers of the supplied rows: `linear + A.T @ lambda + E.T @ nu - mu_lower + mu_upper = 0` with `lambda >= 0` |
+| `inequality_multipliers`, `equality_multipliers` | The dual certificate ran with finite multipliers, and every caller-unit multiplier of that family is finite | Caller-unit multipliers of the supplied rows: `linear + A.T @ lambda + E.T @ nu - mu_lower + mu_upper = 0` with `lambda >= 0` |
 | `dual_lower_bound`, `duality_gap` | The dual certificate ran with a finite dual objective | Lower bound on every feasible objective in caller units, constant included, and `objective_value - dual_lower_bound` |
 | `unbounded_ray` | Status `UNBOUNDED` | The recession direction that passed the supplied-model check, in supplied coordinates |
 | `infeasibility_certificate` | Status `INFEASIBLE` | `InfeasibilityCertificate`: the verified multipliers of the supplied rows and the positive contradiction |
 | `infeasibility_candidates` | Phase I ended at an optimum with a positive sum of artificial variables | Zero to two `InfeasibilityCandidate` records in build order, each with the tested multipliers, its separation, and its verdict (`contradiction`, `stationarity_residual`) |
 
 - The multipliers cover the supplied rows only, as in DesignOptRs. `QuadraticProgrammingResult.inequality_multipliers` instead appends the bound rows.
+- The conversion to caller units multiplies binary mantissas and adds exponents, so a multiplier overflows only when its own value is outside the float64 range. Such a family is `None`, not infinite, and the status does not change.
+  For example, `1e-310 * x <= 1e-310` with objective `-x` has the multiplier `1e310`.
 - The plain candidate holds its multipliers on a short binary grid, a positive multiple of the dual multipliers; the margin candidate holds unrounded multipliers.
   Each listed candidate holds the multipliers that the verifier tested, so its verdict can be recomputed from them.
 - A candidate whose separation is not above the tolerance has no verdict (`None`), and the search stops there. The certificate equals the last candidate.

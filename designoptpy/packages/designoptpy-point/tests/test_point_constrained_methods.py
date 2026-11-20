@@ -1968,6 +1968,63 @@ def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
     assert max(record.penalty_weight for record in result.history) > 1.0
 
 
+def test_slp_solves_an_elastic_lp_whose_slope_rounds_above_the_penalty_weight() -> None:
+    """Default SLP converges when an elastic column keeps a rounding-level negative reduced cost.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem is ``min x0 + x1`` subject to ``x0**2 + x1**2 <= 2`` and ``x0 = x1`` on
+    ``[-3, 3]**2``, from (0.5, 0.5), with an analytic Jacobian. The numerical objective gradient is
+    about ``1 + 5e-12``, just above the penalty weight 1. The recovered dual of the first elastic
+    LP then leaves the equality elastic variable v a reduced cost of about ``-5e-12``. Without a
+    finite upper bound on v, the simplex dual certificate cannot bound that gain and rejects the
+    optimal tableau. The finite elastic bounds keep the optimum, and the run converges to the
+    minimizer (-1, -1).
+
+    Regression: SLP stops at iteration 1 with NUMERICAL_ERROR, because an elastic variable without
+    an upper bound prevents a verified simplex dual lower bound.
+    """
+
+    def jacobian(problem: OptimizationProblem, point: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the analytic inequality and equality Jacobians at one design.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Solved problem (unused by this exact model).
+        point : FloatArray
+            Design with shape (2,).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            The rows ``[2 x0, 2 x1]`` and ``[1, -1]``.
+        """
+        return np.array([[2.0 * point[0], 2.0 * point[1]]]), np.array([[1.0, -1.0]])
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] + points[:, 1],
+        [0.5, 0.5],
+        [-3.0, -3.0],
+        [3.0, 3.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: points[:, 0:1] ** 2 + points[:, 1:2] ** 2 - 2.0,
+            equality=lambda points: points[:, 0:1] - points[:, 1:2],
+        ),
+    )
+    result = sequential_linear_programming(problem, jacobian_function=jacobian)
+    assert result.subproblem_failure is None
+    assert result.status is OptimizationStatus.CONVERGED
+    assert_allclose(result.point, [-1.0, -1.0], atol=1e-6)
+
+
 @pytest.mark.parametrize(
     "slope,violation_only_lps,elastic_lps,weight",
     [(1.0, 0, 1, 1.0), (-10.0, 1, 4, 100.0)],

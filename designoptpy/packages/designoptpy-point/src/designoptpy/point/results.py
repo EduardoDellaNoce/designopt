@@ -1271,11 +1271,12 @@ class LinearProgrammingResult(OptimizationResult):
         the solver did not reach this phase, or it does not report a separate phase result.
     inequality_multipliers : FloatArray | None
         Caller-unit multipliers of the supplied inequality rows, shape (n_inequalities,), from
-        the dual certificate. None when the dual certificate did not run or a multiplier is not
-        finite.
+        the dual certificate. None when the dual certificate did not run, a multiplier of the
+        certificate is not finite, or one of these caller-unit multipliers is outside the
+        float64 range.
     equality_multipliers : FloatArray | None
         Caller-unit multipliers of the supplied equality rows, shape (n_equalities,); None as
-        for ``inequality_multipliers``.
+        for ``inequality_multipliers``, with the test applied to these rows.
     dual_lower_bound : float | None
         Lower bound on every feasible objective in caller units, constant included. None when
         the dual certificate did not run or its dual objective is not finite.

@@ -230,6 +230,16 @@ This distribution provides point optimization: the search for one best design. I
   Before, it received only scalars: `(previous, next, iteration)` or `(previous, next, constraints, iteration, tolerance)`.
   Update a criterion `f(previous, next, ...)` to `f(state)`. `ConvergenceFunction` in `designoptpy.point.results` is the one rule type; the
   private aliases of both old forms are removed. The default rule and every status do not change.
+- Result-signal change: the elastic LP of SLP bounds each elastic variable above by twice the largest magnitude of its linearized residual
+  in the move box. Before, the elastic variables had no upper bound. An objective slope just above the penalty weight then left an elastic
+  column a reduced cost of about `-5e-12` from rounding, the simplex dual certificate could not bound that gain, and SLP stopped with
+  `NUMERICAL_ERROR`. Example: `min x0 + x1` subject to `x0**2 + x1**2 <= 2` and `x0 = x1` on `[-3, 3]**2` from (0.5, 0.5) stopped at
+  iteration 1 and now converges to (-1, -1). The bounds keep every optimum of the elastic LP. Each elastic LP has one more tableau row per
+  elastic variable, and on an LP with several optimal steps the changed pivot path can return another of them. A supplied `linear_solver`
+  receives the bounded program.
+- `simplex` converts its dual multipliers to caller units with binary mantissas and exponents, so a representable multiplier no longer
+  overflows in an intermediate product (`2 * 1e308 / 1e308` gave infinity). A multiplier family with a caller-unit value outside the
+  float64 range is now `None`, as documented, instead of infinite. Statuses do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

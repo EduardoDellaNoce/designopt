@@ -26,7 +26,10 @@ This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalitie
    ``g @ d + nu * (sum(max(0, c + Jc @ d)) + sum(abs(h + Jh @ d)))``. Elastic variables
    ``t, u, v >= 0`` turn the absolute values into linear rows ``c + Jc @ d <= t`` and
    ``h + Jh @ d = u - v``. This elastic LP is always feasible, so an inconsistent linearization
-   cannot stop the run.
+   cannot stop the run. Each elastic variable also has a finite upper bound: twice the largest
+   magnitude of its linearized residual in the move box. An optimum never needs more, so the
+   bound keeps every optimum, and the simplex can certify an optimum with a finite movement
+   limit on every column.
 3. If the current design violates the constraints (an l1 violation above the constraint
    tolerance), the method steers the penalty weight. It multiplies nu by ten (at most ten times
    per subproblem) until the step removes the linearized violation, when a feasible linearization
@@ -89,8 +92,9 @@ can slow objective progress; nu never decreases in a run.
 Shrinking move limits resolve curvature near a solution, at the cost of more trials. The ratio
 test needs one model evaluation per trial; the steering LPs need no model evaluation. Dense
 simplex tableaus suit small or moderate subproblems. The elastic variables add one column per
-inequality and two per equality. Move limits are dimensionless: relative limits scale by
-``max(abs(x_i), 1)``, absolute limits by the design-box width.
+inequality and two per equality, and their finite upper bounds add one tableau row each. Move
+limits are dimensionless: relative limits scale by ``max(abs(x_i), 1)``, absolute limits by the
+design-box width.
 
 Objective stagnation at a feasible design triggers the default final stationarity check (see
 :class:`StationarityOptions`). The result remains a local calculation that depends on model
@@ -382,6 +386,8 @@ LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
 
 The program has the variables ``[d, t, u, v]``: the step d, then one elastic variable per
 inequality and two per equality. A successful result holds them in this order in ``point``.
+Every variable has finite bounds: the move box for d, and for each elastic variable zero and
+twice the largest magnitude of its linearized residual in the move box.
 """
 
 
@@ -444,10 +450,12 @@ def sequential_linear_programming(
     linear_solver : LinearSubproblemSolver | None
         Optional ``(linear_program) -> OptimizationResult`` callback for each elastic LP, also
         for the steering LPs. The program has the variables ``[d, t, u, v]``: the step d in
-        displacement coordinates, then the elastic variables. A successful result holds them in
-        this order in ``point``. An unsuccessful result stops the run with NUMERICAL_ERROR;
-        ``subproblem_failure`` retains its original status and message. If omitted, use
-        :func:`simplex` with ``options.simplex_options``.
+        displacement coordinates, then the elastic variables. Every variable has finite bounds:
+        the move box for d, and an upper bound for each elastic variable that keeps every optimum
+        (twice the largest magnitude of its linearized residual in the move box). A successful
+        result holds them in this order in ``point``. An unsuccessful result stops the run with
+        NUMERICAL_ERROR; ``subproblem_failure`` retains its original status and message. If
+        omitted, use :func:`simplex` with ``options.simplex_options``.
     convergence_function : ConvergenceFunction | None
         Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
         ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
@@ -905,11 +913,24 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
     """Return the elastic LP of the linearized merit function in a move box.
 
     The program minimizes ``g @ d + w * (sum(t) + sum(u) + sum(v))`` subject to
-    ``c + Jc @ d <= t``, ``h + Jh @ d = u - v``, ``t, u, v >= 0``, and the move box. With
-    ``w = inf``, it minimizes the violation ``sum(t) + sum(u) + sum(v)`` alone. The elastic
-    variables can always absorb the
+    ``c + Jc @ d <= t``, ``h + Jh @ d = u - v``, ``t, u, v >= 0``, the elastic upper bounds
+    below, and the move box. With ``w = inf``, it minimizes the violation
+    ``sum(t) + sum(u) + sum(v)`` alone. The elastic variables can always absorb the
     linearized violation, so the program is feasible. The finite move box bounds d, and the
-    nonnegative costs bound the elastic variables, so the program has a finite optimum.
+    elastic upper bounds bound t, u, and v, so the program has a finite optimum.
+
+    Each elastic variable of the residual row ``r(d) = c_i + J_i @ d`` (or ``h_i + J_i @ d``)
+    has the upper bound ``2 * (|c_i| + |J_i| @ max(|lower|, |upper|))``, with the move box
+    ``[lower, upper]``. The sum in parentheses bounds ``|r(d)|`` for every d in the box, and the
+    factor two leaves room for the rounding of that sum. The elastic costs are positive, so an
+    optimum sets ``t_i = max(0, r(d))``, ``u_i = max(0, r(d))``, and ``v_i = max(0, -r(d))``.
+    These values are inside the bounds, so the bounds keep every optimum of the program.
+
+    Theory: the bounds give each column of the dense simplex a finite movement limit. Its dual
+    certificate bounds the gain of a column by the residual cost times that limit. Without a
+    limit, a residual cost slightly below zero from rounding makes the dual bound minus infinity.
+    An objective slope just above the penalty weight gives such a residual cost on an elastic
+    column, and the simplex then reports NUMERICAL_ERROR for an optimal tableau.
 
     Parameters
     ----------
@@ -934,6 +955,13 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
         if np.isinf(weight)
         else np.concatenate((model.gradient, np.full(elastic_count, weight)))
     )
+    # The largest residual magnitude of each row in the move box bounds its elastic variables.
+    # An overflowing bound becomes +inf and leaves that variable unbounded above.
+    reach = np.maximum(np.abs(step_bounds.lower), np.abs(step_bounds.upper))
+    with np.errstate(over="ignore"):
+        inequality_reach = np.abs(model.inequality) + np.abs(model.inequality_jacobian) @ reach
+        equality_reach = np.abs(model.equality) + np.abs(model.equality_jacobian) @ reach
+        elastic_upper = 2.0 * np.concatenate((inequality_reach, equality_reach, equality_reach))
     inequality_matrix = np.hstack(
         (
             model.inequality_jacobian,
@@ -954,7 +982,7 @@ def _elastic_program(model: _LinearModel, step_bounds: Bounds, weight: float) ->
         constant=0.0,
         bounds=Bounds(
             np.concatenate((step_bounds.lower, np.zeros(elastic_count))),
-            np.concatenate((step_bounds.upper, np.full(elastic_count, np.inf))),
+            np.concatenate((step_bounds.upper, elastic_upper)),
         ),
         inequality_matrix=inequality_matrix,
         inequality_rhs=-model.inequality,

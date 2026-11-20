@@ -270,3 +270,47 @@ def test_simplex_multipliers_satisfy_stationarity_at_the_optimum() -> None:
     )
     assert_allclose(stationarity, [0.0, 0.0], rtol=0.0, atol=1e-12)
     assert_allclose(result.dual_lower_bound, result.objective_value, rtol=0.0, atol=1e-12)
+
+
+def test_simplex_multipliers_at_extreme_scales_are_finite_or_unavailable() -> None:
+    """A representable multiplier survives extreme row and objective scales; another is None.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first program minimizes ``-1e308 * x1 + 1e308 * x2`` subject to ``1e308 * x1 = 0`` and
+    ``1e308 * (x1 + x2) = 0`` on ``[0, 1]**2``. Its optimum is the origin, and the multipliers
+    [2, -1] satisfy stationarity with zero bound multipliers. The caller-unit conversion multiplies
+    a tableau dual by the objective scale 1e308 and divides it by the row scale 1e308. Computed in
+    that order, the product overflows to infinity. Stationarity is checked after division by 1e308,
+    and the remainder must be a nonnegative lower-bound multiplier, because both coordinates sit at
+    their lower bounds.
+
+    The second program minimizes ``-x`` subject to ``1e-310 * x <= 1e-310`` on ``[0, 2]``. Its
+    optimum is x = 1 with the multiplier 1e310, which float64 cannot represent, so the result
+    reports it as unavailable.
+
+    Regression: the conversion overflows in an intermediate product and reports an infinite
+    multiplier for a representable value, or reports an unrepresentable multiplier as infinity
+    instead of None. Neither case may change the OPTIMAL status.
+    """
+    linear = np.array([-1e308, 1e308])
+    rows = np.array([[1e308, 0.0], [1e308, 1e308]])
+    result = simplex(linear, 0.0, None, None, rows, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert_allclose(result.point, [0.0, 0.0], rtol=0.0, atol=1e-12)
+    assert result.equality_multipliers is not None
+    assert np.all(np.isfinite(result.equality_multipliers))
+    lower_bound_multipliers = linear / 1e308 + (rows / 1e308).T @ result.equality_multipliers
+    assert np.all(lower_bound_multipliers >= -1e-12)
+
+    result = simplex([-1.0], 0.0, [[1e-310]], [1e-310], None, None, [0.0], [2.0])
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert_allclose(result.point, [1.0], rtol=1e-12)
+    assert result.inequality_multipliers is None

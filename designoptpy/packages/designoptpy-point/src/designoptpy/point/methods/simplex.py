@@ -433,7 +433,8 @@ def simplex(
 
         - ``dual_certificate``: whenever the dual certificate ran, also when it failed.
         - ``inequality_multipliers`` and ``equality_multipliers``: when the dual certificate
-          ran and its multipliers are finite, in caller units of the supplied rows.
+          ran and its multipliers are finite, in caller units of the supplied rows. A family
+          whose caller-unit value leaves the float64 range is None.
         - ``dual_lower_bound`` and ``duality_gap``: when the dual certificate ran and its dual
           objective is finite.
         - ``unbounded_ray``: only for ``UNBOUNDED``.
@@ -1046,11 +1047,22 @@ def _dense_two_phase_simplex(
     dual_lower_bound: float | None = None
     if dual_certificate is not None:
         if np.all(np.isfinite(dual_certificate.multipliers)):
-            caller_multipliers = (
-                -dual_certificate.multipliers * row_signs * objective_scale / row_scales
-            )
-            inequality_multipliers = caller_multipliers[: supplied.inequality_rhs.size]
-            equality_multipliers = caller_multipliers[inequality_count:]
+            # Multiply the binary mantissas (magnitudes in [0.5, 1)) and add the exponents. The
+            # mantissa product stays in (0.25, 2), so only a multiplier outside the float64 range
+            # overflows. Sequential products can overflow first: 2 * 1e308 / 1e308 gives inf.
+            dual_mantissa, dual_exponent = np.frexp(-dual_certificate.multipliers * row_signs)
+            scale_mantissa, scale_exponent = np.frexp(objective_scale)
+            row_mantissa, row_exponent = np.frexp(row_scales)
+            with np.errstate(over="ignore", under="ignore"):
+                caller_multipliers = np.ldexp(
+                    dual_mantissa * scale_mantissa / row_mantissa,
+                    dual_exponent + scale_exponent - row_exponent,
+                )
+            inequality = caller_multipliers[: supplied.inequality_rhs.size]
+            equality = caller_multipliers[inequality_count:]
+            # A multiplier beyond the float64 range is unavailable evidence, not an infinite value.
+            inequality_multipliers = inequality if np.all(np.isfinite(inequality)) else None
+            equality_multipliers = equality if np.all(np.isfinite(equality)) else None
         if dual_certificate.dual_objective is not None:
             # In caller units: linear @ x + constant = scale * (cost @ z) + linear @ lower +
             # constant. A compensated sum keeps a small shift term when large products cancel.
