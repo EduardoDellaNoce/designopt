@@ -30,6 +30,49 @@ This distribution provides truss analysis, plotting, and parametric design model
   `two_bar_definition` and `truss_performance_names` define a two-bar case and the names of its output columns.
 - Row-level rejection signals: a design that the model cannot evaluate gets `+inf` performance and a `+inf` structural-rejection deficit.
   The other rows of the batch remain usable.
+- New function `tube_section_properties(radius, thickness)` and record `TubeSectionProperties`: the area
+  `pi*t*(2*r - t)`, the second moment of area `area*(r**2 + (r - t)**2)/4`, and the wall deficit `t - r` of hollow
+  circular sections, for real arrays of any equal shape. Before, these formulas existed only inside the tube evaluators.
+  A radius or thickness that is not positive and finite gets the deficit `+inf`; a wall thicker than the radius keeps
+  its positive deficit. Both cases have NaN (unavailable) properties. A valid section whose area or second moment of
+  area leaves the positive finite range raises `ValueError`. The tube evaluators now call this function, and their
+  results are bit-identical.
+- New option `nonfinite_material_policy` of `evaluate_truss_bar_properties` and
+  `evaluate_truss_bar_properties_fixed_material` (`NonfiniteMaterialPolicy`, `NONFINITE_MATERIAL_POLICIES`). The default
+  `"raise"` keeps the former behavior and messages: a nonfinite material-estimator score raises `ValueError`. `"reject"`
+  stores `+inf` for a NaN or `+inf` score and keeps `-inf`, so an undefined material condition marks only its design
+  physically infeasible. The score still does not gate the solve, and the batch continues. An unknown policy name raises
+  `ValueError` before any model work. Reason: an estimator can mark an undefined material, such as a lookup outside its
+  table, with NaN; the default stays strict because a NaN score more often means a broken estimator.
+- New module `designoptpy.truss.topologies` with three catalogues, exported from `designoptpy.truss`.
+  `truss_topology(name)` returns one of ten library topologies (`TRUSS_TOPOLOGY_NAMES`, record `TrussTopology`): the
+  base geometry with NaN at the movable coordinates, the node-major start `initial_design`, its `design_space`, a
+  `figure_size_multiplier`, and an optional `camera_position`, in metres and newtons. The entries range from the
+  two-bar truss to a 444-bar crane jib. `bar_property_truss_study(name)` returns eight fixed-node topologies with the
+  SSO settings of the bar-property teaching study (`BarPropertyTrussStudy`). `movable_node_truss_study(name)` returns
+  seven movable-node topologies in millimetres with bar properties, `TrussUnits`, displacement and mass design spaces,
+  and the settings of the displacement, mass, and combined studies (`MovableNodeTrussStudy`). Each name has one
+  spelling, without aliases; an unknown name raises `ValueError` that lists the valid names. Every entry is rigid at
+  its start. Before, only `two_bar_definition` existed; `truss_topology("2-bar-planar").definition` equals it.
+  Limit: `trimming_passes` is text with the SSO `TrimmingPasses` spelling, because the truss package does not import
+  the SSO package.
+- New evaluator `evaluate_truss_bar_properties_movable_nodes`: each design row holds the radius, wall thickness, and
+  Young's modulus of every bar, then the movable node coordinates, so one design chooses both. Before, an evaluator
+  took either tube properties on a fixed geometry or fixed bar properties with movable nodes. `density`,
+  `yield_strength`, and the optional `poisson_ratio` are fixed values or material relations of the modulus
+  (`ModulusFunction`), called once per nonempty batch with the modulus matrix. An empty batch calls no relation and no
+  material-feasibility estimator. With `poisson_ratio`, the performance
+  gains one local (thin-shell) buckling ratio per bar, `max(-stress, 0) / (E / sqrt(3*(1 - nu**2)) * t / r)`, named
+  `local_buckling_ratio[index]`; the new keyword `truss_performance_names(..., local_buckling=True)` names this layout,
+  and its default keeps the former names. The evaluator takes `material_feasibility_estimator`,
+  `material_feasibility_estimator_batch`, `nonfinite_material_policy`, and `condition_method` as the other tube
+  evaluators. A collapsed node or a mechanism rejects only its row, as in `evaluate_movable_node_truss`. A density or
+  yield strength from a relation that is not positive and finite rejects its bar; under the default `"raise"`, a NaN or
+  infinite relation value raises unless the design values already reject its row. Fixed material values and a fixed
+  Poisson ratio outside (-1, 1) raise for the whole call. Without movable coordinates, with fixed density and yield
+  strength, and without a Poisson ratio, the result equals `evaluate_truss_bar_properties_fixed_material`. No existing
+  evaluator, default, or column layout changes. Limit: the local critical stress uses the outer radius (conservative by
+  the factor `(r - t/2)/r`) and no knock-down factor for imperfections, so for imperfect tubes the ratio is optimistic.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.

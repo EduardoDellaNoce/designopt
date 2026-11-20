@@ -1,10 +1,14 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Export truss analysis, plotting, and parametric application models.
+"""Export truss analysis, plotting, parametric application models, and topology catalogues.
 
 The analysis solver computes linear axial equilibrium. Application models convert design rows
 into solver inputs and return performance and physical feasibility measures as a mapping result.
+One tube model takes bar properties and movable node coordinates together, with materials as
+functions of Young's modulus and an optional local (thin-shell) buckling ratio.
+The topology catalogues of :mod:`designoptpy.truss.topologies` provide named truss geometries
+with the start, design spaces, and settings of the truss teaching studies.
 """
 
 from designoptpy.truss.analysis import (
@@ -18,27 +22,67 @@ from designoptpy.truss.analysis import (
     truss_stress,
 )
 from designoptpy.truss.models import (
+    NONFINITE_MATERIAL_POLICIES,
+    ModulusFunction,
+    NonfiniteMaterialPolicy,
     TrussApplicationDefinition,
+    TubeSectionProperties,
     evaluate_movable_node_truss,
     evaluate_truss_bar_properties,
     evaluate_truss_bar_properties_fixed_material,
+    evaluate_truss_bar_properties_movable_nodes,
     truss_performance_names,
+    tube_section_properties,
     two_bar_definition,
+)
+from designoptpy.truss.topologies import (
+    BAR_PROPERTY_TRUSS_STUDY_NAMES,
+    MOVABLE_NODE_TRUSS_STUDY_NAMES,
+    TRUSS_TOPOLOGY_NAMES,
+    BarPropertyTrussStudy,
+    BarPropertyTrussStudyName,
+    MovableNodeTrussStudy,
+    MovableNodeTrussStudyName,
+    TrussTopology,
+    TrussTopologyName,
+    TrussUnits,
+    bar_property_truss_study,
+    movable_node_truss_study,
+    truss_topology,
 )
 
 __all__: list[str] = [
+    "BAR_PROPERTY_TRUSS_STUDY_NAMES",
+    "MOVABLE_NODE_TRUSS_STUDY_NAMES",
+    "NONFINITE_MATERIAL_POLICIES",
+    "TRUSS_TOPOLOGY_NAMES",
+    "BarPropertyTrussStudy",
+    "BarPropertyTrussStudyName",
+    "ModulusFunction",
+    "MovableNodeTrussStudy",
+    "MovableNodeTrussStudyName",
+    "NonfiniteMaterialPolicy",
     "TrussApplicationDefinition",
     "TrussDesignRejectedError",
     "TrussGeometry",
     "TrussModel",
     "TrussResult",
+    "TrussTopology",
+    "TrussTopologyName",
+    "TrussUnits",
+    "TubeSectionProperties",
     "analyze_truss",
+    "bar_property_truss_study",
     "evaluate_movable_node_truss",
     "evaluate_truss_bar_properties",
     "evaluate_truss_bar_properties_fixed_material",
+    "evaluate_truss_bar_properties_movable_nodes",
+    "movable_node_truss_study",
     "prepare_truss_geometry",
     "truss_performance_names",
     "truss_strain",
     "truss_stress",
+    "truss_topology",
+    "tube_section_properties",
     "two_bar_definition",
 ]
