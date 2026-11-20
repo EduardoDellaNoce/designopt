@@ -588,6 +588,61 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
     Ok(())
 }
 
+/// The `growth_adaptation_options` cell sets the minimum growth exponent of the volume policies in both workflows.
+///
+/// Regression: the shared column is unknown, an unknown key passes, or the exponent reaches the linear policy.
+#[test]
+fn growth_adaptation_options_cell_sets_the_minimum_exponent() -> Result<()> {
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let case = |key: &str, policy: Option<&str>| {
+        let mut columns: BatchConfiguration = [(
+            "growth_adaptation_options".to_owned(),
+            BatchOptionValue::Cells(vec![vec![text(key), BatchOptionValue::Number(2.0)]]),
+        )]
+        .into_iter()
+        .collect();
+        if let Some(policy) = policy {
+            columns.insert("growth_adaptation".to_owned(), text(policy));
+        }
+        BatchCase::new("case", None, columns)
+    };
+    let cases = [case("minimum_growth_exponent", Some("volume"))?];
+    let boxes = prepare_box_batch_cases(&cases, &BoxSsoOptions::default())?;
+    assert_eq!(boxes[0].options.minimum_growth_exponent, 2.0);
+    let components = prepare_component_batch_cases(&cases, &ComponentSsoOptions::default())?;
+    assert_eq!(components[0].options.minimum_growth_exponent, 2.0);
+    let error =
+        prepare_box_batch_cases(&[case("other", Some("volume"))?], &BoxSsoOptions::default())
+            .expect_err("an unknown key fails");
+    assert!(
+        error
+            .to_string()
+            .contains("unknown growth_adaptation option: other"),
+        "{error}"
+    );
+    // The linear policy of the case or of the fixed options has no exponent.
+    let linear = BoxSsoOptions {
+        growth_adaptation: GrowthAdaptation::Linear,
+        ..BoxSsoOptions::default()
+    };
+    for (cases, fixed) in [
+        (
+            [case("minimum_growth_exponent", Some("linear"))?],
+            BoxSsoOptions::default(),
+        ),
+        ([case("minimum_growth_exponent", None)?], linear),
+    ] {
+        let error = prepare_box_batch_cases(&cases, &fixed).expect_err("linear has no exponent");
+        assert!(
+            error
+                .to_string()
+                .contains("minimum_growth_exponent needs the volume or volume-conservative policy"),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
 /// Keep generic configuration preparation available for caller-owned options and function registries.
 #[test]
 fn generic_batch_preparation_checks_all_cases_and_can_resolve_caller_options() -> Result<()> {

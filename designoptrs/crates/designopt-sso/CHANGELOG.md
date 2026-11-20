@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Run records, timings, and growth options (breaking)
+
+- Add `BoxSsoOptions::minimum_growth_exponent` and `ComponentSsoOptions::minimum_growth_exponent` (default `1.0`, no
+  change). The two volume growth policies use the exponent `n - (n - m) * f`; before, `m` was fixed at 1. A value of `n`
+  fixes the exponent at the design dimension. `Linear` and a custom growth callback ignore it. `validate()` rejects a value
+  that is not finite and positive. Saved box option records without the field read back with the default.
+- **Breaking:** `growth_rate_multiplier` takes `minimum_growth_exponent` as its last argument and rejects a value that is
+  not finite and positive, also for `Linear`.
+- Batch tables accept the shared cell `growth_adaptation_options` with the one key `minimum_growth_exponent`, as DesignOptPy
+  does. Another key and the `linear` policy fail before the first case runs; DesignOptPy finds them at the first growth update.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

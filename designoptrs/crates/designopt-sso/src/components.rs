@@ -1665,6 +1665,10 @@ pub struct ComponentSsoOptions {
     pub maximum_growth_factor: f64,
     /// Source built-in volume, conservative volume, or linear multiplier. Default Volume.
     pub growth_adaptation: GrowthAdaptation,
+    /// Lower endpoint `m` of the effective exponent `n - (n - m) * f` of the two volume policies. Default `1.0`.
+    /// Finite and positive, normally at most the full design dimension `n`. `f` is the acceptable fraction of the
+    /// added product measure. `Linear` and a custom growth callback ignore it. See `BoxSsoOptions::minimum_growth_exponent`.
+    pub minimum_growth_exponent: f64,
     /// Remove unsupported non-useful evaluated rows after each complete trim and/or at the end. Default Always.
     pub apply_leanness: LeannessPolicy,
     /// Include generated padding as acceptable, non-useful auxiliary rows. Default true.
@@ -1771,6 +1775,7 @@ impl Default for ComponentSsoOptions {
             minimum_growth_factor: 0.2,
             maximum_growth_factor: 1.5,
             growth_adaptation: GrowthAdaptation::Volume,
+            minimum_growth_exponent: 1.0,
             apply_leanness: LeannessPolicy::Always,
             use_padding: true,
             minimum_padding: 0,
@@ -1876,8 +1881,9 @@ impl ComponentSsoOptions {
     }
 
     /// Validate finite positive performance weights, positive sample/batch sizes, finite ordered growth
-    /// bounds, and purity fractions.
+    /// bounds, purity fractions, and a finite positive minimum growth exponent.
     pub fn validate(&self) -> Result<()> {
+        crate::models::validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
         if self
             .performance_weights
             .iter()
@@ -3502,6 +3508,7 @@ pub fn adapt_component_growth_with(
             dimension,
             accepted,
             options.growth_adaptation,
+            options.minimum_growth_exponent,
         )?
     };
     if !factor.is_finite() || factor < 0.0 {

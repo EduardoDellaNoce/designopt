@@ -1,0 +1,113 @@
+{
+ "description": "Growth multipliers of the volume and volume-conservative policies. The exponent is e = dimension - (dimension - minimum_growth_exponent) * fraction. Volume returns (((1 - target) * purity) / ((1 - purity) * target)) ** (1 / e); volume-conservative returns ((1 - target) / (1 - purity)) ** (1 / e). Compare with relative tolerance 1e-12.",
+ "cases": [
+  {
+   "policy": "volume",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 1.0,
+   "factor": 1.4696106481790514
+  },
+  {
+   "policy": "volume",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 2.0,
+   "factor": 1.3093073414159546
+  },
+  {
+   "policy": "volume",
+   "purity": 0.5,
+   "target": 0.7,
+   "dimension": 3,
+   "fraction": 0.0,
+   "minimum_growth_exponent": 0.5,
+   "factor": 0.7539474411291539
+  },
+  {
+   "policy": "volume",
+   "purity": 0.95,
+   "target": 0.7,
+   "dimension": 5,
+   "fraction": 1.0,
+   "minimum_growth_exponent": 0.25,
+   "factor": 4396.501874219063
+  },
+  {
+   "policy": "volume",
+   "purity": 0.2,
+   "target": 0.7,
+   "dimension": 4,
+   "fraction": 0.3,
+   "minimum_growth_exponent": 4.0,
+   "factor": 0.5721248424548515
+  },
+  {
+   "policy": "volume",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 0.5,
+   "factor": 1.6323110273174635
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 1.0,
+   "factor": 1.3359169825354344
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 2.0,
+   "factor": 1.2247448713915894
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.5,
+   "target": 0.7,
+   "dimension": 3,
+   "fraction": 0.0,
+   "minimum_growth_exponent": 0.5,
+   "factor": 0.8434326653017493
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.95,
+   "target": 0.7,
+   "dimension": 5,
+   "fraction": 1.0,
+   "minimum_growth_exponent": 0.25,
+   "factor": 1295.9999999999961
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.2,
+   "target": 0.7,
+   "dimension": 4,
+   "fraction": 0.3,
+   "minimum_growth_exponent": 4.0,
+   "factor": 0.7825422900366437
+  },
+  {
+   "policy": "volume-conservative",
+   "purity": 0.8,
+   "target": 0.7,
+   "dimension": 2,
+   "fraction": 0.6,
+   "minimum_growth_exponent": 0.5,
+   "factor": 1.4457159178264318
+  }
+ ]
+}

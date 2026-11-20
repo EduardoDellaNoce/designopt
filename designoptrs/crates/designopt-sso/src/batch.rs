@@ -431,12 +431,16 @@ enum TableColumn {
     NumberSamples,
     /// The `growth_adaptation` column: the exact policy text `linear`, `volume`, or `volume-conservative`.
     GrowthAdaptation,
+    /// The `growth_adaptation_options` name-value cell. Its one key `minimum_growth_exponent` sets the field of
+    /// the same name. The workflow applies it after every other column, because it needs the final policy.
+    GrowthAdaptationOptions,
 }
 
 /// Columns that box and component tables share, with the option field that each one sets.
 /// Column names are the option names of DesignOptPy, compared exactly (case-sensitive, no trimming).
 /// These columns have the same meaning in DesignOptPy. `growth_adaptation` takes the policy names
 /// `linear`, `volume`, and `volume-conservative`, which DesignOptPy maps to its three built-in policies.
+/// `growth_adaptation_options` holds the keyword `minimum_growth_exponent` of the two volume policies.
 /// A column that holds a function has no text form. Input text never resolves executable functions.
 /// Use `prepare_batch_cases` with a caller-owned registry for those.
 const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
@@ -482,6 +486,10 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
         TableColumn::Field("maximum_growth_factor"),
     ),
     ("growth_adaptation", TableColumn::GrowthAdaptation),
+    (
+        "growth_adaptation_options",
+        TableColumn::GrowthAdaptationOptions,
+    ),
     (
         "target_accepted_fraction",
         TableColumn::Field("target_accepted_fraction"),
@@ -836,6 +844,54 @@ fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation>
     })
 }
 
+/// Read a `growth_adaptation_options` name-value cell, such as `{'minimum_growth_exponent',2}`.
+///
+/// Output: the minimum growth exponent of the cell, or `None` for a cell without keys (`{}`).
+/// The only key is `minimum_growth_exponent`, a finite positive number. Another key fails with
+/// `unknown growth_adaptation option: <name>`. DesignOptPy binds the same key to its volume policy
+/// and checks it only at the first growth update; this reader checks it before the first case runs.
+fn batch_growth_adaptation_options(value: &BatchOptionValue) -> Result<Option<f64>> {
+    let mut exponent = None;
+    for (name, item) in batch_name_value_pairs(value)? {
+        if name != "minimum_growth_exponent" {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown growth_adaptation option: {name}"
+            )));
+        }
+        let BatchOptionValue::Number(number) = item else {
+            return Err(DesignOptError::InvalidInput(
+                "minimum_growth_exponent must be finite and positive".into(),
+            ));
+        };
+        crate::models::validate_minimum_growth_exponent(*number)?;
+        exponent = Some(*number);
+    }
+    Ok(exponent)
+}
+
+/// Set the minimum growth exponent of a `growth_adaptation_options` cell after every other column is applied.
+///
+/// Inputs: the exponent of the cell (`None` sets nothing), the resulting growth policy of the case, which
+/// comes from the case or from the fixed options, and the field to set. The exponent exists only for the two
+/// volume policies, so `Linear` fails with `minimum_growth_exponent needs the volume or volume-conservative policy`.
+/// The error names the column.
+fn apply_growth_adaptation_options(
+    exponent: Option<f64>,
+    policy: GrowthAdaptation,
+    field: &mut f64,
+) -> Result<()> {
+    let Some(exponent) = exponent else {
+        return Ok(());
+    };
+    if policy == GrowthAdaptation::Linear {
+        return Err(DesignOptError::InvalidInput(
+            "batch table column 'growth_adaptation_options': minimum_growth_exponent needs the volume or volume-conservative policy".into(),
+        ));
+    }
+    *field = exponent;
+    Ok(())
+}
+
 /// Column values that a workflow decides after every column of a case is applied.
 /// Returning them keeps the result independent of the sorted column order.
 struct CaseColumns<'a> {
@@ -843,6 +899,9 @@ struct CaseColumns<'a> {
     shapes: BTreeMap<&'a str, &'a BatchOptionValue>,
     /// The nonblank `number_samples` value.
     number_samples: Option<SampleCount>,
+    /// The minimum growth exponent of a nonblank `growth_adaptation_options` cell.
+    /// `apply_growth_adaptation_options` sets it once the growth policy of the case is known.
+    minimum_growth_exponent: Option<f64>,
 }
 
 /// Apply every column of one case through the column table of `workflow`.
@@ -894,6 +953,7 @@ fn apply_table_case<'a, O>(
     let mut groups: BTreeMap<&str, Option<bool>> = BTreeMap::new();
     let mut shapes = BTreeMap::new();
     let mut number_samples = None;
+    let mut minimum_growth_exponent = None;
     for (column, kind, value) in columns {
         if matches!(value, BatchOptionValue::Blank) {
             continue;
@@ -959,6 +1019,11 @@ fn apply_table_case<'a, O>(
                     &BatchOptionValue::Text(policy.as_str().into()),
                 )
             }),
+            TableColumn::GrowthAdaptationOptions => {
+                batch_growth_adaptation_options(value).map(|exponent| {
+                    minimum_growth_exponent = exponent;
+                })
+            }
         };
         result.map_err(|error| annotate(column, error))?;
     }
@@ -970,6 +1035,7 @@ fn apply_table_case<'a, O>(
     Ok(CaseColumns {
         shapes,
         number_samples,
+        minimum_growth_exponent,
     })
 }
 
@@ -1047,6 +1113,11 @@ pub fn prepare_box_options(
         configuration,
         &BOX_TABLE,
         apply_box_batch_option,
+    )?;
+    apply_growth_adaptation_options(
+        columns.minimum_growth_exponent,
+        options.growth_adaptation,
+        &mut options.minimum_growth_exponent,
     )?;
     match columns.number_samples {
         Some(SampleCount::Scalar(count)) => options.number_samples = count,
@@ -1252,6 +1323,11 @@ pub fn prepare_component_batch_cases(
             apply_component_batch_option,
         )?;
         apply_component_shape_columns(options, &columns.shapes)?;
+        apply_growth_adaptation_options(
+            columns.minimum_growth_exponent,
+            options.growth_adaptation,
+            &mut options.minimum_growth_exponent,
+        )?;
         match columns.number_samples {
             Some(SampleCount::Scalar(count)) => {
                 options.number_samples = count;

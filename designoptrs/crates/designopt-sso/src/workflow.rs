@@ -121,13 +121,30 @@ fn leanness_order(
 }
 
 /// Compute a growth multiplier from clipped purity, target, dimension and accepted added-volume fraction.
-/// Volume policies require finite added-volume evidence; no unavailable-measure fallback is used.
+///
+/// Inputs: purity `p` in `[0, 1)`, target `t` in `(0, 1]`, a positive design dimension `n`, the acceptable
+/// fraction `f` of the added volume (normally in `[0, 1]`), the built-in policy, and the minimum growth
+/// exponent `m` (finite and positive, normally at most `n`; see `BoxSsoOptions::minimum_growth_exponent`).
+/// Output: a finite nonnegative multiplier of the growth rate. The workflows clip it afterwards.
+///
+/// The volume policies set the effective exponent `e = n - (n - m) * f`, which lies between `m` and `n`
+/// for `f` in `[0, 1]`. `Volume` returns `(((1 - t) * p) / ((1 - p) * t)) ** (1 / e)`: the ratio of accepted
+/// to rejected volume, divided by the target ratio, translated into a rate change by the `e`-th root.
+/// `VolumeConservative` returns `((1 - t) / (1 - p)) ** (1 / e)`, the rejected-fraction ratio only.
+/// `Linear` returns `p / t` and ignores `n`, `f`, and `m`. The exponent interpolation is a heuristic model of
+/// how the boundary responds to growth, not a geometric identity. Volume policies require finite
+/// added-volume evidence; no unavailable-measure fallback is used.
+///
+/// Errors: an input error for inputs outside these domains, also for a nonfinite or nonpositive `m` with
+/// any policy (`minimum_growth_exponent must be finite and positive`). A numerical error when the
+/// multiplier is not finite or is negative.
 pub fn growth_rate_multiplier(
     purity: f64,
     target: f64,
     dimension: usize,
     accepted_increase: f64,
     strategy: GrowthAdaptation,
+    minimum_growth_exponent: f64,
 ) -> Result<f64> {
     if !purity.is_finite()
         || !(0.0..1.0).contains(&purity)
@@ -141,10 +158,12 @@ pub fn growth_rate_multiplier(
                 .into(),
         ));
     }
+    validate_minimum_growth_exponent(minimum_growth_exponent)?;
     let multiplier = if strategy == GrowthAdaptation::Linear {
         purity / target
     } else {
-        let exponent = dimension as f64 - (dimension as f64 - 1.0) * accepted_increase;
+        let exponent =
+            dimension as f64 - (dimension as f64 - minimum_growth_exponent) * accepted_increase;
         let ratio = match strategy {
             GrowthAdaptation::Volume => ((1.0 - target) * purity) / ((1.0 - purity) * target),
             GrowthAdaptation::VolumeConservative => (1.0 - target) / (1.0 - purity),
@@ -191,6 +210,7 @@ fn adapt_growth(
             dimension,
             fraction,
             options.growth_adaptation,
+            options.minimum_growth_exponent,
         )?
     };
     if !factor.is_finite() || factor < 0.0 {

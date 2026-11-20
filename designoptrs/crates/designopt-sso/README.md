@@ -110,6 +110,12 @@ Computed measures must remain finite and nonnegative. Ordinary engineering magni
 Overflow in volume or a custom measure returns a numerical error.
 The evaluator must return one response row for each input row.
 
+The two volume growth policies raise their volume ratio to the power `1 / e`, with the effective exponent
+`e = n - (n - m) * f`. Here `n` is the design dimension, `f` in `[0, 1]` is the acceptable fraction of the added volume,
+and `m` is `minimum_growth_exponent` (default 1, finite and positive, normally at most `n`). Little acceptable added volume
+uses the dimensional exponent; mostly acceptable added volume uses an exponent close to `m`. `m = n` fixes the exponent at `n`.
+The linear policy and a custom growth callback ignore `m`. Box and component options hold the field, and batch tables set
+it through the `growth_adaptation_options` cell, as in DesignOptPy.
 Growth records distinguish rollback reduction, adaptation, and skipped updates.
 Full purity, unavailable measure, and absent measured increase each have their own skip reason.
 The stored rate describes the rate after any rollback.

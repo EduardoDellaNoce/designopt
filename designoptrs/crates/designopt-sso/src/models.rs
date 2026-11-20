@@ -469,6 +469,17 @@ pub struct BoxSsoOptions {
     pub minimum_purity_reset: f64,
     /// Growth response policy.
     pub growth_adaptation: GrowthAdaptation,
+    /// Lower endpoint `m` of the effective dimensional exponent of the two volume policies. Default `1.0`.
+    ///
+    /// Domain: finite and positive, normally at most the design dimension `n`. The volume policies use the
+    /// exponent `e = n - (n - m) * f`, where `f` in `[0, 1]` is the acceptable fraction of the added volume.
+    /// So `e` lies between `m` and `n`. Little acceptable added volume uses the dimensional exponent `n`;
+    /// mostly acceptable added volume uses an exponent close to `m`. `m = n` gives the fixed exponent `n`.
+    /// `GrowthAdaptation::Linear` and a custom growth callback ignore it. DesignOptPy passes it as the
+    /// keyword `minimum_growth_exponent` of `growth_rate_adaptation_volume` and its conservative variant.
+    /// Saved records without this field read back with the default.
+    #[serde(default = "default_minimum_growth_exponent")]
+    pub minimum_growth_exponent: f64,
     /// Relative endpoint tolerance for nonfixed exploration convergence.
     pub exploration_geometry_tolerance: f64,
     /// Sampled acceptable fraction required for exploration convergence.
@@ -529,6 +540,7 @@ impl Default for BoxSsoOptions {
             target_accepted_fraction: 0.7,
             minimum_purity_reset: 0.15,
             growth_adaptation: GrowthAdaptation::Volume,
+            minimum_growth_exponent: default_minimum_growth_exponent(),
             exploration_geometry_tolerance: 0.01,
             exploration_purity: 0.95,
             consolidation_purity: 1.0,
@@ -548,11 +560,33 @@ impl Default for BoxSsoOptions {
     }
 }
 
+/// Return the default minimum growth exponent `1.0` of the volume growth policies.
+/// Serde uses it for saved box option records that do not hold the field.
+pub(crate) const fn default_minimum_growth_exponent() -> f64 {
+    1.0
+}
+
+/// Check the minimum growth exponent of the volume growth policies.
+///
+/// Input: any value. Output: `Ok(())` for a finite positive value. Otherwise an input error with the
+/// message `minimum_growth_exponent must be finite and positive`. A positive exponent keeps the effective
+/// exponent `n - (n - m) * f` positive for every added-volume fraction `f` in `[0, 1]`.
+pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(DesignOptError::InvalidInput(
+            "minimum_growth_exponent must be finite and positive".into(),
+        ))
+    }
+}
+
 impl BoxSsoOptions {
     /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
-    /// and ordered fraction bounds.
+    /// ordered fraction bounds, and a finite positive minimum growth exponent.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
+        validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
         if self
             .performance_weights
             .iter()

@@ -269,7 +269,13 @@ Both workflows accept the growth, purity, iteration, and evaluation columns:
 `growth_adaptation` takes the exact, case-sensitive text `linear`, `volume`, or `volume-conservative`.
 DesignOptPy maps these names to `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, and
 `growth_rate_adaptation_volume_conservative`, the same three policies. Other text, such as `Volume`, fails.
-`growth_adaptation_options` is a DesignOptPy-only column, so it is an unknown column here.
+`growth_adaptation_options` is a name-value cell, such as `{'minimum_growth_exponent',2}`. Its only key,
+`minimum_growth_exponent`, is a finite positive number that sets the field of the same name: the lower endpoint `m` of the
+exponent `n - (n - m) * f` of the two volume policies. Another key fails with `unknown growth_adaptation option: <name>`.
+When the case selects `linear`, from the case or from the fixed options, the key fails with
+`minimum_growth_exponent needs the volume or volume-conservative policy`. `{}` sets nothing, and a blank cell inherits.
+DesignOptPy binds the same key to the selected policy and finds a wrong key or `linear` only at the first growth update.
+This reader finds them before the first case runs. The accepted values are the same.
 
 `number_samples` is a scalar or a schedule vector, with the meaning of DesignOptPy `CommonSsoOptions.number_samples`.
 A scalar is a finite whole number of at least 1. A vector is a numeric matrix with one row or one column,
@@ -349,6 +355,7 @@ Inside `candidate_sampler_options`, both readers check the two keys when they pr
 
 DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.
 Text cannot name a function, and this crate has no logger, so these columns are errors here.
+`growth_adaptation_options` is the one exception: it sets a typed field of the built-in volume policies.
 
 For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
 
