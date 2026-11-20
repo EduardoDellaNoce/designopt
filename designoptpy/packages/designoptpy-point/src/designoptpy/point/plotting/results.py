@@ -1,11 +1,13 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Draw result dashboards, objective contours, and Pareto fronts from recorded results.
+"""Draw result dashboards, objective contours, Pareto fronts, and scalarized objective views.
 
 Dashboards combine recorded designs and objective values with optional callback evaluations.
 Display limits and normalization can use observed data when problem bounds are infinite.
 Pareto plots show designs whose objective vectors are not dominated by other archived designs.
+Scalarized objective views show the raw objective columns of a run that optimized one scalar
+built from several objectives.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 """
@@ -13,7 +15,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -24,8 +26,9 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import as_float_array
+from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, darker_color, item_color
 from designoptpy.point.differentiation import finite_difference_gradient
 from designoptpy.point.problem import Bounds, ConstraintValues
@@ -35,6 +38,7 @@ from .base import (
     _MARKERS,
     DENSE_POINTS,
     ORDER_COLORMAP,
+    ORDER_EDGE_COLOR,
     HistoryRenderer,
     PlotOptions,
     PlotResult,
@@ -1010,4 +1014,367 @@ def plot_point_multiobjective_optimization_results(
         PlotResult(figure, axes),
         plot_options,
         "multiobjective_results.png",
+    )
+
+
+def _scalarized_columns(
+    rows: FloatArray,
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Mask unavailable objective values, then derive the differences and normalized columns.
+
+    Parameters
+    ----------
+    rows : FloatArray
+        Raw objective values, shape (n_designs, n_objectives), one row per recorded design in
+        recorded order. Entries are finite or ``+inf``; ``+inf`` marks an unavailable value.
+
+    Returns
+    -------
+    masked : FloatArray
+        Copy of ``rows`` with every ``+inf`` replaced by NaN, same shape.
+    differences : FloatArray
+        ``masked[-1] - masked``: the final value minus each value, same shape. A column whose
+        final value is NaN is all NaN.
+    normalized : FloatArray
+        ``(masked - low) / max(high - low, tiny)`` per column, same shape. ``low`` and ``high``
+        are the smallest and largest finite values of the column, and ``tiny`` is the smallest
+        positive normal float64 (about ``2.2251e-308``). Values lie in ``[0, 1]``; a constant
+        column maps to zero; NaN stays NaN; a column without a finite value is all NaN.
+    normalized_differences : FloatArray
+        ``normalized[-1] - normalized``, same shape, in ``[-1, 1]`` or NaN.
+
+    Notes
+    -----
+    The display copy is masked first, so an unavailable final value gives unavailable
+    differences instead of infinite ones. Normalization is an affine map of each column onto
+    ``[0, 1]``. It keeps the order of the values and the ratios of their differences, so the
+    reader can compare the progress of columns with different units on one axis. The floor
+    ``tiny`` keeps the division defined for a constant column.
+    """
+    masked = np.where(np.isposinf(rows), np.nan, rows)
+    normalized = np.full_like(masked, np.nan)
+    floor = float(np.finfo(np.float64).tiny)
+    for column in range(masked.shape[1]):
+        values = masked[:, column]
+        finite = values[np.isfinite(values)]
+        if finite.size:
+            low, high = float(np.min(finite)), float(np.max(finite))
+            normalized[:, column] = (values - low) / max(high - low, floor)
+    return masked, masked[-1] - masked, normalized, normalized[-1] - normalized
+
+
+@_close_new_figures_on_error
+def plot_point_scalarized_objective_results(
+    result: OptimizationResult,
+    *,
+    base_objectives: ArrayLike | None = None,
+    objective_value_names: tuple[str, ...] | None = None,
+    line_type: HistoryRenderer = "line",
+    fit_objective_axis_limits: bool = False,
+    style_options: ProgressStyleOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Plot the raw objective columns of a scalarized run along its recorded path.
+
+    A scalarized run optimizes one scalar built from several objective columns, for example a
+    weighted sum. The figure shows each raw column over the recorded designs: the initial
+    design, then each retained record.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result whose ``point_history`` (initial design, then each record) and
+        ``objective_history`` (the recorded scalar of each of these designs) are drawn.
+        Without ``base_objectives``, its problem objective must return two or more columns.
+    base_objectives : ArrayLike | None
+        Raw objective rows, shape ``(len(result.history) + 1, n_objectives)`` with
+        ``n_objectives >= 2``: one row per recorded design, in the order of ``point_history``.
+        Entries are finite or ``+inf``; ``+inf`` is an unavailable value and shows as a gap.
+        None (default) evaluates ``result.problem.objective`` once on all recorded designs. A
+        caller whose records all hold ``evaluation`` can stack ``evaluation.base_objectives``,
+        with one evaluation of the initial design in front, and pass them here.
+    objective_value_names : tuple[str, ...] | None
+        One label per objective column; the default labels are ``$f_{1}$``, ``$f_{2}$``, and so
+        on.
+    line_type : HistoryRenderer
+        Renderer of the history panels: ``"line"`` (default), ``"stairs"``, ``"stem"``,
+        ``"semilogx"``, ``"semilogy"``, or ``"loglog"``, in any letter case.
+    fit_objective_axis_limits : bool
+        True sets every axis that shows objective ``i`` (the y axis of its history, and the x or
+        y axis of its projections) to the range of the finite values of column ``i``, widened
+        when constant, or ``(0, 1)`` when the column has no finite value. False (default)
+        lets Matplotlib choose the limits.
+    style_options : ProgressStyleOptions | None
+        Matplotlib overrides of three artists: ``objective_line`` (the history lines),
+        ``optimum_candidate`` (the projection markers), and ``path`` (the projection path line).
+        The view uses no other field.
+    plot_options : PlotOptions | None
+        Grid, title, figure-size, save, and close controls. A folder ``save_path`` receives
+        ``scalarized_objective_results.png``.
+
+    Returns
+    -------
+    PlotResult
+        Figure of ``n_objectives + 2`` rows and ``max(n_objectives, 2)`` columns. The axes are,
+        in order: the ``n_objectives`` by ``n_objectives`` matrix row by row, the
+        ``n_objectives`` difference panels, the normalized panel, and the normalized-difference
+        panel. Colorbar axes are not included.
+
+        - Matrix diagonal ``(i, i)``: raw objective ``i`` against the iteration (artist
+          identifier ``"scalarized-objective-history"``).
+        - Matrix panel ``(i, j)``, ``i != j``: the recorded designs at ``(f_j, f_i)``, colored by
+          their recorded scalar, over a thin line in recorded order with the start (open
+          circle) and final (open diamond) markers (identifier
+          ``"scalarized-objective-projection"``). One colorbar names the scalar: "recorded
+          merit" for a merit with constraint terms, otherwise "recorded scalar objective". A
+          design whose recorded scalar is not finite is not drawn there; without any finite
+          scalar, the projections draw no markers and the figure has no colorbar.
+        - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
+          (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
+          draws no curve and says "final value unavailable".
+        - Last row: the normalized values of all objectives, y range ``[0, 1.05]``
+          (``"scalarized-normalized"``), and the normalized final minus current values with a
+          dotted zero line (``"scalarized-normalized-difference"``); a column whose final value
+          is unavailable draws no curve there.
+
+    Raises
+    ------
+    TypeError
+        ``result`` is a ``MultiobjectiveOptimizationResult``, or ``fit_objective_axis_limits``
+        is not a boolean.
+    ValueError
+        ``line_type`` is not a listed renderer; ``base_objectives`` has another shape; the
+        objective callback returns another row count; fewer than two objective columns; a
+        NaN or ``-inf`` objective value; or a name count that does not match the columns.
+
+    See Also
+    --------
+    plot_point_multiobjective_optimization_results : Pareto archive of a multiobjective run.
+
+    Notes
+    -----
+    The checks of the arguments and of ``base_objectives`` run before any callback. The checks
+    of callback rows run right after the one callback call. All checks run before the figure
+    exists. The callback evaluations are outside the completed solver counts.
+
+    Scalarization combines several objective columns into one scalar, so a decrease of the
+    scalar can hide an increase of one column. Each raw column shows which objective the
+    scalar traded. A display copy replaces each unavailable (``+inf``) value with NaN, so every
+    panel shows it as a gap and not as a large number. The differences use the final recorded
+    row. Normalization maps each column affinely onto ``[0, 1]`` with its finite range, so the
+    columns share one axis; a constant column maps to zero. These views describe the recorded
+    path. They do not establish a Pareto front or a known optimum. A Pareto front contains
+    objective vectors that cannot improve one objective without worsening another.
+    """
+    # A caller without static types can pass a Pareto result; name the view that draws it.
+    if isinstance(cast(object, result), MultiobjectiveOptimizationResult):
+        raise TypeError(
+            "use plot_point_multiobjective_optimization_results for a Pareto archive result."
+        )
+    renderer = _history_renderer(line_type)
+    if not isinstance(fit_objective_axis_limits, bool):
+        raise TypeError("fit_objective_axis_limits must be a boolean.")
+    styles = style_options or ProgressStyleOptions()
+    designs = result.point_history
+    design_count = designs.shape[0]
+    if base_objectives is not None:
+        rows = as_float_array(base_objectives, name="base_objectives")
+        if rows.ndim != 2 or rows.shape[0] != design_count or rows.shape[1] < 2:
+            raise ValueError(
+                "base_objectives must have one row per recorded design and at least two columns."
+            )
+    else:
+        # One callback call on every recorded design; it is outside the completed solver counts.
+        rows = as_float_array(result.problem.objective(designs), name="objective")
+        if rows.ndim == 1:
+            rows = rows.reshape(-1, 1)
+        if rows.ndim != 2 or rows.shape[0] != design_count:
+            raise ValueError("objective must return one row per recorded design.")
+    objective_count = rows.shape[1]
+    if objective_count < 2:
+        raise ValueError("scalarized objective views require at least two objective columns.")
+    if np.any(np.isnan(rows) | np.isneginf(rows)):
+        raise ValueError("base objectives must not contain NaN or negative infinity.")
+    names = objective_value_names or tuple(
+        f"$f_{{{index + 1}}}$" for index in range(objective_count)
+    )
+    if len(names) != objective_count:
+        raise ValueError("objective_value_names must match the objective count.")
+
+    masked, differences, normalized, normalized_differences = _scalarized_columns(rows)
+    iterations = np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64)
+    scalars = np.asarray(result.objective_history, dtype=np.float64)
+    finite_scalars = np.isfinite(scalars)
+    # One color scale for every projection, so a color means the same scalar in each panel.
+    norm: Normalize | None = None
+    if np.any(finite_scalars):
+        low, high = float(np.min(scalars[finite_scalars])), float(np.max(scalars[finite_scalars]))
+        norm = Normalize(low, high) if high > low else Normalize(low - 0.5, high + 0.5)
+    fitted_limits: list[tuple[float, float]] = []
+    for column in range(objective_count):
+        finite = masked[:, column][np.isfinite(masked[:, column])]
+        fitted_limits.append(
+            _finite_limits(float(np.min(finite)), float(np.max(finite)))
+            if finite.size
+            else (0.0, 1.0)
+        )
+    dense = design_count > DENSE_POINTS
+    show_grid = True if plot_options is None else plot_options.show_grid
+    columns = max(objective_count, 2)
+
+    with _figure_context(True):
+        figure = plt.figure(figsize=(4.4 * columns, 3.6 * (objective_count + 2)))
+        grid = figure.add_gridspec(objective_count + 2, columns)
+        matrix_axes: list[Axes] = []
+        projection_axes: list[Axes] = []
+        mappable: PathCollection | None = None
+        for row in range(objective_count):
+            for column in range(objective_count):
+                axis = figure.add_subplot(grid[row, column])
+                matrix_axes.append(axis)
+                if row == column:
+                    _plot_variable_histories(
+                        axis,
+                        iterations,
+                        masked[:, [row]],
+                        (names[row],),
+                        line_type=renderer,
+                        options=_artist_options(
+                            {"gid": "scalarized-objective-history"}, styles.objective_line
+                        ),
+                        variables=(row,),
+                    )
+                    axis.set_ylabel(names[row])
+                    _iteration_axis(axis)
+                    if fit_objective_axis_limits:
+                        axis.set_ylim(*fitted_limits[row])
+                else:
+                    projection_axes.append(axis)
+                    points = np.column_stack((masked[:, column], masked[:, row]))
+                    path_artists = _draw_design_path(
+                        axis,
+                        points,
+                        path_options=_artist_options(
+                            {
+                                "color": PHASE_COLOR,
+                                "linewidth": 0.8,
+                                "marker": "None",
+                                "zorder": 2.0,
+                            },
+                            styles.path,
+                        ),
+                        label="recorded order",
+                    )
+                    handles: list[Artist] = list(path_artists)
+                    if norm is not None:
+                        shown = finite_scalars & np.all(np.isfinite(points), axis=1)
+                        scatter = axis.scatter(
+                            points[shown, 0],
+                            points[shown, 1],
+                            **_artist_options(
+                                {
+                                    "c": scalars[shown],
+                                    "cmap": ORDER_COLORMAP,
+                                    "norm": norm,
+                                    "s": 10.0 if dense else 26.0,
+                                    "edgecolors": ORDER_EDGE_COLOR,
+                                    "linewidths": 0.5,
+                                    "zorder": 3.2,
+                                    "gid": "scalarized-objective-projection",
+                                    "label": "recorded design",
+                                },
+                                styles.optimum_candidate,
+                            ),
+                        )
+                        mappable = scatter if mappable is None else mappable
+                        handles.insert(1, scatter)
+                    axis.set_xlabel(names[column])
+                    axis.set_ylabel(names[row])
+                    if fit_objective_axis_limits:
+                        axis.set_xlim(*fitted_limits[column])
+                        axis.set_ylim(*fitted_limits[row])
+                    # The first projection explains its symbols; the others repeat them.
+                    if row == 0 and column == 1:
+                        _legend_above(axis, handles, max_columns=2)
+                _set_grid(axis, show_grid)
+        if mappable is not None:
+            colorbar = figure.colorbar(
+                mappable,
+                ax=projection_axes,
+                label="recorded merit"
+                if _scalar_name(result) == "merit"
+                else "recorded scalar objective",
+            )
+            colorbar.outline.set_visible(False)
+
+        difference_axes: list[Axes] = []
+        for column in range(objective_count):
+            axis = figure.add_subplot(grid[objective_count, column])
+            difference_axes.append(axis)
+            if np.isfinite(masked[-1, column]):
+                _plot_variable_histories(
+                    axis,
+                    iterations,
+                    differences[:, [column]],
+                    (names[column],),
+                    line_type=renderer,
+                    options=_artist_options(
+                        {"gid": "scalarized-difference"}, styles.objective_line
+                    ),
+                    variables=(column,),
+                )
+                axis.axhline(0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0)
+            else:
+                # Without a final value, final minus current is unavailable, not zero.
+                axis.set_xlim(*_finite_limits(float(iterations[0]), float(iterations[-1])))
+                axis.text(
+                    0.5,
+                    0.5,
+                    "final value unavailable",
+                    transform=axis.transAxes,
+                    ha="center",
+                    va="center",
+                    color=NEUTRAL_COLOR,
+                )
+            axis.set_ylabel(f"final minus current {names[column]}")
+            _iteration_axis(axis)
+            _set_grid(axis, show_grid)
+
+        normalized_axis = figure.add_subplot(grid[objective_count + 1, 0])
+        _plot_variable_histories(
+            normalized_axis,
+            iterations,
+            normalized,
+            names,
+            line_type=renderer,
+            options=_artist_options({"gid": "scalarized-normalized"}, styles.objective_line),
+        )
+        normalized_axis.set_ylim(0.0, 1.05)
+        normalized_axis.set_ylabel("normalized objective")
+        _legend_above(normalized_axis, max_columns=4)
+        normalized_difference_axis = figure.add_subplot(grid[objective_count + 1, 1])
+        available = [int(column) for column in np.flatnonzero(np.isfinite(masked[-1]))]
+        if available:
+            _plot_variable_histories(
+                normalized_difference_axis,
+                iterations,
+                normalized_differences[:, available],
+                tuple(names[column] for column in available),
+                line_type=renderer,
+                options=_artist_options(
+                    {"gid": "scalarized-normalized-difference"}, styles.objective_line
+                ),
+                variables=available,
+            )
+        normalized_difference_axis.axhline(
+            0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0
+        )
+        normalized_difference_axis.set_ylabel("final minus current, normalized")
+        for axis in (normalized_axis, normalized_difference_axis):
+            _iteration_axis(axis)
+            _set_grid(axis, show_grid)
+        axes = (*matrix_axes, *difference_axes, normalized_axis, normalized_difference_axis)
+    _finish_owned_figure(figure)
+    return _finalize_plot(
+        PlotResult(figure, axes), plot_options, "scalarized_objective_results.png"
     )

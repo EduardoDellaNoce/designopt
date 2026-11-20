@@ -29,6 +29,11 @@ This distribution provides point optimization: the search for one best design. I
 - Plots: `plot_point_gradient_progress` zooms its left panel to the current step and names the gradient norm, step length, and arrow scale.
 - Plots: the dashboard's schematic gradient arrow starts at the start design and is shortened to stay inside the plotted slice (it started at the lower grid corner). The constraint-progress reference arrow is drawn only when `arrow_scale` is at least 0.03.
 - Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
+- Plots: new `plot_point_scalarized_objective_results` draws the raw objective columns of a scalarized run (one scalar built from
+  several objectives): a matrix with each column's history on the diagonal and pairwise objective projections colored by the recorded
+  scalar, the final-minus-current difference of each column, and the normalized columns and their differences. It evaluates the
+  problem objective once on the recorded designs, outside the solver counts, or draws caller rows (`base_objectives`) without a
+  callback. A `+inf` value is unavailable and shows as a gap. Before, no view showed the raw columns of a scalarized run.
 - Plots: `plot_population_progress` shows one panel for two variables (it showed both axis orders) and a scatterplot matrix of at most five variables otherwise. Stage figures show at most three coordinate pairs (particle swarm: nine), and the title names the cap.
   Static population figures zoom each variable whose central designs (1 to 99 percent quantiles) span at most 15 percent of its axis, keep the bounds for a population collapsed to a point, and state the zoom and the markers outside the views in the title.
 - Plots: the constraint-progress plot draws the feasibility of the latest shown design on top, names the shared feasibility tolerance, and draws it as a dotted line when it is visible on the violation axis.

@@ -2011,6 +2011,7 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
 | Constraint boundaries in existing axes | `plot_constraint_boundaries_2d` | Precomputed inequality and equality values on a two-dimensional grid |
 | Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
+| Raw objective columns of a scalarized run | `plot_point_scalarized_objective_results` | Point and objective histories; the objective is evaluated again on the recorded designs unless `base_objectives` is supplied |
 | Path projections for each variable pair beside the objective history | `plot_objective_value_progress_nd` | Point and objective histories |
 | Constrained path and largest constraint violation | `plot_constraint_optimization_progress` | `ConstrainedIteration` records |
 | Gradient norms and step sizes | `plot_gradients` | `GradientIteration` derivatives |

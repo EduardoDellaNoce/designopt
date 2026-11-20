@@ -6,7 +6,8 @@
 Import public plot functions and option records from ``designoptpy.point.plotting``.
 Each submodule holds one kind of view:
 
-- ``results``: result dashboards, a standalone objective contour, and Pareto fronts.
+- ``results``: result dashboards, a standalone objective contour, Pareto fronts, and
+  scalarized objective views.
 - ``progress``: objective and constraint histories beside the recorded design path.
 - ``gradient``: gradient norms and vectors, search directions, and line searches.
 - ``bayesian``: surrogate predictions, uncertainty, and acquisition curves.
@@ -42,6 +43,7 @@ from .results import (
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
+    plot_point_scalarized_objective_results,
     plot_results,
 )
 
@@ -66,6 +68,7 @@ __all__ = [
     "plot_point_multiobjective_optimization_results",
     "plot_point_optimization_contour_2d",
     "plot_point_optimization_results",
+    "plot_point_scalarized_objective_results",
     "plot_population",
     "plot_population_progress",
     "plot_results",
