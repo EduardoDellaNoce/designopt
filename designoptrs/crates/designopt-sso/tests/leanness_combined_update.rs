@@ -44,6 +44,8 @@ fn leanness_fixture() -> (Vec<Region>, ComponentLayout, ComponentTrimData) {
 
 /// The combined update keeps every kept design and gives the regions of one update per exclusion.
 /// It protects against a deferred update that loses a protected row or changes the returned geometry.
+/// Regression: DesignOptRs combines leanness updates by default, unlike DesignOptPy, whose default
+/// `defer_leanness_updates = False` applies one update per exclusion.
 #[test]
 fn combined_leanness_update_keeps_kept_designs() {
     let (regions, layout, data) = leanness_fixture();
@@ -51,18 +53,18 @@ fn combined_leanness_update_keeps_kept_designs() {
         &regions,
         &layout,
         &data,
-        &ComponentTrimmingOptions::default(),
+        &ComponentTrimmingOptions {
+            defer_leanness_updates: true,
+            ..ComponentTrimmingOptions::default()
+        },
     )
     .unwrap();
-    // Retained cut diagnostics need the measure after each exclusion, so they select one update per exclusion.
+    // The default applies one update per exclusion.
     let per_removal = make_components_lean(
         &regions,
         &layout,
         &data,
-        &ComponentTrimmingOptions {
-            retain_diagnostics: true,
-            ..ComponentTrimmingOptions::default()
-        },
+        &ComponentTrimmingOptions::default(),
     )
     .unwrap();
     assert!(combined.search_complete);

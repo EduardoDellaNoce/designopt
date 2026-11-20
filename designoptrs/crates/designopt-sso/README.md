@@ -234,6 +234,10 @@ and full-component projection into fixed A-space coordinates are documented in [
 The separate `designopt-xray` crate provides native projections, sessions, exports, and an optional desktop interface.
 The component [trimming strategy guide](COMPONENT_STRATEGIES.md) describes independent whole-trimmer and ranking callbacks.
 Lazy measures retain per-trial observations. Mandatory postvalidation checks actual geometry and original labels.
+Component leanness applies one region update per accepted exclusion by default, as DesignOptPy does.
+`ComponentTrimmingOptions::defer_leanness_updates = true` combines the cuts of planar and zero-tolerance corner
+components into one update after the last exclusion. It saves leanness time and gives the same regions while every
+per-exclusion update is available; the update counts differ.
 Unavailable component leanness measures leave `measure=None` and an incomplete geometry result.
 They do not become zero measures or escape the geometry-unavailable result path.
 Strategy results keep counted native work separate from optional external work and unknown search completion.

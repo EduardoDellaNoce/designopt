@@ -657,6 +657,39 @@ fn growth_adaptation_options_cell_sets_the_minimum_exponent() -> Result<()> {
     Ok(())
 }
 
+/// The component column `defer_leanness_updates` sets the leanness update mode; a blank cell keeps the default.
+///
+/// Regression: the shared column is unknown in component tables.
+#[test]
+fn defer_leanness_updates_column_sets_the_component_option() -> Result<()> {
+    let case = |value: BatchOptionValue| {
+        BatchCase::new(
+            "case",
+            None,
+            [("defer_leanness_updates".to_owned(), value)]
+                .into_iter()
+                .collect(),
+        )
+    };
+    let fixed = ComponentSsoOptions::default();
+    let deferred =
+        prepare_component_batch_cases(&[case(BatchOptionValue::Boolean(true))?], &fixed)?;
+    assert!(deferred[0].options.trimming.defer_leanness_updates);
+    let blank = prepare_component_batch_cases(&[case(BatchOptionValue::Blank)?], &fixed)?;
+    assert!(!blank[0].options.trimming.defer_leanness_updates);
+    // Box tables have no leanness update mode, so the component column fails there.
+    let error = prepare_box_batch_cases(
+        &[case(BatchOptionValue::Boolean(true))?],
+        &BoxSsoOptions::default(),
+    )
+    .expect_err("a component column fails in a box table");
+    assert!(
+        error.to_string().contains("defer_leanness_updates"),
+        "{error}"
+    );
+    Ok(())
+}
+
 /// Keep generic configuration preparation available for caller-owned options and function registries.
 #[test]
 fn generic_batch_preparation_checks_all_cases_and_can_resolve_caller_options() -> Result<()> {

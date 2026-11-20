@@ -33,7 +33,9 @@ The counts count executed trial attempts. Trimming skips a repeated retained mas
 On the `component_hull_4d` benchmark case, every unavailable trial was rank-deficient: it kept 1 or 2 of about
 100 inside rows of a 2-variable component. Seed 1 ended with the geometry-unavailable status before this rule.
 
-Leanness gives planar regions, and corner regions with zero detach tolerance, one combined update.
+By default, leanness applies the update of every accepted exclusion at once, one update per exclusion and component,
+as DesignOptPy does with `defer_leanness_updates=False`. `ComponentTrimmingOptions::defer_leanness_updates = true`
+(batch column `defer_leanness_updates`) gives planar regions, and corner regions with zero detach tolerance, one combined update.
 Their proposal masks give each exclusion's membership exactly, so during the exclusions such a component takes its
 membership from the masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts
 to the starting region. A check requires that the update is available and that the starting members inside the
@@ -45,6 +47,10 @@ region of the last per-exclusion update. `ComponentLeannessResult` counts `combi
 `combined_update_fallbacks` (0 or 1). Each iteration record holds `leanness_combined_updates`,
 `leanness_per_removal_updates`, and `leanness_combined_update_fallbacks`, and the run result holds their totals.
 They are `None` when leanness did not run. `candidates_evaluated` counts one construction per combined update.
+Tradeoff: the combined update saves most of the leanness time when many rows are not useful. Both modes give the same
+regions while every per-exclusion update is available; they differ in the update counts, `candidates_evaluated`, and time.
+With retained cut diagnostics, DesignOptRs keeps per-removal updates also with the option, because each diagnostic needs
+the measure after its exclusion. DesignOptPy defers then too and builds diagnostic copies.
 
 Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.

@@ -626,6 +626,10 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
         TableColumn::Field("trimming.retain_diagnostics"),
     ),
     (
+        "defer_leanness_updates",
+        TableColumn::Field("trimming.defer_leanness_updates"),
+    ),
+    (
         "save_evaluated_samples",
         TableColumn::Field("retain_samples"),
     ),
@@ -1212,6 +1216,7 @@ fn apply_component_batch_option(
         trimming.order,
         trimming.maximum_passes,
         trimming.retain_diagnostics,
+        trimming.defer_leanness_updates,
     );
     match name {
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,

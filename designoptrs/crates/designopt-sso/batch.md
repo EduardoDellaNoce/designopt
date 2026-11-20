@@ -306,6 +306,7 @@ Component tables also accept these columns:
 | `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
 | `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
 | `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
+| `defer_leanness_updates` | `trimming.defer_leanness_updates` | Boolean. True combines the leanness cuts of exact-mask components in one update; the default false applies one update per exclusion. |
 | `save_padding_samples` | `retain_padding_samples` | Keep padding rows. |
 | `save_candidate_regions_before_trim`, `save_candidate_regions_after_trim` | `retain_regions` | Keep candidate regions. |
 | `save_sampling_box_before_trim`, `save_sampling_box_after_trim` | none | Accepted only as false or blank. |

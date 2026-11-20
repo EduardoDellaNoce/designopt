@@ -236,6 +236,24 @@ pub struct ComponentTrimmingOptions {
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
+    /// Defer the region updates of exact-mask components in leanness to one combined update. Default `false`,
+    /// the default of DesignOptPy `ComponentSsoOptions.defer_leanness_updates`.
+    ///
+    /// With `false`, leanness applies the update of every accepted exclusion at once: one update per exclusion and
+    /// component (per-removal updates). With `true`, a component with exact proposal masks (a planar region, or a
+    /// corner region with zero detach tolerance) takes its membership from the masks during the exclusions and
+    /// applies all its accepted cuts in one combined update after the last exclusion. A check requires that the
+    /// update is available and that the starting members inside the updated region are exactly the rows that the
+    /// masks keep. A failed check repeats the exclusions with per-removal updates (the fallback). Boxes, hulls, and
+    /// dynamic regions always use per-removal updates. Retained cut diagnostics (`retain_diagnostics`) need the
+    /// measure after each exclusion, so they keep per-removal updates also with `true`; DesignOptPy defers then too.
+    ///
+    /// Tradeoff: the combined update replaces one region update per exclusion with one per component, so it saves
+    /// most of the leanness time when many rows are not useful. Each per-removal update of an exact-mask component
+    /// applies all accepted cuts to the starting region, so both paths give the same regions while every
+    /// per-exclusion update is available. They differ in `combined_updates`, `per_removal_updates`,
+    /// `candidates_evaluated`, and time.
+    pub defer_leanness_updates: bool,
     /// Threads for the hull trials of one target in component trimming and leanness. Default `WorkerCount::ONE`.
     /// More than one worker refits the distinct proposal masks of a convex hull on scoped threads. It applies
     /// without a custom cut ranker and without `fast_trial_membership`. Results, counts, statuses, and records are
@@ -247,7 +265,7 @@ pub struct ComponentTrimmingOptions {
 
 impl Default for ComponentTrimmingOptions {
     /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, all corner orientations,
-    /// and one worker.
+    /// per-removal leanness updates (the DesignOptPy default), and one worker.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
@@ -259,6 +277,7 @@ impl Default for ComponentTrimmingOptions {
             geometry_work: GeometryWorkPolicy::default(),
             measure: MeasureOptions::default(),
             retain_diagnostics: false,
+            defer_leanness_updates: false,
             workers: WorkerCount::ONE,
         }
     }
@@ -852,7 +871,8 @@ pub struct ComponentLeannessResult {
 /// If the combination loses a protected row, retains the target, or is unavailable, use the first safe proposal.
 /// A proposal that a `trial=false` update measured keeps that update. A mask or a helper membership must match its update, otherwise this returns a numerical error.
 ///
-/// Combined update: a planar region and a corner region with zero detach tolerance give each proposal's
+/// Combined update (only with `options.defer_leanness_updates`; the default applies one update per exclusion):
+/// a planar region and a corner region with zero detach tolerance give each proposal's
 /// membership exactly by its mask. During the exclusions, such a component takes its membership from the
 /// masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts to the
 /// starting region. A check then requires that the update is available and that the starting members
@@ -1008,9 +1028,11 @@ pub fn make_components_lean_with_ordering(
         keep_labels: &keep_labels,
         template: &template,
     };
-    // Retained cut diagnostics need the measure after each exclusion, so they keep one update per exclusion.
-    let combine =
-        !options.retain_diagnostics && starting.iter().any(Region::has_exact_proposal_masks);
+    // The combined update is opt-in. Retained cut diagnostics need the measure after each exclusion, so they
+    // keep one update per exclusion.
+    let combine = options.defer_leanness_updates
+        && !options.retain_diagnostics
+        && starting.iter().any(Region::has_exact_proposal_masks);
     let (mut result, combined_ok) = run_leanness_exclusions(&setup, &order, combine)?;
     if !combined_ok {
         // The failed attempt built real regions, so its constructions stay in the count.

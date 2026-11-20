@@ -57,6 +57,13 @@
 - `CompensationEvaluator` and `CompensationCallbackEvaluator` attach the call's `CompensationDiagnostics` as the
   metadata of the returned evaluation. The stored diagnostics and the metadata share one record, so no retained array
   is copied. Deficits, counts, and `diagnostics()` do not change.
+- Add `ComponentTrimmingOptions::defer_leanness_updates` (default `false`) and the component batch column
+  `defer_leanness_updates`. Result signal: the default leanness of planar and corner components now applies one update
+  per exclusion, the DesignOptPy default. Reason: both implementations share one default. By default
+  `combined_updates` becomes 0, and `per_removal_updates`, `candidates_evaluated`, and the run total
+  `leanness_candidates` grow, and leanness takes longer. Regions, labels, measures, and statuses do not change while
+  every per-exclusion update is available. `defer_leanness_updates = true` restores the earlier behavior. This changes
+  the default of the section "Leanness applies exact-mask cuts in one combined update" below.
 
 ### Performance work from the audit of 2026-11-11
 
