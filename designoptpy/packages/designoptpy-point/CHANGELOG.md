@@ -129,6 +129,10 @@ This distribution provides point optimization: the search for one best design. I
 - A population method on a fixed box stops at initialization with `CONVERGED` and zero generations.
 - Differential evolution takes a donor coordinate when its draw is below `CR`, so `CR=0` takes only the forced coordinate.
 - `PenaltyOptions.rng` (default seed `0`) makes the default inner differential evolution of `penalty_barrier` repeatable: one generator per outer invocation advances across the inner solves.
+- New option `PenaltyOptions.equality_penalty_function` (default `squared_equality_penalty`).
+  Before, `penalty_barrier` always added the squared equality penalty `sum(h**2) / factor` in both modes.
+  The supplied function `P_e` now gives `sum(P_e(h)) / factor` in penalty and barrier mode; it receives the equality residuals and returns nonnegative values or positive infinity with their shape.
+  The default reproduces the earlier subproblems bit for bit. `penalty_barrier` still adds no Lagrange multiplier terms and no merit weights; this omission is deliberate, because `augmented_lagrangian` updates its multipliers.
 - Pattern search reports `NO_REPRESENTABLE_PROGRESS` without a poll direction unless every coordinate is fixed. Mesh convergence needs an unsuccessful complete poll at the mesh tolerance.
 - SQP passes the design bounds and the known merit to its default line search. Each search spends one row fewer per callback, and rounding cannot leave the box.
 - MMA reports `NO_REPRESENTABLE_PROGRESS` for a rounded pole or move-bound collision, checked before the reciprocal divisions.

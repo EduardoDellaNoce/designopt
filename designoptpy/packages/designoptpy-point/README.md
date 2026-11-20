@@ -349,7 +349,12 @@ Augmented Lagrangian checks:
   Increasing `c` strengthens barriers and weakens penalties. Zero disables both additions.
 - Barrier mode (`barrier=True`) requires a base optimizer with `supports_infinite_objective = True`.
   `differential_evolution` and `genetic_algorithm` set this attribute. A wrapper, such as `functools.partial`, must set it itself.
-- `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `PenaltyOptions.barrier_function` (default `logarithmic_barrier`; `inverse_barrier` is the other provided barrier) select the inequality term. Equalities keep the squared penalty in both modes.
+- `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `PenaltyOptions.barrier_function` (default `logarithmic_barrier`; `inverse_barrier` is the other provided barrier) select the inequality term.
+- `PenaltyOptions.equality_penalty_function` (default `squared_equality_penalty`, `h**2`) is the equality penalty `P_e` of both modes: the merit adds `sum(P_e(h)) / c`.
+  It returns nonnegative values or positive infinity with the residual shape. A function that returns zeros removes the equality term.
+- `penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+  Each subproblem policy keeps the zero defaults of `EvaluationOptions.inequality_lagrange`, `equality_lagrange`, `inequality_merit_weight`, and `equality_merit_weight`.
+  This omission is deliberate: a penalty continuation with fixed multipliers duplicates `augmented_lagrangian`, which updates its multipliers.
 - `penalty_barrier` builds each subproblem objective with this evaluator, `EvaluationOptions(penalty_constant=factor, ...)`.
 - `PenaltyOptions.rng` (default seed `0`) makes one generator per outer invocation for the default inner `differential_evolution`.
   A rerun therefore repeats, and successive subproblems still draw different populations. Another `base_optimizer` owns its randomness.
@@ -818,7 +823,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Sequential linear programming (SLP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
 | Sequential quadratic programming (SQP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
 | Method of moving asymptotes (MMA) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
-| Penalty and barrier | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
+| Penalty and barrier | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `equality_penalty_function` (`squared_equality_penalty`), `duality_gap_tolerance` (`1e-6`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 
