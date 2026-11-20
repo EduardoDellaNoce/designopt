@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+### Optimization progress views and animation
+
+- Add the public module `animation`. `write_frame_sequence(parent, name, frame_count, options, render)` renders
+  and writes numbered SVG frames (`frame_0000.svg`, zero-based, at least four digits) and a manifest
+  (`FRAME_MANIFEST_FILE`, schema `FRAME_SEQUENCE_SCHEMA`) one frame at a time, stages them in a temporary sibling
+  folder, and replaces an earlier folder as one set. `AnimationOptions` sets the frame rate (default 5), the first
+  frame (default last), the written frames (ascending), the slider label, and the title. Frames of different sizes,
+  invalid options, and an unportable folder name are input errors before or during the export; a failed export keeps
+  the earlier frames. DesignOptPy counterpart: `AnimationOptions` and `AnimationController`.
+- Add the optional Cargo feature `gif-export` with the optional dependencies `resvg` 0.50.0 (without its default
+  `raster-images` feature) and `gif` 0.14.2. It adds `GifWriter::{create, write_frame, finish}` and `write_gif`, which
+  render each SVG frame with the system fonts, quantize it to 256 colors, and write it at once, with `GifOptions`
+  (`frame_delay_milliseconds`, `loop_count` 0 = forever, `comment`, `scale`, `quantization_speed`) and a
+  `GifSummary` that reports the stored delay and the font faces. The default delay is
+  `round_ties_even(1000 / fps)` ms stored as `floor(ms / 10)` hundredths (the DesignOptPy rule); a resolved delay
+  above 655350 ms is an input error. Default builds have no new dependency.
+- Interface change: `output::write_gallery_index` shows a frame-sequence folder as one figure with a slider and a
+  play button (inline script, no external resource), and shows GIF files like SVG files. It returns `None` only when
+  no SVG file, no GIF file, and no frame sequence exists. An invalid manifest is an input error. The module reads
+  manifests with `serde_json`, which is now a dependency of the crate, as is `serde`.
+- Add `gradient_progress_svg` with `GradientProgressData`, `GradientStep`, and `GradientProgressOptions`: the local
+  view of one gradient step with the gradient and search-direction arrows (by default as long as the step), beside
+  the accepted path in the whole design space, for two or three variables, one frame per step. DesignOptPy
+  counterpart: `plot_point_gradient_progress`.
+- Add `line_search_progress_svg` with `LineSearchTrace`, `LineSearchTrial`, and `LineSearchSelection`
+  (`accepted`, `criterion-unmet`, `no-motion-fallback`, with `as_str` and `from_name`): the trials of one line
+  search by phase, the selected step, and an optional caller-evaluated curve at `LineSearchTrace::curve_step_sizes`,
+  one frame per trial. DesignOptPy counterpart: `plot_point_line_search_progress`.
+- Add `constraint_progress_svg` with `ConstraintProgressData`, `ConstraintRecord`, `ConstraintSlice`, and
+  `ConstraintProgressOptions`: the design path with feasibility markers, constraint boundaries, the infeasible
+  region, and a schematic reference arrow, beside the objective and the largest-violation histories; other variable
+  counts draw the two history panels with the off-scale start rule. DesignOptPy counterpart:
+  `plot_constraint_optimization_progress`.
+- Add `objective_progress_svg` with `ObjectiveProgressData`, `PairContour`, and `ObjectiveProgressOptions`, and
+  `objective_progress_pairs`: coordinate-pair panels (a triangular matrix for three to six variables) with the
+  path, iteration colors, populations, and a step arrow, beside the objective history drawn with `line_type`
+  (`HistoryLine::Straight` or `Step`). DesignOptPy counterpart: `plot_objective_value_progress_nd`.
+- Add `design_limits(lower, upper, history, use_design_space_limits)`, the display limits of one design coordinate
+  with the DesignOptPy rule for infinite bounds and constant histories.
+- The progress views keep linear axes. Where DesignOptPy draws a logarithmic objective axis or a symmetric
+  logarithmic violation axis, the panel writes a note that names the wide range.
+- Every frame of a progress view and its static view have one SVG size. Data groups carry a role class (for example
+  `feasible-design`), so tests and readers find marks without colors.
+- The method note of a figure starts a new line at each "\n". Result signal: none for existing figures.
+- Add the Cargo example `point_progress_gallery` and the development dependency `designopt-point`, which the
+  example and the README doctests use to convert real solver results. Add the reference vectors of these views
+  under `tests/data/reference-vectors` with their source note.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

@@ -43,7 +43,7 @@ Native exact geometry and checked numerical kernels remain separate from NumPy-s
 | [Trusses](crates/designopt-truss/README.md) | Sparse structural analysis, physical rejection, conditioning evidence, and parametric models. |
 | [Engineering applications](crates/designopt-applications/README.md) | Native quadrotor physics and fleet costs with caller-supplied catalogue boundaries. |
 | [Input/output](crates/designopt-io/README.md) | Bounded archives, exact numerical arrays, CSV, and native workbook tables. |
-| [Plotting](crates/designopt-plotting/README.md) | Native SVG scientific figures and design overlays. |
+| [Plotting](crates/designopt-plotting/README.md) | Native SVG scientific figures, design overlays, optimization progress views, frame animations, and optional GIF export. |
 | [X-Ray](crates/designopt-xray/README.md) | Headless projection/session engine, workbook and session exchange, and optional native desktop interface. |
 | [Python interfaces](python/README.md) | Optional NumPy interfaces over native algorithms. |
 | [C++ interfaces](cpp/README.md) | Header-only ownership, typed values, callbacks, and generated facades. C++17 minimum; C++20 also qualified. |
