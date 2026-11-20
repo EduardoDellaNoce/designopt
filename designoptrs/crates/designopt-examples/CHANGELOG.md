@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Bayesian point search without supplied initial rows
+
+- `bayesian_point` accepts an initial design with zero rows and samples all `initial_evaluations` rows. Before, it
+  rejected an empty design. The empty design must still have the box width, shape `(0, bounds.dimension())`.
+  `initial_evaluations = 0` is now rejected explicitly. Before, the rule of at least one supplied row rejected it.
+  Runs with supplied initial rows do not change.
+
 ### Named categories in the product-family figures
 
 - The scatter figures of `application_uav_product_family` name their colors in a legend with

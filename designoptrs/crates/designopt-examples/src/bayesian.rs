@@ -24,7 +24,7 @@ use std::{fmt, rc::Rc, time::Instant};
 pub struct BayesianPointOptions {
     /// Maximum completed acquisition rounds. Zero keeps initial observations and requested output work.
     pub maximum_rounds: usize,
-    /// Initial row count before repeat removal. Uniform box samples fill missing rows.
+    /// Positive initial row count before repeat removal. Uniform box samples fill missing rows.
     pub initial_evaluations: usize,
     /// Expensive callback-row cap, including initial and requested fresh final observations.
     pub physical_row_budget: usize,
@@ -257,7 +257,11 @@ pub struct BayesianPointCallbacks<'a> {
 /// Minimize a finite expensive scalar while observing a fixed number of finite inequality residuals.
 ///
 /// The callback receives finite bounded design rows and returns objective-first rows of width 1+inequality_count.
-/// Supply at least one initial row, at most initial_evaluations. Uniform samples fill missing rows before admission.
+/// Supply zero or more initial rows, at most `initial_evaluations`. Uniform box samples fill the
+/// missing rows before admission; with zero rows, all `initial_evaluations` rows are sampled.
+/// An empty initial design keeps the box width: its shape is `(0, bounds.dimension())`.
+/// A design of another width, a row outside the box, and `initial_evaluations == 0` return
+/// `InvalidInput` before any callback call.
 /// Return actual observations, selected observation identity, truthful threshold/feasibility decisions, counts, and optional models/history.
 /// Every expensive batch is atomic. Model windows affect fitting only. Selection and repeat exclusion use every observation.
 /// Native coordinate searches can miss a better acquisition location. Gaussian feasibility products assume conditional output independence.
@@ -665,13 +669,15 @@ where
     Ok(result)
 }
 
-/// Validate finite bounded initial rows and positive search controls before any model callback.
+/// Validate zero or more finite bounded initial rows and positive search controls before any model callback.
+/// A positive `initial_evaluations` gives at least one planned initial row, also when repeats are removed.
+/// An admitted initial batch then yields the observation that the acquisition loop needs.
 fn validate_options(
     bounds: &DesignBox,
     initial: ArrayView2<'_, f64>,
     options: &BayesianPointOptions,
 ) -> Result<()> {
-    if initial.nrows() == 0
+    if options.initial_evaluations == 0
         || initial.nrows() > options.initial_evaluations
         || initial.ncols() != bounds.dimension()
         || initial.iter().any(|value| !value.is_finite())
