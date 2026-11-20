@@ -303,11 +303,31 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     constraints : ConstraintValues | None
         Evaluated residual matrices for this design, or None when not retained.
     inequality_penalty : float
-        Sum of inequality penalty values before penalty-factor scaling.
+        Sum of inequality penalty values before penalty-factor scaling. It is the sum of
+        ``inequality_penalty_terms`` that enters the merit.
     equality_penalty : float
-        Sum of equality penalty values before penalty-factor scaling.
+        Sum of equality penalty values before penalty-factor scaling. It is the sum of
+        ``equality_penalty_terms``.
     barrier : float
-        Sum of barrier terms before penalty-factor scaling.
+        Sum of barrier terms before penalty-factor scaling. It is the sum of ``barrier_terms``.
+    inequality_penalty_terms : FloatArray
+        Inequality penalty value of each inequality residual, shape (n_inequalities,), before
+        the division by ``penalty_constant``. All entries are zero when a barrier replaces the
+        inequality penalty. Default: an empty vector (no decomposition retained).
+    equality_penalty_terms : FloatArray
+        Equality penalty value of each equality residual, shape (n_equalities,), before the
+        division by ``penalty_constant``. Default: an empty vector.
+    barrier_terms : FloatArray
+        Barrier value of each inequality residual, shape (n_inequalities,), before the
+        multiplication by ``penalty_constant``. All entries are zero unless the barrier replaces
+        the inequality penalty. Default: an empty vector.
+
+    Notes
+    -----
+    The per-constraint terms show which constraint drives a penalty or barrier total. Each term
+    is the raw output of its policy function at one residual: the penalty divided by
+    ``penalty_constant`` and the barrier multiplied by it enter the merit only through the totals.
+    A term can be positive infinity, the saturated value of a barrier or a penalty.
     """
 
     point: FloatArray
@@ -318,6 +338,93 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     inequality_penalty: float = 0.0
     equality_penalty: float = 0.0
     barrier: float = 0.0
+    inequality_penalty_terms: FloatArray = field(default_factory=lambda: np.empty(0))
+    equality_penalty_terms: FloatArray = field(default_factory=lambda: np.empty(0))
+    barrier_terms: FloatArray = field(default_factory=lambda: np.empty(0))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ObjectiveEvaluationBatch(ImmutableArrayRecord):
+    """Merit decomposition of a batch of designs, with one sample row per design.
+
+    The record holds the fields of :class:`ObjectiveEvaluation` for every design of one
+    evaluated batch, stacked as sample-major arrays: row ``i`` of every array describes design
+    ``i``. This array layout suits batch analysis and plots; :meth:`record` gives the per-design
+    record of one row. :meth:`ObjectiveEvaluator.evaluate_batch` returns it.
+
+    Attributes
+    ----------
+    points : FloatArray
+        Design rows, shape (n_samples, n_variables).
+    base_objectives : FloatArray
+        Raw objective callback values before scalarization, shape (n_samples, n_objectives).
+    unconstrained_objective : FloatArray
+        Scalarized objective of each row before constraint terms, shape (n_samples,).
+    objective : FloatArray
+        Merit of each row, shape (n_samples,): finite, or positive infinity.
+    constraints : ConstraintValues
+        Residuals of the linear and nonlinear constraints, one row per design, with the
+        tolerances of their sources. Groups without a source have zero columns.
+    inequality_penalty, equality_penalty, barrier : FloatArray
+        Row sums of the term matrices below, shape (n_samples,), before scaling by
+        ``penalty_constant``.
+    inequality_penalty_terms : FloatArray
+        Inequality penalty values, shape (n_samples, n_inequalities), before the division by
+        ``penalty_constant``. Zero when a barrier replaces the inequality penalty.
+    equality_penalty_terms : FloatArray
+        Equality penalty values, shape (n_samples, n_equalities), before the division by
+        ``penalty_constant``.
+    barrier_terms : FloatArray
+        Barrier values, shape (n_samples, n_inequalities), before the multiplication by
+        ``penalty_constant``. Zero unless the barrier replaces the inequality penalty.
+    """
+
+    points: FloatArray
+    base_objectives: FloatArray
+    unconstrained_objective: FloatArray
+    objective: FloatArray
+    constraints: ConstraintValues
+    inequality_penalty: FloatArray
+    equality_penalty: FloatArray
+    barrier: FloatArray
+    inequality_penalty_terms: FloatArray
+    equality_penalty_terms: FloatArray
+    barrier_terms: FloatArray
+
+    def record(self, index: int) -> ObjectiveEvaluation:
+        """Return the per-design record of one row.
+
+        Parameters
+        ----------
+        index : int
+            Row index, ``0 <= index < n_samples``.
+
+        Returns
+        -------
+        ObjectiveEvaluation
+            New read-only record of the row, equal field by field to the record that
+            :meth:`ObjectiveEvaluator.evaluate` returns for the same design in the same batch.
+
+        Raises
+        ------
+        IndexError
+            ``index`` lies outside ``[0, n_samples)``.
+        """
+        if not 0 <= index < self.points.shape[0]:
+            raise IndexError("objective evaluation index is out of range.")
+        return ObjectiveEvaluation(
+            point=self.points[index],
+            base_objectives=self.base_objectives[index],
+            unconstrained_objective=float(self.unconstrained_objective[index]),
+            objective=float(self.objective[index]),
+            constraints=self.constraints.row(index),
+            inequality_penalty=float(self.inequality_penalty[index]),
+            equality_penalty=float(self.equality_penalty[index]),
+            barrier=float(self.barrier[index]),
+            inequality_penalty_terms=self.inequality_penalty_terms[index],
+            equality_penalty_terms=self.equality_penalty_terms[index],
+            barrier_terms=self.barrier_terms[index],
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

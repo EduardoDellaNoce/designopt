@@ -1452,6 +1452,14 @@ Rejected steps:
   The search evaluates no trial, and `last_rejected_trial` is the start record at step zero, so a solver reports no descent.
 - The unchanged design is a no-motion fallback. It does not satisfy the failed search criterion. Plots label that point as a fallback without changing the zero step.
 
+Merit decomposition records explain each scalar merit. `ObjectiveEvaluator.evaluate` returns one `ObjectiveEvaluation` per design:
+the raw objective columns, the scalarized objective, the merit, the constraint values, the penalty and barrier totals, and the term of each residual
+(`inequality_penalty_terms`, `equality_penalty_terms`, `barrier_terms`), all before scaling by `penalty_constant`.
+The terms show which constraint drives a penalty or barrier total; unused entries are zero, and a total is the sum of its terms.
+`ObjectiveEvaluator.evaluate_batch` makes the same callback calls and returns one `ObjectiveEvaluationBatch`, whose arrays hold one row per design
+(for example `inequality_penalty_terms` of shape `(n_samples, n_inequalities)`); `batch.record(i)` equals record `i` of `evaluate`.
+A zero-row batch calls the callbacks with the zero-row matrix and keeps the column widths of their outputs.
+
 Records prevent field reassignment and retain independent, read-only numerical copies.
 These protected values are immutable snapshots. Unsupported supplied objects can remain shared.
 

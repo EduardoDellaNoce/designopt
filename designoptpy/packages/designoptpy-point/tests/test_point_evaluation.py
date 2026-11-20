@@ -720,6 +720,204 @@ def test_deferred_records_match_evaluate_and_keep_policy_errors_immediate() -> N
         ObjectiveEvaluator(problem, wrong_shape).evaluate_deferred([[1.0]])
 
 
+def _table_problem(
+    objectives: list[list[float]],
+    inequality: list[list[float]],
+    equality: list[list[float]] | None,
+) -> OptimizationProblem:
+    """Return a one-variable problem whose design ``x = i`` gives row ``i`` of fixed tables.
+
+    Parameters
+    ----------
+    objectives : list[list[float]]
+        Objective columns of each table row.
+    inequality : list[list[float]]
+        Inequality residuals of each table row.
+    equality : list[list[float]] | None
+        Equality residuals of each table row, or None for a problem without equalities.
+
+    Returns
+    -------
+    OptimizationProblem
+        Problem on ``[0, n_rows - 1]`` whose callbacks look up the row ``int(x)``. A zero-row
+        request returns zero-row tables with the table widths.
+    """
+    tables = [np.asarray(table, dtype=np.float64) for table in (objectives, inequality)]
+    equality_table = None if equality is None else np.asarray(equality, dtype=np.float64)
+
+    def rows(table: FloatArray, points: FloatArray) -> FloatArray:
+        """Select the table rows of the design indices.
+
+        Parameters
+        ----------
+        table : FloatArray
+            Fixed table, shape (n_rows, n_columns).
+        points : FloatArray
+            Design rows, shape (n_samples, 1), holding row indices.
+
+        Returns
+        -------
+        FloatArray
+            Selected rows, shape (n_samples, n_columns).
+        """
+        return table[points[:, 0].astype(np.int64)]
+
+    def combined(points: FloatArray) -> tuple[FloatArray, FloatArray | None]:
+        """Return the inequality and equality rows of the design indices.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray | None]
+            Inequality rows and equality rows, or None without equalities.
+        """
+        return rows(tables[1], points), (
+            None if equality_table is None else rows(equality_table, points)
+        )
+
+    return OptimizationProblem(
+        lambda points: rows(tables[0], points),
+        [[0.0]],
+        Bounds([0.0], [float(len(objectives) - 1)]),
+        NonlinearConstraints(combined=combined),
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "options", "merit", "terms"),
+    [
+        (
+            "case 1",
+            EvaluationOptions(
+                penalty_constant=0.5,
+                inequality_lagrange=np.array([0.1, 0.2]),
+                equality_lagrange=np.array([-0.3]),
+                inequality_merit_weight=1.0,
+                equality_merit_weight=0.5,
+            ),
+            12.25,
+            ([0.25, 0.0], [4.0], [0.0, 0.0]),
+        ),
+        (
+            "case 3",
+            EvaluationOptions(penalty_constant=2.0, inequality_barrier=logarithmic_barrier),
+            1.0 + 2.0 * np.log(2.0),
+            ([0.0, 0.0], [], [np.log(2.0), -0.0]),
+        ),
+        ("case 4", EvaluationOptions(), 1.0, ([0.25], [], [0.0])),
+    ],
+)
+def test_evaluation_records_keep_per_constraint_policy_terms(
+    case: str,
+    options: EvaluationOptions,
+    merit: float,
+    terms: tuple[list[float], list[float], list[float]],
+) -> None:
+    """Records keep the penalty and barrier term of each residual, unscaled, with their sums.
+
+    Regression: only the totals are kept, or the terms are scaled by ``penalty_constant``.
+
+    Parameters
+    ----------
+    case : str
+        Case name of the reference vector ``G116-objective-decomposition.json``.
+    options : EvaluationOptions
+        Merit policy of the case.
+    merit : float
+        Hand value of the merit.
+    terms : tuple[list[float], list[float], list[float]]
+        Expected inequality penalty, equality penalty, and barrier terms.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Case 1: ``f = 3``, ``c = [0.5, -1]``, ``h = [2]``, ``r = 0.5``. The squared penalties are
+    ``[0.25, 0]`` and ``[4]``, and the merit is ``3 - 0.15 - 0.6 + 0.5 + 1 + 4.25 / 0.5 = 12.25``.
+    Case 3: ``f = 1``, ``c = [-0.5, -1]``, ``r = 2``, logarithmic barrier: the barrier terms are
+    ``-log(0.5) = log 2`` and ``-log(1) = -0``, and the merit is ``1 + 2 log 2``. Case 4:
+    ``f = 1``, ``c = [0.5]``, ``r = 0``: the merit is 1, and the record still runs the default
+    penalty, ``0.5**2 = 0.25``.
+    """
+    tables = {
+        "case 1": ([[3.0]], [[0.5, -1.0]], [[2.0]]),
+        "case 3": ([[1.0]], [[-0.5, -1.0]], None),
+        "case 4": ([[1.0]], [[0.5]], None),
+    }
+    evaluator = ObjectiveEvaluator(_table_problem(*tables[case]), options)
+    values, records = evaluator.evaluate([[0.0]])
+    batch = evaluator.evaluate_batch([[0.0]])
+    expected_inequality, expected_equality, expected_barrier = terms
+    for record in (records[0], batch.record(0)):
+        assert record.objective == pytest.approx(merit, rel=1e-14)
+        assert_allclose(
+            record.inequality_penalty_terms, expected_inequality, rtol=1e-14, atol=1e-15
+        )
+        assert_allclose(record.equality_penalty_terms, expected_equality, rtol=1e-14, atol=1e-15)
+        assert_allclose(record.barrier_terms, expected_barrier, rtol=1e-14, atol=1e-15)
+        assert record.inequality_penalty == pytest.approx(sum(expected_inequality), abs=1e-15)
+        assert record.equality_penalty == pytest.approx(sum(expected_equality), abs=1e-15)
+        assert record.barrier == pytest.approx(sum(expected_barrier), abs=1e-15)
+    assert values[0] == batch.objective[0]
+
+
+def test_evaluation_batch_keeps_sample_rows_in_matrices() -> None:
+    """The batch record stacks the per-design records, and a zero-row batch keeps its widths.
+
+    Regression: the batch layout disagrees with the per-design records, or a zero-row batch
+    loses the column widths of its callbacks.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Row 0 is case 1 of the reference vector. Row 1 is ``f = 1``, ``c = [-0.25, 0.75]``,
+    ``h = [0]`` under the same policy: the penalty terms are ``[0, 0.5625]`` and ``[0]``, and the
+    merit is ``1 + 0.125 + 0.75 + 0 + 0 + 0.5625 / 0.5 = 3``. A zero-row request returns
+    zero-row tables, so the arrays keep one objective column and two inequality columns.
+    """
+    problem = _table_problem([[3.0], [1.0]], [[0.5, -1.0], [-0.25, 0.75]], [[2.0], [0.0]])
+    options = EvaluationOptions(
+        penalty_constant=0.5,
+        inequality_lagrange=np.array([0.1, 0.2]),
+        equality_lagrange=np.array([-0.3]),
+        inequality_merit_weight=1.0,
+        equality_merit_weight=0.5,
+    )
+    points = np.array([[0.0], [1.0]])
+    _, records = ObjectiveEvaluator(problem, options).evaluate(points)
+    evaluator = ObjectiveEvaluator(problem, options)
+    batch = evaluator.evaluate_batch(points)
+    assert evaluator.objective_evaluations == 2
+    assert evaluator.constraint_evaluations == 2
+    assert_allclose(batch.objective, [12.25, 3.0], rtol=1e-14)
+    assert_allclose(batch.inequality_penalty_terms, [[0.25, 0.0], [0.0, 0.5625]], rtol=1e-14)
+    assert_allclose(batch.equality_penalty_terms, [[4.0], [0.0]], rtol=1e-14)
+    for index, record in enumerate(records):
+        assert batch.record(index) == record
+    empty = evaluator.evaluate_batch(np.empty((0, 1)))
+    assert empty.points.shape == (0, 1)
+    assert empty.base_objectives.shape == (0, 1)
+    assert empty.objective.shape == (0,)
+    assert empty.inequality_penalty_terms.shape == (0, 2)
+    assert empty.barrier_terms.shape == (0, 2)
+    assert empty.equality_penalty_terms.shape == (0, 1)
+    with pytest.raises(IndexError):
+        empty.record(0)
+
+
 @pytest.mark.parametrize("name", ["inequality_merit_weight", "equality_merit_weight"])
 def test_negative_merit_weight_is_rejected(name: str) -> None:
     """A negative merit weight would reward violation, so the options reject it.

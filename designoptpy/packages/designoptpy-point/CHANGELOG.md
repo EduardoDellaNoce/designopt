@@ -552,3 +552,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   calls only. `ObjectiveLog` and `ConstraintLog` have the new field `number_of_calls` (attempted, permitted calls, including calls
   dropped from retained history), and `number_of_evaluations` now counts the rows of these calls. A refinement log sums the call
   counts of both phases. Completed `solve` runs report the same counts as before, because a failed call ends the run with its error.
+- `ObjectiveEvaluation` has the new fields `inequality_penalty_terms`, `equality_penalty_terms`, and `barrier_terms`: the policy value
+  of each residual before scaling by `penalty_constant`, with zero for unused entries. Before, a record kept only the three totals,
+  which stay the sums that enter the merit. The new record `ObjectiveEvaluationBatch` and the method `ObjectiveEvaluator.evaluate_batch`
+  return the decomposition of a batch as arrays with one row per design; `batch.record(i)` equals record `i` of `evaluate`.
+  `evaluate_batch` makes the callback calls and counts of `evaluate`. A zero-row batch keeps the widths of the callback outputs.
+  Values, counts, and statuses of every solver do not change.
