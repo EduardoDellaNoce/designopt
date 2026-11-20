@@ -13,6 +13,7 @@ boundary was observed; it does not establish reliability for unchecked predictio
 
 from __future__ import annotations
 
+import math
 from typing import Never
 
 import numpy as np
@@ -666,6 +667,177 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
             number_candidate_samples=2,
             sampling_function=calibration_points,
         )
+
+
+def _two_error_response(designs: np.ndarray) -> np.ndarray:
+    """Return ``y = x`` except ``y = 3`` at the designs 0.25 and 0.75.
+
+    Parameters
+    ----------
+    designs : np.ndarray
+        One-column design coordinates, one row per sample.
+
+    Returns
+    -------
+    np.ndarray
+        One response column. With the upper limit 2, the designs 0.25 and 0.75 violate it,
+        and every other design in ``[0, 1]`` satisfies it.
+    """
+    response = designs[:, :1].copy()
+    response[np.isclose(designs[:, 0], 0.25) | np.isclose(designs[:, 0], 0.75)] = 3.0
+    return response
+
+
+@pytest.mark.parametrize(
+    ("budget", "checked", "strata", "batches"),
+    [
+        (
+            5,
+            [0, 2, 4, 6, 8],
+            [[0.5, 0.5625], [0.625, 0.6875], [0.75, 0.8125], [0.875, 0.9375], [1.0, 1.0]],
+            [[0, 2], [4, 6], [8]],
+        ),
+        (
+            None,
+            list(range(9)),
+            [[0.5 + k / 16, 0.5 + k / 16] for k in range(9)],
+            [[0, 1], [2, 3], [4, 5], [6, 7], [8]],
+        ),
+    ],
+    ids=["budget-5", "unlimited"],
+)
+def test_score_search_reports_strata_nearest_error_and_rng_state(
+    budget: int | None,
+    checked: list[int],
+    strata: list[list[float]],
+    batches: list[list[int]],
+) -> None:
+    """The search reports its checked ranks, error band ends, strata, and random state.
+
+    Parameters
+    ----------
+    budget : int or None
+        ``maximum_evaluations`` of the run. None checks every candidate.
+    checked : list of int
+        Expected zero-based checked ranks.
+    strata : list of list of float
+        Expected ``score_strata`` rows.
+    batches : list of list of int
+        Expected checked ranks of each evaluation batch of at most 2 rows.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A line through ``(0, 0)`` and ``(1, 1)`` predicts ``y = x``. The upper limit 2 is the
+    normalization factor, so a good row scores ``-(2 - x) / 2``. The nine candidates
+    ``0, 0.125, ..., 1`` sort to ``x = 1, 0.875, ..., 0`` with absolute scores
+    ``0.5, 0.5625, ..., 1``. The response violates the limit at 0.25 and 0.75 (sorted ranks 6
+    and 2), so both are errors when checked: ``threshold`` is 0.875 and
+    ``nearest_error_score`` is 0.625. With checks at ranks ``0, 2, 4, 6, 8``, the stratum
+    boundaries are ``0, 2, 4, 6, 8, 9``. Without a budget, each stratum is one rank. A run
+    with the uniform sampler and the seed 3 then repeats its pool from the recorded state.
+
+    Regression: the search must report the error band ends, the coverage strata, and the
+    random state needed for replay.
+    """
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+    result = find_uncertainty_score(
+        _two_error_response,
+        model,
+        -np.inf,
+        2.0,
+        number_candidate_samples=9,
+        maximum_evaluations=budget,
+        evaluation_batch_size=2,
+        sampling_function=calibration_points,
+        rng=0,
+    )
+    assert_allclose(result.candidate_designs[:, 0], np.linspace(1.0, 0.0, 9), atol=1e-12)
+    assert_allclose(np.abs(result.predicted_score), 0.5 + np.arange(9) / 16, rtol=1e-12)
+    assert result.checked_indices.dtype == np.int64
+    assert result.checked_indices.tolist() == checked
+    assert result.tested_rows == len(checked)
+    assert result.evaluation_budget == budget
+    assert result.error_count == 2
+    assert result.threshold == pytest.approx(0.875, rel=1e-12)
+    assert result.nearest_error_score == pytest.approx(0.625, rel=1e-12)
+    assert_allclose(result.score_strata, strata, rtol=1e-12)
+    assert [record.checked_indices.tolist() for record in result.iterations] == batches
+
+    default_sampler = find_uncertainty_score(
+        lambda designs: designs[:, :1],
+        model,
+        -np.inf,
+        2.0,
+        number_candidate_samples=20,
+        maximum_evaluations=3,
+        rng=3,
+    )
+    assert default_sampler.initial_rng_state["bit_generator"] == "PCG64"
+    bit_generator = np.random.PCG64()
+    bit_generator.state = dict(default_sampler.initial_rng_state)
+    replay = find_uncertainty_score(
+        lambda designs: designs[:, :1],
+        model,
+        -np.inf,
+        2.0,
+        number_candidate_samples=20,
+        maximum_evaluations=3,
+        rng=np.random.Generator(bit_generator),
+    )
+    np.testing.assert_array_equal(replay.candidate_designs, default_sampler.candidate_designs)
+
+
+@pytest.mark.parametrize("budget", [True, 0, 2.5, math.inf])
+def test_maximum_evaluations_accepts_only_positive_integers_or_none(
+    budget: bool | int | float,
+) -> None:
+    """The physical-row budget is a positive integer, or None for no budget.
+
+    Parameters
+    ----------
+    budget : bool | int | float
+        Invalid budget: ``True``, ``0``, ``2.5``, or ``math.inf``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A Boolean and a float are not counts, and zero checks nothing, so each raises before the
+    sampler or the model runs. The unlimited budget is None, not infinity, so one spelling
+    exists. With None, every one of the 7 candidates is checked.
+
+    Regression: an invalid budget must fail before work, and None must check every candidate.
+    """
+    with pytest.raises(ValueError, match="maximum_evaluations must be a positive integer or None"):
+        find_uncertainty_score(
+            forbidden,
+            CoordinatePrediction(),
+            -np.inf,
+            0.0,
+            number_candidate_samples=7,
+            maximum_evaluations=budget,  # type: ignore[arg-type]
+            sampling_function=forbidden,
+        )
+    result = find_uncertainty_score(
+        lambda designs: designs[:, :1],
+        CoordinatePrediction(),
+        -np.inf,
+        0.0,
+        number_candidate_samples=7,
+        maximum_evaluations=None,
+        sampling_function=calibration_points,
+    )
+    assert result.tested_rows == 7
+    assert result.evaluation_budget is None
+    assert result.checked_indices.tolist() == list(range(7))
 
 
 @pytest.mark.parametrize("batch_size", [0, -1, True, 1.5])

@@ -161,6 +161,14 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   new rows unfiltered to its fit, which removes the same rows in the same order, so fitted values do not change.
   `GaussianProcessSurrogate.update` with a wrong design or measure width now raises "new data dimensions must match the fitted
   data", as the other models do, instead of the NumPy concatenation error. Both are `ValueError`.
+- `find_uncertainty_score` accepts `maximum_evaluations=None`, which checks every candidate. Before, the budget had to be a
+  positive integer, so a full check needed a budget equal to the pool size. A Boolean, a float (also `math.inf`), zero, or a
+  negative budget raises `ValueError("maximum_evaluations must be a positive integer or None")`.
+  `UncertaintyScoreSearchResult.evaluation_budget` is `int | None`, and the result has four new fields of search evidence:
+  `checked_indices` (the checked ranks in the sorted pool), `nearest_error_score` (the smallest absolute predicted score of an
+  observed error, or `None`), `score_strata` (the score range of the rank stratum that each check represents), and
+  `initial_rng_state` (the bit-generator state before the first candidate draw, for replay). Before, the checked ranks were
+  only in the batch records, and the random state was not kept. Search values and signals do not change.
 
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
   `PolynomialSurrogate.fit` and `update` accept `sample_weight` (weighted least squares with rows scaled by `sqrt(w) / max(sqrt(w))`),

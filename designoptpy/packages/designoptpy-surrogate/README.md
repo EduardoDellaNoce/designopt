@@ -760,11 +760,25 @@ That range describes the checked designs. It does not certify an interval.
 The checked one-based ranks are `round(linspace(1, n, m))`, rounded half away from zero, so the checks cover small and large scores symmetrically.
 It samples the training-derived box by default. `validation_region`, a `Box` of the training dimension, replaces that box, for example to probe extrapolation beyond the training designs.
 It limits expensive physical evaluations to `maximum_evaluations=500` rows by default and checks every candidate when the pool fits.
+`maximum_evaluations=None` sets no budget, so every candidate is checked; the result then reports `evaluation_budget=None`.
 The evaluation budget and the candidate count are positive, so the search always checks at least one row.
 Its `evaluation_batch_size` defaults to 64 rows per mapping call.
 The evaluation budget is separate from cheap candidate prediction and batch storage.
 Unchecked candidates keep NaN evaluated scores and labels, so the result shows its coverage explicitly.
 These defaults control cost; they do not guarantee statistical reliability.
+
+The search result also keeps the evidence needed to review or repeat the search:
+
+- `checked_indices`: the ascending zero-based ranks of the checked candidates in the sorted pool. The checked designs are `candidate_designs[checked_indices]`.
+- `nearest_error_score`: the smallest absolute predicted score of an observed error, or `None` without an error.
+  The observed errors lie in the score band `[nearest_error_score, threshold]`.
+- `score_strata`: one row `[smallest, largest]` of absolute predicted scores per checked candidate.
+  With the checked ranks `c_0 < ... < c_(m-1)`, stratum `k` holds the ranks from `floor((c_(k-1) + c_k) / 2) + 1` to `floor((c_k + c_(k+1)) / 2)`, the first stratum starts at rank 0, and the last ends at rank `n - 1`.
+  The strata partition the pool, and each holds one checked candidate, so they show which scores each check stands for. They are not certified regions.
+- `initial_rng_state`: a deep copy of the bit-generator state before the first candidate draw.
+  Assign `dict(initial_rng_state)` to the `state` of a new bit generator of the same type, such as `numpy.random.PCG64()`, and pass `numpy.random.Generator(bit_generator)` as `rng` to replay the draws.
+
+For example, a line `y = x` fitted on `[0, 1]`, the upper limit 2, nine evenly spaced candidates, and a mapping with errors at `x = 0.25` and `x = 0.75` give, with `maximum_evaluations=5`, the checked ranks `[0, 2, 4, 6, 8]`, `threshold = 0.875`, `nearest_error_score = 0.625`, and the strata `[[0.5, 0.5625], [0.625, 0.6875], [0.75, 0.8125], [0.875, 0.9375], [1, 1]]`.
 
 Both validators accept the core `DeficitConversionPolicy` and `DeficitScoringPolicy`, and retain the effective policies.
 Observed and predicted measures use the same conversion and scoring policies.
