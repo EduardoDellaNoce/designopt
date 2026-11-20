@@ -350,6 +350,9 @@ Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread comput
 10300 rows, 59 to 109 ms with one worker and 17 to 33 ms with four; 1300 rows, 9 to 17 ms and 3 to 6 ms.
 
 `corner_removal_candidates` examines every `2^dimension` orientation by default.
+The proposals come in the DesignOptPy order: proposal `k` sets coordinate `j` to bit `d - 1 - j` of `k`,
+so the last coordinate changes fastest (`FFF, FFT, FTF, ...` for three coordinates).
+The order does not change the set of proposals. It decides exact ties, because component trimming keeps the first tied proposal.
 `CornerSearch::Away` explicitly selects one direction away from the keep centroid.
 It costs less work and can miss an orientation with lower preferred-row loss.
 Each sample's largest signed normalized difference identifies its limiting face.

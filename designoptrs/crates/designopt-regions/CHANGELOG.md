@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Candidate-space options and samplers (result signal)
+
+- Result signal: `corner_removal_candidates` with `CornerSearch::All` returns its proposals in the DesignOptPy order. Proposal `k` (zero-based) sets orientation entry `j` to bit `d - 1 - j` of `k`, so the last coordinate changes fastest (`FFF, FFT, FTF, FTT, TFF, TFT, TTF, TTT` for three coordinates). Formerly the first coordinate changed fastest. The set of proposals, each anchor and mask, the orientation count and its `maximum_candidates` check, and the `CornerSearch::Away` proposal are unchanged. Component trimming keeps the first of exactly tied proposals, so it can now select another corner among tied proposals, and seeded component runs with corner regions can return other regions, measures, and statuses. No existing test changed its expected corner selection.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

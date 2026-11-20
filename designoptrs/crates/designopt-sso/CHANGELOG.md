@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Candidate-space options and samplers (result signal)
+
+- Result signal: corner proposals of `designopt-regions` with the complete orientation search now come in the DesignOptPy order (last coordinate fastest). Component trimming keeps the first of exactly tied proposals, so with corner regions it can select another corner among tied proposals than before. The trimmed regions, their measures, later iterations, and statuses of seeded component runs can change. No code of `designopt-sso` changed for this entry, and no existing test changed its expected result.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

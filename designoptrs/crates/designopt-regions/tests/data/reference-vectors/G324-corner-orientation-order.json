@@ -1,0 +1,198 @@
+{
+ "description": "Corner removal proposals of DesignOptPy corner_removal_candidates with the default options (slack 0.5, only keep rows limit the slack, normalized variables). 'all' lists every orientation in proposal order: proposal k sets coordinate j to bit d - 1 - j of k (the itertools.product order, last coordinate fastest). 'away' is the one-orientation search. 'removal' is the removal mask of each proposal over the sample rows; 'target' is the zero-based target row. Compare orientations and masks exactly, anchors with absolute tolerance 1e-12.",
+ "samples": [
+  [
+   0.1,
+   0.2,
+   0.3
+  ],
+  [
+   0.9,
+   0.1,
+   0.5
+  ],
+  [
+   0.4,
+   0.8,
+   0.2
+  ],
+  [
+   0.6,
+   0.5,
+   0.9
+  ]
+ ],
+ "target": 3,
+ "keep": [
+  true,
+  true,
+  true,
+  false
+ ],
+ "all": [
+  {
+   "orientation": [
+    false,
+    false,
+    false
+   ],
+   "anchor": [
+    0.75,
+    0.65,
+    0.9
+   ],
+   "removal": [
+    true,
+    false,
+    false,
+    false
+   ]
+  },
+  {
+   "orientation": [
+    false,
+    false,
+    true
+   ],
+   "anchor": [
+    0.75,
+    0.65,
+    0.7
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    true
+   ]
+  },
+  {
+   "orientation": [
+    false,
+    true,
+    false
+   ],
+   "anchor": [
+    0.75,
+    0.35,
+    0.9
+   ],
+   "removal": [
+    false,
+    false,
+    true,
+    false
+   ]
+  },
+  {
+   "orientation": [
+    false,
+    true,
+    true
+   ],
+   "anchor": [
+    0.75,
+    0.3,
+    0.7
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    true
+   ]
+  },
+  {
+   "orientation": [
+    true,
+    false,
+    false
+   ],
+   "anchor": [
+    0.35,
+    0.65,
+    0.9
+   ],
+   "removal": [
+    false,
+    true,
+    false,
+    false
+   ]
+  },
+  {
+   "orientation": [
+    true,
+    false,
+    true
+   ],
+   "anchor": [
+    0.35,
+    0.65,
+    0.7
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    true
+   ]
+  },
+  {
+   "orientation": [
+    true,
+    true,
+    false
+   ],
+   "anchor": [
+    0.5,
+    0.3,
+    0.9
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    false
+   ]
+  },
+  {
+   "orientation": [
+    true,
+    true,
+    true
+   ],
+   "anchor": [
+    0.35,
+    0.3,
+    0.7
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    true
+   ]
+  }
+ ],
+ "away": [
+  {
+   "orientation": [
+    true,
+    true,
+    true
+   ],
+   "anchor": [
+    0.35,
+    0.3,
+    0.7
+   ],
+   "removal": [
+    false,
+    false,
+    false,
+    true
+   ]
+  }
+ ]
+}
