@@ -2098,7 +2098,8 @@ Merit contours:
   With a prepared grid, `contour_resolution` and `contour_use_design_space_limits` do not choose the grid. A panel with coordinate 1 across uses the transposed grid.
   Constraint boundaries are still evaluated on the grid points, and the dashboard's schematic gradient arrow still evaluates finite differences unless `gradient_arrow_scale=0` or `show_contour=False`.
 - Positive infinity in a landscape marks an unavailable value, for example a design that the model rejects.
-  The plots mask it: levels, field, and colorbar use the finite values, and a grey cross hatch with the legend entry "objective unavailable" covers the unavailable points (the dashboard surface has holes there).
+  The plots mask it: levels, field, and colorbar use the finite values, the field leaves out every grid cell with an unavailable corner, and a grey cross hatch with the legend entry "objective unavailable" covers these cells (the dashboard surface has holes there).
+  White is the low end of the field, so a blank area would read as low values.
   NaN, negative infinity, and a landscape without a finite value raise `ValueError`.
 
 Counted callbacks and the rebuild:

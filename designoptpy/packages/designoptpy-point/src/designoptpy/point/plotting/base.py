@@ -29,7 +29,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.collections import PathCollection
+from matplotlib.collections import PathCollection, PolyCollection
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, Normalize, to_rgba
 from matplotlib.container import StemContainer
 from matplotlib.contour import QuadContourSet
@@ -1766,11 +1766,12 @@ def _plot_objective_contour(
     levels give an even shading from the lowest to the highest band.
 
     Unavailable values (``+inf``) are masked: the levels, the band limits, and the colorbar use
-    the finite values only, and the field and the lines leave out the cells next to an
-    unavailable point. A light grey cross hatch (identifier
-    :data:`LANDSCAPE_UNAVAILABLE_GID`, label ``"objective unavailable"``) covers the
-    unavailable points. White is the low end of the field, so an unmasked blank area would read
-    as low values. :func:`_unavailable_symbols` gives the legend symbol of the hatch.
+    the finite values only, and the field and the lines leave out every grid cell with an
+    unavailable corner (the contour generator skips a cell with a masked corner). A light grey
+    cross hatch (identifier :data:`LANDSCAPE_UNAVAILABLE_GID`, label
+    ``"objective unavailable"``) covers exactly these cells, so no blank gap remains between
+    the field and the hatch. White is the low end of the field, so an unmasked blank area would
+    read as low values. :func:`_unavailable_symbols` gives the legend symbol of the hatch.
     """
     overrides = {} if options is None else dict(options)
     # Caller levels in the contour options replace the requested levels.
@@ -1783,21 +1784,37 @@ def _plot_objective_contour(
     values = np.ma.masked_invalid(values) if np.any(unavailable) else values
     low, high = float(np.min(finite)), float(np.max(finite))
     if np.any(unavailable):
-        area = axis.contourf(
-            x_grid,
-            y_grid,
-            unavailable.astype(np.float64),
-            levels=[0.5, 1.5],
-            colors="none",
-            hatches=["xx"],
-            zorder=0.25,
+        # The cells that the masked field leaves out: those with an unavailable corner.
+        cells = (
+            unavailable[:-1, :-1]
+            | unavailable[:-1, 1:]
+            | unavailable[1:, :-1]
+            | unavailable[1:, 1:]
         )
-        area.set_edgecolor(to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA))
+        rows, columns = np.nonzero(cells)
+        corners = (
+            (rows, columns),
+            (rows, columns + 1),
+            (rows + 1, columns + 1),
+            (rows + 1, columns),
+        )
+        quads = np.stack(
+            [np.column_stack((x_grid[corner], y_grid[corner])) for corner in corners], axis=1
+        )
+        color = to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA)
+        area = PolyCollection(
+            list(quads),
+            facecolors="none",
+            edgecolors=color,
+            linewidths=0.0,
+            hatch="xx",
+            zorder=0.25,
+            label="objective unavailable",
+            gid=LANDSCAPE_UNAVAILABLE_GID,
+        )
         if hasattr(area, "set_hatchcolor"):
-            area.set_hatchcolor(to_rgba(NEUTRAL_COLOR, UNAVAILABLE_HATCH_ALPHA))
-        area.set_linewidth(0.0)
-        area.set_label("objective unavailable")
-        area.set_gid(LANDSCAPE_UNAVAILABLE_GID)
+            area.set_hatchcolor(color)
+        axis.add_collection(area)
     if high > low:
         fill_levels: int | np.ndarray = (
             resolved
