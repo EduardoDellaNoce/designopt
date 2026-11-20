@@ -524,6 +524,26 @@ Results retain effective metric parameters, normalization bounds, and actual pai
 Except for cosine and correlation, it computes one triangle of that symmetric matrix and mirrors it.
 A start stops early once one of its segments reaches the best longest segment, because it can no longer win.
 
+A `DistanceFunction`, also called a custom metric, replaces a named metric in the four `_with` selector variants:
+`closest_points_with_different_labels_with`, `boundary_samples_with`, `select_max_distance_with`, and
+`sort_min_distance_with`. A closure `FnMut(ArrayView2<f64>, ArrayView2<f64>) -> Result<Array2<f64>>` implements it.
+It receives two blocks of rows, `first` and `second`, in the coordinates of the operation after any normalization,
+and returns the `(n_first, n_second)` matrix of finite nonnegative distances: entry `(i, j)` is the distance from row `i`
+of `first` to row `j` of `second`. Each entry must depend only on its own two rows, because the block size is not part
+of the contract; a row-independent function gives the same selections for every block size.
+The selection rules, ties, validation, and normalization are those of the plain functions. The two point selectors take
+`normalize_dimensions` directly, because no metric is prepared.
+The opposite-label selector passes negative blocks as `first` and positive blocks as `second`.
+Farthest-point selection passes query blocks of at most one million pairs against all references, then all query rows
+against the chosen row after each selection except the last. The path selector makes one call with all rows twice and
+uses the returned `(n, n)` matrix without symmetrization, so a function need not be symmetric.
+`boundary_samples_with` takes the union of `options.metrics` and then of each function.
+A wrong returned shape is `InvalidInput`. A NaN, infinite, or negative entry is `Numerical`. An error of the function
+propagates unchanged. Pair counts are the sums of the requested block sizes. A distance function adds no entry to
+`BoundarySelectionResult::effective_metrics` and leaves `effective_metric` `None` in the point-selection results.
+Metrics without a `DistanceMetric` variant, such as a weighted city-block, Hamming, or Spearman distance, use this form.
+Hit-and-run thinning keeps named metrics and pooled statistics only.
+
 `region_limit_line_search` probes bounded rays and refines observed state changes with interval halving, called bisection.
 It reuses `RaySearchStrategy` and mutable `BoxRegionCriterion` callbacks, with optional complete row-level history.
 Optional `batched_first_search` evaluates every initial probe in one call. It makes fewer calls but evaluates more rows.

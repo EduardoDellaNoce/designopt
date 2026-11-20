@@ -22,16 +22,19 @@ pub use typed_mapping::{
 };
 mod region_distances;
 pub use region_distances::{
-    DistanceMetricSource, PointDistanceOptions, RegionDistanceOptions, prepare_distance_metric,
+    DistanceFunction, DistanceMetricSource, PointDistanceOptions, RegionDistanceOptions,
+    prepare_distance_metric,
 };
 mod boundary_selection;
 pub use boundary_selection::{
-    BoundarySelectionOptions, BoundarySelectionResult, boundary_samples,
-    closest_points_with_different_labels, validate_boundary_inputs,
+    BoundarySelectionOptions, BoundarySelectionResult, boundary_samples, boundary_samples_with,
+    closest_points_with_different_labels, closest_points_with_different_labels_with,
+    validate_boundary_inputs,
 };
 mod point_selection;
 pub use point_selection::{
-    DistancePathResult, SelectMaxDistanceResult, select_max_distance, sort_min_distance,
+    DistancePathResult, SelectMaxDistanceResult, select_max_distance, select_max_distance_with,
+    sort_min_distance, sort_min_distance_with,
 };
 mod region_line_search;
 pub use region_line_search::{

@@ -22,6 +22,13 @@
   singular values above `(max(rows, d) * eps) * s_max`. `None` means unavailable (a length, an offset, or a singular
   value exceeds the float64 range), never zero. Zero columns and nonfinite entries return `InvalidInput`.
   The rule equals DesignOptPy `compute_affine_rank`. `designopt_regions::compute_convex_hull` now uses it.
+- Add the `DistanceFunction` trait (a caller-defined distance, also called a custom metric) with a blanket
+  implementation for closures over two row blocks, and the selector variants `closest_points_with_different_labels_with`,
+  `boundary_samples_with` (named metrics, then functions), `select_max_distance_with`, and `sort_min_distance_with`.
+  They keep the validation, normalization, selection rules, and ties of the plain functions. A returned block of
+  another shape is `InvalidInput`, and a NaN, infinite, or negative distance is `Numerical`. Pair counts are the sums of
+  the requested block sizes. A function adds no entry to `effective_metrics`, and `effective_metric` stays `None`.
+  This covers metrics without a named variant, such as Hamming or Spearman distance. The plain functions do not change.
 - The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`; `tests/data/SOURCE-LICENSE.txt`
   describes them.
 

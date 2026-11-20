@@ -1,4 +1,5 @@
-//! Region utilities prepare supplied or pooled distance geometry once before comparisons.
+//! Region utilities prepare supplied or pooled distance geometry once before comparisons,
+//! or take a caller-defined distance function instead.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,6 +27,95 @@ impl Default for DistanceMetricSource {
     fn default() -> Self {
         Self::Supplied(DistanceMetric::Euclidean)
     }
+}
+
+/// A caller-defined distance between two blocks of point rows, also called a custom metric.
+///
+/// Behavior: a distance function replaces a named metric in the `_with` variants of the four region selectors:
+/// [`closest_points_with_different_labels_with`](crate::closest_points_with_different_labels_with),
+/// [`boundary_samples_with`](crate::boundary_samples_with),
+/// [`select_max_distance_with`](crate::select_max_distance_with), and
+/// [`sort_min_distance_with`](crate::sort_min_distance_with). A closure
+/// `FnMut(ArrayView2<'_, f64>, ArrayView2<'_, f64>) -> Result<Array2<f64>>` implements this trait through the
+/// blanket implementation. Capture extra settings of the distance in the closure.
+///
+/// Contract:
+/// - The inputs are two matrices `(n_first, d)` and `(n_second, d)`, one point per row, in the coordinates of the
+///   operation, after any normalization of the selector.
+/// - The output is the `(n_first, n_second)` matrix of finite nonnegative distances. Entry `(i, j)` is the
+///   distance from row `i` of `first` to row `j` of `second`. A function need not be symmetric, so each selector
+///   states which rows it passes as `first` and which as `second`.
+/// - Each entry must depend only on its own two rows. The selectors pass blocks of rows, and the block size is
+///   not part of the contract. A row-independent function therefore gives the same selections for every block
+///   size.
+///
+/// The selectors check every returned matrix: a shape other than `(n_first, n_second)` returns `InvalidInput`,
+/// and NaN, an infinity, or a negative entry returns `Numerical`. An error of the function propagates unchanged.
+///
+/// Theory: the named metrics of [`DistanceMetric`] cover the common geometries. Any other geometry needs no new
+/// named metric, because a distance function computes it: for example a weighted city-block distance, the
+/// fraction of differing coordinates (Hamming distance), or one minus the correlation of the coordinate ranks
+/// (Spearman distance). The selection rules (nearest opposite label, farthest point, greedy path) do not depend
+/// on the metric form. A block matrix fills many pairs in one call, which costs less than one call per pair.
+pub trait DistanceFunction {
+    /// Return the `(first.nrows(), second.nrows())` matrix of finite nonnegative distances.
+    ///
+    /// Inputs: `first` and `second` with one point per row and equal widths. Output: entry `(i, j)` is the
+    /// distance from row `i` of `first` to row `j` of `second`. Errors: any error of the caller's computation.
+    fn distances(
+        &mut self,
+        first: ArrayView2<'_, f64>,
+        second: ArrayView2<'_, f64>,
+    ) -> Result<Array2<f64>>;
+}
+
+impl<F> DistanceFunction for F
+where
+    F: for<'a, 'b> FnMut(ArrayView2<'a, f64>, ArrayView2<'b, f64>) -> Result<Array2<f64>>,
+{
+    /// Call the closure with the two blocks and return its matrix unchanged.
+    fn distances(
+        &mut self,
+        first: ArrayView2<'_, f64>,
+        second: ArrayView2<'_, f64>,
+    ) -> Result<Array2<f64>> {
+        self(first, second)
+    }
+}
+
+/// Call a distance function on two blocks, check its matrix, and count the requested pairs.
+///
+/// Inputs: `first` and `second` blocks of finite rows; `distance`; and the running pair counter `work`.
+/// Output: the `(first.nrows(), second.nrows())` matrix of finite nonnegative distances, with
+/// `first.nrows() * second.nrows()` added to `work`.
+/// Errors: `InvalidInput` when the matrix cannot be addressed or the returned shape differs (checked first);
+/// `Numerical` for NaN, an infinity, or a negative entry, or when the counter overflows; and the errors of
+/// `distance`, unchanged. A negative zero passes, because it compares equal to zero.
+pub(super) fn function_distances(
+    distance: &mut dyn DistanceFunction,
+    first: ArrayView2<'_, f64>,
+    second: ArrayView2<'_, f64>,
+    work: &mut usize,
+) -> Result<Array2<f64>> {
+    let pairs = checked_matrix_size(first.nrows(), second.nrows())?;
+    let result = distance.distances(first, second)?;
+    if result.dim() != (first.nrows(), second.nrows()) {
+        return Err(DesignOptError::InvalidInput(
+            "distance function must return an array of shape (n_first, n_second)".into(),
+        ));
+    }
+    if result
+        .iter()
+        .any(|value| !value.is_finite() || *value < 0.0)
+    {
+        return Err(DesignOptError::Numerical(
+            "distance function produced undefined or unrepresentable distances".into(),
+        ));
+    }
+    *work = work.checked_add(pairs).ok_or_else(|| {
+        DesignOptError::Numerical("region distance-work counter overflowed".into())
+    })?;
+    Ok(result)
 }
 
 /// Fixed distance preparation that rejects invalid statistics without changing the chosen metric.

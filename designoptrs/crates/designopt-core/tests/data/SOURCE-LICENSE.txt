@@ -9,6 +9,9 @@ DesignOptPy implementation of the same behavior (package designoptpy-core):
 - G170-affine-rank.json: the affine rank of point matrices
   (designoptpy.core.geometry.compute_affine_rank). The tests in affine_rank.rs
   read it.
+- G182-distance-function-selectors.json: the four region selectors of
+  designoptpy.core.regions with a weighted city-block distance function. The
+  tests in custom_distance_functions.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

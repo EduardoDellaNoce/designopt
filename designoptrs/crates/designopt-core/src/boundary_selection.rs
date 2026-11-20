@@ -1,13 +1,14 @@
 //! Nearest opposite-label selections combine fixed metrics without block-dependent statistical geometry.
+//! The `_with` variants take caller-defined distance functions instead of, or beside, the named metrics.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::distance::{DecisionDistances, DistanceWorkspace};
-use crate::region_distances::{checked_matrix_size, validate_labels};
+use crate::region_distances::{checked_matrix_size, function_distances, validate_labels};
 use crate::{
-    DesignOptError, DistanceMetric, DistanceMetricSource, RegionDistanceOptions, Result,
-    StatisticalDistance, prepare_distance_metric,
+    DesignOptError, DistanceFunction, DistanceMetric, DistanceMetricSource, RegionDistanceOptions,
+    Result, StatisticalDistance, prepare_distance_metric,
 };
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,8 @@ pub struct BoundarySelectionResult {
     pub pairwise_evaluations: usize,
     /// Number of pairwise matrix blocks calculated.
     pub distance_blocks: usize,
-    /// Effective metrics in input order. Single-class inputs skip preparation and leave this empty.
+    /// Effective named metrics in input order. Single-class inputs skip preparation and leave this empty.
+    /// A distance function adds no entry, because it has no prepared parameters.
     pub effective_metrics: Vec<DistanceMetric>,
     /// Total execution time in seconds.
     pub elapsed_seconds: f64,
@@ -203,6 +205,128 @@ pub fn closest_points_with_different_labels(
     })
 }
 
+/// Select rows nearest to at least one opposite-label row, with a caller-defined distance function.
+///
+/// Inputs, validation, blocks, and selection rules follow [`closest_points_with_different_labels`]; `distance`
+/// replaces the prepared metric, so no statistic is estimated. Each block call passes the negative rows of the
+/// block as `first` and the positive rows as `second`, in their original row order, so entry `(i, j)` is the
+/// distance from negative row `i` to positive row `j`. A row is marked when it is the nearest opposite-label row
+/// of some row; ties keep the lower original index, independently of the block size.
+/// Output: [`BoundarySelectionResult`] with `pairwise_evaluations` the sum of the requested block sizes
+/// (`n_negative * n_positive`) and an empty `effective_metrics`. A single-class input calls no function.
+/// Errors: those of [`closest_points_with_different_labels`] for the inputs; `InvalidInput` for a returned block
+/// of another shape; `Numerical` for a NaN, infinite, or negative distance; and the errors of `distance`, unchanged.
+pub fn closest_points_with_different_labels_with(
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+    distance: &mut dyn DistanceFunction,
+    maximum_pairwise_distances: Option<usize>,
+) -> Result<BoundarySelectionResult> {
+    let started = Instant::now();
+    let distance_required = validate_boundary_inputs(samples, labels, maximum_pairwise_distances)?;
+    let positive: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, label)| label.then_some(index))
+        .collect();
+    let negative: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, label)| (!label).then_some(index))
+        .collect();
+    let mut selected = Array1::from_elem(samples.nrows(), false);
+    if !distance_required {
+        return Ok(BoundarySelectionResult {
+            selected,
+            pairwise_evaluations: 0,
+            distance_blocks: 0,
+            effective_metrics: Vec::new(),
+            elapsed_seconds: started.elapsed().as_secs_f64(),
+        });
+    }
+    let maximum = match maximum_pairwise_distances {
+        Some(limit) => limit,
+        None => checked_matrix_size(negative.len(), positive.len())?,
+    };
+    let negative_block = negative.len().min(maximum);
+    let positive_block = positive.len().min((maximum / negative_block).max(1));
+    let mut nearest_positive = vec![0; negative.len()];
+    let mut nearest_negative = vec![0; positive.len()];
+    let mut positive_distance = vec![f64::INFINITY; negative.len()];
+    let mut negative_distance = vec![f64::INFINITY; positive.len()];
+    let mut work = 0usize;
+    let mut blocks = 0;
+    for negative_start in (0..negative.len()).step_by(negative_block) {
+        let negative_end = negative
+            .len()
+            .min(negative_start.saturating_add(negative_block));
+        let negative_points = samples.select(Axis(0), &negative[negative_start..negative_end]);
+        for positive_start in (0..positive.len()).step_by(positive_block) {
+            let positive_end = positive
+                .len()
+                .min(positive_start.saturating_add(positive_block));
+            let positive_points = samples.select(Axis(0), &positive[positive_start..positive_end]);
+            let distances = function_distances(
+                distance,
+                negative_points.view(),
+                positive_points.view(),
+                &mut work,
+            )?;
+            // Row-major strict updates keep the lower index of each class on equal distances.
+            for ((row, column), &value) in distances.indexed_iter() {
+                let negative_index = negative_start + row;
+                let positive_index = positive_start + column;
+                if value < positive_distance[negative_index] {
+                    positive_distance[negative_index] = value;
+                    nearest_positive[negative_index] = positive_index;
+                }
+                if value < negative_distance[positive_index] {
+                    negative_distance[positive_index] = value;
+                    nearest_negative[positive_index] = negative_index;
+                }
+            }
+            blocks += 1;
+        }
+    }
+    for index in nearest_positive {
+        selected[positive[index]] = true;
+    }
+    for index in nearest_negative {
+        selected[negative[index]] = true;
+    }
+    Ok(BoundarySelectionResult {
+        selected,
+        pairwise_evaluations: work,
+        distance_blocks: blocks,
+        effective_metrics: Vec::new(),
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
+/// Add one nearest-opposite-label selection to a boundary union: its mask, its work, and its metric evidence.
+fn add_to_union(
+    union: &mut BoundarySelectionResult,
+    current: BoundarySelectionResult,
+) -> Result<()> {
+    for (selected, current) in union.selected.iter_mut().zip(current.selected) {
+        *selected |= current;
+    }
+    union.pairwise_evaluations = union
+        .pairwise_evaluations
+        .checked_add(current.pairwise_evaluations)
+        .ok_or_else(|| {
+            DesignOptError::Numerical("combined boundary work counter overflowed".into())
+        })?;
+    union.distance_blocks = union
+        .distance_blocks
+        .checked_add(current.distance_blocks)
+        .ok_or_else(|| {
+            DesignOptError::Numerical("combined boundary block counter overflowed".into())
+        })?;
+    union.effective_metrics.extend(current.effective_metrics);
+    Ok(())
+}
+
 /// Combine nearest-opposite-label masks under the selected fixed distance geometries.
 ///
 /// Inputs follow `closest_points_with_different_labels`. The default five metrics expose different notions of proximity.
@@ -231,22 +355,37 @@ pub fn boundary_samples(
             },
             options.maximum_pairwise_distances,
         )?;
-        for (selected, current) in result.selected.iter_mut().zip(current.selected) {
-            *selected |= current;
-        }
-        result.pairwise_evaluations = result
-            .pairwise_evaluations
-            .checked_add(current.pairwise_evaluations)
-            .ok_or_else(|| {
-                DesignOptError::Numerical("combined boundary work counter overflowed".into())
-            })?;
-        result.distance_blocks = result
-            .distance_blocks
-            .checked_add(current.distance_blocks)
-            .ok_or_else(|| {
-                DesignOptError::Numerical("combined boundary block counter overflowed".into())
-            })?;
-        result.effective_metrics.extend(current.effective_metrics);
+        add_to_union(&mut result, current)?;
+    }
+    result.elapsed_seconds = started.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+/// Combine nearest-opposite-label masks of named metrics and of caller-defined distance functions.
+///
+/// Inputs follow [`boundary_samples`]; `distances` adds one selection per distance function, computed by
+/// [`closest_points_with_different_labels_with`] with `options.maximum_pairwise_distances`. The union first takes
+/// every metric of `options.metrics`, in order, then every function, in order. A distance function adds its
+/// own selection to the union, as a named metric does, and adds no entry to `effective_metrics`.
+/// Output: the union mask, the summed pair and block counts, and the effective named metrics.
+/// Empty lists and single-class inputs select no row. This data-derived estimate does not certify a physical
+/// boundary. Errors: those of [`boundary_samples`] and of [`closest_points_with_different_labels_with`].
+pub fn boundary_samples_with(
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+    options: &BoundarySelectionOptions,
+    distances: &mut [&mut dyn DistanceFunction],
+) -> Result<BoundarySelectionResult> {
+    let started = Instant::now();
+    let mut result = boundary_samples(samples, labels, options)?;
+    for distance in distances.iter_mut() {
+        let current = closest_points_with_different_labels_with(
+            samples,
+            labels,
+            &mut **distance,
+            options.maximum_pairwise_distances,
+        )?;
+        add_to_union(&mut result, current)?;
     }
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
