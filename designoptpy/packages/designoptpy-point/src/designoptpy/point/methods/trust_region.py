@@ -369,6 +369,30 @@ class TrustRegionIteration(GradientIteration):
     hessian_record: DerivativeResult | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class TrustRegionResult(GradientOptimizationResult):
+    """Result of :func:`trust_region` with the trust radius of its next trial.
+
+    Attributes
+    ----------
+    final_radius : float
+        Radius of the next trial: ``initial_radius`` when no trial completed, else
+        ``next_trust_radius`` of the last completed trial, also after STOPPED and after the
+        radius fell below ``minimum_radius``. A budget denial inside a trial keeps the radius of
+        that trial, which is the radius of the next one. Independent of history retention.
+        ``solve(..., return_best_feasible=True)`` keeps it, because the radius describes the
+        trust region of the solver run at its own final design, as ``solver_status`` describes
+        its termination.
+
+    Notes
+    -----
+    A separate result type keeps the radius off :class:`GradientOptimizationResult`, where it
+    would be a constant field for the line-search methods.
+    """
+
+    final_radius: float
+
+
 @account_evaluations
 def trust_region(
     problem: OptimizationProblem,
@@ -376,7 +400,7 @@ def trust_region(
     options: TrustRegionOptions | None = None,
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
-) -> GradientOptimizationResult:
+) -> TrustRegionResult:
     """Minimize a bounded scalar through Newton trust-region model trials.
 
     The method uses the supplied options or defaults and differentiates the complete
@@ -419,12 +443,15 @@ def trust_region(
 
     Returns
     -------
-    GradientOptimizationResult
+    TrustRegionResult
         Accepted point, evaluator value, exact evaluation accounting, and
         read-only model/acceptance history. ``subproblems`` counts CG solves, one per trial.
         ``hessian`` counts Hessian evaluations: the first one and one after each accepted step
         that does not stop the run. When the budget denies the initial evaluation, the result
         holds the initial design with a NaN objective and MAX_EVALUATIONS.
+        ``final_radius`` is the radius of the next trial, and ``projected_gradient_norm`` the
+        stationarity measure at ``point`` (None after an accepted trial that the stop callback
+        ended before the new gradient).
 
     Raises
     ------
@@ -455,6 +482,8 @@ def trust_region(
     # reuses the gradient of its unchanged design, so its record holds None.
     gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     # The Hessian belongs to the current design. A rejected trial keeps the design, so the
     # next trial reuses this matrix; an accepted step clears it.
     hessian: FloatArray | None = None
@@ -486,6 +515,7 @@ def trust_region(
                 # Converge at first-order stationarity: a small projected gradient.
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected, ord=np.inf))
+                final_norm = stationarity
                 stationarity_scale = max(1.0, stationarity)
                 if stationarity <= options.gradient_tolerance * stationarity_scale:
                     status = OptimizationStatus.CONVERGED
@@ -689,6 +719,8 @@ def trust_region(
             current, current_value, current_record = next_point, next_value, next_record
             radius = next_radius
             gradient_record = None
+            if accepted:
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
@@ -714,6 +746,7 @@ def trust_region(
                 gradient_count += 1
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected, ord=np.inf))
+                final_norm = stationarity
                 if stationarity <= options.gradient_tolerance * stationarity_scale:
                     status = OptimizationStatus.CONVERGED
                     message = _stationarity_message(
@@ -729,7 +762,7 @@ def trust_region(
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
 
-    return GradientOptimizationResult(
+    return TrustRegionResult(
         problem=problem,
         point=current,
         objective_value=current_value,
@@ -747,6 +780,8 @@ def trust_region(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        projected_gradient_norm=final_norm,
+        final_radius=radius,
     )
 
 

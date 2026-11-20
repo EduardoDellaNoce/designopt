@@ -456,6 +456,8 @@ def limited_memory_bfgs(
     gradient: FloatArray | None = None
     gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     # Armijo backtracking from the unit step, the natural step of a quasi-Newton direction.
@@ -493,6 +495,7 @@ def limited_memory_bfgs(
                 # Converge at first-order stationarity: a small projected gradient.
                 projected_gradient, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+                final_norm = stationarity
                 stationarity_scale = max(1.0, stationarity)
                 if stationarity <= options.gradient_tolerance * stationarity_scale:
                     status = OptimizationStatus.CONVERGED
@@ -621,9 +624,17 @@ def limited_memory_bfgs(
                     )
                     gradient_count += 1
                 except EvaluationBudgetExceededError as error:
-                    # Keep the accepted step; no secant pair can be formed.
+                    # Keep the accepted step; no secant pair can be formed, and the accepted
+                    # design has no gradient.
                     budget_error = error
+                    final_norm = None
                 if budget_error is None:
+                    # The stationarity measure of the accepted design is known before any stop
+                    # check, so every later termination can report it.
+                    projected_gradient, _ = _projected_gradient(
+                        next_gradient, next_point, problem.bounds
+                    )
+                    final_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
                     displacement = next_point - current
                     gradient_change = next_gradient - gradient
                     curvature = float(displacement @ gradient_change)
@@ -693,9 +704,9 @@ def limited_memory_bfgs(
                 status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
                 message = "The accepted nonstationary step cannot change stored coordinates."
                 break
-            # Converge at first-order stationarity of the accepted design.
-            projected_gradient, _ = _projected_gradient(gradient, current, problem.bounds)
-            stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            # Converge at first-order stationarity of the accepted design, measured above.
+            assert final_norm is not None  # A moved design without a gradient stopped above.
+            stationarity = final_norm
             if stationarity <= options.gradient_tolerance * stationarity_scale:
                 status = OptimizationStatus.CONVERGED
                 message = _stationarity_message(
@@ -723,6 +734,7 @@ def limited_memory_bfgs(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        projected_gradient_norm=final_norm,
     )
 
 

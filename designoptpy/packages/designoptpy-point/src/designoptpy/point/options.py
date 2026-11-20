@@ -314,8 +314,17 @@ class LocalOptions(ImmutableArrayRecord):
         Maximum number of algorithm iterations. A nonnegative integer.
     objective_tolerance : float
         Finite nonnegative tolerance on the absolute change of the evaluator scalar between
-        accepted designs; default ``1e-6``. A change at most this value stops the search.
+        accepted designs; default ``1e-6``. A change at most
+        ``objective_tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        stops the search (see :func:`~designoptpy.point.objective_change_within_tolerance`).
         The stop is a success only if the projected-gradient check also passes.
+    objective_relative_tolerance : float
+        Finite nonnegative tolerance on the same change, relative to
+        ``max(|f_previous|, |f_current|)``; default ``0.0``, which keeps the absolute rule bit
+        for bit. With ``objective_tolerance=0`` and a positive value, a positive rescaling of the
+        objective does not change the stop decision. Steepest descent, conjugate gradient,
+        quasi-Newton, and modified Newton read it; it is ignored when ``convergence_function``
+        is supplied.
     gradient_tolerance : float
         Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
         test passes when the infinity norm of the projected gradient, with blocked components
@@ -452,6 +461,7 @@ class LocalOptions(ImmutableArrayRecord):
     history_stride: int = 1
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
@@ -499,6 +509,10 @@ class LocalOptions(ImmutableArrayRecord):
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         if self.gradient_tolerance < 0.0 or not np.isfinite(self.gradient_tolerance):
             raise ValueError("gradient_tolerance must be finite and nonnegative.")
         for name in ("gradient_step", "hessian_step", "typical_x"):

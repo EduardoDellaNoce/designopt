@@ -249,6 +249,8 @@ def quasi_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stagnant = False
     try:
         current_value, current_record = _evaluate_design(
@@ -277,6 +279,7 @@ def quasi_newton(
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, blocked = _projected_gradient(gradient, current, problem.bounds)
             stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            final_norm = stationarity
             if stationarity_scale is None:
                 stationarity_scale = max(1.0, stationarity)
             threshold = options.gradient_tolerance * stationarity_scale
@@ -359,6 +362,7 @@ def quasi_newton(
                     iteration,
                     options.objective_tolerance,
                     convergence_function,
+                    relative_tolerance=options.objective_relative_tolerance,
                 )
             # Record both ends of the step before advancing the current iterate.
             history.append(
@@ -384,6 +388,8 @@ def quasi_newton(
             completed_iterations = iteration
             previous_point, previous_gradient = current, gradient
             current, current_value, current_record = next_point, next_value, next_record
+            if not unchanged:
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
@@ -416,4 +422,5 @@ def quasi_newton(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        projected_gradient_norm=final_norm,
     )

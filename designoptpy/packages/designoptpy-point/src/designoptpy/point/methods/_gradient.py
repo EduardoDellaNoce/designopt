@@ -589,6 +589,136 @@ def _objective_hessian(
     return gradient if with_gradient else None, hessian, record
 
 
+def _validated_change_tolerance(value: float, name: str) -> float:
+    """Return one objective-change tolerance after checking its domain.
+
+    Parameters
+    ----------
+    value : float
+        Candidate tolerance, one real number.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    float
+        The tolerance as a Python float, finite and nonnegative.
+
+    Raises
+    ------
+    TypeError, ValueError
+        The value is not one real number (``_as_real_scalar``). ValueError also when it is
+        negative, NaN, or infinite.
+    """
+    tolerance = _as_real_scalar(value, name=name)
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError(f"{name} must be finite and nonnegative.")
+    return tolerance
+
+
+def objective_change_within_tolerance(
+    previous_value: float,
+    current_value: float,
+    *,
+    absolute_tolerance: float = 1e-6,
+    relative_tolerance: float = 0.0,
+) -> bool:
+    """Decide whether two successive objective values differ by at most a combined tolerance.
+
+    The function returns True when
+
+    ``|current_value - previous_value| <= absolute_tolerance
+    + relative_tolerance * max(|current_value|, |previous_value|)``.
+
+    It returns False when either value is NaN or infinite, because such a value gives no
+    evidence of a small change. Two zeros pass for any tolerances. The decision is symmetric in
+    the two values, and equality passes. This is the default objective-change stop rule of
+    steepest descent, conjugate gradient, quasi-Newton, modified Newton, sequential linear
+    programming (SLP), sequential quadratic programming (SQP), the method of moving asymptotes
+    (MMA), and the penalty method. Input domain: any two float64 values; the tolerances are
+    finite and nonnegative.
+
+    With ``relative_tolerance=0`` (the default) the function evaluates the plain absolute test
+    ``abs(current_value - previous_value) <= absolute_tolerance``, bit for bit the earlier rule
+    of every solver. The difference of two finite values overflows to infinity only when the
+    true change exceeds the float64 maximum, which also exceeds every finite tolerance, so this
+    test cannot give a false stop. A positive ``relative_tolerance`` measures the change against
+    the larger magnitude ``scale = max(|current_value|, |previous_value|)``. With
+    ``absolute_tolerance=0`` the decision then does not change when the objective is multiplied
+    by a positive constant.
+
+    The relative branch compares scaled quantities, so it stays finite near the float64 limit.
+    It divides both sides by ``scale``: the change becomes ``|current - previous| / scale``
+    when both values have the same sign, and ``|current| / scale + |previous| / scale``
+    otherwise. Each term of the second form is at most one, so it cannot overflow. The
+    allowance becomes ``absolute_tolerance / scale + relative_tolerance``. The unscaled test
+    would give ``inf <= inf``, a false stop, for ``previous = -1.7976931348623157e308``,
+    ``current = 1.7976931348623157e308``, and ``relative_tolerance = 1.1``; the scaled test
+    gives ``2 <= 1.1``, False.
+
+    A small change shows stagnation, not stationarity. The local methods therefore follow a
+    True decision with a first-order stationarity test, and the constrained methods also require
+    feasibility.
+
+    Population methods reach this rule through
+    :func:`~designoptpy.point.methods.population.best_objective_change`: pass
+    ``convergence_function=best_objective_change`` and both tolerances in
+    ``convergence_options``, for example ``{"tolerance": 0.0, "relative_tolerance": 1e-8}``.
+
+    Parameters
+    ----------
+    previous_value, current_value : float
+        Two successive objective values, each one real number (a NumPy scalar or a one-element
+        array also passes).
+    absolute_tolerance : float
+        Finite nonnegative absolute allowance on the change, in objective units; default
+        ``1e-6``.
+    relative_tolerance : float
+        Finite nonnegative allowance relative to ``max(|current_value|, |previous_value|)``;
+        default ``0.0``, which keeps the absolute rule.
+
+    Returns
+    -------
+    bool
+        True when the change lies within the combined tolerance.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A value or a tolerance is not one real number. ValueError also when a tolerance is
+        negative, NaN, or infinite.
+
+    Examples
+    --------
+    >>> objective_change_within_tolerance(1.0, 1.0 + 5e-7)
+    True
+    >>> objective_change_within_tolerance(100.0, 99.95, absolute_tolerance=0.0)
+    False
+    >>> objective_change_within_tolerance(
+    ...     100.0, 99.95, absolute_tolerance=0.0, relative_tolerance=1e-3
+    ... )
+    True
+    """
+    absolute = _validated_change_tolerance(absolute_tolerance, "absolute_tolerance")
+    relative = _validated_change_tolerance(relative_tolerance, "relative_tolerance")
+    previous = _as_real_scalar(previous_value, name="previous_value")
+    current = _as_real_scalar(current_value, name="current_value")
+    if not (np.isfinite(previous) and np.isfinite(current)):
+        return False
+    if relative == 0.0:
+        return abs(current - previous) <= absolute
+    scale = max(abs(current), abs(previous))
+    if scale == 0.0:
+        return True
+    if (current >= 0.0) == (previous >= 0.0):
+        change = abs(current - previous) / scale
+    else:
+        change = abs(current) / scale + abs(previous) / scale
+    # A tiny scale can round the allowance to infinity, which passes; the change is at most two.
+    allowance = absolute / scale + relative
+    return change <= allowance
+
+
 def _has_converged(
     previous_point: FloatArray,
     next_point: FloatArray,
@@ -597,16 +727,19 @@ def _has_converged(
     iteration: int,
     tolerance: float,
     convergence_function: ConvergenceFunction | None,
+    *,
+    relative_tolerance: float,
 ) -> bool:
-    """Apply a caller-supplied stop policy or the objective-delta default.
+    """Apply a caller-supplied stop policy or the objective-change default.
 
     If a callback is supplied, the function returns its Boolean decision for one
     :class:`ConvergenceState` with both designs, both objective values, the iteration, the
-    tolerance, and no residuals. Otherwise it compares absolute objective change with the
-    tolerance. This default measures progress without testing whether any bound-feasible
-    first-order descent remains. A True result requests a stop. The calling solver then
-    evaluates the gradient at the accepted design in one more pass and reports CONVERGED or
-    STALLED from the stationarity test.
+    absolute tolerance, and no residuals; the state does not carry ``relative_tolerance``.
+    Otherwise it applies :func:`objective_change_within_tolerance` with the absolute
+    ``tolerance`` and the ``relative_tolerance``. This default measures progress without testing
+    whether any bound-feasible first-order descent remains. A True result requests a stop. The
+    calling solver then evaluates the gradient at the accepted design in one more pass and
+    reports CONVERGED or STALLED from the stationarity test.
 
     Parameters
     ----------
@@ -617,10 +750,13 @@ def _has_converged(
     iteration : int
         One-based completed iteration.
     tolerance : float
-        Finite nonnegative bound on ``abs(next_value - previous_value)`` for the default rule;
-        also the ``tolerance`` of the state.
+        Finite nonnegative absolute objective-change tolerance of the default rule; also the
+        ``tolerance`` of the state.
     convergence_function : ConvergenceFunction | None
         Optional replacement rule ``(state) -> bool``.
+    relative_tolerance : float
+        Finite nonnegative relative objective-change tolerance of the default rule, relative to
+        ``max(|previous_value|, |next_value|)``; zero keeps the absolute rule.
 
     Returns
     -------
@@ -629,7 +765,12 @@ def _has_converged(
     """
 
     if convergence_function is None:
-        return abs(next_value - previous_value) <= tolerance
+        return objective_change_within_tolerance(
+            previous_value,
+            next_value,
+            absolute_tolerance=tolerance,
+            relative_tolerance=relative_tolerance,
+        )
     state = ConvergenceState(
         iteration=iteration,
         point=next_point,

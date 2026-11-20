@@ -244,6 +244,12 @@ class SlpOptions(ImmutableArrayRecord):
         A nonnegative integer; zero evaluates and classifies the initial design.
     tolerance : float
         Finite nonnegative absolute objective-change tolerance of the default stopping rule.
+    objective_relative_tolerance : float
+        Finite nonnegative relative partner of ``tolerance``, default 0. The default rule stops
+        when the objective change is at most
+        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
+        absolute rule bit for bit. A custom ``convergence_function`` receives only ``tolerance``.
     move_limit : float
         Positive finite initial and largest move limit parameter, dimensionless. Relative mode
         allows ``move_limit * max(abs(x_i), 1)`` per coordinate; absolute mode allows
@@ -277,6 +283,7 @@ class SlpOptions(ImmutableArrayRecord):
     retain_derivatives: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     move_limit: float = 0.5
     move_limit_update: float = 0.5
     minimum_move_limit: float = 1e-6
@@ -324,6 +331,10 @@ class SlpOptions(ImmutableArrayRecord):
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         for name in (
             "move_limit",
             "minimum_move_limit",
@@ -778,6 +789,7 @@ def sequential_linear_programming(
                 options.tolerance,
                 convergence_function,
                 require_feasible=False,
+                relative_tolerance=options.objective_relative_tolerance,
             )
             converged = criterion_passed and bool(next_constraints.feasible()[0])
             record = SlpIteration(

@@ -53,6 +53,7 @@ from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,
+    GradientOptimizationResult,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
@@ -968,7 +969,9 @@ def _return_best_feasible(
     OptimizationResult
         ``result`` unchanged, or a copy with the selected design, its objective value, status
         ``BEST_FEASIBLE_SELECTED``, and ``success`` False. ``solver_status`` keeps the solver
-        termination.
+        termination. A selected copy of a :class:`GradientOptimizationResult` has
+        ``projected_gradient_norm=None``, because that norm belongs to the solver design; a
+        trust-region copy keeps ``final_radius``, which describes the solver run.
     """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
@@ -1032,6 +1035,9 @@ def _return_best_feasible(
         success=False,
         message=result.message + " Selected the best retained feasible design.",
     )
+    if isinstance(selected, GradientOptimizationResult):
+        # The final gradient norm belongs to the solver design, not to the selected design.
+        return replace(selected, projected_gradient_norm=None)
     if isinstance(
         selected,
         (PatternSearchResult, ConstrainedOptimizationResult, PopulationOptimizationResult),

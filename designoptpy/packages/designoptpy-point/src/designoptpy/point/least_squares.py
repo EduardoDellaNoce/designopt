@@ -426,10 +426,19 @@ class LeastSquaresResult(OptimizationResult):
     counts Jacobian evaluations, analytic or numerical. ``final_residuals`` is the residual
     vector at ``point``, shape (n_residuals,), or None when the evaluation budget denied the
     initial evaluation; ``point`` is then the initial design and ``objective_value`` is NaN.
+
+    ``gradient_norm`` is the infinity norm of the projected gradient of ``J.T @ r`` at ``point``,
+    the quantity of the stationarity test: the cost gradient with each blocked component set to
+    zero. It is None when the solver did not compute a finite gradient at exactly that design:
+    after an accepted step without a new Jacobian (``MAX_ITERATIONS`` or ``STOPPED`` after an
+    accepted step, or a budget denial of the new linearization), after a denied initial
+    evaluation, with ``max_iterations=0``, and after an overflowed gradient. ``CONVERGED`` and
+    ``STALLED`` always have a value. It does not depend on history retention.
     """
 
     least_squares_problem: LeastSquaresProblem
     final_residuals: FloatArray | None
+    gradient_norm: float | None = None
 
 
 class _LeastSquaresEvaluator:

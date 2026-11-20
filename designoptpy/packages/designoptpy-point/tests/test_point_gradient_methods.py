@@ -24,7 +24,7 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import LocalOptions, OptimizationProblem
+from designoptpy.point import LocalOptions, OptimizationProblem, objective_change_within_tolerance
 from designoptpy.point.line_search import backtracking_search
 from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
@@ -32,6 +32,10 @@ from designoptpy.point.methods.conjugate_gradient import (
 )
 from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.sequential_linear_programming import (
+    SlpOptions,
+    sequential_linear_programming,
+)
 from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.problem import Bounds, NonlinearConstraints
 from designoptpy.point.results import (
@@ -1780,3 +1784,194 @@ def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> 
         / float(second.gradient @ second.search_direction)
     )
     assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)
+
+
+_REALMAX = float(np.finfo(np.float64).max)
+
+# (previous, current, absolute tolerance, relative tolerance, expected decision)
+_OBJECTIVE_CHANGE_CASES: tuple[tuple[float, float, float, float, bool], ...] = (
+    (1e6 + 5e-7, 1e6, 1e-6, 0.0, True),
+    (1e6 + 0.5, 1e6, 1e-6, 0.0, False),
+    (0.0, 0.02, 0.03, 0.0, True),
+    (np.inf, 0.0, 1e-6, 0.0, False),
+    (np.nan, 0.0, 1e-6, 0.0, False),
+    (0.0, 0.0, 0.0, 0.0, True),
+    (1.0, 3.0, 0.5, 0.5, True),
+    (1.0, 3.0, 0.25, 0.5, False),
+    (-_REALMAX, _REALMAX, 0.0, 1.1, False),
+    (-_REALMAX, _REALMAX, 0.0, 2.0, True),
+    (-_REALMAX, _REALMAX, _REALMAX, 0.5, False),
+    (-_REALMAX, _REALMAX, _REALMAX, 1.0, True),
+    (-_REALMAX, _REALMAX, 1e-6, 0.0, False),
+    *((scale * 100.0, scale * 99.95, 0.0, 0.001, True) for scale in (1e-12, 1.0, 1e12)),
+    *((scale * 100.0, scale * 99.0, 0.0, 0.001, False) for scale in (1e-12, 1.0, 1e12)),
+)
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "absolute", "relative", "expected"), _OBJECTIVE_CHANGE_CASES
+)
+def test_objective_change_criterion_combines_absolute_and_relative_tolerances(
+    previous: float, current: float, absolute: float, relative: float, expected: bool
+) -> None:
+    """The objective-change criterion returns the reference decision in both input orders.
+
+    Parameters
+    ----------
+    previous, current : float
+        Two successive objective values, also NaN, infinity, and the float64 maximum.
+    absolute, relative : float
+        Absolute and relative tolerances of the case.
+    expected : bool
+        Decision of ``|c - p| <= a + r * max(|c|, |p|)`` in exact arithmetic; False for a NaN
+        or infinite value.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For ``1`` and ``3`` with ``a = r = 0.5`` the allowance equals the change ``2``, so equality
+    passes. Opposite values at the float64 limit have the exact change ``2 * realmax``; the
+    scaled rule compares ``2`` with ``a / realmax + r``, so ``r = 1.1`` fails and ``r = 2``
+    passes. With ``r = 0`` the plain difference overflows to infinity, which exceeds every finite
+    tolerance. The scaled cases give the same decision at every positive scale.
+
+    Regression: a wrong scaled comparison, a false stop through ``inf <= inf``, or a default that
+    silently becomes relative.
+    """
+    for first, second in ((previous, current), (current, previous)):
+        decision = objective_change_within_tolerance(
+            first, second, absolute_tolerance=absolute, relative_tolerance=relative
+        )
+        assert decision is expected
+
+
+@pytest.mark.parametrize("name", ["absolute_tolerance", "relative_tolerance"])
+@pytest.mark.parametrize("value", [-1.0, np.nan, np.inf])
+def test_objective_change_criterion_rejects_invalid_tolerances(name: str, value: float) -> None:
+    """A negative, NaN, or infinite tolerance raises ValueError that names the tolerance.
+
+    Parameters
+    ----------
+    name : str
+        Keyword of the tolerance under test.
+    value : float
+        Invalid tolerance value.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A negative tolerance can never pass and an infinite one always passes, so both make the
+    stop rule meaningless. The check runs before the observations are read.
+
+    Regression: a tolerance that can never pass or always passes is accepted silently.
+    """
+    with pytest.raises(ValueError, match=f"{name} must be finite and nonnegative"):
+        objective_change_within_tolerance(1.0, 1.0, **{name: value})
+
+
+def test_relative_objective_tolerance_two_stops_after_the_first_step() -> None:
+    """A relative objective tolerance of two stops a local and a constrained run after one step.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    ``|c - p| <= |c| + |p| <= 2 * max(|c|, |p|)`` holds for every pair of values, so a relative
+    tolerance of two stops each run at its first comparison. Steepest descent then runs its
+    stationarity pass at a design that is not stationary and reports STALLED; the default run
+    takes six iterations. Sequential linear programming stops at its first design, which is not
+    yet the minimizer ``x = 2``, so the final check fails; the default run converges in seven
+    iterations.
+
+    Regression: the option is not wired into the local or constrained stop rules.
+    """
+    local_problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 10.0 * (x[:, 1] + 2.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+    default_local = steepest_descent(local_problem)
+    relative_local = steepest_descent(
+        local_problem, options=LocalOptions(objective_relative_tolerance=2.0)
+    )
+    assert default_local.n_iterations == 6
+    assert relative_local.n_iterations == 1
+    assert relative_local.status is OptimizationStatus.STALLED
+
+    constrained_problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 2.0) ** 2,
+        initial_design=[0.0],
+        lower=[-5.0],
+        upper=[5.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] - 10.0),
+    )
+    default_slp = sequential_linear_programming(constrained_problem)
+    relative_slp = sequential_linear_programming(
+        constrained_problem, options=SlpOptions(objective_relative_tolerance=2.0)
+    )
+    assert default_slp.n_iterations == 7 and default_slp.success
+    assert relative_slp.n_iterations == 1
+    assert relative_slp.success is False
+
+
+def test_final_projected_gradient_norm_belongs_to_the_returned_design() -> None:
+    """The final projected-gradient norm is reported only for the returned design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Steepest descent on ``(x - 1)**2`` converges, so its last gradient belongs to the returned
+    design and its norm passes the stationarity test. With one permitted iteration and
+    ``objective_tolerance=0`` the run on ``(x0 - 1)**2 + 10 (x1 + 2)**2`` ends with
+    MAX_ITERATIONS after a moving step and no new gradient, so the norm is unavailable. Thin
+    history and no retained derivatives or line searches give the same norm as the default run.
+
+    Regression: a stale norm reported for a moved design, or a norm that depends on retention.
+    """
+    one_variable = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2, initial_design=[0.0], lower=[-2.0], upper=[2.0]
+    )
+    converged = steepest_descent(one_variable)
+    assert converged.status is OptimizationStatus.CONVERGED
+    assert converged.projected_gradient_norm is not None
+    assert converged.projected_gradient_norm <= 1e-6
+
+    two_variables = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 10.0 * (x[:, 1] + 2.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+    moved = steepest_descent(
+        two_variables, options=LocalOptions(max_iterations=1, objective_tolerance=0.0)
+    )
+    assert moved.status is OptimizationStatus.MAX_ITERATIONS
+    assert moved.projected_gradient_norm is None
+
+    default = steepest_descent(two_variables)
+    lean = steepest_descent(
+        two_variables,
+        options=LocalOptions(history_limit=1, retain_derivatives=False, retain_line_search=False),
+    )
+    assert default.projected_gradient_norm is not None
+    assert lean.projected_gradient_norm == default.projected_gradient_norm

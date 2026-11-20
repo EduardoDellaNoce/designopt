@@ -15,9 +15,11 @@ from designoptpy.point.coefficients import (
     extract_program_coefficients_symbolic,
 )
 from designoptpy.point.differentiation import (
+    BfgsInverseUpdateRecord,
     BfgsUpdateRecord,
     DerivativePolicy,
     bfgs_inverse_update,
+    bfgs_inverse_update_with_record,
     damped_bfgs_hessian_update,
     finite_difference_gradient,
     finite_difference_gradient_and_hessian,
@@ -50,6 +52,7 @@ from designoptpy.point.line_search import (
     backtracking_search,
     golden_section_search,
 )
+from designoptpy.point.methods._gradient import objective_change_within_tolerance
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticOptimalityCertificate,
@@ -108,6 +111,7 @@ from designoptpy.point.methods.genetic_algorithm import (
 from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
     LevenbergMarquardtOptions,
+    LevenbergMarquardtResult,
     levenberg_marquardt,
 )
 from designoptpy.point.methods.limited_memory_bfgs import (
@@ -177,6 +181,7 @@ from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.methods.trust_region import (
     TrustRegionIteration,
     TrustRegionOptions,
+    TrustRegionResult,
     trust_region,
 )
 from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
@@ -239,6 +244,7 @@ __all__ = [
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
+    "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
     "Bounds",
     "CoefficientProbeOptions",
@@ -272,6 +278,7 @@ __all__ = [
     "LeastSquaresResult",
     "LevenbergMarquardtIteration",
     "LevenbergMarquardtOptions",
+    "LevenbergMarquardtResult",
     "LimitedMemoryBFGSIteration",
     "LimitedMemoryBFGSOptions",
     "LineSearchResult",
@@ -324,6 +331,7 @@ __all__ = [
     "SurrogateModel",
     "TrustRegionIteration",
     "TrustRegionOptions",
+    "TrustRegionResult",
     "absolute_move_limits",
     "arithmetic_crossover",
     "augmented_lagrangian",
@@ -331,6 +339,7 @@ __all__ = [
     "bayesian_optimization",
     "best_objective_change",
     "bfgs_inverse_update",
+    "bfgs_inverse_update_with_record",
     "boundary_mutation",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
@@ -365,6 +374,7 @@ __all__ = [
     "normalize_constraint_matrix",
     "normalized_fitness",
     "objective_base_terms",
+    "objective_change_within_tolerance",
     "optimization_linear_programming",
     "optimization_quadratic_programming",
     "optimize_performance_score",

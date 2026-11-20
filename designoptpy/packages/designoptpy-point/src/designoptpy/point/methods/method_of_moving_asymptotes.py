@@ -284,6 +284,12 @@ class MmaOptions(ImmutableArrayRecord):
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance.
+    objective_relative_tolerance : float
+        Finite nonnegative relative partner of ``tolerance``, default 0. The default rule stops
+        when the objective change is at most
+        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
+        absolute rule bit for bit. A custom ``convergence_function`` receives only ``tolerance``.
     initial_asymptote_fraction : float
         Initial distance of the moving asymptotes from the current design
         point, as a fraction of the variable's bounded range.
@@ -350,6 +356,7 @@ class MmaOptions(ImmutableArrayRecord):
     retain_derivatives: bool = True
     max_iterations: int = 1000
     tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     initial_asymptote_fraction: float = 1.0
     asymptote_update: float = 0.7
     asymptote_relaxation_exponent: float = 0.5
@@ -410,6 +417,10 @@ class MmaOptions(ImmutableArrayRecord):
         validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", minimum=1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         if self.initial_asymptote_fraction <= 0.0 or not np.isfinite(
             self.initial_asymptote_fraction
         ):
@@ -724,6 +735,7 @@ def method_of_moving_asymptotes(
                     options.tolerance,
                     convergence_function,
                     require_feasible=False,
+                    relative_tolerance=options.objective_relative_tolerance,
                 )
                 fixed_record = MmaIteration(
                     iteration=iteration,
@@ -925,6 +937,7 @@ def method_of_moving_asymptotes(
                 options.tolerance,
                 convergence_function,
                 require_feasible=True,
+                relative_tolerance=options.objective_relative_tolerance,
             )
             previous_two, previous_one = previous_one, current
             current, current_objective_value, current_constraints = (

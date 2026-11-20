@@ -216,7 +216,13 @@ Stationarity test:
 
 Objective-change stop rule:
 
-- The solvers also stop when the objective changes by at most `LocalOptions.objective_tolerance` (default `1e-6`).
+- The solvers also stop when the objective change between accepted designs is at most `objective_tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)`.
+  The defaults are `LocalOptions.objective_tolerance=1e-6` and `LocalOptions.objective_relative_tolerance=0`, the absolute rule.
+- `objective_change_within_tolerance(previous, current, absolute_tolerance=..., relative_tolerance=...)` is this rule.
+  With a positive relative tolerance it divides both sides by `max(|f_previous|, |f_current|)`, so values near the float64 limit cannot give `inf <= inf`, a false stop.
+  With `objective_tolerance=0` and a positive relative tolerance, a positive rescaling of the objective does not change the decision.
+  A NaN or infinite value never passes. SLP, SQP, MMA, and `penalty_barrier` apply the same rule with their `tolerance` and `objective_relative_tolerance`.
+  A custom `convergence_function` replaces the rule and receives no relative tolerance.
 - A small change measures progress only. The next pass computes the gradient at the accepted design, and the stationarity test decides: `CONVERGED`, otherwise `STALLED`, which is not a success.
 - This pass runs also after the last permitted iteration.
 - `trust_region` and `limited_memory_bfgs` use the same projected-gradient test, at the initial design and after each accepted step, also after the last permitted iteration.
@@ -232,6 +238,10 @@ Direction and curvature:
 - Quasi-Newton and modified Newton solve their curvature system on the free coordinates only, with the active coordinates fixed. This is the projected-Newton step.
 - Modified Newton adds the smallest tried multiple of the identity that makes the free Hessian block positive definite (Nocedal and Wright, Algorithm 3.3).
   `NewtonIteration.hessian_shift` records it.
+- `bfgs_inverse_update_with_record(H, s, y, include_terms=False)` returns the next inverse-Hessian approximation with a `BfgsInverseUpdateRecord`: `applied`, `curvature` (`y @ s`), `curvature_threshold` (`t * (norm(y) * norm(s))`), and `skip_reason`.
+  The checks run in this order: `"no-change"` (s or y is zero), `"nonfinite"` (the curvature overflows), `"curvature"` (`not curvature > curvature_threshold`, also for a NaN threshold), and `"nonfinite"` (the updated matrix is not finite).
+  With `include_terms=True` the record keeps `first_term` (H), `second_term` (`c * outer(u, s)`), and `third_term` (`outer(u, Hy) + outer(Hy, u)`), with `u = s / (y @ s)` and `c = 1 + (y @ H @ y) / (y @ s)`; the update is `first_term + second_term - third_term`.
+  The terms are `None` when the update arithmetic did not run. `bfgs_inverse_update` returns the same matrix and `record.applied`.
 
 Descent fallback:
 
@@ -280,6 +290,10 @@ Bounds in `trust_region`:
 Shared behavior:
 
 - When the evaluation budget denies a callback batch, both methods return the last accepted design with `MAX_EVALUATIONS`.
+- Both methods evaluate the gradient right after an accepted step, so `projected_gradient_norm` also has a value after `MAX_ITERATIONS`.
+  `limited_memory_bfgs` also reports it after `STOPPED`; `trust_region` stops before that gradient, so a stop after an accepted trial gives `None`.
+- `trust_region` returns `TrustRegionResult`. Its `final_radius` is the radius of the next trial: `initial_radius` when no trial completed, else `next_trust_radius` of the last completed trial, also after `STOPPED` and after the radius fell below `minimum_radius`.
+  `return_best_feasible=True` keeps it, because it describes the solver run.
 - Direction normalization scales components before it computes their norm. This prevents finite tiny or large gradients from disappearing through norm arithmetic.
 - If an accepted step cannot change the represented coordinates, steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS return `NO_REPRESENTABLE_PROGRESS`.
 - A zero projected gradient at an exact stationary or bounded minimum remains a successful stop.
@@ -347,7 +361,12 @@ Augmented Lagrangian checks:
   Increasing `c` strengthens barriers and weakens penalties. Zero disables both additions.
 - Barrier mode (`barrier=True`) requires a base optimizer with `supports_infinite_objective = True`.
   `differential_evolution` and `genetic_algorithm` set this attribute. A wrapper, such as `functools.partial`, must set it itself.
-- `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `PenaltyOptions.barrier_function` (default `logarithmic_barrier`; `inverse_barrier` is the other provided barrier) select the inequality term. Equalities keep the squared penalty in both modes.
+- `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `PenaltyOptions.barrier_function` (default `logarithmic_barrier`; `inverse_barrier` is the other provided barrier) select the inequality term.
+- `PenaltyOptions.equality_penalty_function` (default `squared_equality_penalty`, `h**2`) is the equality penalty `P_e` of both modes: the merit adds `sum(P_e(h)) / c`.
+  It returns nonnegative values or positive infinity with the residual shape. A function that returns zeros removes the equality term.
+- `penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+  Each subproblem policy keeps the zero defaults of `EvaluationOptions.inequality_lagrange`, `equality_lagrange`, `inequality_merit_weight`, and `equality_merit_weight`.
+  This omission is deliberate: a penalty continuation with fixed multipliers duplicates `augmented_lagrangian`, which updates its multipliers.
 - `penalty_barrier` builds each subproblem objective with this evaluator, `EvaluationOptions(penalty_constant=factor, ...)`.
 - `PenaltyOptions.rng` (default seed `0`) makes one generator per outer invocation for the default inner `differential_evolution`.
   A rerun therefore repeats, and successive subproblems still draw different populations. Another `base_optimizer` owns its randomness.
@@ -731,6 +750,12 @@ Stationarity test of both methods:
 - Gauss-Newton accepts an Armijo trial also at an equal cost, as `backtracking_search` does. The stationarity test still decides success.
 - A rejected search stops with `NO_FEASIBLE_STEP`. An accepted step that cannot change the stored design stops with `NO_REPRESENTABLE_PROGRESS`.
 
+Final-design diagnostics, independent of history retention:
+
+- `LeastSquaresResult.gradient_norm` is the projected-gradient norm of the last stationarity test when that test ran at the returned design, and `None` otherwise, for example after `MAX_ITERATIONS` that follows an accepted step.
+- `levenberg_marquardt` returns `LevenbergMarquardtResult`. Its `final_damping` is the damping of the next trial: `initial_damping` when no trial completed, else `next_damping` of the last completed trial, also after `STOPPED`.
+  A trial rejected at `maximum_damping` gives `maximum_damping`. A budget denial or a numerical stop inside a trial keeps the `next_damping` of the previous trial.
+
 ## Workflow options of solve
 
 Four independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
@@ -803,9 +828,9 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Method or setting | Options and defaults |
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
-| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
-| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
-| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
+| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives with `tolerance` (`1e-6`) and `relative_tolerance` (`0`) |
+| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=..., retain_history=True)`, `BacktrackingOptions(initial_step=1.0, retain_history=True)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
+| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
 | Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
 | Finite-difference work | `evaluation_batch_size=1` (one probe row per objective call), `first_derivative_stencil` (`"three-point"`), `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points` (None: nominal stencils), `use_relative_step_size=True`, `two_probe_mixed_derivatives=False`, `hessian_from_gradient=False`, `adaptive_initial_step=False`, `inverse_update_form` (`"product"`); see [Finite-difference derivatives](#finite-difference-derivatives) |
@@ -825,10 +850,10 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
 | Python simplex | `SimplexOptions` `max_iterations` (`100` total pivots), `tolerance` (`1e-10`), `pivot_rule` (`"dantzig"`), `retain_tableau` (`True`), `history_limit` (`None` keeps every pivot record; `0` keeps none) |
-| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
-| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`), `retain_inner_results` (`True`; also `AugmentedLagrangianOptions`) |
+| Sequential linear programming (SLP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Sequential quadratic programming (SQP) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Method of moving asymptotes (MMA) | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Penalty and barrier | `tolerance` (`1e-6`), `objective_relative_tolerance` (`0`), `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `equality_penalty_function` (`squared_equality_penalty`), `duality_gap_tolerance` (`1e-6`), `retain_inner_results` (`True`; also `AugmentedLagrangianOptions`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 
@@ -1239,6 +1264,10 @@ It holds the one-based `iteration` and the current and previous best candidate, 
 A previous state is `None` when it is unavailable.
 `population_objective_range` compares the largest and smallest current objectives.
 `best_objective_change` compares the best objectives of successive generations.
+It passes when `|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)`, with the defaults `tolerance=1e-6` and `relative_tolerance=0` (the absolute rule); this is the rule of `objective_change_within_tolerance`.
+Select a relative test with `convergence_function=best_objective_change` and `convergence_options={"tolerance": 0.0, "relative_tolerance": 1e-8}`.
+Pass the tolerances through `convergence_options`, because a `functools.partial` wrapper is not the supported criterion that `skip_infeasible_objectives` requires.
+The default criterion of a one-member population keeps its absolute rule.
 A supplied criterion replaces the default objective-range test, so `population_tolerance` is not used.
 Under `constraint_selection="feasible-first"`, a true value of the criterion counts only when every member is feasible.
 
@@ -1565,7 +1594,13 @@ Bounds:
 Rejected steps:
 
 - If a search rejects its step, it returns step zero with `converged=False`.
-- `last_rejected_trial` separately keeps the last evaluated rejected design and value.
+- `last_rejected_trial` separately keeps the last evaluated rejected design and value. `accepted_trial` keeps the accepted trial of an accepted search.
+- `n_evaluations` counts the objective calls of a built-in search: the start when `starting_value` is not supplied, every trial, and the finite-difference probes of backtracking.
+- `GoldenSectionOptions(retain_history=False)` and `BacktrackingOptions(retain_history=False)` (default True) return `iterations == ()`.
+  The steps, decisions, calls, `accepted_trial`, `last_rejected_trial`, and `n_evaluations` stay the same.
+  Passed to a solver through `LocalOptions.line_search` or `SqpOptions.line_search_options`, the switch keeps the solver path and counts and only empties the retained traces.
+  `plot_line_search` then shows only the selected step, and `plot_point_line_search_progress` raises `ValueError` for such an iteration.
+- Both searches also accept an `ObjectiveEvaluator` in place of the scalar callback. An accepted search then returns the decomposition record of its accepted design in `accepted_evaluation`, with the raw objective and the constraint values observed with it.
 - On a zero-length golden-section line (`maximum_step=0` after the bound reduction, or a zero direction), the start is the only admissible point.
   The search evaluates no trial, and `last_rejected_trial` is the start record at step zero, so a solver reports no descent.
 - The unchanged design is a no-motion fallback. It does not satisfy the failed search criterion. Plots label that point as a fallback without changing the zero step.
@@ -1660,6 +1695,14 @@ A method whose own convergence test is a stall test reports that test as `CONVER
 - `sequential_quadratic_programming`: the quadratic subproblem was infeasible, the merit line search rejected its step, or a zero step did not converge.
 - `bayesian_optimization`: the acquisition returned no unevaluated design. That iteration counts in `n_iterations` and keeps a record without evaluated points.
 - `scipy_minimize` with SLSQP: SciPy exit mode 8, a positive directional derivative in its line search.
+
+Final-design diagnostics of the local derivative methods do not depend on history retention:
+
+- `GradientOptimizationResult.projected_gradient_norm` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, `limited_memory_bfgs`, `trust_region`) and `LeastSquaresResult.gradient_norm` (`gauss_newton`, `levenberg_marquardt`) hold the infinity norm of the projected gradient at the returned design, the stationarity measure.
+  They are `None` when the solver computed no gradient at exactly that design, for example after `MAX_ITERATIONS` that follows a moving step, or after a denied initial evaluation.
+  `CONVERGED` and `STALLED` always have a value. `return_best_feasible=True` sets the field of a selected earlier design to `None`.
+- `trust_region` returns a `TrustRegionResult` with `final_radius`, the radius of the next trial (see [Trust region and limited-memory BFGS](#trust-region-and-limited-memory-bfgs)).
+- `levenberg_marquardt` returns a `LevenbergMarquardtResult` with `final_damping`, the damping of the next trial (see [Least-squares problems](#least-squares-problems)).
 
 `scipy_minimize` translates the numeric SciPy status code of each method, not its message text.
 A SciPy work limit gives `MAX_ITERATIONS` or `MAX_EVALUATIONS`, so `budget_exhausted` is `True`:
@@ -2006,6 +2049,7 @@ Omitted evidence and constraint plots:
 - [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions` and `verify_constrained_stationarity`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
+  It also defines the objective-change stop rule `objective_change_within_tolerance`, which the package root exports and the local, constrained, and population criteria share.
   Plotting uses its own package.
 
 `benchmarks.BenchmarkDefinition` keeps each experiment's regime, output labels, and units with its formula.

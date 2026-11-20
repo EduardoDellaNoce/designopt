@@ -13,6 +13,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from typing import NoReturn
 
@@ -33,6 +34,7 @@ from designoptpy.point.differentiation import (
     TWO_POINT_GRADIENT_STEP,
     DerivativePolicy,
     bfgs_inverse_update,
+    bfgs_inverse_update_with_record,
     damped_bfgs_hessian_update,
     finite_difference_gradient,
     finite_difference_gradient_and_hessian,
@@ -1386,6 +1388,117 @@ def test_bfgs_inverse_update_never_applies_an_infinite_matrix(
         assert matrix[0, 0] == pytest.approx(displacement / change, rel=1e-12)
     else:
         assert_allclose(matrix, np.eye(2), atol=0.0)
+
+
+@pytest.mark.parametrize(
+    ("step", "change", "tolerance", "reason", "curvature", "threshold"),
+    [
+        ((1.0, 0.0), (2.0, 0.0), 1e-12, None, 2.0, 2e-12),
+        ((1.0, 0.0), (1.0, 1.0), 0.5, None, 1.0, 0.5 * np.sqrt(2.0)),
+        ((0.0, 0.0), (1.0, 1.0), 1e-12, "no-change", 0.0, 0.0),
+        ((1.0, 0.0), (0.0, 0.0), 1e-12, "no-change", 0.0, 0.0),
+        ((1.0, 0.0), (-1.0, 0.0), 1e-12, "curvature", -1.0, 1e-12),
+        ((1.0, 0.0), (1.0, 1.0), 0.8, "curvature", 1.0, 0.8 * np.sqrt(2.0)),
+        ((1e200, 0.0), (1e200, 0.0), 1e-12, "nonfinite", np.inf, np.inf),
+        ((1e150, 0.0), (1e-160, 0.0), 1e-12, "nonfinite", 1e-10, 1e-22),
+        ((1e200, 0.0), (0.0, 1e200), 0.0, "curvature", 0.0, np.nan),
+    ],
+)
+def test_bfgs_inverse_update_record_names_the_skip_reason(
+    step: tuple[float, float],
+    change: tuple[float, float],
+    tolerance: float,
+    reason: str | None,
+    curvature: float,
+    threshold: float,
+) -> None:
+    """The inverse-update record names the first failed check and keeps its evidence.
+
+    Parameters
+    ----------
+    step, change : tuple[float, float]
+        Design change s and gradient change y.
+    tolerance : float
+        Relative curvature tolerance t.
+    reason : str | None
+        Expected skip reason; None for an applied update.
+    curvature, threshold : float
+        Expected ``y @ s`` and ``t * (norm(y) * norm(s))``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The matrix is ``H = I``. A zero s or y gives ``"no-change"``. ``y @ s = -1`` and
+    ``y @ s = 1 <= 0.8 * sqrt(2)`` fail the curvature test. ``s = y = (1e200, 0)`` overflows the
+    curvature to infinity, an arithmetic failure that the record names ``"nonfinite"`` before
+    the curvature test. ``s = (1e150, 0)`` and ``y = (1e-160, 0)`` pass the curvature test, but the
+    update entry ``1e310`` overflows, so the symmetrized matrix is not finite. For
+    ``s = (1e200, 0)``, ``y = (0, 1e200)``, and ``t = 0`` the product of the norms overflows and
+    ``0 * inf`` gives a NaN threshold; the update is skipped as ``"curvature"``. Every skip
+    returns an unchanged copy of H, and :func:`bfgs_inverse_update` returns the same matrix and
+    flag.
+
+    Regression: a skipped update without a truthful reason.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        matrix, record = bfgs_inverse_update_with_record(
+            np.eye(2), step, change, curvature_tolerance=tolerance
+        )
+    assert record.skip_reason == reason
+    assert record.applied is (reason is None)
+    assert record.curvature == pytest.approx(curvature, rel=1e-12)
+    assert record.curvature_threshold == pytest.approx(threshold, rel=1e-12, nan_ok=True)
+    flag_matrix, flag = bfgs_inverse_update(np.eye(2), step, change, curvature_tolerance=tolerance)
+    assert flag is record.applied
+    assert np.array_equal(flag_matrix, matrix)
+    if reason is not None:
+        assert np.array_equal(matrix, np.eye(2))
+        assert record.first_term is None
+
+
+def test_bfgs_inverse_update_terms_rebuild_the_rank_two_update() -> None:
+    """The recorded terms rebuild the rank-two update, and they are absent unless requested.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For ``H = I``, ``s = (1, 0)``, and ``y = (2, 1)`` the curvature is two, so ``u = (0.5, 0)``,
+    ``H y = (2, 1)``, and ``c = 1 + 5 / 2 = 3.5``. The second term is
+    ``c * outer(u, s) = [[1.75, 0], [0, 0]]``, the third ``outer(u, Hy) + outer(Hy, u) =
+    [[2, 0.5], [0.5, 0]]``, and ``H - third + second = [[0.75, -0.5], [-0.5, 1]]``, which is
+    already symmetric. Every value is a binary fraction, so the comparison is exact.
+
+    Regression: wrong or always-allocated term breakdown.
+    """
+    matrix, record = bfgs_inverse_update_with_record(
+        np.eye(2), [1.0, 0.0], [2.0, 1.0], form="rank-two", include_terms=True
+    )
+    assert record.first_term is not None
+    assert record.second_term is not None
+    assert record.third_term is not None
+    rebuilt = record.first_term - record.third_term + record.second_term
+    assert np.array_equal(0.5 * rebuilt + 0.5 * rebuilt.T, matrix)
+    assert np.array_equal(matrix, [[0.75, -0.5], [-0.5, 1.0]])
+    assert np.array_equal(record.second_term, [[1.75, 0.0], [0.0, 0.0]])
+    assert np.array_equal(record.third_term, [[2.0, 0.5], [0.5, 0.0]])
+    _, without_terms = bfgs_inverse_update_with_record(
+        np.eye(2), [1.0, 0.0], [2.0, 1.0], form="rank-two"
+    )
+    assert without_terms.applied
+    assert without_terms.first_term is None
+    assert without_terms.second_term is None
+    assert without_terms.third_term is None
 
 
 def test_negligible_step_uses_the_rounding_scale_of_each_coordinate() -> None:

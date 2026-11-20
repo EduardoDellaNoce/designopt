@@ -1154,6 +1154,65 @@ def test_penalty_factor_update_has_the_analytic_value() -> None:
     assert penalty_factor_update(10.0, 5.0, 4) == pytest.approx(2.5, abs=1e-12)
 
 
+@pytest.mark.parametrize("barrier", [False, True])
+def test_penalty_equality_function_replaces_the_squared_equality_penalty(barrier: bool) -> None:
+    """A custom equality penalty changes the subproblem of both penalty and barrier mode.
+
+    Parameters
+    ----------
+    barrier : bool
+        True runs barrier mode, False penalty mode.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem minimizes ``(x - 2)**2`` subject to ``x - 1 = 0`` from ``x = 0`` with factor
+    ``0.5`` and one outer iteration. With ``P_e(h) = h**4`` the subproblem
+    ``(x - 2)**2 + 2 (x - 1)**4`` has its minimum at ``x = 1.5`` with value ``0.375``. The
+    default ``h**2`` gives ``(x - 2)**2 + 2 (x - 1)**2``, minimum ``x = 4/3``, value ``2/3``.
+    The problem has no inequality, so barrier mode builds the same subproblem. Barrier mode
+    needs a base optimizer that declares ``supports_infinite_objective``, so the test marks a
+    ``functools.partial`` wrapper of quasi-Newton.
+
+    Regression: the equality penalty stays squared when a custom function is supplied.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 2.0) ** 2,
+        initial_design=[0.0],
+        lower=[-5.0],
+        upper=[5.0],
+        constraints=NonlinearConstraints(equality=lambda x: x[:, :1] - 1.0),
+    )
+    base_optimizer = partial(quasi_newton)
+    base_optimizer.supports_infinite_objective = True  # type: ignore[attr-defined]
+    cases = (
+        (PenaltyOptions(initial_penalty_factor=0.5, max_iterations=1), 4.0 / 3.0, 2.0 / 3.0),
+        (
+            PenaltyOptions(
+                initial_penalty_factor=0.5,
+                max_iterations=1,
+                equality_penalty_function=lambda h: h**4,
+            ),
+            1.5,
+            0.375,
+        ),
+    )
+    for options, point, inner_value in cases:
+        result = penalty_barrier(
+            problem, base_optimizer=base_optimizer, options=options, barrier=barrier
+        )
+        assert_allclose(result.history[0].point, [point], atol=1e-4)
+        assert result.history[0].inner_result.objective_value == pytest.approx(
+            inner_value, abs=1e-6
+        )
+    with pytest.raises(TypeError, match="equality_penalty_function"):
+        PenaltyOptions(equality_penalty_function=1.0)  # type: ignore[arg-type]
+
+
 def test_stationarity_check_keeps_the_stricter_tolerance_of_combined_sources() -> None:
     """A loose nonlinear source cannot certify a design that a strict linear row
     rejects.

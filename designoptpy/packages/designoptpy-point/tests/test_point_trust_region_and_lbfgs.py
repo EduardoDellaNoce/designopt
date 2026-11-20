@@ -1277,3 +1277,83 @@ def test_trust_region_retain_derivatives_drops_only_the_record_matrices() -> Non
     for record in lean.history:
         assert record.hessian.shape == (0, 0)
         assert record.gradient.size == record.search_direction.size == 0
+
+
+def _shifted_quadratic() -> OptimizationProblem:
+    """Return the quadratic ``(x0 - 1)**2 + 10 (x1 + 2)**2`` on ``[-5, 5]**2`` from the origin.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    OptimizationProblem
+        Bound-only problem with the interior minimizer ``(1, -2)``.
+    """
+    return OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 10.0 * (x[:, 1] + 2.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+
+
+def test_lbfgs_reports_the_projected_gradient_norm_of_the_accepted_design() -> None:
+    """Limited-memory BFGS reports the norm that it computed at its accepted design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The method evaluates the gradient right after each accepted step, so a run that ends with
+    MAX_ITERATIONS after one moving step still knows the stationarity measure of its design.
+    The first step from the origin does not reach the minimizer, so the norm is positive.
+
+    Regression: L-BFGS drops its known norm.
+    """
+    result = limited_memory_bfgs(
+        _shifted_quadratic(), options=LimitedMemoryBFGSOptions(max_iterations=1)
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.projected_gradient_norm is not None
+    assert result.projected_gradient_norm > 0.0
+
+
+def test_trust_region_reports_the_radius_of_the_next_trial() -> None:
+    """The trust-region result keeps the next radius independent of history and stop requests.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    ``final_radius`` is ``next_trust_radius`` of the last completed trial. Without a trial
+    (``max_iterations=0``) it is ``initial_radius``. A one-record history gives the same value,
+    and a stop request after the first trial reports that trial's updated radius, not the radius
+    that generated it. The stopped trial was accepted, so its design has no new gradient and the
+    final projected-gradient norm is unavailable.
+
+    Regression: the radius exists only in retained records.
+    """
+    problem = _shifted_quadratic()
+    full = trust_region(problem)
+    assert full.final_radius == full.history[-1].next_trust_radius
+    assert full.projected_gradient_norm is not None
+    initial = trust_region(problem, options=TrustRegionOptions(max_iterations=0))
+    assert initial.final_radius == TrustRegionOptions().initial_radius
+    short = trust_region(problem, options=TrustRegionOptions(history_limit=1))
+    assert short.final_radius == full.final_radius
+    stopped = trust_region(problem, options=TrustRegionOptions(stop_callback=lambda _: True))
+    assert stopped.status is OptimizationStatus.STOPPED
+    assert stopped.final_radius == stopped.history[-1].next_trust_radius
+    assert stopped.final_radius != stopped.history[-1].trust_radius
+    assert stopped.history[-1].step_accepted
+    assert stopped.projected_gradient_norm is None

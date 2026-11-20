@@ -207,9 +207,31 @@ class LevenbergMarquardtIteration(GradientIteration):
     jacobian_record: DerivativeResult | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class LevenbergMarquardtResult(LeastSquaresResult):
+    """Result of :func:`levenberg_marquardt` with the damping of its next trial.
+
+    Attributes
+    ----------
+    final_damping : float
+        Damping of the next trial: ``initial_damping`` when no trial completed, else
+        ``next_damping`` of the last completed trial, also after STOPPED. A trial rejected at
+        ``maximum_damping`` has ``next_damping == maximum_damping``. A budget denial or a
+        numerical stop inside a trial keeps the current damping, which is the ``next_damping``
+        of the previous trial. Independent of history retention.
+
+    Notes
+    -----
+    A separate result type keeps the damping off :class:`LeastSquaresResult`, where it would be a
+    constant field for Gauss-Newton.
+    """
+
+    final_damping: float
+
+
 def levenberg_marquardt(
     problem: LeastSquaresProblem, *, options: LevenbergMarquardtOptions | None = None
-) -> LeastSquaresResult:
+) -> LevenbergMarquardtResult:
     """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
 
     The method uses the supplied options or their defaults and the problem's analytic or
@@ -242,13 +264,14 @@ def levenberg_marquardt(
 
     Returns
     -------
-    LeastSquaresResult
+    LevenbergMarquardtResult
         Residual vector and half-squared cost, callback counts, elapsed time, and read-only
         model-agreement records for all retained accepted or rejected attempts. Status
         ``CONVERGED`` (the only success), ``STALLED``, ``NO_FEASIBLE_STEP``, ``MAX_ITERATIONS``,
         ``MAX_EVALUATIONS`` (a denied residual row; the last accepted design and its residuals
         stay, and a denied initial evaluation gives objective NaN and ``final_residuals=None``),
-        ``STOPPED``, or ``NUMERICAL_ERROR``.
+        ``STOPPED``, or ``NUMERICAL_ERROR``. ``final_damping`` is the damping of the next trial,
+        and ``gradient_norm`` the stationarity measure at ``point`` or None.
 
     Raises
     ------
@@ -282,6 +305,8 @@ def levenberg_marquardt(
     gradient = np.zeros(current.size)
     blocked = np.zeros(current.size, dtype=bool)
     gradient_norm = np.inf
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stationarity_scale: float | None = None
     stagnant = False
     try:
@@ -305,6 +330,7 @@ def levenberg_marquardt(
                     break
                 projected_gradient, blocked = _projected_gradient(gradient, current, bounds)
                 gradient_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
+                final_norm = gradient_norm
                 if stationarity_scale is None:
                     stationarity_scale = max(1.0, gradient_norm)
             jacobian = linearized_jacobian
@@ -403,7 +429,10 @@ def levenberg_marquardt(
                 residuals = trial_residuals
                 linearized_jacobian = None
                 factorization = None
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
+                # The completed trial fixed the damping of the next trial; report that one.
+                damping = next_damping
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
                 break
             # A small step detects lost progress; the next pass decides convergence.
@@ -419,7 +448,7 @@ def levenberg_marquardt(
         # A budget stop is a normal termination at the last accepted design.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
-    return LeastSquaresResult(
+    return LevenbergMarquardtResult(
         problem=problem.to_optimization_problem(),
         least_squares_problem=problem,
         point=current,
@@ -434,6 +463,8 @@ def levenberg_marquardt(
         counts=evaluator.counts(),
         history=tuple(history),
         elapsed_seconds=perf_counter() - started,
+        gradient_norm=final_norm,
+        final_damping=damping,
     )
 
 

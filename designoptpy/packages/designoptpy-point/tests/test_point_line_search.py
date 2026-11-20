@@ -24,6 +24,10 @@ from designoptpy.point import (
     BacktrackingOptions,
     Bounds,
     GoldenSectionOptions,
+    LineSearchResult,
+    NonlinearConstraints,
+    ObjectiveEvaluator,
+    OptimizationProblem,
     backtracking_search,
     golden_section_search,
 )
@@ -1061,3 +1065,135 @@ def test_reused_bracket_point_keeps_the_minimizer_of_an_unequal_bracket() -> Non
             if record.search_type == "sectioning":
                 left, right = record.working_interval
                 assert left <= 1.0 <= right
+
+
+def _shifted_square(point: FloatArray) -> float:
+    """Return ``(x - 1)**2`` of a one-variable design.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (1,).
+
+    Returns
+    -------
+    float
+        Objective value, zero at ``x = 1``.
+    """
+    return float((point[0] - 1.0) ** 2)
+
+
+def _history_switch_cases(retain_history: bool) -> dict[str, LineSearchResult]:
+    """Run the accepted and rejected line-search fixtures with one retention setting.
+
+    Parameters
+    ----------
+    retain_history : bool
+        Value of the ``retain_history`` option of every search.
+
+    Returns
+    -------
+    dict[str, LineSearchResult]
+        Results by case name: two accepted searches and three rejected searches.
+    """
+    golden = GoldenSectionOptions(retain_history=retain_history)
+    backtracking = BacktrackingOptions(retain_history=retain_history)
+    one_trial = BacktrackingOptions(max_iterations=1, retain_history=retain_history)
+    return {
+        "golden": golden_section_search(_shifted_square, [0.0], [1.0], 3.0, options=golden),
+        "backtracking": backtracking_search(
+            _shifted_square, [0.0], [1.0], 3.0, options=backtracking
+        ),
+        "flat-golden": golden_section_search(lambda _: 1.0, [0.0], [1.0], 3.0, options=golden),
+        "overstated-slope": backtracking_search(
+            _shifted_square, [0.0], [1.0], 3.0, directional_derivative=-100.0, options=one_trial
+        ),
+        "non-descent": backtracking_search(
+            _shifted_square, [0.0], [-1.0], 3.0, options=backtracking
+        ),
+    }
+
+
+def test_line_search_history_switch_keeps_step_counts_and_trials() -> None:
+    """Dropping the line-search trace keeps the steps, decisions, calls, and trial evidence.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both searches accept step one on ``(x - 1)**2`` from zero along ``+1``. Backtracking without
+    a directional derivative makes four objective calls: the start, two gradient probes, and one
+    trial. Golden section on the flat objective ``1`` rejects its selected
+    ``"quadratic_interpolation"`` record. With the overstated slope ``-100`` the trial at step
+    one has value ``0`` above the Armijo threshold ``1 - 0.3 * 100 = -29``, so it is the last
+    rejected trial. Along ``-1`` the slope is positive, so backtracking evaluates no trial and
+    has no rejected trial. A retained trace ends with the accepted trial.
+
+    Regression: retention changes decisions, counts, or evidence.
+    """
+    retained = _history_switch_cases(True)
+    dropped = _history_switch_cases(False)
+    assert retained["backtracking"].n_evaluations == 4
+    for name in ("golden", "backtracking"):
+        accepted = retained[name]
+        assert accepted.converged
+        assert accepted.step_size == pytest.approx(1.0, abs=1e-12)
+        assert accepted.accepted_trial == accepted.iterations[-1]
+        assert accepted.last_rejected_trial is None
+    flat_trial = retained["flat-golden"].last_rejected_trial
+    assert flat_trial is not None and flat_trial.search_type == "quadratic_interpolation"
+    overstated_trial = retained["overstated-slope"].last_rejected_trial
+    assert overstated_trial is not None and overstated_trial.step_size == 1.0
+    assert retained["non-descent"].last_rejected_trial is None
+    for name, kept in retained.items():
+        lean = dropped[name]
+        assert kept.iterations and lean.iterations == ()
+        assert lean.step_size == kept.step_size
+        assert lean.converged is kept.converged
+        assert lean.n_evaluations == kept.n_evaluations
+        assert lean.accepted_trial == kept.accepted_trial
+        assert lean.last_rejected_trial == kept.last_rejected_trial
+
+
+def test_line_search_with_an_evaluator_keeps_the_accepted_evaluation() -> None:
+    """A search over a problem evaluator returns the evaluation record of its accepted design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The default evaluator policy has no constraint terms, so the merit is ``(x - 1)**2`` and the
+    search accepts a design near one. The evaluator still evaluates the inequality ``x - 3 <= 0``
+    with every objective row, so the record holds the residual ``x - 3`` of the accepted design,
+    and the constraint and objective row counts agree.
+
+    Regression: no accepted response record, or a record of another design.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2,
+        initial_design=[0.0],
+        lower=[-5.0],
+        upper=[5.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] - 3.0),
+    )
+    evaluator = ObjectiveEvaluator(problem)
+    result = golden_section_search(evaluator, [0.0], [1.0], 2.0)
+    assert result.converged
+    trial, evaluation = result.accepted_trial, result.accepted_evaluation
+    assert trial is not None and evaluation is not None
+    assert np.array_equal(evaluation.point, trial.point)
+    assert evaluation.objective == trial.objective
+    assert evaluation.constraints is not None
+    assert_allclose(evaluation.constraints.inequality, [trial.point - 3.0], atol=1e-12)
+    assert evaluator.constraint_evaluations == evaluator.objective_evaluations
+    assert result.n_evaluations == evaluator.objective_evaluations

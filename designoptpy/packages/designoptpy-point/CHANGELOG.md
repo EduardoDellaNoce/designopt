@@ -137,6 +137,10 @@ This distribution provides point optimization: the search for one best design. I
 - A population method on a fixed box stops at initialization with `CONVERGED` and zero generations.
 - Differential evolution takes a donor coordinate when its draw is below `CR`, so `CR=0` takes only the forced coordinate.
 - `PenaltyOptions.rng` (default seed `0`) makes the default inner differential evolution of `penalty_barrier` repeatable: one generator per outer invocation advances across the inner solves.
+- New option `PenaltyOptions.equality_penalty_function` (default `squared_equality_penalty`).
+  Before, `penalty_barrier` always added the squared equality penalty `sum(h**2) / factor` in both modes.
+  The supplied function `P_e` now gives `sum(P_e(h)) / factor` in penalty and barrier mode; it receives the equality residuals and returns nonnegative values or positive infinity with their shape.
+  The default reproduces the earlier subproblems bit for bit. `penalty_barrier` still adds no Lagrange multiplier terms and no merit weights; this omission is deliberate, because `augmented_lagrangian` updates its multipliers.
 - Pattern search reports `NO_REPRESENTABLE_PROGRESS` without a poll direction unless every coordinate is fixed. Mesh convergence needs an unsuccessful complete poll at the mesh tolerance.
 - SQP passes the design bounds and the known merit to its default line search. Each search spends one row fewer per callback, and rounding cannot leave the box.
 - MMA reports `NO_REPRESENTABLE_PROGRESS` for a rounded pole or move-bound collision, checked before the reciprocal divisions.
@@ -332,6 +336,33 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `"rank-two"` evaluates the equal expanded formula with one matrix-vector product and outer products of the scaled step `s / (s.T y)`, so no `rho**2` is formed.
   One update of a 200-variable matrix took 0.28 ms instead of 1.6 ms.
   Tradeoff: the rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the finiteness guard and `update_applied` can differ.
+- New function `bfgs_inverse_update_with_record` (keyword `include_terms=False`) and record `BfgsInverseUpdateRecord`.
+  Before, `bfgs_inverse_update` returned only the matrix and an application flag, so a skipped update had no reason.
+  The record holds `applied`, `skip_reason` (`"no-change"`, `"curvature"`, or `"nonfinite"`), `curvature`, `curvature_threshold`, and, on request, the three terms of the rank-two formula.
+  `bfgs_inverse_update` now returns the matrix and `record.applied` of the new function. Tradeoff of `include_terms=True`: three more `n x n` matrices, and `O(n**2)` extra work for `form="product"`.
+- Result-signal change: the curvature test of `bfgs_inverse_update` is `not curvature > threshold` instead of `curvature <= threshold`, as in DesignOptRs.
+  The two tests differ only for a NaN threshold `t * (norm(y) * norm(s))`: `t = 0` with a product of norms above the float64 range, or a product `inf * 0` when one norm overflows and the other underflows to zero.
+  Before, such an input with zero curvature `y @ s` raised `ZeroDivisionError`, and with a nonzero curvature the update ran and the finiteness check decided the flag, so the update was often applied.
+  Now the update is skipped with `skip_reason="curvature"` and `applied=False`, or with `"no-change"` for a zero step, because the relative guard cannot be evaluated.
+  The norms and the curvature are computed without overflow warnings. Ordinary magnitudes give the same matrices and flags as before.
+- New result fields `GradientOptimizationResult.projected_gradient_norm` and `LeastSquaresResult.gradient_norm` (default `None`).
+  Before, the final stationarity measure existed only in messages and retained records.
+  Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory BFGS, trust region, Gauss-Newton, and Levenberg-Marquardt now report the infinity norm of the projected gradient at the returned design,
+  or `None` when they computed no gradient at exactly that design (for example `MAX_ITERATIONS` after a moving step). The value does not depend on history retention.
+  `solve(..., return_best_feasible=True)` sets `projected_gradient_norm` to `None` when it selects another design. No existing value changes.
+- New result type `TrustRegionResult` (a `GradientOptimizationResult`) with `final_radius`, returned by `trust_region`.
+  Before, the radius existed only in retained `TrustRegionIteration` records, so a thinned history or `max_iterations=0` lost it.
+  `final_radius` is the radius of the next trial: `initial_radius` without a completed trial, else `next_trust_radius` of the last completed trial, also after `STOPPED`.
+- New result type `LevenbergMarquardtResult` (a `LeastSquaresResult`) with `final_damping`, returned by `levenberg_marquardt`.
+  Before, the damping existed only in retained `LevenbergMarquardtIteration` records.
+  `final_damping` is the damping of the next trial: `initial_damping` without a completed trial, else `next_damping` of the last completed trial.
+  A stop request reports the `next_damping` of the stopped trial. No other control flow changes.
+- New option `retain_history` (default True) in `GoldenSectionOptions` and `BacktrackingOptions`, and new `LineSearchResult` fields
+  `accepted_trial`, `accepted_evaluation`, and `n_evaluations`; `last_rejected_trial` is now a stored field.
+  Before, the acceptance evidence existed only in the trace: `last_rejected_trial` was a property of `iterations`, and no record named the accepted trial or the call count.
+  The built-in searches now fill these fields also with `retain_history=False`, which returns `iterations == ()` with unchanged steps, decisions, and calls.
+  `golden_section_search` and `backtracking_search` also accept an `ObjectiveEvaluator`; an accepted search then returns the `ObjectiveEvaluation` of its accepted design.
+  A custom search that returns only a trace keeps its `last_rejected_trial`, which the record derives from `iterations` as before.
 - New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.
@@ -348,6 +379,19 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With the option, steepest descent and conjugate gradient start each later search at `t_previous * slope_previous / slope`, and L-BFGS starts a search with an empty memory at `min(1, 1 / ||d||_2)`.
   On a three-variable scaled quadratic with a quartic term, 300 steepest-descent iterations fell from 6325 to 4814 objective rows and conjugate gradient from 221 to 207, with the same final values; L-BFGS rose from 72 to 98 rows on the same problem.
   Tradeoff: the sampled steps and the selected steps change, so paths, counts, and statuses can change, and a start that is too short can cost rows.
+- New function `objective_change_within_tolerance(previous, current, *, absolute_tolerance=1e-6, relative_tolerance=0.0)` and new option
+  `objective_relative_tolerance` (default `0.0`) in `LocalOptions` (steepest descent, conjugate gradient, quasi-Newton, modified Newton),
+  `SlpOptions`, `SqpOptions`, `MmaOptions`, and `PenaltyOptions`.
+  Before, the objective-change stop rule was absolute only: `abs(f_current - f_previous) <= tolerance`.
+  The rule now passes when the change is at most `tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)`, so a stop can follow the objective magnitude;
+  with `tolerance=0`, a positive rescaling of the objective does not change the decision.
+  A positive relative tolerance compares the change and the allowance after division by that magnitude, so values near the float64 limit cannot pass through `inf <= inf`.
+  The zero default keeps the absolute rule bit for bit, so no result changes. A custom `convergence_function` still receives only the absolute tolerance.
+- New keyword `relative_tolerance` (default `0.0`) of the population criterion `best_objective_change`.
+  Before, it compared the best objectives of successive generations with an absolute tolerance only.
+  It now applies the rule of `objective_change_within_tolerance`; select it with `convergence_function=best_objective_change` and both tolerances in `convergence_options`.
+  An invalid `relative_tolerance` raises `ValueError` also in the first generation. The zero default gives the same decisions as before.
+  The default criterion of a one-member population stays absolute.
 - New option `LevenbergMarquardtOptions.spectral_steps` (default False).
   Before, every trial stacked `[J_F; sqrt(damping) I]` and solved it with `lstsq`, also after a rejected trial with the same Jacobian.
   With the option, one singular-value decomposition per linearization gives every damped step through the filter factors `s / (s**2 + damping)`,

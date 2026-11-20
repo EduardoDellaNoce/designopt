@@ -355,7 +355,7 @@ class LineSearchIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LineSearchResult(ImmutableArrayRecord):
-    """Accepted line-search step and its complete evaluation trace.
+    """Accepted line-search step, its acceptance evidence, and its evaluation trace.
 
     The record stores the step for the design update, ordered evaluations, and the acceptance
     flag.
@@ -366,6 +366,10 @@ class LineSearchResult(ImmutableArrayRecord):
     search criterion.
     The trace preserves rejected trials even when no trial satisfies that criterion.
 
+    The built-in searches fill ``accepted_trial``, ``last_rejected_trial``, and
+    ``n_evaluations`` also when their ``retain_history`` option is False and ``iterations`` is
+    empty. So the acceptance evidence and the call count never depend on trace retention.
+
     Attributes
     ----------
     step_size : float
@@ -373,48 +377,67 @@ class LineSearchResult(ImmutableArrayRecord):
         The ``converged`` field distinguishes an accepted step from the no-motion result.
     iterations : tuple[LineSearchIteration, ...]
         Ordered line-search evaluation records, including bracketing and refinement. The last
-        record is the selected trial, accepted or rejected.
+        record is the selected trial, accepted or rejected. Empty when the search ran with
+        ``retain_history=False``, and for a custom search that keeps no trace.
     converged : bool
         Whether the search accepted its returned step. The local gradient methods keep their
         current design and stop with ``NO_FEASIBLE_STEP`` when it is False.
+    accepted_trial : LineSearchIteration | None
+        The accepted evaluated trial: the ``"quadratic_interpolation"`` record of golden-section
+        search, or the accepted backtracking trial. None after a rejection and for a custom
+        search that does not set it.
+    last_rejected_trial : LineSearchIteration | None
+        Last evaluated trial when the search rejected its step. A rejected golden-section search
+        gives its ``"quadratic_interpolation"`` record; a rejected zero-length golden-section line
+        (one ``"zero_length"`` record at step zero) gives its start record, because the start is
+        the only admissible point; a rejected backtracking search gives its last trial. None when
+        the search accepted its step, or when it evaluated no trial for another reason (for
+        example backtracking along a non-descent direction). A rejected trial with
+        ``step_size == 0`` shows that no evaluated step lowered the objective. A positive
+        rejected trial shows only that this search failed. When the field is None, the search
+        is rejected, and ``iterations`` is not empty, the record fills it from ``iterations``
+        with this rule, so a custom search that returns only a trace keeps this evidence.
+    accepted_evaluation : ObjectiveEvaluation | None
+        Decomposition record (raw objective, constraint values, merit terms) of the accepted
+        design, when the search received an ``ObjectiveEvaluator``; None otherwise and after a
+        rejection.
+    n_evaluations : int | None
+        Objective calls of the search: the start when ``starting_value`` was not supplied, every
+        trial, and the finite-difference probes of backtracking without a
+        ``directional_derivative``. Independent of trace retention. None for a custom search that
+        does not set it.
     """
 
     step_size: float
     iterations: tuple[LineSearchIteration, ...]
     converged: bool
+    accepted_trial: LineSearchIteration | None = None
+    last_rejected_trial: LineSearchIteration | None = None
+    accepted_evaluation: ObjectiveEvaluation | None = None
+    n_evaluations: int | None = None
 
-    @property
-    def last_rejected_trial(self) -> LineSearchIteration | None:
-        """Last evaluated trial when the search rejected its step.
+    def __post_init__(self) -> None:
+        """Fill the last rejected trial from the trace when the search did not supply it.
 
-        The property returns the last trace record when the search did not accept its step and the
-        trace holds a trial after the start record. A rejected zero-length golden-section line
-        (one ``"zero_length"`` record at step zero) also returns its start record. The start is
-        the only admissible point, so the search selected the start itself. The property returns
-        None when the search accepted its step, or when it evaluated no trial for another reason
-        (for example backtracking along a non-descent direction).
-
-        A rejected search returns step zero, which preserves the starting design. This property
-        keeps the rejected trial separate from that no-motion result. A rejected trial with
-        ``step_size == 0`` shows that no evaluated step lowered the objective. A positive rejected
-        trial shows only that this search failed.
-
-        No explicit inputs. The property reads ``converged`` and ``iterations`` from this
-        LineSearchResult instance.
+        The method has no explicit inputs. It reads ``converged``, ``iterations``, and
+        ``last_rejected_trial`` of this LineSearchResult instance. When the search was rejected,
+        ``last_rejected_trial`` is None, and the trace is not empty, it stores the last trace
+        record after the start record, or the start record of a ``"zero_length"`` line. Then it
+        freezes the stored values.
 
         Returns
         -------
-        LineSearchIteration | None
-            Last rejected evaluated trial, or None under the conditions described above. This
-            evidence does not represent an accepted step.
+        None
+            The method completes this LineSearchResult instance in place. It returns no value.
         """
-        if self.converged:
-            return None
-        if len(self.iterations) > 1:
-            return self.iterations[-1]
-        if len(self.iterations) == 1 and self.iterations[0].search_type == "zero_length":
-            return self.iterations[0]
-        return None
+        if self.last_rejected_trial is None and not self.converged and self.iterations:
+            trial: LineSearchIteration | None = None
+            if len(self.iterations) > 1:
+                trial = self.iterations[-1]
+            elif self.iterations[0].search_type == "zero_length":
+                trial = self.iterations[0]
+            object.__setattr__(self, "last_rejected_trial", trial)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -933,7 +956,27 @@ class GradientOptimizationResult(OptimizationResult):
     The result uses the common result fields for a local method that computes first or second
     derivatives. Its gradient transition history explains movements from pre-step designs to
     accepted endpoints.
+
+    Attributes
+    ----------
+    projected_gradient_norm : float | None
+        Infinity norm of the projected gradient at the returned design ``point``: the gradient
+        of the solver scalar with each blocked component set to zero, the quantity of the
+        stationarity test. None when the solver did not compute a gradient at exactly that
+        design. The solver sets it after every gradient evaluation at its current design and
+        clears it when an accepted step moves the design. So CONVERGED and STALLED always have a
+        value; MAX_ITERATIONS after a moving last step has none; NO_FEASIBLE_STEP and
+        NO_REPRESENTABLE_PROGRESS keep the value of the unchanged design; STOPPED and a budget
+        denial keep it only when the design did not move after the last gradient; a denied
+        initial evaluation, or ``max_iterations=0``, has none. Limited-memory BFGS evaluates the
+        gradient right after each accepted step, so it also reports the norm after
+        MAX_ITERATIONS and STOPPED. Trust region does so after an accepted trial unless the stop
+        callback ends the run first, so it reports the norm after MAX_ITERATIONS. It does not
+        depend on history retention. ``solve(..., return_best_feasible=True)`` sets it to None
+        when it returns another design than the solver's.
     """
+
+    projected_gradient_norm: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

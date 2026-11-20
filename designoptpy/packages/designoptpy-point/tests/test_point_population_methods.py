@@ -1883,6 +1883,100 @@ def test_population_convergence_distinguishes_stable_and_varying_objectives() ->
     assert not best_objective_change(varying)
 
 
+_REALMAX = float(np.finfo(np.float64).max)
+
+
+def _one_member_state(previous_best: float | None, current_best: float) -> PopulationState:
+    """Build the generation state of a one-member population.
+
+    Parameters
+    ----------
+    previous_best : float | None
+        Best objective of the previous generation, or None when no previous best exists.
+    current_best : float
+        Best objective of the current generation.
+
+    Returns
+    -------
+    PopulationState
+        State whose previous fields are None when ``previous_best`` is None.
+    """
+    has_previous = previous_best is not None
+    return PopulationState(
+        iteration=1,
+        optimum_candidate=np.array([0.0]),
+        optimum_candidate_previous=np.array([1.0]) if has_previous else None,
+        optimum_objective_value=current_best,
+        optimum_objective_value_previous=previous_best,
+        population=np.array([[0.0]]),
+        population_previous=np.array([[1.0]]) if has_previous else None,
+        objective_value_population=np.array([current_best]),
+        objective_value_population_previous=(
+            np.array([previous_best]) if previous_best is not None else None
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("previous_best", "current_best", "tolerance", "relative_tolerance", "expected"),
+    [
+        (None, 1.0, 1e-6, 2.0, False),
+        (1.0, 1.0 + 5e-7, 1e-6, 0.0, True),
+        (100.0, 99.95, 1e-6, 0.0, False),
+        (100.0, 99.95, 0.0, 1e-3, True),
+        (100.0, 99.0, 0.0, 1e-3, False),
+        (-_REALMAX, _REALMAX, 0.0, 2.0, True),
+        (-_REALMAX, _REALMAX, 0.0, 1.1, False),
+    ],
+)
+def test_best_objective_change_applies_a_relative_tolerance(
+    previous_best: float | None,
+    current_best: float,
+    tolerance: float,
+    relative_tolerance: float,
+    expected: bool,
+) -> None:
+    """The best-objective criterion adds the relative allowance and validates it first.
+
+    Parameters
+    ----------
+    previous_best : float | None
+        Previous best objective; None means that no previous best exists.
+    current_best : float
+        Current best objective.
+    tolerance, relative_tolerance : float
+        Absolute and relative tolerances of the case.
+    expected : bool
+        Decision of ``|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)``,
+        False without a previous best.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The change ``0.05`` of ``100`` and ``99.95`` exceeds the absolute ``1e-6`` but lies within
+    ``1e-3 * 100 = 0.1``. Opposite best objectives at the float64 limit have the scaled change
+    ``2``, which passes a relative tolerance of two and fails ``1.1``. Each invalid relative
+    tolerance raises also without a previous best, so it fails in the first generation.
+
+    Regression: the relative term is ignored, an invalid tolerance passes silently, or the
+    default stops being absolute.
+    """
+    state = _one_member_state(previous_best, current_best)
+    decision = best_objective_change(
+        state, tolerance=tolerance, relative_tolerance=relative_tolerance
+    )
+    assert decision is expected
+    if relative_tolerance == 0.0:
+        assert best_objective_change(state, tolerance=tolerance) is expected
+    for invalid in (-1.0, np.nan, np.inf):
+        with pytest.raises(ValueError, match="relative_tolerance must be finite and nonnegative"):
+            best_objective_change(state, tolerance=tolerance, relative_tolerance=invalid)
+
+
 def test_de_zero_crossover_varies_one_forced_coordinate_and_reproduces_trace() -> None:
     """Crossover constant zero still takes the forced coordinate of each trial from its donor.
 

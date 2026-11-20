@@ -26,11 +26,13 @@ the initial design with a NaN objective and no residuals (the budget-stop contra
 
 For c <= 0 and h = 0, the subproblem objective is built by :class:`ObjectiveEvaluator` with
 ``EvaluationOptions(penalty_constant=factor, ...)``. Penalty mode adds
-``(sum(P(c)) + sum(h**2)) / factor`` with the penalty function P, by default the squared positive
-residual :func:`squared_inequality_penalty`. Barrier mode adds ``factor * sum(B(c))`` with the
-barrier function B, by default the natural-log barrier :func:`logarithmic_barrier`
-(``-log(-c)``), and ``sum(h**2) / factor`` for equalities. :func:`inverse_barrier` is the other
-provided barrier. An inequality at or outside its barrier boundary gives positive infinity. The
+``(sum(P(c)) + sum(P_e(h))) / factor`` with the penalty function P, by default the squared
+positive residual :func:`squared_inequality_penalty`. Barrier mode adds ``factor * sum(B(c))``
+with the barrier function B, by default the natural-log barrier :func:`logarithmic_barrier`
+(``-log(-c)``), and ``sum(P_e(h)) / factor`` for equalities. The equality penalty P_e is
+``PenaltyOptions.equality_penalty_function``, by default :func:`squared_equality_penalty`
+(``h**2``), in both modes. :func:`inverse_barrier` is the other provided barrier. An inequality
+at or outside its barrier boundary gives positive infinity. The
 default update halves factor, so penalties become stronger and the barrier becomes weaker. These
 transformed objectives guide each inner search; final checks use the original constraint residuals.
 The repeatable example uses steepest descent in place of the default inner method.
@@ -121,12 +123,14 @@ from designoptpy.point.evaluation import (
     ObjectiveEvaluator,
     PenaltyFunction,
     logarithmic_barrier,
+    squared_equality_penalty,
     squared_inequality_penalty,
 )
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     _budget_message,
     _single_initial_point,
+    objective_change_within_tolerance,
 )
 from designoptpy.point.methods.constrained import (
     JacobianFunction,
@@ -166,7 +170,8 @@ class PenaltyOptions(ImmutableArrayRecord):
     duality_gap_tolerance=1e-6. The factor divides penalties and multiplies the barrier; smaller
     values strengthen penalties and weaken the barrier. The default factor-halving update applies
     unless update supplies a replacement callback. The default penalty is the squared positive
-    inequality residual, and the default barrier is the natural-log barrier. StationarityOptions
+    inequality residual, the default barrier is the natural-log barrier, and the default equality
+    penalty of both modes is the squared equality residual. StationarityOptions
     enables final feasible-descent verification by default. History stride and limits control
     retained outer records rather than actual inner work.
 
@@ -202,6 +207,12 @@ class PenaltyOptions(ImmutableArrayRecord):
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance between successive subproblem results.
+    objective_relative_tolerance : float
+        Finite nonnegative relative partner of ``tolerance``, default 0. The outer rule requires
+        an objective change of at most
+        ``tolerance + objective_relative_tolerance * max(|f_previous|, |f_current|)``
+        (:func:`~designoptpy.point.objective_change_within_tolerance`). Zero keeps the
+        absolute rule bit for bit.
     duality_gap_tolerance : float
         Finite nonnegative barrier-mode bound on the remaining objective improvement, in
         objective units, default 1e-6. In barrier mode, convergence also requires
@@ -215,6 +226,12 @@ class PenaltyOptions(ImmutableArrayRecord):
         ``(n_samples, n_constraints)`` and returns values with the same shape: finite for
         strictly negative residuals and positive infinity outside the interior. The default is
         :func:`logarithmic_barrier`; :func:`inverse_barrier` is the other provided barrier.
+    equality_penalty_function : PenaltyFunction
+        Equality penalty of both modes. The function receives residuals with shape
+        ``(n_samples, n_constraints)`` and returns nonnegative values or positive infinity with
+        the same shape. The default is :func:`squared_equality_penalty`. The method adds
+        ``sum(P_e(h)) / factor``. Pass extra settings with a closure or ``functools.partial``.
+        A function that returns zeros removes the equality term.
     rng : Generator | int | None
         Random generator of the default inner :func:`differential_evolution`: a NumPy Generator,
         a nonnegative integer seed, or None for fresh operating-system entropy. Default 0, so a
@@ -234,9 +251,11 @@ class PenaltyOptions(ImmutableArrayRecord):
     retain_inner_results: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
+    objective_relative_tolerance: float = 0.0
     duality_gap_tolerance: float = 1e-6
     penalty_function: PenaltyFunction = squared_inequality_penalty
     barrier_function: PenaltyFunction = logarithmic_barrier
+    equality_penalty_function: PenaltyFunction = squared_equality_penalty
     update: Callable[[float, float, int], float] | None = None
     stop_callback: StopCallback | None = None
     rng: Generator | int | None = 0
@@ -247,7 +266,7 @@ class PenaltyOptions(ImmutableArrayRecord):
         """Validate the initial penalty divisor, outer limits, and supplied policies.
 
         The method requires a positive finite factor, nonnegative objective-change and duality-gap
-        tolerances, and callable penalty and barrier functions.
+        tolerances, and callable penalty, barrier, and equality-penalty functions.
         The divisor controls violation strength.
         Final verification separately checks feasibility and stationarity.
 
@@ -282,10 +301,21 @@ class PenaltyOptions(ImmutableArrayRecord):
             raise ValueError("initial_penalty_factor must be finite and positive.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if self.objective_relative_tolerance < 0.0 or not np.isfinite(
+            self.objective_relative_tolerance
+        ):
+            raise ValueError("objective_relative_tolerance must be finite and nonnegative.")
         if self.duality_gap_tolerance < 0.0 or not np.isfinite(self.duality_gap_tolerance):
             raise ValueError("duality_gap_tolerance must be finite and nonnegative.")
-        if not callable(self.penalty_function) or not callable(self.barrier_function):
-            raise TypeError("penalty_function and barrier_function must be callable.")
+        if not (
+            callable(self.penalty_function)
+            and callable(self.barrier_function)
+            and callable(self.equality_penalty_function)
+        ):
+            raise TypeError(
+                "penalty_function, barrier_function, and equality_penalty_function must be "
+                "callable."
+            )
         if self.update is not None and not callable(self.update):
             raise TypeError("update must be callable when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -372,10 +402,10 @@ def _penalized_values(
     prove a barrier.
 
     For a row with base value f, inequality residuals c, equality residuals h, and factor mu,
-    penalty mode returns ``f + (sum(P(c)) + sum(h**2)) / mu``. Barrier mode returns
-    ``f + mu * sum(B(c)) + sum(h**2) / mu``. Here P is the penalty function and B is the barrier
-    function. The default barrier ``-log(-c)`` is infinite for ``c >= 0`` and negative for
-    ``c < -1``.
+    penalty mode returns ``f + (sum(P(c)) + sum(P_e(h))) / mu``. Barrier mode returns
+    ``f + mu * sum(B(c)) + sum(P_e(h)) / mu``. Here P is the penalty function, B is the barrier
+    function, and P_e is the equality penalty function (``h**2`` by default). The default
+    barrier ``-log(-c)`` is infinite for ``c >= 0`` and negative for ``c < -1``.
 
     Parameters
     ----------
@@ -514,14 +544,14 @@ def penalty_barrier(
         Scalar optimizer applied to each penalized or barrier subproblem. The default needs finite
         bounds.
     options : PenaltyOptions | None
-        Initial penalty factor, outer budget, tolerances, penalty and barrier functions, factor
-        update, stop callback, and the random generator of the default inner method. If omitted,
-        the method uses :class:`PenaltyOptions` defaults.
+        Initial penalty factor, outer budget, tolerances, penalty, barrier, and equality-penalty
+        functions, factor update, stop callback, and the random generator of the default inner
+        method. If omitted, the method uses :class:`PenaltyOptions` defaults.
     barrier : bool
         When true, the method uses ``options.barrier_function`` for the inequalities (natural-log
-        barrier by default) with squared equality penalties. Otherwise it uses
-        ``options.penalty_function`` (squared positive residual by default) and squared equality
-        penalties.
+        barrier by default). Otherwise it uses ``options.penalty_function`` (squared positive
+        residual by default). Both modes add the equality penalty ``sum(P_e(h)) / factor`` of
+        ``options.equality_penalty_function`` (squared residual by default).
         Barrier mode requires ``base_optimizer.supports_infinite_objective`` to be true.
         :func:`differential_evolution` and :func:`genetic_algorithm` set this attribute. A
         wrapper does not inherit it: set it on a ``functools.partial`` object or other wrapper
@@ -622,13 +652,18 @@ def penalty_barrier(
     try:
         for iteration in range(1, options.max_iterations + 1):
             # The evaluation layer divides penalties by the factor and multiplies the barrier by it.
+            # Equalities receive the same equality penalty in both modes.
             policy = (
                 EvaluationOptions(
-                    penalty_constant=factor, inequality_barrier=options.barrier_function
+                    penalty_constant=factor,
+                    inequality_barrier=options.barrier_function,
+                    equality_penalty=options.equality_penalty_function,
                 )
                 if barrier
                 else EvaluationOptions(
-                    penalty_constant=factor, inequality_penalty=options.penalty_function
+                    penalty_constant=factor,
+                    inequality_penalty=options.penalty_function,
+                    equality_penalty=options.equality_penalty_function,
                 )
             )
             # The recorder keeps a budget denial that the inner optimizer catches.
@@ -666,9 +701,13 @@ def penalty_barrier(
                 raise ValueError("base_optimizer point must be a finite in-bounds design vector")
             next_objective_value = original_evaluator.scalar(candidate)
             next_constraints = constraints(candidate)
-            converged = abs(
-                next_objective_value - previous_objective_value
-            ) <= options.tolerance and bool(next_constraints.feasible()[0])
+            # The first previous value is +inf, so the first comparison never passes.
+            converged = objective_change_within_tolerance(
+                previous_objective_value,
+                next_objective_value,
+                absolute_tolerance=options.tolerance,
+                relative_tolerance=options.objective_relative_tolerance,
+            ) and bool(next_constraints.feasible()[0])
             # A box bound can hold successive barrier results at one design while the barrier still
             # keeps it away from the constraint. The duality gap bounds the remaining improvement.
             duality_gap = (
