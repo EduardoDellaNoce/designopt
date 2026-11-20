@@ -67,7 +67,9 @@ It holds values, so later draws do not change it, and it also records a generato
 Passing a clone of it as the generator, with the same inputs, options, callbacks, and a deterministic evaluator, repeats
 the run. A generator of another type gives `None`, because the run cannot copy an unknown state. The entry points
 therefore take a generator type that owns its state (`'static`). One generator drives every draw of a run, so no
-callback has its own stream; the component measure estimates use the seed of their `MeasureOptions`.
+callback has its own stream. The component measure estimates never draw from it: component `i` (zero-based) estimates
+with the seed `trimming.measure.seed + i` (wrapping addition), which `MeasureEstimate::seed` records, so the components
+draw independent estimates and their product is not biased by correlated draws, as in DesignOptPy.
 Equal native seeds do not reproduce NumPy samples.
 
 ### Progress records

@@ -242,6 +242,8 @@ pub struct ComponentTrimmingOptions {
     /// Explicit geometry enumeration limits. A limit makes search incomplete.
     pub geometry_work: GeometryWorkPolicy,
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
+    /// `seed` is the seed of component 0: component `i` (zero-based) estimates with `seed + i` (wrapping addition), so
+    /// the components draw independent estimates. DesignOptPy `MeasureOptions.seed` follows the same rule.
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
@@ -2331,6 +2333,8 @@ pub struct ComponentOptimizationResult {
     /// Product of defined final component measures. None means geometry or its measure remains unavailable.
     pub final_measure: Option<f64>,
     /// Per-component final measure estimates and uncertainty. Empty when initial measurement was unavailable.
+    /// Estimate `i` used the seed `trimming.measure.seed + i` (its `seed` field), so `estimate_measure` of
+    /// `candidate_regions[i]` with that seed and the same sample count reproduces it.
     pub final_component_measures: Vec<MeasureEstimate>,
     /// Complete run elapsed seconds, from after the input checks until the result is built.
     pub elapsed_seconds: f64,
@@ -2342,8 +2346,9 @@ pub struct ComponentOptimizationResult {
     /// Copy of the run generator after option and input validation and before the first draw.
     /// `None` when the generator is not a `ChaCha8Rng`, because the run cannot copy an unknown generator's state.
     /// Replay: passing `result.initial_rng_state.clone()` as the generator, with the same inputs, options,
-    /// callbacks, and a deterministic evaluator, repeats the run. The component measure estimates draw from
-    /// their own seed in `trimming.measure`, which the copied options record.
+    /// callbacks, and a deterministic evaluator, repeats the run. The component measure estimates never draw from
+    /// the run generator: component `i` estimates with the seed `trimming.measure.seed + i`, which the copied options
+    /// and `MeasureEstimate::seed` record.
     pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
@@ -4346,7 +4351,11 @@ fn intersect_membership(components: &[Array1<bool>], rows: usize) -> Array1<bool
     Array1::from_shape_fn(rows, |i| components.iter().all(|inside| inside[i]))
 }
 
-/// Measure each concrete region with complete work limits and deterministic local estimate seeds.
+/// Measure each concrete region with complete work limits and one deterministic estimate seed per component.
+///
+/// Inputs: the regions of every component in component order, the measure options of the run, and the work limits.
+/// Output: one estimate per region. Region `i` estimates with `component_measure_options(options, i)`, so its seed is
+/// `options.seed + i`. Every caller passes the full component list, so the list position is the component index.
 fn measure_regions(
     regions: &[Region],
     options: &MeasureOptions,
@@ -4354,8 +4363,47 @@ fn measure_regions(
 ) -> RegionResult<Vec<MeasureEstimate>> {
     regions
         .iter()
-        .map(|region| estimate_measure(region, options, policy))
+        .enumerate()
+        .map(|(component, region)| {
+            estimate_measure(
+                region,
+                &component_measure_options(options, component),
+                policy,
+            )
+        })
         .collect()
+}
+
+/// Return the measure options of component `component`: a copy whose seed is `options.seed + component`.
+///
+/// Inputs: the measure options of the run and the zero-based component index. Output: the same options with the seed
+/// `options.seed.wrapping_add(component)`; every other field passes through. The addition wraps at `2^64`, so the
+/// components of one run keep distinct seeds while the run has fewer than `2^64` components. DesignOptPy uses the rule
+/// `seed + i` and agrees while `seed + i < 2^64`.
+///
+/// Behavior: each component draws its Monte Carlo estimate from its own generator, `ChaCha8Rng::seed_from_u64`,
+/// and restarts it for every estimate, so all estimates of one component in a run use the same draws. A region with an
+/// exact measure draws nothing, and its estimate still records the component seed. `MeasureEstimate::seed` states the
+/// seed, so `estimate_measure` with that seed and the same sample count reproduces the estimate.
+///
+/// Theory: the product region is a Cartesian product, so its measure is the product of the component measures. For
+/// independent component estimates `X` and `Y`, `E[XY] = E[X] E[Y]`, so unbiased component estimates give an unbiased
+/// product. One shared seed makes every component transform the same uniform numbers, so the estimates are correlated,
+/// and `E[XY] = E[X] E[Y] + Cov(X, Y)` adds a bias. Within one component, the repeated draws are common random numbers:
+/// they reduce the variance of the difference of two estimates, `Var(X - Y) = Var(X) + Var(Y) - 2 Cov(X, Y)`, so the
+/// growth and trimming comparisons see less sampling noise. The generator hashes the integer seed into its state, so
+/// neighboring seeds give unrelated sequences. The function derives a seed, not a stream (as
+/// `designopt_core::parallel::item_stream` does), because `estimate_measure` takes a seed and a seed alone reproduces
+/// the estimate. Limit: two runs whose measure seeds differ by less than the number of components share some
+/// component seeds; the seeds inside one run are distinct.
+pub(crate) fn component_measure_options(
+    options: &MeasureOptions,
+    component: usize,
+) -> MeasureOptions {
+    MeasureOptions {
+        seed: options.seed.wrapping_add(component as u64),
+        ..options.clone()
+    }
 }
 
 /// Multiply nonnegative component measures in logarithmic coordinates and reject unrepresentable positive products.

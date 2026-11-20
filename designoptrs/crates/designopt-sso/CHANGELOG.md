@@ -125,6 +125,13 @@
   `make_components_lean_with_ordering` reject `ScoreAscendingThenDescending` with
   `leanness_order must give one order: score-ascending, score-descending, or random`. A `leanness_ordering` callback
   still takes precedence. Saved box option records without the field read back with the default.
+- Result signal: component `i` (zero-based) of a component run estimates its Monte Carlo measure with the seed
+  `trimming.measure.seed + i` (wrapping addition), in the region measures of the run and inside the trimming search;
+  `MeasureEstimate::seed` records it. Before, every component used the same seed, so the estimates were correlated and
+  their product was biased. Reason: independent component estimates give an unbiased product, as in DesignOptPy. The
+  estimates of every component after the first change, and with them the growth updates, trimming decisions, regions,
+  and seeded results of component runs that estimate two or more components. Component 0 keeps its seed, so a run with
+  one component keeps its results.
 
 ### Progress records
 

@@ -386,6 +386,13 @@ regions exceed a measure cap or lack a measure, the measurable lean regions are 
 keeps its measure, so `retain_trimming = true` measures the trimmed regions first, as before.
 In consolidation, exact native measures of the accepted regions also serve as `measures_before`, because a new exact
 estimate of the same regions is equal. Monte Carlo and dynamic measures are requested again.
+Component `i` (zero-based) estimates its Monte Carlo measure with the seed `trimming.measure.seed + i` (wrapping
+addition), also inside the trimming search, and restarts that generator for every estimate. So different components
+use independent draws, and all estimates of one component use the same draws (common random numbers). The product of
+independent unbiased component estimates is unbiased; one shared seed would correlate the estimates and bias the
+product. `MeasureEstimate::seed` records the seed, so `estimate_measure` with it reproduces an estimate. Two runs whose
+measure seeds differ by less than the number of components share some component seeds. DesignOptPy uses the same rule.
+Native seeds do not reproduce NumPy samples.
 An interrupted model batch is never started when it exceeds the whole-batch row budget.
 
 The default sampler limit is 1000 batches per component and no proposal cap, as in DesignOptPy.

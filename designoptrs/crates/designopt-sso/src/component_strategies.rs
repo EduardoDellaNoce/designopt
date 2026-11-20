@@ -598,7 +598,8 @@ pub(crate) fn trim_components_measured(
             let values = selected
                 .regions
                 .iter()
-                .map(|region| tracker.measure(region, false))
+                .enumerate()
+                .map(|(component, region)| tracker.measure(region, component, false))
                 .collect::<ComponentStrategyResult<Vec<_>>>()?;
             let summary = summarize_measures(&values, input, &selected.inside, None)?;
             Ok::<_, ComponentStrategyError>((values, summary.weighted))
@@ -871,15 +872,21 @@ impl Tracker {
         self.timings.propose += propose_start.elapsed().as_secs_f64();
         Ok(result?)
     }
-    /// Request one finite measure. An unavailable value stays unavailable.
+    /// Request one finite measure of the region of zero-based component `component`. An unavailable value stays
+    /// unavailable. The estimate uses the seed of the component (`component_measure_options`): `seed + component`.
     fn measure(
         &mut self,
         region: &Region,
+        component: usize,
         trial: bool,
     ) -> ComponentStrategyResult<MeasureEstimate> {
         self.work.measure_requests += 1;
         self.work.trial_measure_requests += usize::from(trial);
-        let value = estimate_measure(region, &self.options.measure, &self.options.geometry_work)?;
+        let value = estimate_measure(
+            region,
+            &crate::components::component_measure_options(&self.options.measure, component),
+            &self.options.geometry_work,
+        )?;
         let numeric = value
             .value
             .ok_or_else(|| missing(GeometryStatus::CapabilityUnavailable))?;
@@ -1278,10 +1285,10 @@ impl Candidate {
         let mut values = Vec::with_capacity(regions.len());
         for (index, region) in regions.iter().enumerate() {
             let value = if index == component {
-                tracker.measure(trial, true)
+                tracker.measure(trial, component, true)
             } else {
                 measures[index]
-                    .get_or_insert_with(|| tracker.measure(region, true))
+                    .get_or_insert_with(|| tracker.measure(region, index, true))
                     .clone()
             };
             values.push(value?);
@@ -2489,9 +2496,10 @@ fn measure_product(
     trial: bool,
     tracker: &mut Tracker,
 ) -> ComponentStrategyResult<ComponentStrategyMeasures> {
+    // The product holds every component in component order, so the position is the component index.
     let mut values = Vec::with_capacity(regions.len());
-    for region in regions {
-        values.push(tracker.measure(region, trial)?);
+    for (index, region) in regions.iter().enumerate() {
+        values.push(tracker.measure(region, index, trial)?);
     }
     summarize_measures(&values, input, inside, component)
 }
