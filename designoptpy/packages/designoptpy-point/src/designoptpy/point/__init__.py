@@ -74,7 +74,10 @@ from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
-from designoptpy.point.methods.constrained import StationarityOptions
+from designoptpy.point.methods.constrained import (
+    StationarityOptions,
+    verify_constrained_stationarity,
+)
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
@@ -197,6 +200,7 @@ from designoptpy.point.programming import (
 from designoptpy.point.results import (
     BayesianOptimizationResult,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
     EvaluationBudgetExceededError,
     GradientOptimizationResult,
     InfeasibilityCandidate,
@@ -211,6 +215,7 @@ from designoptpy.point.results import (
     SamplingResult,
     SequentialOptimizationResult,
     SimplexDualCertificate,
+    StationarityEvidence,
 )
 from designoptpy.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
 from designoptpy.point.workflow_logging import ConstraintLogger, ObjectiveLogger
@@ -234,6 +239,7 @@ __all__ = [
     "Bounds",
     "CoefficientProbeOptions",
     "ConstrainedOptimizationResult",
+    "ConstraintLinearization",
     "ConstraintLogger",
     "ConstraintValues",
     "CovarianceMatrixAdaptationIteration",
@@ -307,6 +313,7 @@ __all__ = [
     "SqpIteration",
     "SqpOptions",
     "SqpResult",
+    "StationarityEvidence",
     "StationarityOptions",
     "SurrogateModel",
     "TrustRegionIteration",
@@ -387,4 +394,5 @@ __all__ = [
     "typed_program_to_problem",
     "uniform_mutation",
     "variable_exchange_crossover",
+    "verify_constrained_stationarity",
 ]

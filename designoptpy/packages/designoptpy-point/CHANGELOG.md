@@ -201,6 +201,11 @@ This distribution provides point optimization: the search for one best design. I
   `QuadraticProgrammingResult.optimality_certificate` (`QuadraticOptimalityCertificate`: `primal_feasible`, `minimum_change_bound`,
   `duality_gap`, `dual_lower_bound`, `certified`). It is present whenever the check ran, also when it rejected the candidate.
   Before, the check returned only a message. Statuses and messages do not change.
+- Add `verify_constrained_stationarity`, the public first-order stationarity check of one constrained design, with the records
+  `StationarityEvidence` (verdict, descent rate, threshold, LP direction, directional derivative, activity masks, LP result, derivative counts)
+  and `ConstraintLinearization` (point, objective gradient, inequality and equality Jacobians). Constrained results gain `stationarity_evidence`,
+  the evidence of the final check of SLP, SQP, MMA, and the penalty and barrier methods. Before, the check and its evidence were private and only
+  the status change was visible. Verdicts, statuses, and counts do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

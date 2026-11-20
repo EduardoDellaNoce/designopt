@@ -1331,6 +1331,18 @@ Active constraints:
 Final verification keeps the selected analytic derivative providers.
 The check depends on derivative accuracy, so it does not certify a local minimum.
 
+Returned evidence and the public check:
+
+- `ConstrainedOptimizationResult.stationarity_evidence` keeps the evidence of the final check of SLP, SQP, MMA, and the penalty and barrier methods.
+  It is `None` when the check did not run (no `CONVERGED` claim, an infeasible design, `verify=False`, or the augmented Lagrangian, which has its own KKT test) or did not complete (a budget denial).
+  With every coordinate fixed, a `CONVERGED` claim carries the trivial evidence without any evaluation: stationary, a zero direction, and the threshold `tolerance`.
+- `verify_constrained_stationarity(problem, point, ...)` runs the same check at one design.
+  Its keywords are `options` (`StationarityOptions`; `verify` is ignored), `scale` (default 1, so the threshold is `tolerance * scale`), `objective_value` and `constraint_values` (known values at the design, the stencil base values), `gradient_function` and `jacobian_function`, `derivative_policy`, and `inequality_multipliers`.
+  It validates its inputs before any callback and changes no counter of the problem.
+- `StationarityEvidence` holds `stationary`, `measure` (the descent rate, `None` when the LP value is not finite), `threshold`, `direction` (the LP direction d), `directional_derivative` (`g @ d`), `linearization` (a `ConstraintLinearization` with the point, the objective gradient, and both Jacobians), the masks `active_inequalities`, `active_lower_bounds`, and `active_upper_bounds`, `linear_program` (the LP result without pivot records), and the counts `gradient_evaluations` and `jacobian_evaluations`.
+- A count is 1 when the check computed that derivative, with an analytic callback or finite differences, and 0 when no derivative was needed, the problem has no residual column (Jacobian only), or the solver passed the derivatives of its last linearization.
+- When every direction is blocked by active bounds, the check computes the derivatives, solves no LP (`linear_program=None`), and reports stationary with a zero direction.
+
 Known derivatives:
 
 - SLP and SQP pass the gradient and the Jacobians of their last linearization to the check.
@@ -1546,6 +1558,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 - Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
 - `gauss_newton` and `levenberg_marquardt` report it when a step met `step_tolerance` but the residual gradient failed the stationarity test.
 - SLP, SQP, MMA, and `penalty_barrier` report it when the stop rule fired at a feasible design, but the final first-order check found a linearized feasible descent direction.
+  Their result keeps the evidence of that check in `stationarity_evidence` (a `StationarityEvidence`; `None` when the check did not run or the budget denied it).
 - `scipy_minimize` reports it when a SciPy success fails the stationarity check (see below).
 
 In each of these cases, a progress stop rule is separate from the first-order stationarity test that certifies convergence.
@@ -1891,10 +1904,10 @@ Omitted evidence and constraint plots:
 - [`differentiation.py`](src/designoptpy/point/differentiation.py) and [`line_search.py`](src/designoptpy/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
 - [`options.py`](src/designoptpy/point/options.py) and [`results.py`](src/designoptpy/point/results.py) define common input and result rules.
-  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, and `OptimizationResult`.
+  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, `OptimizationResult`, and the constrained evidence records `ConstraintLinearization` and `StationarityEvidence`.
 - [`program_models.py`](src/designoptpy/point/program_models.py) and [`coefficients.py`](src/designoptpy/point/coefficients.py) define LP and QP models and coefficient recovery.
 - [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
-  `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
+  `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions` and `verify_constrained_stationarity`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
 

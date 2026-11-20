@@ -918,6 +918,106 @@ class PopulationOptimizationResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ConstraintLinearization(ImmutableArrayRecord):
+    """Objective gradient and constraint Jacobians of one linearization at one design.
+
+    The record holds the first derivatives that a constrained method or the stationarity check
+    used at ``point``. The row order of the Jacobians is the residual order of
+    ``OptimizationProblem.evaluate_constraints``: the linear rows first, then the nonlinear
+    callbacks. The values come from analytic callbacks or from finite differences.
+
+    Attributes
+    ----------
+    point : FloatArray
+        Design where the derivatives were taken, shape (n_variables,).
+    objective_gradient : FloatArray
+        Gradient of the evaluator scalar (the scalarized objective without constraint terms),
+        shape (n_variables,).
+    inequality_jacobian : FloatArray
+        Jacobian of the inequality residuals, shape (n_inequalities, n_variables).
+    equality_jacobian : FloatArray
+        Jacobian of the equality residuals, shape (n_equalities, n_variables).
+    """
+
+    point: FloatArray
+    objective_gradient: FloatArray
+    inequality_jacobian: FloatArray
+    equality_jacobian: FloatArray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class StationarityEvidence(ImmutableArrayRecord):
+    """Verdict and evidence of one constrained first-order stationarity check.
+
+    The check linearizes the constraints at one design and solves a linear program (LP) for
+    the direction ``d`` of steepest first-order descent inside the linearized feasible cone,
+    within ``norm(d, 1) <= radius``. The cone keeps the active inequalities, every equality,
+    and the active bounds. The design is stationary when the LP ends OPTIMAL and the descent
+    rate ``max(0, -(g @ d)) / radius`` is at most the threshold.
+
+    Theory: by Farkas' lemma, ``g @ d >= 0`` on the linearized feasible cone is the
+    Karush-Kuhn-Tucker (KKT) stationarity condition with nonnegative inequality multipliers. The
+    1-norm ball is the dual of the infinity norm, so without an active nonlinear constraint the
+    LP value is ``-radius * ||pg||_inf``, with the projected gradient pg. The test then equals the
+    projected-gradient test of the gradient methods. The evidence is tolerance-limited and
+    first-order at one design; it does not prove a local minimum.
+
+    Count rule: a derivative count is 1 when the check computed that derivative, with an
+    analytic callback or with finite differences. It is 0 when no derivative was needed (every
+    coordinate fixed), when the problem has no residual column (``jacobian_evaluations`` only),
+    and when a solver passed derivatives that it already held for the same design. In that
+    reuse case ``linearization`` holds the reused derivatives.
+
+    Attributes
+    ----------
+    stationary : bool
+        Verdict of the check.
+    measure : float | None
+        Descent rate ``max(0, -(g @ d)) / radius`` in objective units per design unit; 0 without
+        an LP. None when the LP value is not finite.
+    threshold : float
+        Acceptance threshold ``tolerance * scale``.
+    direction : FloatArray
+        LP direction d, shape (n_variables,), with ``norm(d, 1) <= radius``; zeros without an LP.
+    directional_derivative : float | None
+        ``g @ d``, the LP value; 0.0 without an LP. None when not finite.
+    linearization : ConstraintLinearization | None
+        Derivatives at the design. None when no derivative was needed (every coordinate fixed).
+    active_inequalities : BoolArray
+        Inequality rows in the cone, shape (n_inequalities,). A row is active when its residual
+        is at least ``-active_set_tolerance``, or when a supplied multiplier estimate times the
+        largest magnitude of its Jacobian row exceeds the threshold. All False when every
+        coordinate is fixed, because no inequality is examined.
+    active_lower_bounds : BoolArray
+        Coordinates at their lower bound, shape (n_variables,): within ``active_set_tolerance``
+        times the finite design width (one for an infinite width), or fixed.
+    active_upper_bounds : BoolArray
+        Coordinates at their upper bound, shape (n_variables,), with the same rule.
+    linear_program : LinearProgrammingResult | None
+        Result of the LP without pivot records. None when no LP was solved: every coordinate is
+        fixed, or every direction is blocked by active bounds (then ``d = 0`` is the only
+        direction and the design is stationary).
+    gradient_evaluations : int
+        Objective gradients that the check computed, 0 or 1 (see the count rule).
+    jacobian_evaluations : int
+        Constraint Jacobians that the check computed, 0 or 1 (see the count rule).
+    """
+
+    stationary: bool
+    measure: float | None
+    threshold: float
+    direction: FloatArray
+    directional_derivative: float | None
+    linearization: ConstraintLinearization | None
+    active_inequalities: BoolArray
+    active_lower_bounds: BoolArray
+    active_upper_bounds: BoolArray
+    linear_program: LinearProgrammingResult | None
+    gradient_evaluations: int
+    jacobian_evaluations: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ConstrainedOptimizationResult(OptimizationResult):
     """Result with final nonlinear-constraint information.
 
@@ -930,9 +1030,17 @@ class ConstrainedOptimizationResult(OptimizationResult):
         Constraint residuals at the final selected design. None means that the residuals are
         unavailable: the evaluation budget denied the initial evaluation, so no design was
         evaluated (NaN ``objective_value``).
+    stationarity_evidence : StationarityEvidence | None
+        Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
+        and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
+        design, ``StationarityOptions(verify=False)``, or a method without this check, such as the
+        augmented Lagrangian) or did not complete (an evaluation-budget denial). With every
+        coordinate fixed, a CONVERGED claim carries the trivial evidence without any evaluation:
+        stationary, zero direction, and the threshold ``tolerance``.
     """
 
     final_constraints: ConstraintValues | None
+    stationarity_evidence: StationarityEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
