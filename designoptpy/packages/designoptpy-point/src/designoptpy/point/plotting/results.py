@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import matplotlib.pyplot as plt
@@ -24,8 +26,9 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex
+from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -282,6 +285,9 @@ def plot_point_optimization_results(
     gradient_options: ReferenceGradientOptions | None = None,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
+    pairwise_projections: bool = False,
+    selected_pairs: Sequence[tuple[int, int]] | None = None,
+    maximum_history_ticks: int | None = None,
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
@@ -351,15 +357,52 @@ def plot_point_optimization_results(
         with two finite bounds use the bound interval. Other coordinates use
         their observed history range, identified in the legend. Fixed bounds
         and constant unbounded histories map to zero.
+    pairwise_projections : bool
+        False (default) draws no pairwise panel. True adds one projection panel per coordinate
+        pair after the per-variable panels and before the contour panel. A panel draws the
+        recorded path with its start and final markers and every recorded design colored by
+        its recorded objective value (``result.objective_history``), with a colorbar named
+        "recorded objective" or "recorded merit". It has no background field. The axes have the
+        identifier ``"pairwise-<first>-<second>"`` and the markers ``"pairwise-projection"``;
+        a design whose recorded value is not finite is not drawn there. It needs at least two
+        design variables.
+    selected_pairs : Sequence[tuple[int, int]] | None
+        Zero-based (first index is 0) ``(x_index, y_index)`` coordinate pairs of the pairwise
+        panels, drawn in the given order and orientation; a repeated pair draws a repeated
+        panel. None (default) draws every pair ``(i, j)`` with ``i < j``. It requires
+        ``pairwise_projections=True`` and at least one pair of two distinct valid indices.
+    maximum_history_ticks : int | None
+        None (default) keeps at most six automatic whole-number ticks on every iteration axis.
+        An integer ``m >= 2`` places the ticks at retained iteration coordinates: all of them
+        when there are at most ``m``, otherwise ``m`` evenly spread ones that keep the first
+        and the last. A cap at least the retained count labels every retained coordinate.
     style_options : ProgressStyleOptions | None
-        Per-artist overrides for paths, points, gradients, populations, and contours.
+        Per-artist overrides for paths, points, gradients, populations, and contours. The
+        pairwise panels use ``path`` for the path line and ``optimum_candidate`` for the
+        recorded-design markers.
     plot_options : PlotOptions | None
         Finalization controls for grid visibility, title, size, saving, and closing.
 
     Returns
     -------
     PlotResult
-        Dashboard figure and all generated data axes.
+        Dashboard figure and all generated data axes, in panel order. Colorbar axes are not
+        included.
+
+    Raises
+    ------
+    TypeError
+        If ``gradient_options`` is not a ``ReferenceGradientOptions`` record,
+        ``pairwise_projections`` is not a boolean, ``maximum_history_ticks`` is a Boolean or
+        not an integer, or ``contour_resolution`` is not an integer.
+    ValueError
+        If ``gradient_arrow_scale`` is negative or not finite; ``gradient_policy``,
+        ``line_type``, or ``subplot_structure`` is not a listed name; ``gradient_options``
+        comes without the reference policy; ``selected_pairs`` comes without
+        ``pairwise_projections``, is empty, or holds a pair that is not two distinct valid
+        zero-based indices; ``pairwise_projections`` has fewer than two design variables;
+        ``maximum_history_ticks`` is below two; ``design_variable_names`` has another length;
+        ``contour_resolution`` is below two; or a callback returns an invalid grid value.
 
     Notes
     -----
@@ -401,6 +444,11 @@ def plot_point_optimization_results(
     problem objective, which need not be the scalar of the saved gradient. The retained policy
     does not use the constraint linearizations of SLP, SQP, or MMA records, because they hold
     the objective gradient without constraint terms, not the gradient of the drawn merit.
+
+    Selecting two coordinates of every recorded design is a coordinate projection: designs that
+    differ only in the other coordinates fall on one point, and the recorded colors belong to
+    the full designs. Limiting tick labels changes axis decoration. It does not remove history
+    samples. Sparse histories get no labels for omitted iterations.
     """
 
     dimension = result.problem.bounds.dimension
@@ -412,6 +460,8 @@ def plot_point_optimization_results(
         raise TypeError("gradient_options must be a ReferenceGradientOptions record.")
     if gradient_options is not None and gradient_policy != "reference":
         raise ValueError("gradient_options requires gradient_policy='reference'.")
+    pairs = _projection_pairs(dimension, pairwise_projections, selected_pairs)
+    _check_history_tick_cap(maximum_history_ticks)
     has_constraints = show_constraints and (
         constraint_function is not None or result.problem.has_constraints
     )
@@ -423,13 +473,15 @@ def plot_point_optimization_results(
         raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'grid'.")
     styles = style_options or ProgressStyleOptions()
 
-    # Choose the panels first; the figure layout depends on their number.
+    # Choose the panels first; the figure layout depends on their number. The number of a panel
+    # is its design variable (per-variable panels) or its index in ``pairs`` (pairwise panels).
     panels: list[tuple[str, int | None]] = [("design_history", None), ("objective_history", None)]
     if make_normalized_design_variable_plots:
         panels.extend((("normalized", None), ("normalized_error", None)))
     if make_individual_design_variable_plots:
         for variable_index in range(dimension):
             panels.extend((("individual", variable_index), ("individual_error", variable_index)))
+    panels.extend(("pairwise", pair_index) for pair_index in range(len(pairs)))
     if dimension == 2 and (show_contour or has_constraints):
         panels.append(("contour", None))
     if dimension == 2 and show_surface:
@@ -471,6 +523,17 @@ def plot_point_optimization_results(
         )
     scalar = _scalar_name(result)
     show_grid = True if plot_options is None else plot_options.show_grid
+    tick_iterations = None if maximum_history_ticks is None else iterations
+    # One color scale for every pairwise panel, so a color means the same recorded value.
+    recorded_values = np.asarray(result.objective_history, dtype=np.float64)
+    recorded = np.isfinite(recorded_values)
+    low, high = (
+        (float(np.min(recorded_values[recorded])), float(np.max(recorded_values[recorded])))
+        if np.any(recorded)
+        else (0.0, 0.0)
+    )
+    recorded_norm = Normalize(low, high) if high > low else Normalize(low - 0.5, high + 0.5)
+    pairwise_legend = False
 
     with _figure_context(True):
         figure = plt.figure(figsize=(4.6 * columns, 3.9 * rows))
@@ -545,6 +608,49 @@ def plot_point_optimization_results(
                     options=styles.path,
                     variables=(variable,),
                 )
+            elif panel == "pairwise":
+                assert variable is not None
+                first, second = pairs[variable]
+                axis.set_gid(f"pairwise-{first}-{second}")
+                line, start, end = _draw_design_path(
+                    axis,
+                    history[:, [first, second]],
+                    path_options=_artist_options(
+                        {"marker": "None", "color": item_color(0)}, styles.path
+                    ),
+                )
+                # Designs whose recorded value is not finite have no color, so they get no marker.
+                recorded_designs = axis.scatter(
+                    history[recorded, first],
+                    history[recorded, second],
+                    **_artist_options(
+                        {
+                            "c": recorded_values[recorded],
+                            "cmap": ORDER_COLORMAP,
+                            "norm": recorded_norm,
+                            "s": 10.0 if history.shape[0] > DENSE_POINTS else 26.0,
+                            "edgecolors": ORDER_EDGE_COLOR,
+                            "linewidths": 0.5,
+                            "zorder": 3.2,
+                            "label": "recorded design",
+                            "gid": "pairwise-projection",
+                        },
+                        styles.optimum_candidate,
+                    ),
+                )
+                if np.any(recorded):
+                    _recorded_value_colorbar(figure, axis, recorded_designs, f"recorded {scalar}")
+                axis.set_xlabel(names[first])
+                axis.set_ylabel(names[second])
+                if use_design_space_as_axis_limits:
+                    _set_design_axis_limits(axis, result, first, second)
+                # One legend above the first pairwise panel explains the symbols of all of them.
+                if not pairwise_legend:
+                    handles: list[Artist] = [line, recorded_designs, start, end]
+                    _legend_above(
+                        axis, handles if np.any(recorded) else [line, start, end], max_columns=2
+                    )
+                    pairwise_legend = True
             elif panel == "contour":
                 assert contour_data is not None
                 x_grid, y_grid, objective_grid, grid_constraints = contour_data
@@ -706,8 +812,9 @@ def plot_point_optimization_results(
                     axis.set_xlim(*_design_limits(result, 0))
                     axis.set_ylim(*_design_limits(result, 1))
 
-            if panel not in {"contour", "surface"}:
-                _iteration_axis(axis)
+            if panel not in {"pairwise", "contour", "surface"}:
+                # The objective panel sets automatic ticks itself; this call sets the last ones.
+                _iteration_axis(axis, maximum_history_ticks, tick_iterations)
             if panel != "surface":
                 _set_grid(axis, show_grid)
 
@@ -857,6 +964,285 @@ def _arrow_displacement(
     with np.errstate(divide="ignore", invalid="ignore"):
         ratios = np.where(delta != 0.0, (inside - origin) / delta, 1.0)
     return float(np.clip(np.min(ratios), 0.0, 1.0)) * delta
+
+
+def _projection_pairs(
+    dimension: int,
+    pairwise_projections: bool,
+    selected_pairs: Sequence[tuple[int, int]] | None,
+) -> tuple[tuple[int, int], ...]:
+    """Validate the pairwise-projection switch and resolve its coordinate pairs.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables.
+    pairwise_projections : bool
+        True requests one projection panel per pair.
+    selected_pairs : Sequence[tuple[int, int]] | None
+        Zero-based ``(x_index, y_index)`` pairs, or None for every pair ``(i, j)`` with
+        ``i < j`` in ``itertools.combinations`` order.
+
+    Returns
+    -------
+    tuple[tuple[int, int], ...]
+        The pairs in the given order and orientation, repeated pairs included; empty when
+        ``pairwise_projections`` is False.
+
+    Raises
+    ------
+    TypeError
+        If ``pairwise_projections`` is not a boolean.
+    ValueError
+        If ``selected_pairs`` comes without the switch, if the switch has fewer than two
+        design variables, or if ``selected_pairs`` is empty or holds a pair that is not two
+        distinct valid zero-based indices.
+    """
+    if not isinstance(pairwise_projections, bool):
+        raise TypeError("pairwise_projections must be a boolean.")
+    if selected_pairs is not None and not pairwise_projections:
+        raise ValueError("selected_pairs requires pairwise_projections=True.")
+    if not pairwise_projections:
+        return ()
+    if dimension < 2:
+        raise ValueError("pairwise projections require at least two design variables.")
+    if selected_pairs is None:
+        return tuple(combinations(range(dimension), 2))
+    # The switch asks for at least one panel, so an empty selection is invalid too.
+    if len(selected_pairs) == 0 or any(
+        len(pair) != 2
+        or pair[0] == pair[1]
+        or any(
+            isinstance(index, (bool, np.bool_))
+            or not isinstance(index, (int, np.integer))
+            or not 0 <= index < dimension
+            for index in pair
+        )
+        for pair in selected_pairs
+    ):
+        raise ValueError("selected_pairs must contain distinct valid zero-based coordinate pairs.")
+    return tuple((int(first), int(second)) for first, second in selected_pairs)
+
+
+def _check_history_tick_cap(maximum_history_ticks: int | None) -> None:
+    """Validate the cap of explicit history ticks.
+
+    Parameters
+    ----------
+    maximum_history_ticks : int | None
+        None for automatic ticks, or an integer of at least two.
+
+    Returns
+    -------
+    None
+        The function returns only for a valid cap.
+
+    Raises
+    ------
+    TypeError
+        If the cap is a Boolean or not an integer.
+    ValueError
+        If the cap is below two.
+    """
+    if maximum_history_ticks is None:
+        return
+    if isinstance(maximum_history_ticks, (bool, np.bool_)) or not isinstance(
+        maximum_history_ticks, (int, np.integer)
+    ):
+        raise TypeError("maximum_history_ticks must be an integer or None.")
+    if maximum_history_ticks < 2:
+        raise ValueError("maximum_history_ticks must be at least two.")
+
+
+def _recorded_value_colorbar(
+    figure: Figure, axis: Axes, mappable: PathCollection, label: str
+) -> None:
+    """Add a colorbar of recorded values as an inset just right of an axes box.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure that owns ``axis``.
+    axis : Axes
+        Projection panel whose markers ``mappable`` colors; an equal-aspect box keeps the
+        colorbar beside it.
+    mappable : PathCollection
+        Markers colored by recorded values.
+    label : str
+        Colorbar label, for example ``"recorded objective"``.
+
+    Returns
+    -------
+    None
+        The colorbar has the placement, outline, and number form of the objective-field
+        colorbar of the contour panel.
+    """
+    colorbar = figure.colorbar(mappable, cax=axis.inset_axes((1.04, 0.0, 0.045, 1.0)), label=label)
+    colorbar.ax.tick_params(labelsize=0.85 * plt.rcParams["font.size"])
+    colorbar.outline.set_edgecolor("#9A9A9A")
+    colorbar.outline.set_linewidth(0.5)
+    colorbar.ax.yaxis.set_major_formatter(
+        FuncFormatter(lambda value, _: _number(value, trailing_zeros=False))
+    )
+
+
+@_close_new_figures_on_error
+def plot_point_design_variable_summaries(
+    result: OptimizationResult,
+    *,
+    design_variable_names: tuple[str, ...] | None = None,
+    use_design_space_as_axis_limits: bool = True,
+    line_type: HistoryRenderer = "line",
+    maximum_history_ticks: int | None = None,
+    style_options: ProgressStyleOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> tuple[PlotResult, ...]:
+    """Draw one three-panel summary figure per design variable.
+
+    Each figure shows one variable in three panels that share the iteration axis: its value
+    history, its final value minus each value, and its normalized history.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result whose ``point_history`` (initial design, then each retained record) is
+        drawn; its problem bounds set the display and normalization ranges.
+    design_variable_names : tuple[str, ...] | None
+        One label per design variable; the default labels are ``$x_{1}$``, ``$x_{2}$``, and so
+        on.
+    use_design_space_as_axis_limits : bool
+        True (default) includes the display limits of the variable in the shared y range of
+        the value and difference panels: its two finite bounds, or the padded history extreme
+        for an infinite bound. False uses the autoscaled value limits instead.
+    line_type : HistoryRenderer
+        Renderer of the three histories: ``"line"`` (default), ``"stairs"``, ``"stem"``,
+        ``"semilogx"``, ``"semilogy"``, or ``"loglog"``, in any letter case.
+    maximum_history_ticks : int | None
+        None (default) keeps at most six automatic whole-number iteration ticks. An integer
+        ``m >= 2`` places the ticks at retained iteration coordinates: all of them when there
+        are at most ``m``, otherwise ``m`` evenly spread ones that keep the first and the last.
+    style_options : ProgressStyleOptions | None
+        Matplotlib overrides; ``path`` styles the three histories. The view uses no other field.
+    plot_options : PlotOptions | None
+        Grid, title, figure-size, save, and close controls, applied to each figure. A folder
+        ``save_path`` receives ``design_variable_summary_<k>.png`` for variable ``k``
+        (one-based, zero-padded to the digit count of the dimension). A file path is accepted
+        only for a one-variable result.
+
+    Returns
+    -------
+    tuple[PlotResult, ...]
+        One result per design variable, in variable order. Each ``axes`` tuple holds the value
+        panel, the difference panel (``x[-1] - x`` with a dotted zero line), and the normalized
+        panel (y range ``[0, 1.05]``). The value and difference panels share one y range, the
+        union of both, with the same ticks.
+
+    Raises
+    ------
+    TypeError
+        If ``maximum_history_ticks`` is a Boolean or not an integer.
+    ValueError
+        If ``design_variable_names`` has another length, ``line_type`` is not a listed
+        renderer, ``maximum_history_ticks`` is below two, or ``plot_options.save_path`` names a
+        file while the result has more than one design variable.
+
+    See Also
+    --------
+    plot_point_optimization_results : One dashboard with the same panels for all variables.
+
+    Notes
+    -----
+    The normalized history divides by the interval of two finite bounds. A variable with an
+    infinite bound uses its observed history range instead, and the y label says
+    "(history range)". A fixed bound or a constant unbounded history maps to zero. The
+    difference ``x[-1] - x`` describes the change still to come relative to the final recorded
+    design, not the error relative to a known optimum. One y range for the value and
+    difference panels lets the reader compare the remaining change with the variable range.
+    Limiting tick labels changes axis decoration. It does not remove history samples. Sparse
+    histories get no labels for omitted iterations.
+    """
+    dimension = result.problem.bounds.dimension
+    names = _variable_names(dimension, design_variable_names)
+    renderer = _history_renderer(line_type)
+    _check_history_tick_cap(maximum_history_ticks)
+    if (
+        plot_options is not None
+        and plot_options.save_path is not None
+        and Path(plot_options.save_path).suffix != ""
+        and dimension > 1
+    ):
+        raise ValueError(
+            "save_path must name a folder when the plot draws one figure per design variable."
+        )
+    styles = style_options or ProgressStyleOptions()
+    history = result.point_history
+    iterations = np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64)
+    tick_iterations = None if maximum_history_ticks is None else iterations
+    show_grid = True if plot_options is None else plot_options.show_grid
+    digits = len(str(dimension))
+    summaries: list[PlotResult] = []
+    for variable in range(dimension):
+        values = history[:, variable]
+        lower = float(result.problem.bounds.lower[variable])
+        upper = float(result.problem.bounds.upper[variable])
+        suffix = ""
+        if not (np.isfinite(lower) and np.isfinite(upper)):
+            lower, upper = float(np.min(values)), float(np.max(values))
+            suffix = " (history range)"
+        normalized = (values - lower) / (upper - lower) if upper > lower else np.zeros_like(values)
+        with _figure_context(True):
+            figure, axes_array = plt.subplots(3, 1, sharex=True, figsize=(4.8, 8.4))
+            axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+            value_axis, difference_axis, normalized_axis = axes
+            for axis, data in (
+                (value_axis, values),
+                (difference_axis, values[-1] - values),
+                (normalized_axis, normalized),
+            ):
+                _plot_variable_histories(
+                    axis,
+                    iterations,
+                    data.reshape(-1, 1),
+                    (names[variable],),
+                    line_type=renderer,
+                    options=styles.path,
+                    variables=(variable,),
+                )
+            difference_axis.axhline(
+                0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0
+            )
+            value_axis.set_ylabel(names[variable])
+            difference_axis.set_ylabel(f"final minus current {names[variable]}")
+            normalized_axis.set_ylabel(f"normalized {names[variable]}{suffix}")
+            normalized_axis.set_ylim(0.0, 1.05)
+            # One y range and one tick set for value and difference, so lengths compare directly.
+            value_limits = (
+                _design_limits(result, variable)
+                if use_design_space_as_axis_limits
+                else value_axis.get_ylim()
+            )
+            difference_limits = difference_axis.get_ylim()
+            low = min(value_limits[0], difference_limits[0])
+            high = max(value_limits[1], difference_limits[1])
+            ticks = MaxNLocator(nbins=6).tick_values(low, high)
+            for axis in (value_axis, difference_axis):
+                axis.set_ylim(low, high)
+                axis.yaxis.set_major_locator(FixedLocator(ticks))
+            for axis in axes:
+                _iteration_axis(axis, maximum_history_ticks, tick_iterations)
+                _set_grid(axis, show_grid)
+            # The panels share the iteration axis; only the lowest one names it.
+            value_axis.set_xlabel("")
+            difference_axis.set_xlabel("")
+        _finish_owned_figure(figure)
+        summaries.append(
+            _finalize_plot(
+                PlotResult(figure, axes),
+                plot_options,
+                f"design_variable_summary_{variable + 1:0{digits}d}.png",
+            )
+        )
+    return tuple(summaries)
 
 
 @_close_new_figures_on_error

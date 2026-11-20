@@ -41,6 +41,7 @@ from .population import animate_population, plot_population, plot_population_pro
 from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
 from .results import (
     ReferenceGradientOptions,
+    plot_point_design_variable_summaries,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
@@ -65,6 +66,7 @@ __all__ = [
     "plot_gradients",
     "plot_line_search",
     "plot_objective_value_progress_nd",
+    "plot_point_design_variable_summaries",
     "plot_point_gradient_progress",
     "plot_point_line_search_progress",
     "plot_point_multiobjective_optimization_results",

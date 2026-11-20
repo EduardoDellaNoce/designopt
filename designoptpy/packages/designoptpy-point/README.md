@@ -2007,7 +2007,8 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 
 | View | Function | Retained evidence |
 | --- | --- | --- |
-| Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, and per-variable panels) | Point and objective histories |
+| Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, per-variable, and pairwise projection panels) | Point and objective histories |
+| Value, final-minus-current, and normalized history of each design variable, one figure per variable | `plot_point_design_variable_summaries` | Point history |
 | Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
 | Constraint boundaries in existing axes | `plot_constraint_boundaries_2d` | Precomputed inequality and equality values on a two-dimensional grid |
 | Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
@@ -2068,6 +2069,12 @@ Progress plot layout:
 - `subplot_structure="grid"` (the default) arranges a two-column dashboard in one figure; `"horizontal"` puts all panels in one row and `"vertical"` in one column.
 - The dashboard arrow defaults to `gradient_policy="reference"`, a finite-difference gradient at the start design with the controls of `ReferenceGradientOptions` (`gradient_options`).
   `gradient_policy="retained"` draws the first saved gradient inside the plotted slice without a callback; `"none"` omits the arrow.
+- `pairwise_projections=True` adds one dashboard panel per coordinate pair: the recorded path, and each recorded design colored by its recorded objective value.
+  `selected_pairs=[(0, 2)]` chooses the pairs (zero-based, in the given order and orientation); without it, the panels show every pair `i < j`.
+- `maximum_history_ticks=m` labels at most `m` retained iteration coordinates on every iteration axis of the dashboard, always with the first and the last.
+  The default None keeps at most six automatic whole-number ticks. Limiting tick labels changes axis decoration. It does not remove history samples.
+- `plot_point_design_variable_summaries` draws one figure per design variable, with its value, final-minus-current, and normalized histories on one iteration axis.
+  A folder `save_path` receives `design_variable_summary_<k>.png` for each variable `k`.
 - Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair.
   These evaluations are outside the completed solver counts. Disabling both backgrounds avoids model work.
 - For more than two dimensions, unplotted coordinates stay at `initial_point`.

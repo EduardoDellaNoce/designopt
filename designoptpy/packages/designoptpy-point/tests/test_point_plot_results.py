@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import NoReturn
 
 import matplotlib.pyplot as plt
@@ -71,6 +72,7 @@ from designoptpy.point.plotting import (
     plot_constraint_boundaries_2d,
     plot_gradients,
     plot_line_search,
+    plot_point_design_variable_summaries,
     plot_point_line_search_progress,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
@@ -1901,3 +1903,148 @@ def test_gradient_options_require_the_reference_policy() -> None:
             gradient_policy="Retained",  # type: ignore[arg-type]
             show_surface=False,
         )
+
+
+def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective() -> None:
+    """Pairwise panels project the recorded designs on the chosen pairs and color them by value.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The three-variable trace records ``(0.8, 0.8, 0.8)``, ``(0.5, 0.5, 0.5)``, and
+    ``(0.2, 0.2, 0.2)``. The pair ``(0, 2)`` projects them on columns 0 and 2, and the marker
+    colors are the recorded objective values. Without a selection the panels follow the
+    unordered pairs in combination order.
+
+    Regression: wrong projection columns or colors.
+    """
+    result = gradient_trace_result(3)
+    plotted = plot_point_optimization_results(
+        result, pairwise_projections=True, selected_pairs=[(0, 2)]
+    )
+    pairwise = [axis for axis in plotted.axes if str(axis.get_gid()).startswith("pairwise-")]
+    assert [axis.get_gid() for axis in pairwise] == ["pairwise-0-2"]
+    (markers,) = [
+        collection
+        for collection in pairwise[0].collections
+        if collection.get_gid() == "pairwise-projection"
+    ]
+    assert_allclose(markers.get_offsets(), result.point_history[:, [0, 2]], atol=1e-12)
+    assert_allclose(np.asarray(markers.get_array()), result.objective_history, atol=1e-12)
+
+    every_pair = plot_point_optimization_results(result, pairwise_projections=True)
+    assert [
+        axis.get_gid() for axis in every_pair.axes if str(axis.get_gid()).startswith("pairwise-")
+    ] == ["pairwise-0-1", "pairwise-0-2", "pairwise-1-2"]
+
+
+def test_history_tick_cap_keeps_both_end_coordinates() -> None:
+    """A tick cap labels retained iterations only and always keeps the first and the last.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The retained iterations are ``[0, 1, 3, 6]``. Three ticks take the positions 0, 1.5, and 3
+    of the sorted list; 1.5 rounds up to 2, so the ticks are ``[0, 3, 6]``. A cap of ten keeps
+    all four coordinates. The case is also in ``G133-history-ticks.json``.
+
+    Regression: invented iteration labels or a lost endpoint.
+    """
+    for cap, expected in ((3, [0.0, 3.0, 6.0]), (10, [0.0, 1.0, 3.0, 6.0])):
+        plotted = plot_point_optimization_results(
+            sparse_gradient_result(),
+            show_contour=False,
+            show_surface=False,
+            maximum_history_ticks=cap,
+        )
+        objective_axis = plotted.axes[1]
+        assert objective_axis.get_ylabel() == "objective"
+        assert_allclose(objective_axis.get_xticks(), expected, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        {"selected_pairs": [(0, 1)]},
+        {"pairwise_projections": True, "selected_pairs": [(0, 0)]},
+        {"maximum_history_ticks": 1},
+    ],
+)
+def test_pairwise_and_tick_options_reject_invalid_values(keywords: dict[str, object]) -> None:
+    """Reject pairs without the switch, a repeated index in a pair, and a tick cap below two.
+
+    Parameters
+    ----------
+    keywords : dict[str, object]
+        Invalid dashboard keywords. Cases: ``selected_pairs`` without
+        ``pairwise_projections``; the pair ``(0, 0)``; ``maximum_history_ticks=1``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A selection without the switch would have no effect, a pair of one coordinate is no
+    projection, and one tick cannot keep both ends of a history.
+
+    Regression: accepted inputs that draw nothing or a misleading axis.
+    """
+    with pytest.raises(ValueError):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            show_contour=False,
+            show_surface=False,
+            **keywords,  # type: ignore[arg-type]
+        )
+
+
+def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
+    tmp_path: Path,
+) -> None:
+    """Draw one figure of value, difference, and normalized panels for each variable.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary folder of pytest; the rejected save path lies inside it.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Each coordinate of the trace moves 0.8, 0.5, 0.2, so its final minus current values are
+    ``[-0.6, -0.3, 0]``. A file path cannot hold two figures, so it raises before drawing.
+
+    Regression: a merged figure or a lost per-variable panel.
+    """
+    result = gradient_trace_result(2)
+    summaries = plot_point_design_variable_summaries(result)
+    assert len(summaries) == 2
+    assert len({id(summary.figure) for summary in summaries}) == 2
+    for variable, summary in enumerate(summaries):
+        assert len(summary.axes) == 3
+        history = result.point_history[:, variable]
+        assert_allclose(summary.axes[1].lines[0].get_ydata(), history[-1] - history, atol=1e-12)
+    figures = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="save_path must name a folder"):
+        plot_point_design_variable_summaries(
+            result, plot_options=PlotOptions(save_path=tmp_path / "summary.png")
+        )
+    assert set(plt.get_fignums()) == figures

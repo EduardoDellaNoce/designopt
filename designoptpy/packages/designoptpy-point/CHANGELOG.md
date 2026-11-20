@@ -34,6 +34,14 @@ This distribution provides point optimization: the search for one best design. I
   "retained gradient, iteration <k> (ascent, schematic)", and makes no callback. `"none"` draws no arrow and makes no derivative call.
   The arrow has the artist identifier `"summary-gradient-arrow"`. Before, the dashboard drew only the reference arrow with the default
   derivative settings. The default dashboard draws the same arrow and makes the same calls.
+- Plots: `plot_point_optimization_results` takes `pairwise_projections`, `selected_pairs`, and `maximum_history_ticks`.
+  `pairwise_projections=True` adds one panel per coordinate pair (every pair `i < j`, or the zero-based `selected_pairs` in their order)
+  with the recorded path and the recorded designs colored by their recorded objective value. `maximum_history_ticks=m` places the ticks
+  of every iteration axis at no more than `m` retained iteration coordinates, always with the first and the last. Before, the dashboard
+  drew no pairwise panels and only automatic ticks. The defaults draw the same dashboard as before.
+- Plots: new `plot_point_design_variable_summaries` draws one figure per design variable with three panels on one iteration axis:
+  the value history, the final minus current values (one y range with the values), and the normalized history. It returns one
+  `PlotResult` per variable. Before, only the single dashboard showed per-variable panels.
 - Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
 - Plots: new `plot_point_scalarized_objective_results` draws the raw objective columns of a scalarized run (one scalar built from
   several objectives): a matrix with each column's history on the diagonal and pairwise objective projections colored by the recorded
