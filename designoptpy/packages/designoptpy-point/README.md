@@ -889,6 +889,10 @@ Quantity mappers receive performance and physical-feasibility matrices, rather t
 - Mappers must accept `(0, k)` response batches, so that an entirely rejected first batch can discover the output width.
   Once a width is known, an entirely rejected batch does not invoke that mapper.
 - The performance score has a known width of one, so it needs no empty query.
+- `combined=lambda performance, physical: (inequality, equality)` replaces the separate `inequality` and `equality` mappers of
+  `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` with one call per batch, which helps when both groups share work.
+  Each group follows the rules of its separate mapper; `None` or an empty vector is an absent group. One zero-row call learns both widths.
+  Mixing `combined` with `inequality` or `equality` raises `ValueError` before any model call.
 
 Response reuse:
 

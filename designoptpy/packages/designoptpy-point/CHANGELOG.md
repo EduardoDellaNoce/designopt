@@ -540,3 +540,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   For the incompatible pair `2 - x <= 0` and `x - 1 = 0`, the recovered start is `1 + 1 / (2 w)`: 1.5 for `w = 1` and 1.25 for `w = 2`.
   The retained `feasibility_result` and the Pareto field `constraint_violation_feasible` use the same weight. Zero is rejected,
   because recovery could then stop at an equality-violating design whose measure is zero.
+- `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` have the new keyword `combined` (default None):
+  a constraint mapper `combined(performance, physical) -> (inequality, equality)` that returns both residual groups in one call
+  per batch of usable rows. Before, the constraint groups needed two separate mappers, so a model output that both groups use was
+  computed twice. Each group follows the rules of its separate mapper (raw `-inf` provenance for the inequality group, finite
+  equalities, fixed widths); `None` or an empty vector is an absent group, and one zero-row call learns both widths.
+  `combined` together with `inequality` or `equality` raises `ValueError` before any model call.

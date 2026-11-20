@@ -63,6 +63,10 @@ from designoptpy.point.workflow_dispatch import SolverFunction, SolverOptions, s
 
 # Performance matrix, physical-feasibility matrix, and metadata of one model batch.
 type _ResponseParts = tuple[FloatArray, FloatArray, object | None]
+# Combined constraint mapper: (performance, physical) -> (inequality, equality).
+type _CombinedMapper = Callable[
+    [FloatArray, FloatArray], tuple[FloatArray | float | None, FloatArray | float | None]
+]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -219,6 +223,11 @@ def optimize_quantities_of_interest(
     *,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    combined: Callable[
+        [FloatArray, FloatArray],
+        tuple[FloatArray | float | None, FloatArray | float | None],
+    ]
+    | None = None,
     fixed_variables: object | None = None,
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
@@ -293,6 +302,17 @@ def optimize_quantities_of_interest(
     equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional mapper called with the same two response matrices as objective.
         The mapper returns equality residual columns; zero values are feasible.
+    combined : Callable[[FloatArray, FloatArray], tuple[...]] | None
+        Optional constraint mapper called as ``combined(performance, physical_feasibility)``
+        that returns the pair ``(inequality, equality)``. One call per batch of usable rows
+        serves both groups, so a mapper that shares work between the groups computes it
+        once. Each group follows the rules of its separate mapper: the inequality group may
+        hold negative infinity only in a row with a raw negative infinity, the equality
+        group must be finite, and each group keeps its width. ``None`` or an empty vector
+        is an absent group with zero columns. While a width is unknown, a batch without
+        usable rows calls the mapper once with zero-row matrices to learn both widths.
+        ``combined`` cannot be mixed with ``inequality`` or ``equality``; the mix raises
+        ``ValueError`` before any model call.
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay at their initial values.
         None leaves every coordinate free. At least one coordinate must remain free.
@@ -353,7 +373,8 @@ def optimize_quantities_of_interest(
     ValueError
         The inputs are invalid, or ``solver`` is ``"pareto-search"``. A mapper returns a value
         that its callback kind does not allow, or ``constraint_tolerance`` is negative or not
-        finite. ``response_cache_size`` is not a positive integer.
+        finite. ``response_cache_size`` is not a positive integer. ``combined`` is mixed with
+        ``inequality`` or ``equality``.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean or ``fixed_variables`` is not a boolean
         mask.
@@ -395,6 +416,7 @@ def optimize_quantities_of_interest(
         objective,
         inequality=inequality,
         equality=equality,
+        combined=combined,
         fixed_variables=fixed_variables,
         solver=solver,
         options=options,
@@ -416,6 +438,11 @@ def optimize_quantities_of_interest_pareto(
     *,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    combined: Callable[
+        [FloatArray, FloatArray],
+        tuple[FloatArray | float | None, FloatArray | float | None],
+    ]
+    | None = None,
     fixed_variables: object | None = None,
     options: ParetoSearchOptions | None = None,
     response_retention: Literal["none", "metrics", "all"] = "metrics",
@@ -474,6 +501,10 @@ def optimize_quantities_of_interest_pareto(
         returns one row per input row and at least two objective columns.
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional constraint mappers with the rules of :func:`optimize_quantities_of_interest`.
+    combined : Callable[[FloatArray, FloatArray], tuple[...]] | None
+        Optional mapper that returns ``(inequality, equality)`` in one call, with the rules
+        of :func:`optimize_quantities_of_interest`. It cannot be mixed with ``inequality``
+        or ``equality``.
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay at their initial
         values. None leaves every coordinate free.
@@ -514,6 +545,7 @@ def optimize_quantities_of_interest_pareto(
         The inputs are invalid, or the objective mapper returns fewer than two columns. A mapper
         returns a value that its callback kind does not allow, or ``constraint_tolerance`` is
         negative or not finite. ``response_cache_size`` is not a positive integer.
+        ``combined`` is mixed with ``inequality`` or ``equality``.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean.
 
@@ -525,6 +557,7 @@ def optimize_quantities_of_interest_pareto(
     """
     if not isinstance(noisy_repeat_evaluations, bool):
         raise TypeError("noisy_repeat_evaluations must be a boolean.")
+    _check_constraint_mappers(inequality, equality, combined)
     explicit_tolerance = _explicit_constraint_tolerance(constraint_tolerance)
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
@@ -556,7 +589,7 @@ def optimize_quantities_of_interest_pareto(
         objective=mapped_objective,
         initial_design=initial[:, ~fixed],
         bounds=Bounds(bounds.lower[~fixed], bounds.upper[~fixed]),
-        constraints=_mapped_constraints(cache, inequality, equality),
+        constraints=_mapped_constraints(cache, inequality, equality, combined),
         evaluation_budget=evaluation_budget,
     )
     optimization = solve(free_problem, "pareto-search", options=options)
@@ -580,7 +613,7 @@ def optimize_quantities_of_interest_pareto(
             tolerance = _final_constraint_tolerance(explicit_tolerance, optimization, free_problem)
             objectives = _mapped_values(cache, final_evaluation, objective, "objective")
             final_inequality, final_equality = _constraint_values(
-                cache, final_evaluation, inequality, equality
+                cache, final_evaluation, inequality, equality, combined
             )
             residuals_violated = np.any(final_inequality[:, :-1] > tolerance, axis=1) | np.any(
                 np.abs(final_equality) > tolerance, axis=1
@@ -676,6 +709,7 @@ def _optimize_mapped_quantities(
     *,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    combined: _CombinedMapper | None = None,
     fixed_variables: object | None = None,
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
@@ -728,6 +762,9 @@ def _optimize_mapped_quantities(
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional response-to-residual mappers, with one usable sample per row. Inequality
         residuals must be nonpositive; equality residuals must be zero, within their tolerance.
+    combined : _CombinedMapper | None
+        Optional mapper that returns both residual groups in one call; it excludes
+        ``inequality`` and ``equality``.
     fixed_variables : object | None
         Boolean vector with shape (n_variables,). True holds a coordinate at its initial value.
         None leaves every coordinate free. At least one coordinate must remain free.
@@ -773,12 +810,14 @@ def _optimize_mapped_quantities(
     ------
     ValueError
         The solver returns a Pareto result, ``constraint_tolerance`` is negative or not finite,
-        or ``response_cache_size`` is not a positive integer.
+        ``response_cache_size`` is not a positive integer, or ``combined`` is mixed with
+        ``inequality`` or ``equality``.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean.
     """
     if not isinstance(noisy_repeat_evaluations, bool):
         raise TypeError("noisy_repeat_evaluations must be a boolean.")
+    _check_constraint_mappers(inequality, equality, combined)
     explicit_tolerance = _explicit_constraint_tolerance(constraint_tolerance)
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
@@ -815,7 +854,9 @@ def _optimize_mapped_quantities(
 
     # Step 1: the free-coordinate problem shares one response cache across the objective and
     # constraint callbacks.
-    constraints: NonlinearConstraints | None = _mapped_constraints(cache, inequality, equality)
+    constraints: NonlinearConstraints | None = _mapped_constraints(
+        cache, inequality, equality, combined
+    )
     if omit_constant_rejection and _rejection_inequality_is_uninformative(
         cache,
         initial,
@@ -823,6 +864,7 @@ def _optimize_mapped_quantities(
         fixed,
         inequality,
         equality,
+        combined,
         noisy=noisy_repeat_evaluations,
         evaluation_budget=evaluation_budget,
     ):
@@ -851,7 +893,9 @@ def _optimize_mapped_quantities(
         # Steps 3 and 4, noisy mode: one fresh observation of the returned design supplies the
         # returned objective and the final constraint evidence, so both describe one response.
         final_evaluation = cache.evaluate(point, fresh=True)
-        final_constraints = _constraint_values(cache, final_evaluation, inequality, equality)
+        final_constraints = _constraint_values(
+            cache, final_evaluation, inequality, equality, combined
+        )
         if bool(_rejected_rows(final_evaluation)[0]):
             reported_objective = np.inf
         else:
@@ -1336,6 +1380,7 @@ def _rejection_inequality_is_uninformative(
     fixed: np.ndarray,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    combined: _CombinedMapper | None,
     *,
     noisy: bool,
     evaluation_budget: EvaluationBudget | None,
@@ -1367,6 +1412,8 @@ def _rejection_inequality_is_uninformative(
         Fixed-coordinate mask, shape (n_variables,).
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Residual mappers of the workflow.
+    combined : _CombinedMapper | None
+        Combined residual mapper of the workflow, or None.
     noisy : bool
         True when every request needs a fresh observation.
     evaluation_budget : EvaluationBudget | None
@@ -1399,14 +1446,51 @@ def _rejection_inequality_is_uninformative(
     start = cache.evaluate(free_start.reshape(1, -1))
     if bool(_rejected_rows(start)[0]):
         return False
-    start_inequality, start_equality = _constraint_values(cache, start, inequality, equality)
+    start_inequality, start_equality = _constraint_values(
+        cache, start, inequality, equality, combined
+    )
     return bool(start_inequality.shape[1] == 1 and start_equality.shape[1] == 0)
+
+
+def _check_constraint_mappers(
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    combined: _CombinedMapper | None,
+) -> None:
+    """Reject a combined constraint mapper together with a separate one, before model work.
+
+    A combined mapper returns both residual groups. A separate mapper next to it would be an
+    unused input or a second source of the same group, so the mix is an input error.
+
+    Parameters
+    ----------
+    inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Separate residual mappers, or None.
+    combined : _CombinedMapper | None
+        Combined residual mapper, or None.
+
+    Returns
+    -------
+    None
+        The function returns normally for an accepted combination.
+
+    Raises
+    ------
+    ValueError
+        ``combined`` is given together with ``inequality`` or ``equality``.
+    """
+    if combined is not None and (inequality is not None or equality is not None):
+        raise ValueError(
+            "combined constraint mappers cannot be mixed with separate inequality or equality "
+            "mappers."
+        )
 
 
 def _mapped_constraints(
     cache: _ResponseCache,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    combined: _CombinedMapper | None = None,
 ) -> NonlinearConstraints:
     """Map raw responses to inequality and equality constraint arrays.
 
@@ -1423,6 +1507,9 @@ def _mapped_constraints(
         Shared response cache of the workflow.
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Mappers ``(performance, physical_feasibility) -> residuals``, or None.
+    combined : _CombinedMapper | None
+        Mapper ``(performance, physical_feasibility) -> (inequality, equality)``, or None. It
+        excludes the separate mappers.
 
     Returns
     -------
@@ -1430,7 +1517,7 @@ def _mapped_constraints(
         Constraint source with one combined callback.
     """
 
-    def combined(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
+    def combined_constraints(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
         """Evaluate and concatenate the configured constraint groups.
 
         The function evaluates the shared response and applies each supplied residual mapper.
@@ -1447,9 +1534,9 @@ def _mapped_constraints(
             Inequality and equality outputs mapped from the cached response;
             absent groups are empty matrices with one sample per row.
         """
-        return _constraint_values(cache, cache.evaluate(points), inequality, equality)
+        return _constraint_values(cache, cache.evaluate(points), inequality, equality, combined)
 
-    return NonlinearConstraints(combined=combined)
+    return NonlinearConstraints(combined=combined_constraints)
 
 
 def _constraint_values(
@@ -1457,12 +1544,15 @@ def _constraint_values(
     response: ResponseRecord,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    combined: _CombinedMapper | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Map one response record to finite solver inequality and equality residuals.
 
     The function applies each supplied residual mapper to the usable rows of ``response`` and
     appends the unweighted rejection column: +1 for a rejected row and -1 otherwise. An absent
-    group is a zero-column matrix with one row per response row.
+    group is a zero-column matrix with one row per response row. A combined mapper runs once
+    and supplies both groups (:func:`_combined_values`); each group then passes the checks and
+    placeholders of its separate mapper.
 
     Parameters
     ----------
@@ -1472,6 +1562,9 @@ def _constraint_values(
         Mapping response whose rows the residuals describe.
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Mappers ``(performance, physical_feasibility) -> residuals``, or None.
+    combined : _CombinedMapper | None
+        Mapper ``(performance, physical_feasibility) -> (inequality, equality)``, or None. It
+        excludes the separate mappers (see :func:`_check_constraint_mappers`).
 
     Returns
     -------
@@ -1480,18 +1573,95 @@ def _constraint_values(
         the rejection signal.
     """
     rows = response.designs.shape[0]
-    inequality_values = (
-        np.empty((rows, 0))
-        if inequality is None
-        else _mapped_values(cache, response, inequality, "inequality")
-    )
-    equality_values = (
-        np.empty((rows, 0))
-        if equality is None
-        else _mapped_values(cache, response, equality, "equality")
-    )
+    if combined is not None:
+        inequality_values, equality_values = _combined_values(cache, response, combined)
+    else:
+        inequality_values = (
+            np.empty((rows, 0))
+            if inequality is None
+            else _mapped_values(cache, response, inequality, "inequality")
+        )
+        equality_values = (
+            np.empty((rows, 0))
+            if equality is None
+            else _mapped_values(cache, response, equality, "equality")
+        )
     rejection = np.where(_rejected_rows(response), 1.0, -1.0).reshape(-1, 1)
     return np.hstack((inequality_values, rejection)), equality_values
+
+
+def _combined_values(
+    cache: _ResponseCache, response: ResponseRecord, combined: _CombinedMapper
+) -> tuple[FloatArray, FloatArray]:
+    """Map one response record to both residual groups with one combined mapper call.
+
+    The function calls ``combined`` once with the usable rows of ``response``. When no row is
+    usable and both group widths are known, it calls nothing. While a width is unknown, it calls
+    the mapper with zero-row matrices, so that one call learns both widths. ``None`` or an empty
+    vector is an absent group with zero columns. Each group then passes the same checks and
+    placeholders as a separate mapper of its kind (:func:`_solver_values`).
+
+    Parameters
+    ----------
+    cache : _ResponseCache
+        Shared response cache; it records the inequality and equality output widths.
+    response : ResponseRecord
+        Mapping response whose rows the residuals describe.
+    combined : _CombinedMapper
+        Mapper ``(performance, physical_feasibility) -> (inequality, equality)``.
+
+    Returns
+    -------
+    inequality, equality : numpy.ndarray
+        Finite residual matrices with one row per response row, without the rejection column.
+
+    Raises
+    ------
+    ValueError
+        The mapper does not return a pair, or a group violates the rules of its kind.
+    """
+    usable = ~_rejected_rows(response)
+    count = int(np.count_nonzero(usable))
+    widths = (cache.mapper_widths.get("inequality"), cache.mapper_widths.get("equality"))
+    outputs: tuple[object, object]
+    if count == 0 and widths[0] is not None and widths[1] is not None:
+        outputs = (np.empty((0, widths[0])), np.empty((0, widths[1])))
+    else:
+        returned = combined(response.performance[usable], response.physical_feasibility[usable])
+        if not isinstance(returned, tuple) or len(returned) != 2:
+            raise ValueError(
+                "mapped combined constraints must return an (inequality, equality) pair."
+            )
+        outputs = returned
+    groups = tuple(
+        np.empty((count, 0)) if _is_absent_group(output, kind) else output
+        for output, kind in zip(outputs, ("inequality", "equality"), strict=True)
+    )
+    return (
+        _solver_values(cache, response, groups[0], "inequality"),
+        _solver_values(cache, response, groups[1], "equality"),
+    )
+
+
+def _is_absent_group(output: object, callback_kind: str) -> bool:
+    """Return whether one group of a combined mapper output is absent.
+
+    Parameters
+    ----------
+    output : object
+        One returned group: None, a scalar, a vector, or a matrix.
+    callback_kind : str
+        Group name, ``"inequality"`` or ``"equality"``, used in error messages.
+
+    Returns
+    -------
+    bool
+        True for None or a one-dimensional value without entries.
+    """
+    if output is None:
+        return True
+    values = as_float_array(output, name=f"mapped {callback_kind}")
+    return bool(values.ndim == 1 and values.size == 0)
 
 
 def _rejected_rows(response: ResponseRecord) -> np.ndarray:
@@ -1564,50 +1734,87 @@ def _mapped_values(
         inequality negative infinity without a raw negative infinity in the same row.
     """
     usable = ~_rejected_rows(response)
+    width = cache.mapper_widths.get(callback_kind)
+    if not np.any(usable) and width is not None:
+        # A known width needs no mapper call for a batch without usable rows.
+        output: object = np.empty((0, width))
+    else:
+        output = mapper(response.performance[usable], response.physical_feasibility[usable])
+    return _solver_values(cache, response, output, callback_kind)
+
+
+def _solver_values(
+    cache: _ResponseCache,
+    response: ResponseRecord,
+    output: object,
+    callback_kind: Literal["objective", "inequality", "equality"],
+) -> FloatArray:
+    """Check a mapper output for the usable rows of a response and add the rejected rows.
+
+    This is the one rule set of the mapped values, for separate mappers
+    (:func:`_mapped_values`) and for each group of a combined mapper (:func:`_combined_values`).
+    The output must have one row per usable row of ``response`` and keep the width that the
+    cache records for ``callback_kind``. A first output records that width. Objective values and
+    equality residuals must be finite. Inequality residuals may hold negative infinity only in a
+    row whose raw response holds negative infinity; ``finite_solver_residuals`` then turns it into
+    -1. Rejected rows get the objective placeholder 1 or the residual placeholder 0.
+
+    Parameters
+    ----------
+    cache : _ResponseCache
+        Shared response cache; it records the output width of each mapped callback.
+    response : ResponseRecord
+        Mapping response of the requested design rows.
+    output : object
+        Mapper output for the usable rows: a scalar, a vector, or a matrix.
+    callback_kind : {"objective", "inequality", "equality"}
+        Solver callback kind of the mapped values.
+
+    Returns
+    -------
+    FloatArray
+        Finite values, shape (n_rows, n_columns). Objective values have at least one column.
+
+    Raises
+    ------
+    ValueError
+        The output does not have one row per usable design, or it changes its width.
+        The output holds a value that the callback kind does not allow, including an
+        inequality negative infinity without a raw negative infinity in the same row.
+    """
+    usable = ~_rejected_rows(response)
     count = int(np.count_nonzero(usable))
     width = cache.mapper_widths.get(callback_kind)
-    if count == 0 and width is not None:
-        values = np.empty((0, width))
-    else:
-        values = as_float_array(
-            mapper(response.performance[usable], response.physical_feasibility[usable]),
-            name=f"mapped {callback_kind}",
+    values = as_float_array(output, name=f"mapped {callback_kind}")
+    if values.ndim == 0 and count in (0, 1):
+        values = np.full((count, 1), float(values))
+    elif values.ndim == 1:
+        if count == 0 and values.size == 0:
+            values = values.reshape(0, 1) if callback_kind == "objective" else values.reshape(0, 0)
+        elif count == 1:
+            values = values.reshape(1, -1)
+        elif values.size == count:
+            values = values.reshape(count, 1)
+    if values.ndim != 2 or values.shape[0] != count:
+        raise ValueError(f"mapped {callback_kind} must return one row per usable design.")
+    if callback_kind == "objective" and values.shape[1] == 0:
+        raise ValueError("mapped objective must contain at least one output column.")
+    if (
+        np.any(np.isnan(values))
+        or np.any(np.isposinf(values))
+        or (callback_kind != "inequality" and np.any(np.isneginf(values)))
+    ):
+        raise ValueError(f"mapped {callback_kind} must return finite values for usable designs.")
+    if callback_kind == "inequality":
+        # Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
+        raw_inactive = np.any(np.isneginf(response.performance[usable]), axis=1) | np.any(
+            np.isneginf(response.physical_feasibility[usable]), axis=1
         )
-        if values.ndim == 0 and count in (0, 1):
-            values = np.full((count, 1), float(values))
-        elif values.ndim == 1:
-            if count == 0 and values.size == 0:
-                values = (
-                    values.reshape(0, 1) if callback_kind == "objective" else values.reshape(0, 0)
-                )
-            elif count == 1:
-                values = values.reshape(1, -1)
-            elif values.size == count:
-                values = values.reshape(count, 1)
-        if values.ndim != 2 or values.shape[0] != count:
-            raise ValueError(f"mapped {callback_kind} must return one row per usable design.")
-        if callback_kind == "objective" and values.shape[1] == 0:
-            raise ValueError("mapped objective must contain at least one output column.")
-        if (
-            np.any(np.isnan(values))
-            or np.any(np.isposinf(values))
-            or (callback_kind != "inequality" and np.any(np.isneginf(values)))
-        ):
-            raise ValueError(
-                f"mapped {callback_kind} must return finite values for usable designs."
-            )
-        if callback_kind == "inequality":
-            # Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
-            raw_inactive = np.any(np.isneginf(response.performance[usable]), axis=1) | np.any(
-                np.isneginf(response.physical_feasibility[usable]), axis=1
-            )
-            if np.any(np.any(np.isneginf(values), axis=1) & ~raw_inactive):
-                raise ValueError(
-                    "mapped inequality -inf requires a raw -inf response in the same row"
-                )
-        if width is not None and values.shape[1] != width:
-            raise ValueError(f"mapped {callback_kind} must preserve its declared output width.")
-        cache.mapper_widths[callback_kind] = values.shape[1]
+        if np.any(np.any(np.isneginf(values), axis=1) & ~raw_inactive):
+            raise ValueError("mapped inequality -inf requires a raw -inf response in the same row")
+    if width is not None and values.shape[1] != width:
+        raise ValueError(f"mapped {callback_kind} must preserve its declared output width.")
+    cache.mapper_widths[callback_kind] = values.shape[1]
     if callback_kind == "inequality":
         values = finite_solver_residuals(values)
     # Rejected rows: objective placeholder 1 and residual placeholder 0.
