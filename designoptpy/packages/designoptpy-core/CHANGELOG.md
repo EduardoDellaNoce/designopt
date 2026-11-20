@@ -89,6 +89,11 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   Other MCC values change by at most a few units in the last place; for example, `fp, fn, tp, tn = 2, 1, 3, 4` gives
   `0.40824829046386296` instead of `0.4082482904638629`. The MCC is still NaN when a marginal sum is zero. `classification_metrics`
   keeps the plain formula, because its integer label counts cannot underflow.
+- `WorkbookModelData` has five read-only row diagnostics: `invalid_design_rows`, `invalid_measure_rows`, `complete_rows`,
+  `invalid_design_rows_by_column`, and `invalid_measure_rows_by_column`. Each holds ascending zero-based data-row indices
+  (`int64`) that skip the header row. A row is invalid when a value is NaN or infinite, and complete when every design and
+  measure value is finite. Before, a reader had to search the matrices for NaN to find the rows that complete-case fitting
+  drops and the cells that caused it. The properties compute the lists from the matrices, which do not change.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.

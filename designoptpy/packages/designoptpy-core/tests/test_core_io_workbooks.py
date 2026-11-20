@@ -21,7 +21,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import openpyxl
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core import InputLimits
 from designoptpy.core.io import (
@@ -1128,6 +1128,115 @@ def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
     assert_allclose(result.measure_samples, [[10], [20]], rtol=1e-12)
     with pytest.raises(ValueError, match="rows"):
         read_workbook_model_data(path, has_header=False, limits=InputLimits(maximum_rows=1))
+
+
+@pytest.mark.parametrize(
+    ("sheets", "has_header", "quantity_columns", "expected"),
+    [
+        (
+            [(("A", "B", "C"), (1, "3", 10), (2, "bad", 20))],
+            True,
+            (2,),
+            {
+                "design": [[1.0, 3.0], [2.0, np.nan]],
+                "measure": [[10.0], [20.0]],
+                "invalid_design_rows": [1],
+                "invalid_measure_rows": [],
+                "complete_rows": [0],
+                "design_by_column": [[], [1]],
+                "measure_by_column": [[]],
+            },
+        ),
+        (
+            [(("Design", "Response"), (1, "1"), (2, "x"), (3, "3"))],
+            True,
+            (1,),
+            {
+                "design": [[1.0], [2.0], [3.0]],
+                "measure": [[1.0], [np.nan], [3.0]],
+                "invalid_design_rows": [],
+                "invalid_measure_rows": [1],
+                "complete_rows": [0, 2],
+                "design_by_column": [[]],
+                "measure_by_column": [[1]],
+            },
+        ),
+        (
+            [((1,), ("inf",)), ((5,), (6,))],
+            False,
+            (),
+            {
+                "design": [[1.0], [np.inf]],
+                "measure": [[5.0], [6.0]],
+                "invalid_design_rows": [1],
+                "invalid_measure_rows": [],
+                "complete_rows": [0],
+                "design_by_column": [[1]],
+                "measure_by_column": [[]],
+            },
+        ),
+    ],
+    ids=["unparseable-design-text", "unparseable-measure-text", "headerless-infinite-text"],
+)
+def test_workbook_import_reports_invalid_and_complete_data_rows(
+    tmp_path: Path,
+    sheets: Sequence[Sequence[Sequence[_CellValue]]],
+    has_header: bool,
+    quantity_columns: tuple[int, ...],
+    expected: dict[str, list[list[float]] | list[int] | list[list[int]]],
+) -> None:
+    """Check that the workbook import reports invalid and complete data rows.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for the workbook.
+    sheets : Sequence[Sequence[Sequence[_CellValue]]]
+        Worksheet rows in workbook order: one sheet with measure columns, or a design sheet
+        and a measure sheet.
+    has_header : bool
+        Whether the first row of each sheet holds names.
+    quantity_columns : tuple[int, ...]
+        Zero-based measure columns of the one-sheet cases. The two-sheet case ignores them.
+    expected : dict
+        Expected matrices and the five row diagnostics, as zero-based data-row indices.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The text ``"bad"`` and ``"x"`` cannot be parsed, so they become NaN, and the text
+    ``"inf"`` becomes positive infinity. Each nonfinite cell makes its data row invalid for
+    its matrix and lists the row under its column. The complete rows are the rows without
+    such a cell. Data-row 0 is the first row after the header, so a header never shifts an
+    index.
+
+    Regression: the import must report the rows that complete-case fitting will drop, with
+    zero-based data-row indices that skip the header.
+    """
+    path = _write_workbook(tmp_path / "model.xlsx", sheets)
+    data = read_workbook_model_data(path, has_header=has_header, quantity_columns=quantity_columns)
+    assert_array_equal(data.design_samples, expected["design"])
+    assert_array_equal(data.measure_samples, expected["measure"])
+    diagnostics = {
+        "invalid_design_rows": data.invalid_design_rows,
+        "invalid_measure_rows": data.invalid_measure_rows,
+        "complete_rows": data.complete_rows,
+    }
+    for name, rows in diagnostics.items():
+        assert rows.dtype == np.int64
+        assert_array_equal(rows, np.asarray(expected[name], dtype=np.int64))
+    for by_column, wanted in (
+        (data.invalid_design_rows_by_column, expected["design_by_column"]),
+        (data.invalid_measure_rows_by_column, expected["measure_by_column"]),
+    ):
+        assert len(by_column) == len(wanted)
+        for rows, wanted_rows in zip(by_column, wanted, strict=True):
+            assert rows.dtype == np.int64
+            assert_array_equal(rows, np.asarray(wanted_rows, dtype=np.int64))
 
 
 @pytest.mark.parametrize(
