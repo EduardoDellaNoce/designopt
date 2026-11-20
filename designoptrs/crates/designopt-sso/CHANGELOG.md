@@ -107,6 +107,13 @@
   (`Option<bool>`). The box workflow recounts the rows with the count for every trimmer, so a custom `BoxTrimmer` may
   return an empty vector. Like the count, the rows describe the trim before iteration leanness. A struct literal of
   `TrimResult` needs the new field. The counts do not change.
+- **Breaking; result signal:** every stage field of `IterationTimings` is `Option<f64>`; `total` stays `f64`. A stage
+  that did not run in an iteration is `None`, and a recorded `Some(0.0)` is a measured duration. Before, such a stage
+  was `0.0`, which reads as a measured zero. Reason: an unavailable value is never zero, as in DesignOptPy, which uses
+  the same availability rules (listed in the `IterationTimings` rustdoc). The convergence test no longer runs its
+  (empty) block for a rolled-back or invalid batch, so `convergence` is `None` there. A component `shape` is `Some`
+  whenever the shape sampler ran, also without returned rows. Batch metrics copy the timings unchanged, and
+  `cumulative_seconds` still sums `total`. Serialized records write `null` for such a stage.
 
 ### Progress records
 

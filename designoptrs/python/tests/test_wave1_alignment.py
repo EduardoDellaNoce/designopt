@@ -76,8 +76,11 @@ class Wave1AlignmentBehavior(unittest.TestCase):
                 np.testing.assert_allclose(result["candidate_box"].lower, [-0.4], rtol=0.0, atol=1e-15)
                 np.testing.assert_allclose(result["candidate_box"].upper, [0.4], rtol=0.0, atol=1e-15)
                 timings = observed[0]["timings"]
-                stages = [timings["generate"], timings["adapt_growth"], timings["evaluate"], timings["label"],
-                          timings["trimming_order"], timings["trim"], timings["leanness"], timings["measure"]]
+                # A stage that did not run is None, for example the growth-rate update of a consolidation batch.
+                stages = [seconds for seconds in (
+                    timings["generate"], timings["adapt_growth"], timings["evaluate"], timings["label"],
+                    timings["trimming_order"], timings["trim"], timings["leanness"], timings["measure"],
+                ) if seconds is not None]
                 self.assertTrue(all(np.isfinite(seconds) and seconds >= 0.0 for seconds in stages))
                 self.assertTrue(np.isfinite(timings["total"]) and timings["total"] >= 0.0)
                 self.assertLessEqual(sum(stages), timings["total"] + 0.01)

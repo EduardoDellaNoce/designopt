@@ -163,6 +163,7 @@ An estimated measure remains an estimate.
 The summary also preserves unavailable-geometry status, sampler proposal counts, and actual model work.
 Optional iteration metrics retain per-component pre-trim and post-trim measurements.
 Box and component iteration metrics carry the same `IterationTimings` stage times, with the DesignOptPy stage names.
+The metrics copy the record timings unchanged, so a stage that did not run stays `None`; `cumulative_seconds` sums the always measured `total`.
 Its `final_measure` is `Some(value)` after successful measurement and `None` when measurement was unavailable.
 An initial measurement work limit preserves the initial regions and evaluates no model rows.
 It reports primary `NotRun` and retains `WorkLimit` in `termination_reasons`.

@@ -179,14 +179,17 @@ Box and component records share one `IterationTimings` with the DesignOptPy stag
 `grow` times the growth of the accepted geometry; a component run also measures the grown regions there.
 `generate` includes padding rows and the sampler checks, and `evaluate` includes the check of the evaluator rows.
 `label` turns deficits into labels and scores, and `count` counts the label populations.
-`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both zero.
+`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both `None`.
 `trimming_order` measures ordinary removal-order generation.
 `trim` measures the trimmer, its input/order checks, and its result checks.
 `leanness` measures iteration leanness, including its own removal order.
 `measure` combines the pre-trim measurement outside growth and the measures of trimmed and lean geometry,
 including the lean-box membership calculation.
 Measurements inside the trimmer remain in `trim`. `convergence` times the geometry comparison and the purity test.
-Skipped stages remain zero.
+A stage that did not run is `None`, and a recorded `Some(0.0)` is a measured duration; `total` is always measured.
+For example, a rolled-back or invalid batch has no `trimming_order`, `trim`, `leanness`, or `convergence`, a consolidation
+batch has no `grow` or `adapt_growth_rate`, and a consolidation batch that meets its purity has no trim stages.
+The rustdoc of `IterationTimings` lists every rule; they are those of DesignOptPy.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
 Final processing after the phase loops has its own times, `finalization_timings` (`FinalizationTimings`): `total` covers

@@ -2964,9 +2964,9 @@ fn run_components(
                 Err(error) => return Err(region_error(error)),
             };
             if phase == OptimizationPhase::Exploration {
-                timings.grow = stage.elapsed().as_secs_f64();
+                timings.grow = Some(stage.elapsed().as_secs_f64());
             } else {
-                timings.measure = measure_stage.elapsed().as_secs_f64();
+                timings.measure = Some(measure_stage.elapsed().as_secs_f64());
             }
             let stage = Instant::now();
             let sampling_controls = RegionSamplingOptions {
@@ -3029,7 +3029,7 @@ fn run_components(
                 sampled.attempted_count += missing;
                 sampler_proposals += missing;
             }
-            timings.generate = stage.elapsed().as_secs_f64();
+            timings.generate = Some(stage.elapsed().as_secs_f64());
             let mut iteration_proposals = sampled.attempted_count;
             let stage = Instant::now();
             let evaluation = evaluator.evaluate(sampled.samples.view())?;
@@ -3045,7 +3045,7 @@ fn run_components(
                     "component evaluator must return one row per design".into(),
                 ));
             }
-            timings.evaluate = stage.elapsed().as_secs_f64();
+            timings.evaluate = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -3066,7 +3066,7 @@ fn run_components(
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
-            timings.label = stage.elapsed().as_secs_f64();
+            timings.label = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             let good = labels.is_good_performance.iter().filter(|v| **v).count();
             let physically_feasible = labels.is_physically_feasible.iter().filter(|v| **v).count();
@@ -3079,7 +3079,7 @@ fn run_components(
                 .filter(|(a, u)| **a && **u)
                 .count();
             let purity = acceptable as f64 / sampled.samples.nrows() as f64;
-            timings.count = stage.elapsed().as_secs_f64();
+            timings.count = Some(stage.elapsed().as_secs_f64());
             facts.last_batch_invalid = jointly == 0;
             log::debug!(
                 "component SSO {} iteration {} counts: samples={} padding={} good={good} physically_feasible={physically_feasible} acceptable={acceptable} useful={useful} joint={jointly}",
@@ -3130,7 +3130,7 @@ fn run_components(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = Some(stage.elapsed().as_secs_f64());
             }
             if rollback {
                 log::warn!(
@@ -3184,8 +3184,9 @@ fn run_components(
                         note_incomplete_trim(&mut facts, lean.status);
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
-                    timings.leanness = (stage.elapsed().as_secs_f64() - measure_seconds).max(0.0);
-                    timings.measure += measure_seconds;
+                    timings.leanness =
+                        Some((stage.elapsed().as_secs_f64() - measure_seconds).max(0.0));
+                    *timings.measure.get_or_insert(0.0) += measure_seconds;
                     lean_result = Some(lean);
                 }
                 phase_converged = !options.fixed_consolidation_iterations;
@@ -3212,8 +3213,12 @@ fn run_components(
                 )?;
                 sampler_proposals += prepared.sampler_proposals;
                 iteration_proposals += prepared.sampler_proposals;
+                // The shape stage is `None` when the phase has no shape policy, so the shape sampler did not run.
                 timings.shape = prepared.shape_seconds;
-                timings.prepare = (stage.elapsed().as_secs_f64() - prepared.shape_seconds).max(0.0);
+                timings.prepare = Some(
+                    (stage.elapsed().as_secs_f64() - prepared.shape_seconds.unwrap_or(0.0))
+                        .max(0.0),
+                );
                 if !prepared.complete {
                     log::warn!(
                         "component SSO {} iteration {} stopped at a sampling limit: {SAMPLING_LIMIT_TEXT}",
@@ -3275,8 +3280,8 @@ fn run_components(
                     break 'phases;
                 };
                 trim_pass_cap = selected.stopped_at_pass_cap.unwrap_or(external_at_cap);
-                timings.trimming_order = order_seconds;
-                timings.trim = (stage.elapsed().as_secs_f64() - order_seconds).max(0.0);
+                timings.trimming_order = Some(order_seconds);
+                timings.trim = Some((stage.elapsed().as_secs_f64() - order_seconds).max(0.0));
                 // Shape and padding rows exist only during this trim. Leanness and later iterations use evaluated rows.
                 let considered = prepared
                     .considered
@@ -3324,7 +3329,7 @@ fn run_components(
                             &options.trimming.geometry_work,
                         ),
                     };
-                    timings.measure += stage.elapsed().as_secs_f64();
+                    *timings.measure.get_or_insert(0.0) += stage.elapsed().as_secs_f64();
                     match trimmed_measures {
                         Ok(values) => {
                             regions = selected.candidate_regions.clone();
@@ -3364,8 +3369,8 @@ fn run_components(
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
                     timings.leanness =
-                        (stage.elapsed().as_secs_f64() - lean_measure_seconds).max(0.0);
-                    timings.measure += lean_measure_seconds;
+                        Some((stage.elapsed().as_secs_f64() - lean_measure_seconds).max(0.0));
+                    *timings.measure.get_or_insert(0.0) += lean_measure_seconds;
                     lean_result = Some(lean);
                 }
                 // A trimmed region without an available measure keeps the last accepted regions, and the run continues.
@@ -3466,7 +3471,10 @@ fn run_components(
                     ComponentTerminationReason::ExplorationConverged
                 };
             }
-            timings.convergence = stage.elapsed().as_secs_f64();
+            // A rolled-back or invalid batch has no trim, so it runs no convergence test, and its time stays `None`.
+            if !rollback {
+                timings.convergence = Some(stage.elapsed().as_secs_f64());
+            }
             regions_defined |= !rollback;
             rate = next_rate;
             // Each phase sets only its own fact, before the progress callback can stop the run.
@@ -3828,8 +3836,9 @@ struct PreparedComponentEvidence {
     /// Evaluated rows of this iteration, reused rows included. The run takes them once for leanness and later iterations.
     considered: Option<ComponentTrimData>,
     shapes: Array2<f64>,
-    /// Nonnegative seconds spent building and checking the boundary-shape rows; zero without shape rows.
-    shape_seconds: f64,
+    /// Nonnegative seconds spent building and checking the boundary-shape rows. `None` when the phase has no shape
+    /// policy, so the shape sampler did not run; a run that returned no row is timed.
+    shape_seconds: Option<f64>,
     padding_used: usize,
     reused: usize,
     sampler_proposals: usize,
@@ -3934,7 +3943,7 @@ fn prepare_component_evidence(
         data: considered.clone(),
         considered: Some(considered),
         shapes: Array2::zeros((0, layout.dimension)),
-        shape_seconds: 0.0,
+        shape_seconds: None,
         padding_used: 0,
         sampler_proposals: 0,
         complete: true,
@@ -3983,7 +3992,7 @@ fn prepare_component_evidence(
         }
         result.sampler_proposals = shaped.attempted_count;
         result.shapes = shaped.samples;
-        result.shape_seconds = shape_start.elapsed().as_secs_f64();
+        result.shape_seconds = Some(shape_start.elapsed().as_secs_f64());
         if shaped.termination != RegionSamplingTermination::Complete {
             result.complete = false;
             return Ok(result);

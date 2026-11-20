@@ -914,43 +914,59 @@ pub struct TrimmingTimings {
 /// | `convergence` | the convergence test: geometry comparison and purity test of exploration, purity test of consolidation |
 /// | `total` | the whole iteration, before the progress callback and record retention |
 ///
-/// The stages do not overlap, so their sum is at most `total`. Other iteration work, such as building the record
-/// copies, is not timed separately. A stage that did not run, such as `shape` and `prepare` of a box iteration,
-/// stays zero. A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its
-/// candidate boxes, and component trimming measures its selected regions when a record keeps the trim or the
-/// cut ranking needs measures. In exploration, the component pre-trim measure is the measure of the grown regions,
-/// so it belongs to `grow`. In consolidation, it belongs to `measure`.
+/// A stage field is `None` when the stage did not run in this iteration. A recorded `Some(0.0)` is a measured
+/// duration. `total` is always measured. The stages do not overlap, so the sum of the `Some` stages is at most
+/// `total`. Other iteration work, such as building the record copies, is not timed separately.
+///
+/// Availability (DesignOptPy uses the same rules):
+///
+/// - `adapt_growth_rate` and `grow` run for every exploration batch, also a rolled-back one, and never in consolidation.
+/// - `generate`, `evaluate`, `label`, and `count` run for every batch.
+/// - `shape` and `prepare` never run in a box run. A component batch runs `prepare` when it trims, and `shape` when it
+///   trims with a shape policy for its phase, also when the shape sampler returns no row.
+/// - `trimming_order` and `trim` run when the batch trims: an accepted exploration batch, also one whose rows are all
+///   acceptable, and a valid consolidation batch below `consolidation_purity`.
+/// - `leanness` runs with `LeannessPolicy::Always` for every batch that is not rolled back or invalid. A component
+///   trim without an available trimmed measure gives leanness no region, so it stays `None` there.
+/// - `measure` runs for every box batch and every component consolidation batch, also an invalid one. A component
+///   exploration batch measures its grown regions inside `grow`, so a rolled-back one has no `measure`.
+/// - `convergence` runs for every batch that is not rolled back or invalid.
+///
+/// A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its candidate boxes, and
+/// component trimming measures its selected regions when a record keeps the trim or the cut ranking needs measures.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IterationTimings {
-    /// Rollback decision and growth-rate update seconds of an exploration batch.
-    pub adapt_growth_rate: f64,
+    /// Rollback decision and growth-rate update seconds of an exploration batch. `None` in consolidation.
+    pub adapt_growth_rate: Option<f64>,
     /// Growth seconds of the accepted region. Component runs include the measurement of the grown regions.
-    pub grow: f64,
+    /// `None` in consolidation.
+    pub grow: Option<f64>,
     /// Sampling seconds, including padding rows and the sampler output checks.
-    pub generate: f64,
+    pub generate: Option<f64>,
     /// Evaluator seconds, including the check of its output rows.
-    pub evaluate: f64,
+    pub evaluate: Option<f64>,
     /// Seconds that turn deficits into labels and scores.
-    pub label: f64,
+    pub label: Option<f64>,
     /// Seconds that count the label populations and the sampled purity.
-    pub count: f64,
-    /// Seconds that build the boundary-shape rows of a component iteration.
-    pub shape: f64,
-    /// Seconds that assemble the reused, padding, and shape rows of a component trim.
-    pub prepare: f64,
-    /// Removal-order seconds of the trimming search, excluding the leanness order.
-    pub trimming_order: f64,
-    /// Trimming seconds, including the input, order, and result checks.
+    pub count: Option<f64>,
+    /// Seconds that build the boundary-shape rows of a component trim. `None` when the shape sampler did not run.
+    pub shape: Option<f64>,
+    /// Seconds that assemble the reused, padding, and shape rows of a component trim. `None` without a component trim.
+    pub prepare: Option<f64>,
+    /// Removal-order seconds of the trimming search, excluding the leanness order. `None` without a trim.
+    pub trimming_order: Option<f64>,
+    /// Trimming seconds, including the input, order, and result checks. `None` without a trim.
     /// Order generation, iteration leanness, and measures outside the search are separate stages.
-    pub trim: f64,
+    pub trim: Option<f64>,
     /// Iteration leanness seconds, including its own order but excluding the measure of the lean geometry.
-    pub leanness: f64,
+    /// `None` when iteration leanness did not run.
+    pub leanness: Option<f64>,
     /// Region measurement seconds outside growth and outside the trimming search: the pre-trim measure, and the
     /// measures of trimmed and lean geometry, with the lean-box membership and useful fraction.
-    pub measure: f64,
-    /// Convergence test seconds: geometry comparison and purity test.
-    pub convergence: f64,
-    /// Whole-iteration seconds before the progress callback and record retention.
+    pub measure: Option<f64>,
+    /// Convergence test seconds: geometry comparison and purity test. `None` for a rolled-back or invalid batch.
+    pub convergence: Option<f64>,
+    /// Whole-iteration seconds before the progress callback and record retention. Always measured.
     pub total: f64,
 }
 

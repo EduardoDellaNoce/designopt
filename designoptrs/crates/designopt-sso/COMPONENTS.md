@@ -422,6 +422,8 @@ Stage times use the `IterationTimings` of box records, with the DesignOptPy stag
 `measure` holds the measures of the trimmed and the lean regions outside the search. A trim measures its selected
 regions inside `trim` when `retain_trimming` keeps the trim, when leanness does not follow every trim, or with a custom trimmer.
 `leanness` excludes the measure of the lean regions. `convergence` times the geometry comparison and the purity test.
+A stage that did not run is `None`: a rolled-back exploration batch has no `measure`, because `grow` holds its measure,
+and no trimming, leanness, or convergence stage; `shape` is `None` when the phase has no shape policy.
 Comparison records retain actual linear-program calls, simplex pivots, and reconstruction work.
 Result-level `geometry_linear_programs`, `geometry_linear_program_iterations`, and `geometry_cells` remain available without stored iteration history.
 Complete leanness results follow `retain_trimming`; final completion remains in `final_leanness_status`.
