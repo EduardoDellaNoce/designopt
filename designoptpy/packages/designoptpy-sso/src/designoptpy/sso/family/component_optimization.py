@@ -758,10 +758,10 @@ def optimize_component_product_family_metaheuristic_runs(
         _genetic_options(metaheuristic, metaheuristic_options)
         empty_results: list[MetaheuristicFamilyResult] = []
         for run in range(len(generators)):
-            started = perf_counter()
             if run_started is not None:
                 run_started(run)
-            empty_results.append(_empty_family_result(started=started))
+            # As for a nonempty run, the run time starts after the progress callback.
+            empty_results.append(_empty_family_result(started=perf_counter()))
         return tuple(empty_results)
     shared: dict[PatternKey, SubproblemResult] | None = {} if share_solved_assignments else None
 
