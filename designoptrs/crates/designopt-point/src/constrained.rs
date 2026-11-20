@@ -1418,7 +1418,7 @@ pub struct ConstrainedIteration {
 /// subproblem uses the penalty `min(p * penalty_growth, maximum_penalty)`. Otherwise the penalty stays.
 /// Outer iteration 1 compares with positive infinity, so it never grows the penalty.
 /// The update of the multipliers is the method of multipliers. The penalty grows only when this measure
-/// shows insufficient progress, so a good multiplier estimate can converge without an ill-conditioned penalty.
+/// shows insufficient progress, so an accurate multiplier estimate can converge without an ill-conditioned penalty.
 #[derive(Clone, Debug)]
 pub struct AugmentedLagrangianDiagnostics {
     /// Accepted design at the start of this subproblem: the previous outer endpoint, or the initial design.
