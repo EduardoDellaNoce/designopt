@@ -1159,8 +1159,9 @@ pub struct ConstrainedOptions {
     /// Keep the finite-difference records of the SLP, SQP, and MMA sweeps in the iteration records.
     ///
     /// False (the default) keeps `gradient_record`, `constraint_jacobian_record`, and `hessian_record`
-    /// None. Penalty and augmented-Lagrangian methods ignore this switch. Tradeoff: a record holds
-    /// about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do not change.
+    /// None. Penalty and augmented-Lagrangian methods ignore this switch. The switch is independent
+    /// of any retention of derivative matrices: it neither sets nor depends on it. Tradeoff: a record
+    /// holds about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do not change.
     pub retain_derivative_records: bool,
     /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
     pub stationarity_tolerance: f64,
