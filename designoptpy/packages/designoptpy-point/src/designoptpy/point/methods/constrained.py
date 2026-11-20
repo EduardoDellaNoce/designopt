@@ -61,11 +61,14 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DerivativePolicy,
     FirstDerivativeStencil,
-    finite_difference_jacobian,
+    _general_stencil_derivative,
+    _jacobian_sweep,
+    _sweep_callback,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.methods._gradient import (
@@ -76,6 +79,7 @@ from designoptpy.point.methods._gradient import (
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.problem import (
+    Bounds,
     ConstraintValues,
     ObjectiveFunction,
     OptimizationProblem,
@@ -235,7 +239,10 @@ def _constraint_jacobians(
     values: ConstraintValues,
     policy: DerivativePolicy | None = None,
     stencil: FirstDerivativeStencil = "three-point",
-) -> tuple[FloatArray, FloatArray]:
+    *,
+    relative_points: tuple[int, ...] | None = None,
+    retain_record: bool = False,
+) -> tuple[FloatArray, FloatArray, DerivativeResult | None]:
     """Estimate inequality and equality Jacobians at one bounded point in one stencil sweep.
 
     ``values`` holds the residuals at ``point``. The sweep reuses them as its base value.
@@ -244,9 +251,10 @@ def _constraint_jacobians(
     The function returns matrices with one row per residual and one column per design variable.
     An absent family gives a zero-row matrix. Without residuals, no probe is evaluated.
     Bound-aware finite differences estimate first derivatives without querying
-    outside the design box. The derivative policy sets the relative step. With its
-    ``batch_derivative_probes`` switch, all probe designs go to the constraint sources in one
-    call, as rows.
+    outside the design box. The derivative policy sets the step, its mode
+    (``use_relative_step_size``), ``typical_x``, and the probe rows of one call
+    (``evaluation_batch_size``). Without ``relative_points`` the sweep uses the nominal
+    ``stencil``; with them, the general stencil of :func:`designoptpy.core.numdiff.gradient`.
 
     Parameters
     ----------
@@ -257,9 +265,15 @@ def _constraint_jacobians(
     values : ConstraintValues
         One-row residuals at ``point``.
     policy : DerivativePolicy | None
-        Relative-step policy, or None for the defaults.
+        Step and row-cap policy, or None for the defaults.
     stencil : {"three-point", "two-point"}
-        Finite-difference stencil; default ``"three-point"``.
+        Nominal finite-difference stencil; default ``"three-point"``.
+    relative_points : tuple[int, ...] | None
+        Offsets of a general stencil, or None (default) for the nominal stencil. SLP, SQP, and
+        MMA pass ``policy.jacobian_relative_points`` in their iterations; the final
+        stationarity check passes None.
+    retain_record : bool
+        True also returns the finite-difference record of the stacked sweep.
 
     Returns
     -------
@@ -267,11 +281,16 @@ def _constraint_jacobians(
         Inequality Jacobian, shape (n_inequalities, n_variables).
     equality : FloatArray
         Equality Jacobian, shape (n_equalities, n_variables).
+    record : DerivativeResult | None
+        Record of the stacked sweep with ``retain_record``: ``values[0]`` is the stacked
+        Jacobian, and ``function_values`` holds the inequality residuals followed by the
+        equality residuals of each evaluated design. None without ``retain_record`` or without
+        residuals.
     """
     constraints = _required_constraints(problem)
     inequality_count = values.inequality.shape[1]
     if inequality_count + values.equality.shape[1] == 0:
-        return np.empty((0, point.size)), np.empty((0, point.size))
+        return np.empty((0, point.size)), np.empty((0, point.size)), None
 
     def stacked(residuals: ConstraintValues) -> FloatArray:
         """Return the inequality residuals followed by the equality residuals of each design.
@@ -291,18 +310,44 @@ def _constraint_jacobians(
         return np.hstack((residuals.inequality, residuals.equality))
 
     policy = policy or DerivativePolicy()
-    jacobian = finite_difference_jacobian(
-        (lambda rows: stacked(constraints(rows)))
-        if policy.batch_derivative_probes
-        else (lambda candidate_point: stacked(constraints(candidate_point))[0]),
-        point,
-        bounds=problem.bounds,
-        relative_step=policy.jacobian_relative_step,
-        value_at_point=stacked(values)[0],
-        batched=policy.batch_derivative_probes,
-        stencil=stencil,
-    )
-    return jacobian[:inequality_count], jacobian[inequality_count:]
+    known = stacked(values)[0]
+    record: DerivativeResult | None = None
+    if relative_points is not None:
+        result = _general_stencil_derivative(
+            lambda rows: stacked(constraints(rows)),
+            point,
+            order=1,
+            relative_points=relative_points,
+            base_step=policy.jacobian_step,
+            typical_x=policy.typical_x,
+            use_relative_step_size=policy.use_relative_step_size,
+            bounds=problem.bounds,
+            value_at_point=known,
+            output_width=known.size,
+            evaluation_batch_size=policy.evaluation_batch_size,
+            retain_record=retain_record,
+        )
+        jacobian = np.array(result.values[0], dtype=np.float64)
+        record = result if retain_record else None
+    else:
+        callback, batched = _sweep_callback(
+            lambda candidate_point: stacked(constraints(candidate_point))[0],
+            lambda rows: stacked(constraints(rows)),
+            policy.evaluation_batch_size,
+        )
+        jacobian, record = _jacobian_sweep(
+            callback,
+            point,
+            base_step=policy.jacobian_step,
+            typical_x=policy.typical_x,
+            bounds=problem.bounds,
+            value_at_point=known,
+            batched=batched,
+            stencil=stencil,
+            use_relative_step_size=policy.use_relative_step_size,
+            retain_record=retain_record,
+        )
+    return jacobian[:inequality_count], jacobian[inequality_count:], record
 
 
 def _jacobians(
@@ -312,7 +357,10 @@ def _jacobians(
     jacobian_function: JacobianFunction | None,
     policy: DerivativePolicy | None = None,
     stencil: FirstDerivativeStencil = "three-point",
-) -> tuple[FloatArray, FloatArray]:
+    *,
+    relative_points: tuple[int, ...] | None = None,
+    retain_record: bool = False,
+) -> tuple[FloatArray, FloatArray, DerivativeResult | None]:
     """Return validated inequality and equality Jacobians for one design.
 
     ``values`` holds the residuals at point, which the calling solver already evaluated. They set
@@ -339,11 +387,17 @@ def _jacobians(
         Analytic callback ``(problem, point) -> (inequality, equality)``, or None for finite
         differences.
     policy : DerivativePolicy | None
-        Relative-step policy of the numerical route, or None for the defaults.
+        Step and row-cap policy of the numerical route, or None for the defaults.
     stencil : {"three-point", "two-point"}
-        Finite-difference stencil of the numerical route; default ``"three-point"``. SLP, SQP,
-        and MMA pass ``policy.first_derivative_stencil`` in their iterations; the final
-        stationarity check keeps the default.
+        Nominal finite-difference stencil of the numerical route; default ``"three-point"``.
+        SLP, SQP, and MMA pass ``policy.first_derivative_stencil`` in their iterations; the
+        final stationarity check keeps the default.
+    relative_points : tuple[int, ...] | None
+        Offsets of a general stencil of the numerical route, or None (default) for the nominal
+        stencil. SLP, SQP, and MMA pass ``policy.jacobian_relative_points`` in their iterations;
+        the final stationarity check keeps None.
+    retain_record : bool
+        True also returns the finite-difference record of the numerical route.
 
     Returns
     -------
@@ -351,6 +405,10 @@ def _jacobians(
         Finite inequality Jacobian, shape (n_inequalities, n_variables).
     equality : FloatArray
         Finite equality Jacobian, shape (n_equalities, n_variables).
+    record : DerivativeResult | None
+        Record of the stacked numerical sweep with ``retain_record`` (see
+        :func:`_constraint_jacobians`); None without it, for ``jacobian_function``, or without
+        residuals.
 
     Raises
     ------
@@ -358,11 +416,19 @@ def _jacobians(
         A matrix has another shape or holds NaN or infinity, or the problem has no constraints.
     """
     _required_constraints(problem)
-    matrices = (
-        _constraint_jacobians(problem, point, values, policy, stencil)
-        if jacobian_function is None
-        else jacobian_function(problem, point.copy())
-    )
+    record: DerivativeResult | None = None
+    if jacobian_function is None:
+        *matrices, record = _constraint_jacobians(
+            problem,
+            point,
+            values,
+            policy,
+            stencil,
+            relative_points=relative_points,
+            retain_record=retain_record,
+        )
+    else:
+        matrices = list(jacobian_function(problem, point.copy()))
     expected_inequality = (values.inequality.shape[1], point.size)
     expected_equality = (values.equality.shape[1], point.size)
     inequality = as_float_array(matrices[0], name="jacobian_function")
@@ -371,7 +437,68 @@ def _jacobians(
         raise ValueError("jacobian_function returned matrices with incompatible shapes.")
     if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
         raise ValueError("jacobian_function returned non-finite values.")
-    return inequality, equality
+    return inequality, equality, record
+
+
+def _check_gradient(
+    objective: Callable[[FloatArray], float],
+    objective_rows: Callable[[FloatArray], FloatArray] | None,
+    point: FloatArray,
+    policy: DerivativePolicy,
+    gradient_function: GradientFunction | None,
+    bounds: Bounds,
+    *,
+    value_at_point: float | None,
+) -> FloatArray:
+    """Return the objective gradient of the final stationarity check.
+
+    The check keeps the accurate nominal three-point stencil. It ignores
+    ``first_derivative_stencil`` and ``gradient_relative_points`` of the policy, but it uses the
+    policy step ``gradient_step``, its mode ``use_relative_step_size``, ``typical_x``, and the row
+    cap ``evaluation_batch_size``. A ``gradient_function`` replaces the finite differences.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Scalar objective of one design vector.
+    objective_rows : Callable[[FloatArray], FloatArray] | None
+        Batch form of ``objective``: design rows to one value per row. It may be None only
+        with ``policy.evaluation_batch_size=1``.
+    point : FloatArray
+        Design vector inside ``bounds``, shape (n_variables,).
+    policy : DerivativePolicy
+        Steps, step mode, ``typical_x``, and row cap of the check.
+    gradient_function : GradientFunction | None
+        Analytic objective gradient, or None for finite differences.
+    bounds : Bounds
+        Design box; every probe stays inside it.
+    value_at_point : float | None
+        Known objective at ``point``, the stencil base value, or None to evaluate it.
+
+    Returns
+    -------
+    FloatArray
+        Finite gradient, shape (n_variables,).
+
+    Raises
+    ------
+    ValueError
+        The callback or the stencil returns a value that is not one finite real number per
+        variable, or ``objective_rows`` is None with another row cap than ``1``.
+    """
+    gradient, _ = _gradient(
+        objective,
+        point,
+        policy.gradient_step,
+        gradient_function,
+        bounds,
+        value_at_point=value_at_point,
+        typical_x=policy.typical_x,
+        objective_rows=objective_rows,
+        use_relative_step_size=policy.use_relative_step_size,
+        evaluation_batch_size=policy.evaluation_batch_size,
+    )
+    return gradient
 
 
 def _constrained_has_converged(
@@ -589,7 +716,8 @@ def _constrained_result(
     gradient_function, jacobian_function : GradientFunction | None, JacobianFunction | None
         Optional analytic derivative callbacks for the stationarity check.
     derivative_policy : DerivativePolicy | None
-        Finite-difference steps and the probe-batch switch, used when a callback is omitted.
+        Finite-difference steps, step mode, ``typical_x``, and row cap of the check, used when a
+        callback is omitted. The check keeps the nominal three-point stencil.
     stationarity : StationarityOptions | None
         Verification switch and tolerances; None uses the :class:`StationarityOptions`
         defaults, which verify.
@@ -606,9 +734,10 @@ def _constrained_result(
     known_derivatives : tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None
         The design of the last linearization and its objective gradient, inequality Jacobian,
         and equality Jacobian, or None. SLP and SQP pass them. When ``current`` equals that
-        design exactly and the policy uses the three-point stencil of the check, the check
-        uses these derivatives instead of new estimates and adds no gradient evaluation. The
-        reuse is exact for a deterministic model.
+        design exactly and the policy uses the nominal three-point stencils of the check
+        (``first_derivative_stencil="three-point"`` and no ``gradient_relative_points`` or
+        ``jacobian_relative_points``), the check uses these derivatives instead of new
+        estimates and adds no gradient evaluation. The reuse is exact for a deterministic model.
 
     Returns
     -------
@@ -618,7 +747,6 @@ def _constrained_result(
     """
     stationarity = stationarity or StationarityOptions()
     derivative_policy = derivative_policy or DerivativePolicy()
-    objective_rows = evaluator.values if derivative_policy.batch_derivative_probes else None
     feasible = current_constraints is not None and bool(current_constraints.feasible()[0])
     has_free_coordinate = bool(np.any(problem.bounds.lower < problem.bounds.upper))
     if (
@@ -631,14 +759,14 @@ def _constrained_result(
         initial_point = _single_initial_point(problem)
         try:
             if initial_gradient is None:
-                initial_gradient = _gradient(
+                initial_gradient = _check_gradient(
                     evaluator.scalar,
+                    evaluator.values,
                     initial_point,
-                    derivative_policy.gradient_relative_step,
+                    derivative_policy,
                     gradient_function,
                     problem.bounds,
                     value_at_point=initial_objective_value,
-                    objective_rows=objective_rows,
                 )
                 evaluator.gradient_evaluations += 1
             initial_projected, _ = _projected_gradient(
@@ -646,11 +774,14 @@ def _constrained_result(
             )
             scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
             # The last linearization belongs to the final design when the run ended without
-            # moving; the check would compute the same derivatives again.
+            # moving; the check would compute the same derivatives again. It does so only with
+            # the nominal three-point stencils of the check.
             reused = (
                 known_derivatives
                 if known_derivatives is not None
                 and derivative_policy.first_derivative_stencil == "three-point"
+                and derivative_policy.gradient_relative_points is None
+                and derivative_policy.jacobian_relative_points is None
                 and np.array_equal(known_derivatives[0], current)
                 else None
             )
@@ -667,7 +798,7 @@ def _constrained_result(
                 policy=derivative_policy,
                 options=stationarity,
                 inequality_multipliers=inequality_multipliers,
-                objective_rows=objective_rows,
+                objective_rows=evaluator.values,
                 known_gradient=None if reused is None else reused[1],
                 known_jacobians=None if reused is None else (reused[2], reused[3]),
             )
@@ -734,7 +865,9 @@ def _is_stationary(
     """Check whether the linearized feasible cone permits significant first-order descent.
 
     The function evaluates the objective gradient and constraint Jacobians with the configured
-    providers or numerical policy. The known objective value and residuals at ``point`` are the
+    providers or numerical policy. The numerical derivatives keep the nominal three-point
+    stencil; they use the policy steps, step mode, ``typical_x``, and row cap. The known
+    objective value and residuals at ``point`` are the
     stencil base values, so the check evaluates only probe designs. The function includes the
     active inequalities and all equality rows. It minimizes the directional derivative over the
     1-norm ball of radius ``radius`` in that cone with the Python dense simplex. It returns True
@@ -803,15 +936,16 @@ def _is_stationary(
     jacobian_function : JacobianFunction | None
         Analytic constraint Jacobians, or None for finite differences.
     policy : DerivativePolicy | None
-        Relative steps of the numerical derivatives, or None for the defaults.
+        Steps, step mode, ``typical_x``, and row cap of the numerical derivatives, or None for
+        the defaults.
     options : StationarityOptions | None
         Radius, thresholds, and simplex settings, or None for the defaults.
     inequality_multipliers : FloatArray | None
         Nonnegative multiplier estimates, one per inequality residual, or None.
     objective_rows : Callable[[FloatArray], FloatArray] | None
-        Batch form of ``objective`` (design rows to one value per row). When supplied, the
-        numerical gradient evaluates all probe designs in one call; the caller passes it when
-        ``policy.batch_derivative_probes`` is True. None evaluates one probe per call.
+        Batch form of ``objective`` (design rows to one value per row). The numerical gradient
+        uses it when ``policy.evaluation_batch_size`` is not ``1``; it may be None only with
+        ``evaluation_batch_size=1``.
     known_gradient : FloatArray | None
         Objective gradient at ``point`` that the caller already holds, or None to estimate it.
     known_jacobians : tuple[FloatArray, FloatArray] | None
@@ -851,15 +985,16 @@ def _is_stationary(
     active_lower = fixed | (point - lower_bound <= active_tolerance * bound_scale)
     active_upper = fixed | (upper_bound - point <= active_tolerance * bound_scale)
 
+    policy = policy or DerivativePolicy()
     gradient = (
-        _gradient(
+        _check_gradient(
             objective,
+            objective_rows,
             point,
-            (policy or DerivativePolicy()).gradient_relative_step,
+            policy,
             gradient_function,
             problem.bounds,
             value_at_point=objective_value,
-            objective_rows=objective_rows,
         )
         if known_gradient is None
         else known_gradient
@@ -869,7 +1004,7 @@ def _is_stationary(
     elif known_jacobians is not None:
         inequality, equality = known_jacobians
     else:
-        inequality, equality = _jacobians(problem, point, values, jacobian_function, policy)
+        inequality, equality, _ = _jacobians(problem, point, values, jacobian_function, policy)
     active = values.inequality.reshape(-1) >= -active_tolerance
     if inequality_multipliers is not None and inequality.shape[0] > 0:
         multiplier_term = as_float_array(

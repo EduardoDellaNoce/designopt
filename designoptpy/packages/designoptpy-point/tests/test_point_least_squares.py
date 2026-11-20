@@ -1121,7 +1121,7 @@ def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
     one_probe = solver(problem, options=options_type())
     one_probe_calls = len(observed_rows)
     observed_rows.clear()
-    batched = solver(problem, options=options_type(batch_derivative_probes=True))
+    batched = solver(problem, options=options_type(evaluation_batch_size=None))
     assert one_probe.success and batched.success
     assert_allclose(batched.point, np.log([2.0, 3.0]), atol=1e-8)
     assert np.array_equal(batched.point, one_probe.point)

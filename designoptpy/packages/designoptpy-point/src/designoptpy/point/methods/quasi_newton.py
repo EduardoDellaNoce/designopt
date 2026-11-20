@@ -256,7 +256,7 @@ def quasi_newton(
         # After the stop rule fires, one more pass tests stationarity at the accepted design.
         while completed_iterations < options.max_iterations or stagnant:
             # Differentiate the scalar objective at the start of this step.
-            gradient = _gradient(
+            gradient, gradient_record = _gradient(
                 evaluator.scalar,
                 current,
                 options.gradient_step,
@@ -264,8 +264,12 @@ def quasi_newton(
                 problem.bounds,
                 value_at_point=current_value,
                 typical_x=options.typical_x,
-                objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                objective_rows=evaluator.values,
                 stencil=options.first_derivative_stencil,
+                relative_points=options.gradient_relative_points,
+                use_relative_step_size=options.use_relative_step_size,
+                evaluation_batch_size=options.evaluation_batch_size,
+                retain_record=options.retain_derivative_records,
             )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -365,6 +369,7 @@ def quasi_newton(
                     step_size=step_size,
                     line_search=search if options.retain_line_search else None,
                     descent_fallback=descent_fallback,
+                    gradient_record=gradient_record,
                     inverse_hessian=inverse_hessian
                     if options.retain_derivatives
                     else np.empty((0, 0)),

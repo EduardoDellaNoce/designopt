@@ -28,6 +28,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem
 from designoptpy.point.workflow_logging import ConstraintLog, ObjectiveLog
@@ -518,6 +519,16 @@ class GradientIteration(IterationRecord):
         True when the projected method direction was not a descent direction, so the step used
         the projected negative gradient instead. Methods without this projection check, such as
         trust region, keep False.
+    gradient_record : DerivativeResult | None
+        Finite-difference record of ``gradient``, kept only with the method option
+        ``retain_derivative_records=True``; None (default) otherwise. The record holds the
+        probe designs that the solver evaluated for this gradient, in call order, their
+        objective values, the offsets, the requested steps, and the row count ``evaluations``.
+        Its ``values[0, 0]`` equals ``gradient`` when the record keeps that matrix. It is None
+        for an analytic ``gradient_function``, for a gradient that the iteration reused from an
+        unchanged design (a rejected trust-region trial), and for least-squares iterations,
+        whose gradient is ``J.T @ r``. When modified Newton takes the gradient from the Hessian
+        sweep, it is the same object as ``hessian_record``.
     """
 
     starting_point: FloatArray
@@ -526,6 +537,7 @@ class GradientIteration(IterationRecord):
     step_size: float
     line_search: LineSearchResult | None = None
     descent_fallback: bool = False
+    gradient_record: DerivativeResult | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

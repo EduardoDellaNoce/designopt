@@ -476,9 +476,7 @@ def test_derivative_rejects_invalid_steps(derivative: Callable[..., FloatArray])
         derivative(lambda x: np.sum(x * x), [0.0], relative_step=0.0)
 
 
-@pytest.mark.parametrize(
-    "name", ["gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"]
-)
+@pytest.mark.parametrize("name", ["gradient_step", "jacobian_step", "hessian_step"])
 @pytest.mark.parametrize("value", [True, 0.0, -1.0, np.inf, np.nan, 1 + 1j, [0.1]])
 def test_derivative_policy_rejects_invalid_relative_controls(
     name: str, value: bool | float | complex | list[float]
@@ -489,8 +487,8 @@ def test_derivative_policy_rejects_invalid_relative_controls(
     ----------
     name : str
         Selected registry name or option field; the parameter table defines the
-        exercised cases. Cases: ``'gradient_relative_step'``,
-        ``'jacobian_relative_step'``, ``'hessian_relative_step'``.
+        exercised cases. Cases: ``'gradient_step'``, ``'jacobian_step'``,
+        ``'hessian_step'``.
     value : bool | float | complex | list[float]
         Deliberately invalid control from the parameter table, rather than a
         supported numerical input. Cases: ``True``, ``0.0``, ``-1.0``, ``np.inf``,
@@ -1204,7 +1202,7 @@ def test_larger_derivative_step_resolves_quantized_objective_descent() -> None:
         options=SqpOptions(
             max_iterations=1,
             use_bfgs=True,
-            derivative_policy=DerivativePolicy(gradient_relative_step=0.1),
+            derivative_policy=DerivativePolicy(gradient_step=0.1),
         ),
     )
     assert coarse.objective_value < fine.objective_value - 0.1

@@ -125,6 +125,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
@@ -182,8 +183,10 @@ class SlpOptions(ImmutableArrayRecord):
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Supplied analytic providers also serve final verification.
+        Finite-difference steps, step mode, stencils, and row cap of the numerical gradients,
+        Jacobians, and Hessians inside bounds; see :class:`~designoptpy.point.DerivativePolicy`.
+        The final verification keeps the nominal three-point stencil. Supplied analytic
+        providers also serve final verification.
     reuse_final_derivatives : bool
         True (default) lets the final stationarity check reuse the objective gradient and the
         constraint Jacobians of the last iteration when the run ends at exactly that design,
@@ -192,11 +195,22 @@ class SlpOptions(ImmutableArrayRecord):
         the base values are the same. Under an evaluation budget, a check that a new estimate
         would exceed can then complete. The reuse assumes a deterministic model: set False for
         a model that can change between calls, so the check always estimates new derivatives.
-        The reuse applies only with the three-point ``first_derivative_stencil``, the stencil
-        of the check.
+        The reuse applies only with the three-point ``first_derivative_stencil`` and without
+        ``gradient_relative_points`` and ``jacobian_relative_points`` (both None), the nominal
+        stencils of the check.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of the objective gradient
+        (``gradient_record``) and of the stacked constraint Jacobian
+        (``constraint_jacobian_record``) that the iteration computed by finite differences.
+        A record holds the evaluated probe designs, their values, the stencil offsets, the
+        requested steps, and the row count. It is None for an analytic callback. The switch is
+        independent of history thinning and of the final stationarity check, which keeps no
+        record. Tradeoff: a gradient or Jacobian record holds about ``2 n`` rows of ``n``
+        coordinates per iteration; iterates, counts, and statuses do not change.
     history_stride : int
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
@@ -234,6 +248,7 @@ class SlpOptions(ImmutableArrayRecord):
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
     reuse_final_derivatives: bool = True
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 100
@@ -271,8 +286,9 @@ class SlpOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
-        if not isinstance(self.reuse_final_derivatives, bool):
-            raise TypeError("reuse_final_derivatives must be a boolean.")
+        for name in ("reuse_final_derivatives", "retain_derivative_records"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -326,6 +342,16 @@ class SlpIteration(ConstrainedIteration):
     subproblem_result : OptimizationResult
         Result of the last elastic LP. Its point holds the step followed by the elastic variables
         ``t``, ``u``, and ``v``.
+    gradient_record : DerivativeResult | None
+        Finite-difference record of the objective gradient at the start of the iteration, kept
+        with ``retain_derivative_records=True``; None (default) otherwise and for
+        ``gradient_function``. Its ``values[0, 0]`` is the gradient.
+    constraint_jacobian_record : DerivativeResult | None
+        Finite-difference record of the stacked constraint Jacobian at the start of the
+        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, for
+        ``jacobian_function``, and without constraint residuals. Its ``values[0]`` holds the
+        inequality rows followed by the equality rows, and ``function_values`` holds the
+        inequality residuals followed by the equality residuals of each evaluated design.
     """
 
     move_limit: float
@@ -336,6 +362,8 @@ class SlpIteration(ConstrainedIteration):
     rejected_trials: int
     step: FloatArray
     subproblem_result: OptimizationResult
+    gradient_record: DerivativeResult | None = None
+    constraint_jacobian_record: DerivativeResult | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -532,29 +560,35 @@ def sequential_linear_programming(
     try:
         for iteration in range(1, options.max_iterations + 1):
             # 1. Linearize the objective and the constraints at the current design.
-            objective_gradient = _gradient(
+            policy = options.derivative_policy
+            objective_gradient, gradient_record = _gradient(
                 evaluator.scalar,
                 current,
-                options.derivative_policy.gradient_relative_step,
+                policy.gradient_step,
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
-                objective_rows=evaluator.values
-                if options.derivative_policy.batch_derivative_probes
-                else None,
-                stencil=options.derivative_policy.first_derivative_stencil,
+                typical_x=policy.typical_x,
+                objective_rows=evaluator.values,
+                stencil=policy.first_derivative_stencil,
+                relative_points=policy.gradient_relative_points,
+                use_relative_step_size=policy.use_relative_step_size,
+                evaluation_batch_size=policy.evaluation_batch_size,
+                retain_record=options.retain_derivative_records,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian = _jacobians(
+            inequality_jacobian, equality_jacobian, constraint_jacobian_record = _jacobians(
                 problem,
                 current,
                 current_constraints,
                 jacobian_function,
-                options.derivative_policy,
-                options.derivative_policy.first_derivative_stencil,
+                policy,
+                policy.first_derivative_stencil,
+                relative_points=policy.jacobian_relative_points,
+                retain_record=options.retain_derivative_records,
             )
             # Copies: a callback can return the same output buffer on every call.
             last_linearization = (
@@ -696,6 +730,8 @@ def sequential_linear_programming(
                     rejected_trials=rejected_trials,
                     step=step.copy(),
                     subproblem_result=merit_step.result,
+                    gradient_record=gradient_record,
+                    constraint_jacobian_record=constraint_jacobian_record,
                 )
             )
             current, current_objective_value, current_constraints = (

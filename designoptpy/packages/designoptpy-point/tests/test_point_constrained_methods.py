@@ -2214,7 +2214,7 @@ def test_final_stationarity_preserves_selected_derivative_providers() -> None:
         problem,
         options=SlpOptions(
             max_iterations=1,
-            derivative_policy=DerivativePolicy(gradient_relative_step=1e-3),
+            derivative_policy=DerivativePolicy(gradient_step=1e-3),
         ),
         convergence_function=lambda *args, **known: True,
         gradient_function=lambda objective, point: np.zeros(1),
@@ -3366,7 +3366,7 @@ def test_batched_derivative_probes_keep_the_sqp_run_with_fewer_callback_calls() 
     one_probe = sequential_quadratic_programming(problem)
     batched = sequential_quadratic_programming(
         problem,
-        options=SqpOptions(derivative_policy=DerivativePolicy(batch_derivative_probes=True)),
+        options=SqpOptions(derivative_policy=DerivativePolicy(evaluation_batch_size=None)),
     )
     assert one_probe.success and batched.success
     assert_array_equal(batched.point, one_probe.point)
@@ -3446,8 +3446,8 @@ def test_two_point_derivatives_keep_the_slp_solution_with_fewer_rows() -> None:
         options=SlpOptions(
             derivative_policy=DerivativePolicy(
                 first_derivative_stencil="two-point",
-                gradient_relative_step=TWO_POINT_GRADIENT_STEP,
-                jacobian_relative_step=TWO_POINT_GRADIENT_STEP,
+                gradient_step=TWO_POINT_GRADIENT_STEP,
+                jacobian_step=TWO_POINT_GRADIENT_STEP,
             )
         ),
     )

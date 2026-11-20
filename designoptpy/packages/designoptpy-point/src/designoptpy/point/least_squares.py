@@ -21,8 +21,17 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
-from designoptpy.point.differentiation import FirstDerivativeStencil, finite_difference_jacobian
+from designoptpy.point.differentiation import (
+    FirstDerivativeStencil,
+    _evaluation_batch_size,
+    _general_stencil_derivative,
+    _jacobian_sweep,
+    _positive_coordinate_control,
+    _relative_points,
+    _sweep_callback,
+)
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
@@ -244,8 +253,9 @@ class LeastSquaresOptions(ImmutableArrayRecord):
 
     ``step_tolerance`` (default ``1e-12``) is the stop rule. A step with
     ``||step|| <= step_tolerance * (1 + ||x||)`` requests the stationarity test at the resulting
-    design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) controls
-    relative central finite differences.
+    design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) is the
+    positive finite scalar step of the finite-difference Jacobian: relative by default, or
+    absolute with ``use_relative_step_size=False``.
 
     ``first_derivative_stencil`` (default ``"three-point"``) selects the finite-difference
     Jacobian stencil. ``"two-point"`` uses one one-sided probe per free coordinate instead of
@@ -254,19 +264,57 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     then uses ``J.T @ r`` from the less accurate Jacobian, so a run near the tolerance can end
     with another status.
 
+    ``jacobian_relative_points`` (default None) keeps the nominal stencil of
+    ``first_derivative_stencil``. A tuple of at least two distinct integers selects a general
+    stencil of :func:`designoptpy.core.numdiff.gradient` for the residual Jacobian, with
+    ``jacobian_step``, ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the
+    problem bounds, and the known residual vector at the design as its base value. Near a bound
+    the stencil shifts to the open side and its step shrinks. It raises ValueError with
+    ``first_derivative_stencil="two-point"``. Tradeoff: a wider stencil costs more residual rows
+    per Jacobian, and its step should match the stencil, because the ``jacobian_step`` default
+    does not depend on the stencil; for example the five-point central stencil
+    ``(-2, -1, 0, 1, 2)`` balances its errors near ``eps**(1/5)``.
+
+    ``typical_x`` (default ``1.0``) is the positive finite typical magnitude of the design
+    coordinates, one scalar or one value per design variable. A relative Jacobian step of
+    coordinate i is ``jacobian_step * max(abs(x_i), typical_x_i)``, so the default gives the scale
+    ``max(abs(x_i), 1)``. ``jacobian_step`` stays one scalar, so ``typical_x`` gives one physical
+    step per coordinate: with finite bounds, ``use_relative_step_size=True``, and
+    ``typical_x_i >= max(abs(lower_i), abs(upper_i))``, coordinate i uses the constant step
+    ``jacobian_step * typical_x_i`` at every design inside the bounds.
+
+    ``use_relative_step_size`` (default True) scales the Jacobian step by
+    ``max(abs(x_i), typical_x_i)``. False uses ``jacobian_step`` as the absolute step of every
+    coordinate at every design, nominal or general stencil; ``typical_x`` is then unused.
+    Tradeoff: an absolute step can round away at a large coordinate; the stencil check then
+    raises ValueError.
+
+    ``evaluation_batch_size`` (default ``1``) is the largest number of probe rows in one residual
+    call of the finite-difference Jacobian. ``1`` makes one residual call per probe, two per free
+    coordinate. None sends all probe designs of one Jacobian to the residual callback in one call,
+    as rows. An integer ``k >= 2`` cuts the sweep into consecutive calls of at most ``k`` rows,
+    and the evaluation budget admits each call on its own. The Jacobian is the same for a residual
+    callback that treats its rows independently. Tradeoffs of large calls: the evaluation budget
+    admits or denies a whole call, so a run near its row limit can stop before it spends the
+    remaining rows (the status stays ``MAX_EVALUATIONS``), the batch count falls below the row
+    count, and a residual callback whose batch arithmetic differs at rounding level gives other
+    last bits. A callback that accepts only one design per call needs ``1``.
+
     ``retain_derivatives`` (default True) decides whether each record keeps the Jacobian, the
     gradient ``J.T @ r``, and the step. False stores empty arrays, so the history grows with the
     residual and design sizes instead of ``n_residuals * n_variables`` per attempt, and a
     rejected Levenberg-Marquardt trial no longer copies the Jacobian again. Results, counts,
     and statuses do not change.
 
-    ``batch_derivative_probes`` (default False) selects how the finite-difference Jacobian
-    evaluates its probes. False makes one residual call per probe, two per free coordinate. True
-    sends all probe designs of one Jacobian to the residual callback in one call, as rows. The
-    Jacobian is the same for a residual callback that treats its rows independently. Tradeoffs:
-    the evaluation budget admits or denies the whole sweep, so a run near its row limit stops
-    before it spends the remaining rows (the status stays ``MAX_EVALUATIONS``), the batch count
-    falls below the row count, and a callback that accepts only one design per call fails.
+    ``retain_derivative_records`` (default False) keeps no finite-difference record. True stores
+    in each iteration record the :class:`~designoptpy.core.numdiff.DerivativeResult` of the
+    finite-difference Jacobian that the iteration computed (``jacobian_record``): the evaluated
+    probe designs, their residual vectors, the stencil offsets, the requested steps, and the row
+    count. It is None for an analytic Jacobian and for a rejected Levenberg-Marquardt trial,
+    which reuses the Jacobian of its unchanged design. The switch is independent of
+    ``retain_derivatives`` and of history thinning. Tradeoff: a record holds about ``2 n`` rows
+    of ``n`` coordinates and ``2 n`` residual rows per Jacobian; iterates, counts, and statuses
+    do not change.
 
     ``max_iterations`` counts attempted steps (including rejected ones). After the last permitted
     step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the stop rule
@@ -292,8 +340,12 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     step_tolerance: float = 1e-12
     jacobian_step: float = np.cbrt(np.finfo(np.float64).eps)
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
-    batch_derivative_probes: bool = False
+    jacobian_relative_points: tuple[int, ...] | None = None
+    typical_x: float | FloatArray = 1.0
+    use_relative_step_size: bool = True
+    evaluation_batch_size: int | None = 1
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     stop_callback: StopCallback | None = None
@@ -313,6 +365,17 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         None
             The method validates and initializes this LeastSquaresOptions instance in place. It
             returns no value.
+
+        Raises
+        ------
+        TypeError
+            A count or ``evaluation_batch_size`` is a Boolean or not an integer, a switch is not
+            a Boolean, an offset of ``jacobian_relative_points`` is not an integer, or
+            ``stop_callback`` is not callable.
+        ValueError
+            A count, tolerance, step, or ``typical_x`` leaves its domain, the stencil is not a
+            listed name, the offsets repeat or are fewer than two, or general offsets meet the
+            two-point stencil.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -325,11 +388,29 @@ class LeastSquaresOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not np.isfinite(self.jacobian_step) or self.jacobian_step <= 0.0:
             raise ValueError("jacobian_step must be finite and positive.")
-        for name in ("batch_derivative_probes", "retain_derivatives"):
+        for name in ("use_relative_step_size", "retain_derivatives", "retain_derivative_records"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):
             raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self, "typical_x", _positive_coordinate_control(self.typical_x, "typical_x")
+        )
+        object.__setattr__(
+            self,
+            "jacobian_relative_points",
+            _relative_points(self.jacobian_relative_points, "jacobian_relative_points", 2),
+        )
+        object.__setattr__(
+            self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
+        )
+        if (
+            self.jacobian_relative_points is not None
+            and self.first_derivative_stencil == "two-point"
+        ):
+            raise ValueError(
+                'jacobian_relative_points conflicts with first_derivative_stencil="two-point".'
+            )
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -357,35 +438,23 @@ class _LeastSquaresEvaluator:
     The class counts residual and Jacobian evaluations and keeps the residual width fixed.
     Stable dimensions make Jacobian rows correspond to the same residual output groups at every
     step. Before each residual call, the class reserves the rows of that call in
-    ``evaluation_budget.total``: one row, or every probe row of a batched Jacobian sweep. A call
+    ``evaluation_budget.total``: one row, or every probe row of one batched call. A call
     that does not fit raises ``EvaluationBudgetExceededError`` without a call, so a denied call
     spends no model work. Analytic Jacobian calls use no row, because the cap counts the rows sent
     to the residual callback.
     """
 
-    def __init__(
-        self,
-        problem: LeastSquaresProblem,
-        relative_step: float,
-        *,
-        batched: bool = False,
-        stencil: FirstDerivativeStencil = "three-point",
-    ) -> None:
+    def __init__(self, problem: LeastSquaresProblem, options: LeastSquaresOptions) -> None:
         """Initialize residual work accounting and the optional hard row cap.
 
         Parameters
         ----------
         problem : LeastSquaresProblem
             Validated residual problem with an optional total callback-row budget.
-        relative_step : float
-            Positive finite relative step used for finite-difference Jacobian probes.
-        batched : bool
-            True sends all probes of one finite-difference Jacobian to the residual callback in
-            one call (``LeastSquaresOptions.batch_derivative_probes``); False (default) sends
-            one probe per call.
-        stencil : {"three-point", "two-point"}
-            Finite-difference stencil of the Jacobian
-            (``LeastSquaresOptions.first_derivative_stencil``).
+        options : LeastSquaresOptions
+            Solver controls. The finite-difference Jacobian reads ``jacobian_step``,
+            ``first_derivative_stencil``, ``jacobian_relative_points``, ``typical_x``,
+            ``use_relative_step_size``, and ``evaluation_batch_size``.
 
         Returns
         -------
@@ -394,9 +463,7 @@ class _LeastSquaresEvaluator:
             dimension unknown until the first evaluation.
         """
         self.problem = problem
-        self.relative_step = relative_step
-        self.batched = batched
-        self.stencil: FirstDerivativeStencil = stencil
+        self.options = options
         budget = problem.evaluation_budget
         self.row_limit: int | None = None if budget is None else budget.total
         self.residual_count: int | None = None
@@ -466,15 +533,20 @@ class _LeastSquaresEvaluator:
         self.residual_count = values.shape[1]
         return values
 
-    def jacobian(self, point: FloatArray, residuals: FloatArray) -> FloatArray:
+    def jacobian(
+        self, point: FloatArray, residuals: FloatArray, *, retain_record: bool = False
+    ) -> tuple[FloatArray, DerivativeResult | None]:
         """Evaluate or approximate the residual derivative with outputs in rows.
 
         The method uses the analytic callback when supplied; otherwise it approximates residual
-        derivatives with bound-aware finite differences, one residual call per probe or, when
-        ``batched``, one call for all probes. The stencil reuses the known residual
-        vector at ``point`` as its base value, so it makes no residual call there. The method
-        requires one Jacobian row per residual and one column per design coordinate. Each call
-        adds one to the Jacobian count; numerical probes also add to the residual count.
+        derivatives with bound-aware finite differences. Without ``jacobian_relative_points``
+        it uses the nominal stencil; with them, the general stencil of
+        :func:`designoptpy.core.numdiff.gradient`. ``evaluation_batch_size`` sets the probe rows
+        of one residual call: one probe per call, all probes in one call, or chunks. The stencil
+        reuses the known residual vector at ``point`` as its base value, so it makes no residual
+        call there. The method requires one Jacobian row per residual and one column per design
+        coordinate. Each call adds one to the Jacobian count; numerical probes also add to the
+        residual count.
 
         Parameters
         ----------
@@ -482,11 +554,17 @@ class _LeastSquaresEvaluator:
             Design vector inside the problem bounds, shape (n_variables,).
         residuals : FloatArray
             Residual vector already evaluated at ``point``, shape (n_residuals,).
+        retain_record : bool
+            True also returns the finite-difference record of a numerical Jacobian.
 
         Returns
         -------
-        FloatArray
+        jacobian : FloatArray
             Finite Jacobian copy, shape (n_residuals, n_variables).
+        record : DerivativeResult | None
+            Finite-difference record with ``retain_record``: its ``values[0]`` equals the
+            Jacobian, and its rows are the residual probes of this Jacobian. None without
+            ``retain_record`` or for an analytic Jacobian.
 
         Raises
         ------
@@ -496,21 +574,46 @@ class _LeastSquaresEvaluator:
             The Jacobian has another shape or holds NaN or infinity.
         """
         self.jacobian_evaluations += 1
-        if self.problem.jacobian is None:
-            value = finite_difference_jacobian(
-                self.residual_rows if self.batched else self.residual,
+        options = self.options
+        record: DerivativeResult | None = None
+        if self.problem.jacobian is not None:
+            value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")
+        elif options.jacobian_relative_points is not None:
+            result = _general_stencil_derivative(
+                self.residual_rows,
                 point,
-                relative_step=self.relative_step,
+                order=1,
+                relative_points=options.jacobian_relative_points,
+                base_step=options.jacobian_step,
+                typical_x=options.typical_x,
+                use_relative_step_size=options.use_relative_step_size,
                 bounds=self.problem.bounds,
                 value_at_point=residuals,
-                batched=self.batched,
-                stencil=self.stencil,
+                output_width=residuals.size,
+                evaluation_batch_size=options.evaluation_batch_size,
+                retain_record=retain_record,
             )
+            value = np.array(result.values[0], dtype=np.float64)
+            record = result if retain_record else None
         else:
-            value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")
+            callback, batched = _sweep_callback(
+                self.residual, self.residual_rows, options.evaluation_batch_size
+            )
+            value, record = _jacobian_sweep(
+                callback,
+                point,
+                base_step=options.jacobian_step,
+                typical_x=options.typical_x,
+                bounds=self.problem.bounds,
+                value_at_point=residuals,
+                batched=batched,
+                stencil=options.first_derivative_stencil,
+                use_relative_step_size=options.use_relative_step_size,
+                retain_record=retain_record,
+            )
         if value.shape != (self.residual_count, point.size) or not np.all(np.isfinite(value)):
             raise ValueError("jacobian must be finite with shape (n_residuals, n_variables).")
-        return value.copy()
+        return value.copy(), record
 
     def counts(self) -> EvaluationCounts:
         """Expose sample and batch counts under the common result convention.

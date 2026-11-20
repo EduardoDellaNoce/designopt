@@ -78,6 +78,7 @@ from time import perf_counter
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.least_squares import (
     LeastSquaresOptions,
@@ -167,7 +168,10 @@ class GaussNewtonIteration(GradientIteration):
     otherwise scales search_direction. line_search starts with the start record (step zero) and
     retains all Armijo trials, including rejections before an accepted step. jacobian_rank is the
     rank of the free Jacobian columns in the minimum-norm least-squares solve. These separate
-    fields keep sparse step histories interpretable.
+    fields keep sparse step histories interpretable. jacobian_record is the finite-difference
+    record of jacobian with ``retain_derivative_records=True`` (its ``values[0]`` equals
+    jacobian), else None; it is None for an analytic Jacobian. The inherited gradient_record
+    stays None, because the gradient is ``J.T @ r``.
     """
 
     residuals: FloatArray
@@ -176,6 +180,7 @@ class GaussNewtonIteration(GradientIteration):
     trial_objective: float
     step_accepted: bool
     jacobian_rank: int
+    jacobian_record: DerivativeResult | None = None
 
 
 class _ResidualTrials:
@@ -303,12 +308,7 @@ def gauss_newton(
     options = GaussNewtonOptions() if options is None else options
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
-    evaluator = _LeastSquaresEvaluator(
-        problem,
-        options.jacobian_step,
-        batched=options.batch_derivative_probes,
-        stencil=options.first_derivative_stencil,
-    )
+    evaluator = _LeastSquaresEvaluator(problem, options)
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper
     search_options = BacktrackingOptions(
@@ -333,7 +333,9 @@ def gauss_newton(
         # After a small accepted step, one more pass tests stationarity at the new design.
         while iteration <= options.max_iterations or stagnant:
             # Linearize the residuals at the current design: r(x + p) ≈ r + J p.
-            jacobian = evaluator.jacobian(current, residuals)
+            jacobian, jacobian_record = evaluator.jacobian(
+                current, residuals, retain_record=options.retain_derivative_records
+            )
             with np.errstate(over="ignore", invalid="ignore"):
                 gradient = jacobian.T @ residuals
             if not np.all(np.isfinite(gradient)):
@@ -415,6 +417,7 @@ def gauss_newton(
                     else last_trial.objective,
                     step_accepted=accepted,
                     jacobian_rank=int(rank),
+                    jacobian_record=jacobian_record,
                 )
             )
             _retain_history(history, options.history_stride, options.history_limit)

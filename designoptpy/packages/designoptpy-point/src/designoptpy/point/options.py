@@ -17,13 +17,16 @@ from typing import Literal
 import numpy as np
 from numpy.random import Generator
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
     FirstDerivativeStencil,
     InverseUpdateForm,
+    _evaluation_batch_size,
+    _positive_coordinate_control,
+    _relative_points,
 )
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.line_search import GoldenSectionOptions
@@ -32,41 +35,6 @@ from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
 from designoptpy.point.results import StopCallback
 
 type ConstraintSelection = Literal["feasible-first", "scalar-merit"]
-
-
-def _positive_coordinate_control(value: object, name: str) -> float | FloatArray:
-    """Validate a positive finite scalar or a vector with one value per design variable.
-
-    Finite-difference steps and typical magnitudes apply per coordinate. A scalar applies to
-    every coordinate; a vector holds one entry per design variable. The options record does not
-    know the problem dimension, so the derivative functions check the vector length later.
-
-    Parameters
-    ----------
-    value : object
-        Candidate real scalar or one-dimensional array.
-    name : str
-        Field name used in the error messages.
-
-    Returns
-    -------
-    float | FloatArray
-        The scalar as ``float``, or the vector as a float64 array.
-
-    Raises
-    ------
-    ValueError
-        The value is complex, has more than one axis, is empty, or holds an entry that is not
-        finite and positive.
-    """
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
-    array = as_float_array(value, name=name)
-    if array.ndim > 1 or array.size == 0:
-        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
-    if not np.all(np.isfinite(array)) or np.any(array <= 0.0):
-        raise ValueError(f"{name} must be finite and positive.")
-    return float(array) if array.ndim == 0 else array
 
 
 def _validate_rng(value: object, name: str = "rng") -> None:
@@ -331,6 +299,17 @@ class LocalOptions(ImmutableArrayRecord):
     retain_derivatives : bool
         Whether to retain gradients, directions, and method curvature matrices. False
         stores empty arrays and disables corresponding trace visualizations.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of each derivative that the
+        iteration computed by finite differences: ``gradient_record``, and ``hessian_record`` of
+        modified Newton. A record holds the evaluated probe designs, their objective values,
+        the stencil offsets, the requested steps, and the row count ``evaluations``. It is None
+        for a derivative from a callback or from ``hessian_from_gradient``. The switch is
+        independent of ``retain_derivatives`` and of history thinning: every iteration record
+        passed to ``stop_callback`` carries its records. Tradeoff: a gradient record holds about
+        ``2 n`` rows and a Hessian record about ``2 n**2`` rows of ``n`` coordinates per
+        iteration; iterates, counts, and statuses do not change.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     objective_tolerance : float
@@ -349,36 +328,49 @@ class LocalOptions(ImmutableArrayRecord):
         less strict for badly scaled large objectives; lower the tolerance or supply
         ``gradient_function`` there. Zero accepts only an exactly stationary design.
     gradient_step : float | FloatArray
-        Positive finite relative finite-difference step of the gradient, one scalar or one
-        value per design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
-        ``gradient_step[i] * max(|x_i|, typical_x[i])``. A three-point difference has truncation
-        error ``O(h**2)`` and rounding error ``O(eps / h)``; ``cbrt(eps)`` balances them.
+        Positive finite finite-difference step of the gradient, one scalar or one value per
+        design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
+        ``gradient_step[i] * max(|x_i|, typical_x[i])``, or ``gradient_step[i]`` with
+        ``use_relative_step_size=False``. A three-point difference has truncation error
+        ``O(h**2)`` and rounding error ``O(eps / h)``; ``cbrt(eps)`` balances them. The default
+        does not depend on the stencil: set it to match ``gradient_relative_points``.
     hessian_step : float | FloatArray
-        Positive finite relative finite-difference step of the modified-Newton Hessian, one
-        scalar or one value per design variable; default ``1e-4``. A second difference has
-        rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
-        truncation error. When ``gradient_step`` and ``hessian_step`` are equal and
-        ``first_derivative_stencil`` is ``"three-point"``, modified Newton takes the gradient from
-        the Hessian probes and saves the gradient probes.
+        Positive finite finite-difference step of the modified-Newton Hessian, one scalar or one
+        value per design variable, relative or absolute as ``gradient_step``; default ``1e-4``.
+        A second difference has rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)``
+        balances against its truncation error. When no derivative callback is given,
+        ``gradient_step`` and ``hessian_step`` are equal, ``first_derivative_stencil`` is
+        ``"three-point"``, and ``gradient_relative_points`` equals ``hessian_relative_points``
+        (both None, or equal tuples), modified Newton takes the gradient from the Hessian probes
+        and saves the gradient probes.
     hessian_from_gradient : bool
         False (default) estimates a missing modified-Newton Hessian from objective values with
         the second-order stencil, about ``2 n**2`` objective rows. True differences the supplied
         ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
         free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
         includes these gradient calls. It requires ``gradient_function`` and no
-        ``hessian_function``; otherwise the solver raises ValueError. Tradeoff: the Hessian then
-        has other truncation and rounding errors, so iterates, counts, and statuses can change.
+        ``hessian_function``; otherwise the solver raises ValueError. It raises ValueError with
+        ``hessian_relative_points``. Tradeoff: the Hessian then has other truncation and
+        rounding errors, so iterates, counts, and statuses can change.
     two_probe_mixed_derivatives : bool
         False (default) estimates each mixed entry of the modified-Newton Hessian with four corner
         probes per pair of central coordinates. True uses the two-probe mixed formula of
         :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
         Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
         truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
-        three times larger, so iterates, iteration counts, and statuses can change.
+        three times larger, so iterates, iteration counts, and statuses can change. It raises
+        ValueError with ``hessian_relative_points``.
     typical_x : float | FloatArray
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
-        step scale where ``|x_i|`` is smaller, for example near zero.
+        step scale where ``|x_i|`` is smaller, for example near zero. Only relative steps use it.
+    use_relative_step_size : bool
+        True (default) scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False
+        uses ``gradient_step`` and ``hessian_step`` as absolute steps at every design, for every
+        finite-difference derivative of the solver, nominal or general, also the
+        gradient-difference Hessian of ``hessian_from_gradient``. Tradeoff: an absolute step can
+        round away at a large coordinate; the stencil check then raises ValueError. A relative
+        step can be too large for a function whose curvature does not grow with ``|x_i|``.
     first_derivative_stencil : {"three-point", "two-point"}
         Stencil of the finite-difference gradient; default ``"three-point"``.
         ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
@@ -388,17 +380,36 @@ class LocalOptions(ImmutableArrayRecord):
         relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
         test then uses the less accurate derivative, so iterates, counts, and statuses near a
         tolerance can change.
-    batch_derivative_probes : bool
-        False (default) evaluates each finite-difference probe of the gradient and of the
-        modified-Newton Hessian in its own objective call, with one design row. True sends all
-        probe designs of one sweep to the objective in one call. The derivative is the same for
-        an objective that treats its rows independently, and the run makes one objective call
-        per sweep instead of up to two per free coordinate (gradient) or about ``2 * n**2``
-        (Hessian). Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run
-        near its row limit stops before it spends the remaining rows (the status stays
-        ``MAX_EVALUATIONS``), the batch counts fall, and an objective whose batch arithmetic
-        differs at rounding level gives other last bits. An objective that accepts only one
-        design per call fails.
+    gradient_relative_points : tuple[int, ...] | None
+        None (default) keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at
+        least two distinct integers selects a general stencil of
+        :func:`designoptpy.core.numdiff.gradient` for the gradient of steepest descent,
+        conjugate gradient, quasi-Newton, and modified Newton, with ``gradient_step``,
+        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the problem bounds,
+        and the current objective value as the known base value. Near a bound the stencil
+        shifts to the open side and its step shrinks. It raises ValueError with
+        ``first_derivative_stencil="two-point"``. Tradeoff: a wider stencil costs more rows per
+        gradient, and the step should match the stencil, because the step default does not
+        depend on it; for example the five-point central stencil ``(-2, -1, 0, 1, 2)`` balances
+        its errors near ``eps**(1/5)``.
+    hessian_relative_points : tuple[int, ...] | None
+        None (default) keeps the nominal three-point Hessian stencil. A tuple of at least three
+        distinct integers selects a general stencil of :func:`designoptpy.core.numdiff.hessian`
+        for the modified-Newton Hessian, with ``hessian_step``. The other methods ignore it, as
+        they ignore ``hessian_step``. It raises ValueError with ``two_probe_mixed_derivatives``
+        or ``hessian_from_gradient``. Tradeoff: about ``(k - 1)**2`` rows per coordinate pair
+        for ``k`` offsets.
+    evaluation_batch_size : int | None
+        Largest number of finite-difference probe rows in one objective call; default ``1``,
+        one design row per call. None sends all probe designs of one sweep (gradient or
+        modified-Newton Hessian) to the objective in one call. An integer ``k >= 2`` cuts each
+        sweep into consecutive calls of at most ``k`` rows, and an evaluation budget admits each
+        call on its own, so a run near its row limit can spend the rows that fit. The derivative
+        is the same for an objective that treats its rows independently. Tradeoffs of large
+        calls: an evaluation budget admits or denies a whole call, so a run near its row limit
+        can stop before it spends the remaining rows (the status stays ``MAX_EVALUATIONS``), the
+        batch counts fall, and an objective whose batch arithmetic differs at rounding level
+        gives other last bits. An objective that accepts only one design per call needs ``1``.
     curvature_tolerance : float
         Finite nonnegative curvature threshold used by quasi-Newton updates;
         default ``1e-12``.
@@ -447,13 +458,17 @@ class LocalOptions(ImmutableArrayRecord):
     two_probe_mixed_derivatives: bool = False
     hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
+    use_relative_step_size: bool = True
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
-    batch_derivative_probes: bool = False
+    gradient_relative_points: tuple[int, ...] | None = None
+    hessian_relative_points: tuple[int, ...] | None = None
+    evaluation_batch_size: int | None = 1
     curvature_tolerance: float = 1e-12
     inverse_update_form: InverseUpdateForm = "product"
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     normalize_direction: bool = False
     adaptive_initial_step: bool = False
     line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
@@ -492,6 +507,21 @@ class LocalOptions(ImmutableArrayRecord):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):
             raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        for name, minimum in (("gradient_relative_points", 2), ("hessian_relative_points", 3)):
+            object.__setattr__(self, name, _relative_points(getattr(self, name), name, minimum))
+        object.__setattr__(
+            self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
+        )
+        if (
+            self.gradient_relative_points is not None
+            and self.first_derivative_stencil == "two-point"
+        ):
+            raise ValueError(
+                'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
+            )
+        for name in ("two_probe_mixed_derivatives", "hessian_from_gradient"):
+            if self.hessian_relative_points is not None and getattr(self, name) is True:
+                raise ValueError(f"hessian_relative_points conflicts with {name}=True.")
         if self.inverse_update_form not in ("product", "rank-two"):
             raise ValueError('inverse_update_form must be "product" or "rank-two".')
         if not isinstance(self.line_search, GoldenSectionOptions):
@@ -502,7 +532,8 @@ class LocalOptions(ImmutableArrayRecord):
             "retain_evaluations",
             "retain_line_search",
             "retain_derivatives",
-            "batch_derivative_probes",
+            "retain_derivative_records",
+            "use_relative_step_size",
             "two_probe_mixed_derivatives",
             "adaptive_initial_step",
             "hessian_from_gradient",

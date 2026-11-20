@@ -20,7 +20,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 
 from designoptpy.core.arrays import (
     FloatArray,
@@ -29,6 +29,7 @@ from designoptpy.core.arrays import (
     as_output_group,
     snapshot_value,
 )
+from designoptpy.core.numdiff import FunctionEvaluation
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import Bounds, _as_real_scalar
 
@@ -108,52 +109,6 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
                 if name == "scale" and np.any(values < 0):
                     raise ValueError("scale must be nonnegative")
                 object.__setattr__(self, name, values)
-        ImmutableArrayRecord.__post_init__(self)
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class FunctionEvaluation(ImmutableArrayRecord):
-    """Own adapter values and retain evaluator-specific metadata.
-
-    The record copies numerical callback values into read-only storage and retains optional
-    application-specific metadata. Tuple values preserve separate output groups for coefficient
-    recovery.
-
-    The numerical values use independent read-only copies. Metadata remains the supplied object,
-    so this record does not copy or freeze its application-specific contents. These numerical
-    values cannot be changed through array assignment; they are immutable snapshots. Metadata that
-    records input sources and probe settings supplies provenance, the record of how values were
-    produced.
-
-    Parameters
-    ----------
-    values : array_like or tuple of array_like
-        Numerical output arrays copied into read-only storage. Each array uses
-        one sample per row; a tuple retains separate output groups.
-    metadata : object | None
-        Application-specific evaluator evidence retained as the same object when supplied.
-    """
-
-    values: ArrayLike | tuple[ArrayLike, ...]
-    metadata: object | None = field(default=None, metadata={"immutable": "opaque"})
-
-    def __post_init__(self) -> None:
-        """Own numeric values while preserving tuple output-group semantics.
-
-        No explicit inputs. The initialized fields are documented on :class:`FunctionEvaluation`.
-
-        Returns
-        -------
-        None
-            The method validates and initializes this FunctionEvaluation instance in place. It
-            returns no value.
-        """
-        values = (
-            tuple(as_float_array(value, name="values") for value in self.values)
-            if isinstance(self.values, tuple)
-            else as_float_array(self.values, name="values")
-        )
-        object.__setattr__(self, "values", values)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -386,7 +341,8 @@ def extract_affine_coefficients(
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
         Optional ``(callback, points) -> values`` adapter for each probe batch.
-        The adapter returns the callback output layout, or a FunctionEvaluation containing that
+        The adapter returns the callback output layout, or a
+        :class:`~designoptpy.core.numdiff.FunctionEvaluation` containing that
         layout and metadata. ``points`` uses one design per row. If omitted, the function calls
         each callback directly.
     probe_options : CoefficientProbeOptions | None
@@ -472,7 +428,8 @@ def extract_quadratic_coefficients(
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
         Optional ``(callback, points) -> values`` adapter for each probe batch.
-        The adapter returns the callback output layout, or a FunctionEvaluation containing that
+        The adapter returns the callback output layout, or a
+        :class:`~designoptpy.core.numdiff.FunctionEvaluation` containing that
         layout and metadata. ``points`` uses one design per row. If omitted, the function calls
         each callback directly.
     probe_options : CoefficientProbeOptions | None

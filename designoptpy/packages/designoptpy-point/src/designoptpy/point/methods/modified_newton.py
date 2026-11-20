@@ -24,10 +24,12 @@ The reduced system minimizes the quadratic model with the active coordinates fix
 projected-Newton step of Bertsekas, so the unit step stays meaningful at active bounds.
 
 Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks can
-replace them. When gradient_step equals hessian_step, no callback is supplied, and the
-first-derivative stencil is the default three-point one, the gradient comes from the probes of
-the Hessian stencil and costs no extra row. The Hessian stencil gives the three-point gradient,
-so the two-point stencil keeps its own gradient sweep.
+replace them. When gradient_step equals hessian_step, no callback is supplied, the
+first-derivative stencil is the default three-point one, and gradient_relative_points equals
+hessian_relative_points (both None, or the same general offsets), the gradient comes from the
+probes of the Hessian stencil and costs no extra row. The Hessian stencil gives the three-point
+gradient, so the two-point stencil keeps its own gradient sweep. With general offsets the
+gradient is the ``gradient_values`` of :func:`designoptpy.core.numdiff.hessian`.
 
 The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
 golden-section search. After every gradient evaluation, before the Hessian and the line search,
@@ -77,11 +79,8 @@ import numpy as np
 from scipy.linalg import solve_triangular
 
 from designoptpy.core.arrays import FloatArray, as_float_array, expand_row
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.point._accounting import account_evaluations
-from designoptpy.point.differentiation import (
-    finite_difference_gradient_and_hessian,
-    finite_difference_hessian,
-)
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import golden_section_search
 from designoptpy.point.methods._gradient import (
@@ -95,6 +94,7 @@ from designoptpy.point.methods._gradient import (
     _gradient_difference_hessian,
     _has_converged,
     _normalize_if_requested,
+    _objective_hessian,
     _project_direction,
     _projected_gradient,
     _rejection_message,
@@ -132,10 +132,17 @@ class NewtonIteration(GradientIteration):
     hessian_shift : float
         Nonnegative multiple of the identity added to the free-coordinate Hessian block
         Zero when that block is positive definite.
+    hessian_record : DerivativeResult | None
+        Finite-difference record of ``hessian``, kept only with
+        ``LocalOptions.retain_derivative_records=True``; None (default) otherwise, and for a
+        ``hessian_function`` or ``hessian_from_gradient`` Hessian. Its ``values[0, 0]`` equals
+        ``hessian`` and its ``gradient_values[0, 0]`` holds the gradient of the same stencil.
+        When the Hessian sweep also supplies the gradient, ``gradient_record`` is this object.
     """
 
     hessian: FloatArray
     hessian_shift: float = 0.0
+    hessian_record: DerivativeResult | None = None
 
 
 HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
@@ -328,12 +335,14 @@ def modified_newton(
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
     stagnant = False
-    # With equal steps and no callbacks, the Hessian stencil also supplies the gradient. Its
-    # diagonal probes give the three-point gradient, so a two-point gradient needs its own sweep.
+    # With equal steps, equal stencil offsets, and no callbacks, the Hessian stencil also supplies
+    # the gradient. Its diagonal probes give the three-point gradient, so a two-point gradient
+    # needs its own sweep. Equal general offsets give the gradient of the general Hessian stencil.
     shared_stencil = (
         gradient_function is None
         and hessian_function is None
         and options.first_derivative_stencil == "three-point"
+        and options.gradient_relative_points == options.hessian_relative_points
         and _same_derivative_steps(options, current.size)
     )
     try:
@@ -346,20 +355,29 @@ def modified_newton(
             # Differentiate the scalar objective at the start of this step; the known objective
             # is the stencil base value.
             hessian: FloatArray | None = None
+            hessian_record: DerivativeResult | None = None
             if shared_stencil:
-                gradient, hessian = finite_difference_gradient_and_hessian(
-                    evaluator.values if options.batch_derivative_probes else evaluator.scalar,
+                shared_gradient, hessian, hessian_record = _objective_hessian(
+                    evaluator.scalar,
+                    evaluator.values,
                     current,
-                    relative_step=options.hessian_step,
-                    typical_x=options.typical_x,
-                    bounds=problem.bounds,
+                    options.hessian_step,
+                    problem.bounds,
                     value_at_point=current_value,
-                    batched=options.batch_derivative_probes,
+                    typical_x=options.typical_x,
+                    relative_points=options.hessian_relative_points,
+                    use_relative_step_size=options.use_relative_step_size,
+                    evaluation_batch_size=options.evaluation_batch_size,
                     two_probe_mixed=options.two_probe_mixed_derivatives,
+                    with_gradient=True,
+                    retain_record=options.retain_derivative_records,
                 )
+                assert shared_gradient is not None
+                # One sweep supplies both derivatives, so both fields hold its one record.
+                gradient, gradient_record = shared_gradient, hessian_record
                 hessian_evaluations += 1
             else:
-                gradient = _gradient(
+                gradient, gradient_record = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -367,8 +385,12 @@ def modified_newton(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
-                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    objective_rows=evaluator.values,
                     stencil=options.first_derivative_stencil,
+                    relative_points=options.gradient_relative_points,
+                    use_relative_step_size=options.use_relative_step_size,
+                    evaluation_batch_size=options.evaluation_batch_size,
+                    retain_record=options.retain_derivative_records,
                 )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -402,24 +424,31 @@ def modified_newton(
                     options.gradient_step,
                     options.typical_x,
                     problem.bounds,
+                    use_relative_step_size=options.use_relative_step_size,
                 )
                 gradient_evaluations += gradient_calls
                 hessian_evaluations += 1
+            if hessian is None and hessian_function is None:
+                _, hessian, hessian_record = _objective_hessian(
+                    evaluator.scalar,
+                    evaluator.values,
+                    current,
+                    options.hessian_step,
+                    problem.bounds,
+                    value_at_point=current_value,
+                    typical_x=options.typical_x,
+                    relative_points=options.hessian_relative_points,
+                    use_relative_step_size=options.use_relative_step_size,
+                    evaluation_batch_size=options.evaluation_batch_size,
+                    two_probe_mixed=options.two_probe_mixed_derivatives,
+                    with_gradient=False,
+                    retain_record=options.retain_derivative_records,
+                )
+                hessian_evaluations += 1
             if hessian is None:
+                assert hessian_function is not None
                 hessian = as_float_array(
-                    finite_difference_hessian(
-                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
-                        current,
-                        relative_step=options.hessian_step,
-                        typical_x=options.typical_x,
-                        bounds=problem.bounds,
-                        value_at_point=current_value,
-                        batched=options.batch_derivative_probes,
-                        two_probe_mixed=options.two_probe_mixed_derivatives,
-                    )
-                    if hessian_function is None
-                    else hessian_function(evaluator.scalar, current.copy()),
-                    name="hessian_function",
+                    hessian_function(evaluator.scalar, current.copy()), name="hessian_function"
                 )
                 hessian_evaluations += 1
             if hessian.shape != (current.size, current.size) or not np.all(np.isfinite(hessian)):
@@ -497,8 +526,10 @@ def modified_newton(
                     step_size=step_size,
                     line_search=search if options.retain_line_search else None,
                     descent_fallback=descent_fallback,
+                    gradient_record=gradient_record,
                     hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
                     hessian_shift=hessian_shift,
+                    hessian_record=hessian_record,
                 )
             )
             _retain_history(history, options.history_stride, options.history_limit)
