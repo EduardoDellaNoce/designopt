@@ -362,7 +362,8 @@ where
 
 /// Replace `target` with the staged folder. An existing `target` moves into a temporary backup
 /// folder first and is removed after success, or moved back when the rename of the staged folder
-/// fails.
+/// fails. When that restore also fails, the backup folder stays on disk and the error names it, so
+/// the earlier set is never deleted by a failed export.
 fn publish_folder(staging: tempfile::TempDir, target: &Path, parent: &Path) -> Result<()> {
     let backup = if fs::symlink_metadata(target).is_ok() {
         let holder = tempfile::Builder::new()
@@ -376,9 +377,16 @@ fn publish_folder(staging: tempfile::TempDir, target: &Path, parent: &Path) -> R
         None
     };
     if let Err(error) = fs::rename(staging.path(), target) {
-        if let Some((_, moved)) = &backup {
-            // Restore the earlier set; the staged folder is removed when `staging` drops.
-            let _ = fs::rename(moved, target);
+        // Restore the earlier set; the staged folder is removed when `staging` drops.
+        if let Some((holder, moved)) = backup
+            && fs::rename(&moved, target).is_err()
+        {
+            let kept = holder.keep().join("previous");
+            return Err(DesignOptError::Io(format!(
+                "publish {}: {error}; the earlier frames stay in {}",
+                target.display(),
+                kept.display()
+            )));
         }
         return Err(io_error("publish", target, error));
     }
