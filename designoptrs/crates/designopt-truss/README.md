@@ -125,12 +125,13 @@ Geometry reuse never freezes these per-design inputs.
 
 `TrussApplicationDefinition` holds geometry, loads, supports, and connectivity.
 It validates these inputs at construction, including workflows with no design rows.
-NaN coordinates identify movable coordinates. Tube evaluators require finite fixed coordinates.
+NaN coordinates identify movable coordinates. The first two tube evaluators require finite fixed coordinates.
 
 | Function | Design row | Performance columns |
 | --- | --- | --- |
 | `evaluate_truss_bar_properties` | Consecutive radius, thickness, modulus, density, yield strength per element | Load-direction displacement, mass, stress/yield ratios, buckling ratios |
 | `evaluate_truss_bar_properties_fixed_material` | Consecutive radius, thickness, modulus per element | Same columns, with supplied density and yield strength |
+| `evaluate_truss_bar_properties_movable_nodes` | Consecutive radius, thickness, modulus per element, then one value per NaN coordinate | Same columns, then one local buckling ratio per element when a Poisson ratio is given |
 | `evaluate_movable_node_truss` | One replacement per NaN coordinate, in node-row order | Load-direction displacement, optional mass, absolute stress, optional buckling ratios |
 
 The fixed-material evaluator accepts `SampleElementValues` as scalars, element vectors, or sample-by-element matrices.
@@ -154,8 +155,15 @@ Tube formulas use outer radius `r`, wall thickness `t`, and length `L`:
 - Mass: `sum(density*A*L)`.
 - Pinned Euler buckling load: `P = pi*pi*E*I/(L*L)`.
 - Buckling ratio: `max(-axial_force, 0)/P`. Tension has zero buckling demand.
+- Local (thin-shell) critical stress, with Poisson ratio `nu`: `sigma_local = E/sqrt(3*(1-nu*nu))*(t/r)`.
+- Local buckling ratio: `max(-stress, 0)/sigma_local`, with the tension-positive stress `axial_force/A`.
 
 Euler buckling assumes a straight elastic bar with pinned ends. It does not describe post-buckling behavior.
+Local buckling describes short wrinkles of a thin tube wall under compression, before the whole bar bends.
+The formula is the classical critical stress of a perfect thin cylinder from linear shell theory.
+It uses the outer radius `r` instead of the mid-surface radius `r - t/2`, so the ratio is slightly conservative.
+It includes no knock-down factor for imperfections, so for real tubes it is optimistic. Real tubes often buckle at 0.2 to 0.6 times this stress.
+For a thick wall or a solid bar the formula is an extrapolation, and the Euler ratio governs.
 A wall with `t > r` rejects its design row. A wall with `t == r` is a valid solid bar.
 Finite nonpositive radius, thickness, modulus, density, or yield strength rejects its design row.
 The row receives positive-infinite geometry deficits, performance, and structural-rejection evidence.
@@ -173,6 +181,30 @@ A NaN deficit usually means a broken model, so the default raises to find it.
 Use `Reject` when the model marks an undefined material with NaN or positive infinity, for example a lookup outside its table.
 The default `estimate_batch` checks only the row length. The evaluator applies the policy to the whole batch result.
 The policy never applies to design rows or fixed material values. A nonfinite value there is always an input error.
+
+### Tube bars with movable nodes
+
+`evaluate_truss_bar_properties_movable_nodes` takes the tube properties of every bar and the movable node coordinates in one row.
+For two bars and one movable planar node, a row is `[r0, t0, E0, r1, t1, E1, x, y]`.
+With no NaN coordinate, a row holds only the bar triples and all rows share one prepared geometry.
+`TubeMaterial` holds the density, the yield strength, and an optional Poisson ratio. `TubeMaterial::new(density, yield_strength)` omits the Poisson ratio.
+Each property is a `MaterialProperty`: fixed `SampleElementValues`, or `OfModulus` with a `ModulusFunction` of Young's modulus.
+A closure `|modulus: ArrayView2<'_, f64>| -> TrussAnalysisResult<Array2<f64>>` is a `ModulusFunction`.
+It receives the sample-by-element modulus matrix once per nonempty batch, in the order density, yield strength, Poisson ratio.
+It must be elementwise: each row must get the values that it would get alone.
+
+- Fixed density and yield strength must be positive and finite. A fixed Poisson ratio must be finite with magnitude below one.
+  Fixed values are model parameters, so an invalid one is an input error, also for an empty batch.
+- A density or yield-strength function value that is not positive and finite rejects its element, like a nonpositive design value.
+  Under `NonfiniteMaterialPolicy::Raise`, a nonfinite function value is an input error, unless the design values of its row already reject the row.
+  Under `Reject`, the row is rejected and the batch continues. A design space with a modulus bound outside a material table therefore cannot abort its batch.
+- A Poisson ratio from a function is checked only in the evaluated rows, before any solve. A value outside (-1, 1) is an input error under both policies.
+- With movable coordinates, a collapsed node, a mechanism, or a failed equilibrium check rejects only its own row.
+- With a Poisson ratio, the performance ends with `local_buckling_ratio[i]` columns. `truss_performance_names_with_local_buckling` returns these names.
+- With `keep_diagnostics`, a row that only a material-function value rejects has the reason "a material function value is not positive and finite".
+- An empty batch calls no material function and no estimator. Its arrays keep the widths of the layout.
+
+Without movable coordinates, with fixed density and yield strength, and without a Poisson ratio, the result equals `evaluate_truss_bar_properties_fixed_material`.
 
 `TrussMappingResult` contains `performance`, `physical_feasibility`, and aligned `performance_names`.
 The first measure is total work divided by total load magnitude. Zero load gives zero displacement in load direction.
