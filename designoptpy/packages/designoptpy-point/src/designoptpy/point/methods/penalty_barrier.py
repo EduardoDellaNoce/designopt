@@ -392,8 +392,8 @@ def _penalized_values(
     For a row with base value f, inequality residuals c, equality residuals h, and factor mu,
     penalty mode returns ``f + (sum(P(c)) + sum(P_e(h))) / mu``. Barrier mode returns
     ``f + mu * sum(B(c)) + sum(P_e(h)) / mu``. Here P is the penalty function, B is the barrier
-    function, and P_e is the equality penalty function (``h**2`` by default). The default barrier ``-log(-c)`` is infinite for ``c >= 0`` and negative for
-    ``c < -1``.
+    function, and P_e is the equality penalty function (``h**2`` by default). The default
+    barrier ``-log(-c)`` is infinite for ``c >= 0`` and negative for ``c < -1``.
 
     Parameters
     ----------
@@ -533,8 +533,8 @@ def penalty_barrier(
         bounds.
     options : PenaltyOptions | None
         Initial penalty factor, outer budget, tolerances, penalty, barrier, and equality-penalty
-        functions, factor update, stop callback, and the random generator of the default inner method. If omitted,
-        the method uses :class:`PenaltyOptions` defaults.
+        functions, factor update, stop callback, and the random generator of the default inner
+        method. If omitted, the method uses :class:`PenaltyOptions` defaults.
     barrier : bool
         When true, the method uses ``options.barrier_function`` for the inequalities (natural-log
         barrier by default). Otherwise it uses ``options.penalty_function`` (squared positive
