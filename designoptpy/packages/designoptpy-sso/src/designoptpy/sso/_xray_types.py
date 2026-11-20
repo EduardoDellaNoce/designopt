@@ -578,7 +578,7 @@ class XRayResourceLimits:
         Deadline of one application background job. The job stops at its next
         cooperative check after the deadline.
     maximum_sheets : int, default=16
-        Worksheets of one .xlsx workbook.
+        Worksheets of one .xlsx or .ods workbook.
     maximum_theme_bytes : int, default=1_048_576
         Workbook theme bytes passed to the defensive Extensible Markup Language (XML)
         parser (1 MiB).

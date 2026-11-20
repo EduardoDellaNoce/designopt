@@ -235,10 +235,10 @@ class XRayDomain:
         fewer, larger calls need more memory per call.
     source_workbook : SourceWorkbook | None, default=None
         Path, size, modification time, and SHA-256 digest of the workbook file that
-        :func:`~designoptpy.sso.xray.parse_xray_workbook` read into this domain. ``None`` for a domain that no
-        workbook created. Provenance, not a computation input: it never makes a result
-        stale, a later edit of the records keeps it, and reading another workbook into the
-        domain replaces it.
+        :func:`~designoptpy.sso.xray.parse_xray_workbook` read into this domain. ``None``
+        for a domain that no workbook created. Provenance, not a computation input: it never
+        makes a result stale, a later edit of the records keeps it, and reading another
+        workbook into the domain replaces it.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples

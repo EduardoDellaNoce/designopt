@@ -7040,7 +7040,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "workbook",
-        help="Path to the Box X-Ray .xlsx workbook and optional stored rows.",
+        help="Path to the Box X-Ray .xlsx or .ods workbook and optional stored rows.",
     )
     parser.add_argument(
         "--evaluator",

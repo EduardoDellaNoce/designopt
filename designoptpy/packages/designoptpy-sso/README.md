@@ -1809,8 +1809,9 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 
 ### Workbook schema
 
-`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
-It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
+`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook, an `.xlsx` workbook or an `.ods` OpenDocument spreadsheet, and returns `(XRayDomain, XRaySession)`.
+The suffix decides the format, in any letter case; a path without a suffix gets `.xlsx`, and another suffix fails.
+It needs the `io` extra and no office program. Put column headers in the first row of each sheet.
 `input_limits` is the `designoptpy.core.InputLimits` object that every DesignOptPy reader uses; `None` selects its defaults.
 After the size and archive checks, and before it parses any sheet, the reader records the file identity in `XRayDomain.source_workbook`, a `SourceWorkbook` with the resolved `path`, `size_bytes`, `modified_utc` (UTC with nine fraction digits, such as `2000-02-29T12:34:56.123456700Z`, or `None` outside 1970 to 9999), and the `sha256` digest of the file bytes.
 This record is provenance: the recorded origin of the imported values. A path, a size, and a time do not identify content, so the digest identifies the bytes that the reader read.
@@ -1869,7 +1870,7 @@ Quantity colors use this precedence:
 
 1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored. The text `none` raises `ValueError`, because it would draw nothing. DesignOptRs rejects it with the same message.
 2. A packed Excel color in the optional `Color of points where violated background` column.
-3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
+3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order. An OpenDocument cell gives its background color: the `fo:background-color` of its cell style or of the nearest parent style that sets one. It has no theme or tint.
 4. Red when no usable color is available.
 
 The source checkout includes `designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx` as a complete example.
@@ -1958,8 +1959,10 @@ The plan of a computed result also records the numeric array layout of the evalu
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
 The in-process worker cannot stop a running evaluator.
 
-The workbook reader opens files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
-It parses theme XML with `defusedxml`. These checks bound what the parser reads; they do not sandbox code.
+The workbook reader opens `.xlsx` files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
+It parses theme XML with `defusedxml`. An `.ods` file passes the OpenDocument preflight of `designoptpy.core.io` before python-calamine parses it.
+That preflight checks every sheet, also a `Stored Samples` sheet that `sample_data` replaces, because the parser builds every sheet when it opens the file.
+These checks bound what the parser reads; they do not sandbox code.
 An evaluator is ordinary Python code that runs with the permissions of the current process. Use trusted workbooks and evaluator modules.
 
 ## Supported numeric domain

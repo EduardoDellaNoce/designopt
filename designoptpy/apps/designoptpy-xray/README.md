@@ -550,7 +550,8 @@ The application distribution does not include those scripts or workbooks.
 - The workbook reader limits untrusted input files.
   The limits are `XRayResourceLimits.maximum_sheets` (16), `maximum_theme_bytes` (1 MiB), and the shared `designoptpy.core.InputLimits`.
   The reader applies them before it reads worksheet data.
-  They validate the input for the OpenPyXL and `defusedxml` parsing for security. They are not resource caps on the work.
+  They validate the input for the OpenPyXL, python-calamine, and `defusedxml` parsing for security. They are not resource caps on the work.
+  An `.ods` workbook passes the OpenDocument preflight of `designoptpy.core.io`, which checks every sheet before python-calamine parses it.
 - To accept a larger workbook or a longer job, pass a larger `XRayResourceLimits` or `InputLimits` value directly.
   No confirmation text or trusted destination is required.
 

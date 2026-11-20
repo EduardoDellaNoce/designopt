@@ -46,6 +46,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
     iter_bounded_worksheet_rows,
+    load_opendocument_workbook,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
     validate_workbook_archive,
@@ -578,21 +579,56 @@ def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
     return tuple(title for sheet in sheets if (title := sheet.attrib.get("name", "")) != kept)
 
 
+class _BatchWorkbook(Protocol):
+    """Define the workbook members that the batch reader uses.
+
+    An OpenPyXL workbook and a :class:`designoptpy.core.io.OpenDocumentWorkbook` both have
+    them, so one row loop reads both formats.
+    """
+
+    @property
+    def worksheets(self) -> Sequence[Any]:
+        """Return the sheets in workbook order; the reader reads the first.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        Sequence[Any]
+            OpenPyXL worksheets or OpenDocument worksheets.
+        """
+
+    def close(self) -> None:
+        """Release the workbook.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+
+
 def _workbook_rows(
     path: Path,
     limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read the first sheet of an Excel batch table and close the workbook.
+    """Read the first sheet of a workbook batch table and close the workbook.
 
     The reader uses the cached result of each formula and never evaluates a formula. It reads
-    cell objects, so that the cell type identifies Excel error cells. Before OpenPyXL loads the
-    workbook, the preflight checks the archive, the shared strings, and the XML of the first
-    worksheet. It does not check the other sheets, because the reader never loads them.
+    cell objects, so that the cell type identifies error cells. Before OpenPyXL loads an
+    Office Open XML workbook, the preflight checks the archive, the shared strings, and the XML
+    of the first worksheet. It does not check the other sheets, because the reader never loads
+    them. An OpenDocument spreadsheet (``.ods``) is read with
+    :func:`designoptpy.core.io.load_opendocument_workbook`, whose preflight checks every sheet,
+    because its parser builds every sheet when it opens the file. The reader then uses the
+    first sheet in document order.
 
     Parameters
     ----------
     path : Path
-        Existing ``.xlsx`` or ``.xlsm`` file.
+        Existing ``.xlsx``, ``.xlsm``, ``.xltx``, ``.xltm``, or ``.ods`` file.
     limits : InputLimits
         Worksheet, column, row, cell, and text-length limits.
 
@@ -605,23 +641,31 @@ def _workbook_rows(
     Raises
     ------
     ImportError
-        If the optional ``openpyxl`` dependency is absent.
+        If the optional ``openpyxl`` dependency is absent, or, for ``.ods``, python-calamine or
+        ``defusedxml``.
     ValueError
         If a limit of the archive or of the first worksheet is exceeded, a row width differs
-        from the header width, a header cell is not text, or a cell holds an Excel error value
-        or a date.
+        from the header width, a header cell is not text, or a cell holds an error value
+        or a date. An ``.ods`` workbook also raises when its preflight fails for any sheet.
     """
-    try:
-        from openpyxl import load_workbook
-    except ImportError as error:
-        raise ImportError(
-            "Excel batch input requires the optional dependency: pip install 'designoptpy-core[io]'"
-        ) from error
-    # Only the first worksheet is read, so the XML of the other sheets is not checked.
-    worksheet_info = preflight_workbook_worksheets(
-        path, limits, skip_worksheets=_unread_sheet_titles(path, limits)
-    )
-    workbook = load_workbook(path, read_only=True, data_only=True)
+    workbook: _BatchWorkbook
+    if path.suffix.casefold() == ".ods":
+        opendocument = load_opendocument_workbook(path, limits)
+        worksheet_info = opendocument.worksheet_info
+        workbook = opendocument
+    else:
+        try:
+            from openpyxl import load_workbook
+        except ImportError as error:
+            raise ImportError(
+                "Excel batch input requires the optional dependency: "
+                "pip install 'designoptpy-core[io]'"
+            ) from error
+        # Only the first worksheet is read, so the XML of the other sheets is not checked.
+        worksheet_info = preflight_workbook_worksheets(
+            path, limits, skip_worksheets=_unread_sheet_titles(path, limits)
+        )
+        workbook = cast(_BatchWorkbook, load_workbook(path, read_only=True, data_only=True))
     try:
         # A saved window state must not choose the study cases, so the first sheet is read.
         worksheet = workbook.worksheets[0]
@@ -719,7 +763,7 @@ def read_batch_cases(
         )
     if path.suffix.casefold() == ".csv":
         headers, rows = _csv_rows(path, resource_limits)
-    elif path.suffix.casefold() in {".xlsx", ".xlsm"}:
+    elif path.suffix.casefold() in {".xlsx", ".xlsm", ".ods"}:
         headers, rows = _workbook_rows(path, resource_limits)
     else:
         raise ValueError("batch tables must be CSV, XLSX, or XLSM files")

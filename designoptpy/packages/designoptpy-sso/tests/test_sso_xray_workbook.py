@@ -3,7 +3,8 @@
 
 """Test the Box X-Ray workbook reader.
 
-The reader parses a five-sheet Excel workbook (XLSX) into a domain and a session. It validates
+The reader parses a five-sheet Excel workbook (XLSX) or OpenDocument spreadsheet (``.ods``)
+into a domain and a session. It validates
 the complete workbook before it changes supplied objects. Resource limits reject oversized
 archives, sheets, and themes before the reader allocates their contents.
 """
@@ -13,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -21,6 +22,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from opendocument_fixtures import NAMESPACES, content_text, write_opendocument
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Color, PatternFill
 
@@ -1940,3 +1942,161 @@ def test_violation_color_none_is_rejected(tmp_path: Path, text: str) -> None:
     _set_violation_color(accepted, "red")
     domain, _ = parse_xray_workbook(accepted)
     assert domain.quantities_of_interest[0].violation_color == (1.0, 0.0, 0.0)
+
+
+def _ods_cell(value: str | float | None, attributes: str = "") -> str:
+    """Return one OpenDocument cell: text, a float, or a blank cell.
+
+    Parameters
+    ----------
+    value : str | float | None
+        Text, number, or ``None`` for a blank cell.
+    attributes : str, default=""
+        Further cell attributes, such as a style name.
+
+    Returns
+    -------
+    str
+        ``table:table-cell`` element text.
+    """
+    if value is None:
+        return f"<table:table-cell {attributes}/>"
+    if isinstance(value, str):
+        return (
+            f'<table:table-cell office:value-type="string" {attributes}>'
+            f"<text:p>{value}</text:p></table:table-cell>"
+        )
+    return f'<table:table-cell office:value-type="float" office:value="{value!r}" {attributes}/>'
+
+
+def _ods_table(name: str, rows: Sequence[Sequence[str]]) -> str:
+    """Return a named sheet of cell elements without white space between them.
+
+    Parameters
+    ----------
+    name : str
+        Sheet name.
+    rows : Sequence[Sequence[str]]
+        Cell element texts of each row.
+
+    Returns
+    -------
+    str
+        ``table:table`` element text.
+    """
+    body = "".join(f"<table:table-row>{''.join(row)}</table:table-row>" for row in rows)
+    return f'<table:table table:name="{name}">{body}</table:table>'
+
+
+_QUANTITY_HEADERS = (
+    "Variable Name",
+    "Display Name",
+    "Description",
+    "Unit",
+    "Critical Lower Value",
+    "Critical Upper Value",
+    "Text when violated",
+    "Color of points where violated",
+)
+# The xray-workbook case of G332-opendocument-readers.json: the blank violation color cell of
+# q uses the automatic style ce1, whose parent common style Accent holds the background.
+_ODS_XRAY_CONTENT = content_text(
+    _ods_table(
+        "Design Variables",
+        [
+            [
+                _ods_cell(header)
+                for header in (
+                    "Variable Name",
+                    "Display Name",
+                    "Description",
+                    "Unit",
+                    "Design Space Lower Bound",
+                    "Design Space Upper Bound",
+                    "Solution Box Lower Bound",
+                    "Solution Box Upper Bound",
+                )
+            ],
+            [_ods_cell(item) for item in ("x", None, None, "m", 0.0, 10.0, 2.0, 8.0)],
+            [_ods_cell(item) for item in ("y", "Y", None, None, -1.0, 1.0, -0.5, 0.5)],
+        ],
+    )
+    + _ods_table(
+        "Constant Parameters",
+        [
+            [_ods_cell(header) for header in ("Variable Name", "Display Name", "Description")]
+            + [_ods_cell(header) for header in ("Unit", "Value")],
+            [_ods_cell(item) for item in ("p", None, None, None, 2.5)],
+        ],
+    )
+    + _ods_table(
+        "Quantities of Interest",
+        [
+            [_ods_cell(header) for header in _QUANTITY_HEADERS],
+            [_ods_cell(item) for item in ("q", None, None, "N", None, 1.0, "too high")]
+            + [_ods_cell(None, 'table:style-name="ce1"')],
+        ],
+    )
+    + _ods_table(
+        "Desired Plots",
+        [
+            [_ods_cell("Design Variable x-axis"), _ods_cell("Design Variable y-axis")],
+            [_ods_cell("x"), _ods_cell("y")],
+        ],
+    )
+    + _ods_table(
+        "Other Options",
+        [
+            [_ods_cell("Description"), _ods_cell("Value")],
+            [_ods_cell("number_samples_per_plot"), _ods_cell(100.0)],
+        ],
+    ),
+    automatic_styles=(
+        '<style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Accent"/>'
+    ),
+)
+_ODS_XRAY_STYLES = (
+    f'<?xml version="1.0" encoding="UTF-8"?><office:document-styles {NAMESPACES}>'
+    '<office:styles><style:style style:name="Accent" style:family="table-cell">'
+    '<style:table-cell-properties fo:background-color="#4477aa"/></style:style>'
+    "</office:styles></office:document-styles>"
+)
+
+
+def test_opendocument_xray_workbook_reads_values_and_background_fills(tmp_path: Path) -> None:
+    """An ``.ods`` X-Ray workbook gives the records and the background fill of a blank color cell.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the archive.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The ``xray-workbook`` case of ``G332-opendocument-readers.json``. The violation color cell of
+    ``q`` is blank, so the reader resolves its fill: the automatic style ``ce1`` has no
+    background, and its parent common style ``Accent`` of ``styles.xml`` holds ``#4477aa``. A
+    blank lower limit removes that side. The workbook names no desired pair other than
+    ``(x, y)``, the pair ``(0, 1)``.
+
+    Regression: an ``.ods`` X-Ray workbook is rejected, or its fill colors become the default red.
+    """
+    path = write_opendocument(tmp_path / "xray.ods", _ODS_XRAY_CONTENT, styles_xml=_ODS_XRAY_STYLES)
+    domain, _ = parse_xray_workbook(path)
+    assert [item.name for item in domain.variables] == ["x", "y"]
+    assert_allclose(domain.design_space.lower, [0.0, -1.0])
+    assert_allclose(domain.design_space.upper, [10.0, 1.0])
+    assert_allclose(domain.solution_box.lower, [2.0, -0.5])
+    assert_allclose(domain.solution_box.upper, [8.0, 0.5])
+    (quantity,) = domain.quantities_of_interest
+    assert quantity.name == "q"
+    assert np.isneginf(quantity.lower)
+    assert quantity.upper == 1.0
+    assert quantity.violation_color == (0x44 / 255, 0x77 / 255, 0xAA / 255)
+    assert domain.desired_pairs == ((0, 1),)
+    assert domain.number_samples_per_plot == 100

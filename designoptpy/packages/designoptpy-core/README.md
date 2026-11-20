@@ -764,19 +764,35 @@ Closures and external handles are not portable. Archive values and their provena
 - Each reader applies the given limits as they are, including limits raised above the defaults.
 - A reader rejects input that exceeds a limit before it creates the related data.
 - These limits are input-security validation of untrusted files, not resource caps on the work.
-  The readers keep them deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
+  The readers keep them deliberately, because they parse untrusted files with OpenPyXL, python-calamine, and `defusedxml`.
 - The spreadsheet literal parser reads data values only, with its documented grammar.
   It never calls `eval`, so it runs no expression. Do not replace it with `eval`.
 - Numerical and plotting functions take no input limits.
   Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
 
 An Excel workbook is a ZIP archive of Extensible Markup Language (XML) files.
-The `io` extra, an optional dependency group, installs OpenPyXL and `defusedxml`.
+The `io` extra, an optional dependency group, installs OpenPyXL, python-calamine, and `defusedxml`.
 A workbook reader works in these steps:
 
 1. It checks the file size and the ZIP member metadata.
 2. It parses the workbook, shared-string, and worksheet XML with `defusedxml` to check text lengths and cell extents.
 3. Only then does OpenPyXL load the workbook, in read-only mode.
+
+An OpenDocument spreadsheet (`.ods`, in any letter case) is a ZIP archive too, with the members `mimetype`, `META-INF/manifest.xml`, `content.xml`, and the optional `styles.xml`.
+Its format compresses repetition: one row or cell element can stand for many rows or cells, so a short file can describe a very large grid.
+`load_opendocument_workbook` and `preflight_opendocument_worksheets` work in these steps:
+
+1. They read the file once, bounded by `maximum_file_bytes`, so the checks and the parser see the same bytes.
+2. They check the ZIP member metadata, the exact media type `application/vnd.oasis.opendocument.spreadsheet` in `mimetype`, the members `META-INF/manifest.xml` and `content.xml`, and that the manifest declares no encryption.
+3. They stream `content.xml` with `defusedxml`, without a document type declaration. The scan counts every repeated row and cell position, applies `maximum_rows`, `maximum_columns`, and `maximum_cells` per sheet and the sum of the sheet rectangles against `maximum_cells`, and bounds each cell text by `maximum_string_length` and all text, counted once per repeated position, by `maximum_archive_expanded_bytes`.
+   A value beyond row 1,048,576 or column 16,384 fails, because the parser would drop it without an error.
+4. Only then does python-calamine parse the bytes. It builds every sheet at once, which is why the preflight bounds every sheet.
+
+python-calamine 0.9.1 bundles calamine 0.37.0, the parser of DesignOptRs, so both implementations parse a file with the same code.
+`OpenDocumentWorkbook`, `OpenDocumentWorksheet`, and `OpenDocumentCell` give the parsed cells the OpenPyXL type codes, so an error result (`calcext:value-type="error"`) is an error cell and a date is a date cell.
+`WorksheetXMLInfo.error_coordinates` lists the error cells of both formats.
+Formulas are not recalculated: a formula cell gives the result that the program saved.
+`.ots` templates, flat `.fods` files, and the legacy `.xls` and `.xlsb` formats are not read.
 
 The limits reduce accidental or hostile resource exhaustion. They do not sandbox code.
 Treat a larger limit as a trusted-workload decision.
@@ -784,7 +800,7 @@ Understand the data and the expected work before you raise one.
 
 ### Workbook model data
 
-`read_workbook_model_data` returns a `WorkbookModelData` record with the design and measure matrices and their column names.
+`read_workbook_model_data` reads a one- or two-sheet `.xlsx` or `.ods` workbook and returns a `WorkbookModelData` record with the design and measure matrices and their column names.
 Empty, unparseable, and complex cells become NaN, and numeric text such as `"inf"` becomes an infinity.
 The matrices keep these values for inspection.
 Five read-only properties report the data rows with a nonfinite value (NaN or an infinity):

@@ -19,9 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
+io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "python-calamine>=0.9.1,<1"]
 colors = ["cmocean>=4.0.3,<5"]
-all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4.0.3,<5"]
+all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "python-calamine>=0.9.1,<1", "cmocean>=4.0.3,<5"]
 
 [tool.hatch.build]
 # The target lists below name every build input. Do not let a .gitignore rule, such as an

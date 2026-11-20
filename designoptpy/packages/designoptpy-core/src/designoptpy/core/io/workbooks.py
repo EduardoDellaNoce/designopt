@@ -1,31 +1,55 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Read bounded Excel workbook data into design and measure matrices.
+"""Read bounded Excel and OpenDocument workbook data into design and measure matrices.
 
-The reader validates archive metadata and worksheet coordinates before it loads cell rows.
+The readers validate archive metadata and worksheet coordinates before they load cell rows.
 Coordinate checks limit rectangular expansion even when worksheet dimension metadata is
-absent or incorrect.
-OpenPyXL and safe XML (Extensible Markup Language) parsing are optional dependencies loaded
-when workbook operations need them.
+absent or incorrect. An Office Open XML workbook (``.xlsx``) is read with OpenPyXL. An
+OpenDocument spreadsheet (``.ods``) is read with python-calamine after its own preflight
+(:func:`preflight_opendocument_worksheets`). OpenPyXL, python-calamine, and safe XML
+(Extensible Markup Language) parsing are optional dependencies loaded when workbook
+operations need them.
+
+Notes
+-----
+An OpenDocument spreadsheet compresses repetition: one row element can stand for many rows,
+and one cell element for many cells. A short file can therefore describe a very large grid.
+Only a scan of the XML can bound what the parser builds, so the OpenDocument preflight counts
+every repeated position before the parser runs. It counts positions without the parser caps,
+so no reader returns a sheet that the parser truncated without an error.
 """
 
 from __future__ import annotations
 
+import io
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Sequence
+import zlib
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, time, timedelta
 from importlib import import_module
 from numbers import Integral
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
+
+# Import only the exception and the handler base class here; defusedxml.sax parses every
+# OpenDocument XML part.
+from xml.sax import SAXParseException  # nosec B406
+from xml.sax.handler import ContentHandler  # nosec B406
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
 from designoptpy.core.input_limits import InputLimits
+
+if TYPE_CHECKING:
+    from xml.sax.xmlreader import AttributesImpl  # nosec B406
+
+    from python_calamine import CalamineSheet, CalamineWorkbook
 
 
 class _Worksheet(Protocol):
@@ -261,7 +285,7 @@ def read_workbook_model_data(
     limits: InputLimits | None = None,
     workbook_loader: Callable[..., object] | None = None,
 ) -> WorkbookModelData:
-    """Read paired design and measure samples from a one- or two-sheet ``.xlsx`` workbook.
+    """Read paired design and measure samples from a one- or two-sheet ``.xlsx`` or ``.ods`` file.
 
     Explicit column selection separates designs from measures. Checks before workbook loading
     and bounded row iteration limit workbook expansion.
@@ -269,8 +293,10 @@ def read_workbook_model_data(
     Parameters
     ----------
     filename : path_like
-        Path to an Excel ``.xlsx`` workbook. The default OpenPyXL loader requires an
-        existing file. A supplied loader receives this path.
+        Path to an Excel ``.xlsx`` workbook or an OpenDocument ``.ods`` spreadsheet. The
+        suffix ``.ods``, in any letter case, selects the OpenDocument reader; every other path
+        is an Office Open XML workbook. The default loaders require an existing file. A
+        supplied loader receives this path.
     quantity_columns : int or sequence of int, optional
         In one-sheet mode, unique measure-column indices starting at zero for the first
         column. Ignored when two worksheets are present.
@@ -283,7 +309,8 @@ def read_workbook_model_data(
         Function that loads a workbook with the keyword arguments ``filename``,
         ``read_only=True``, and ``data_only=True``. It returns an object exposing
         ``worksheets`` and ``close()``. The reader closes that object after success or
-        failure. ``None`` uses OpenPyXL.
+        failure. ``None`` uses OpenPyXL for ``.xlsx`` and :func:`load_opendocument_workbook`
+        for ``.ods``. A supplied loader replaces the default loader for both formats.
 
     Returns
     -------
@@ -296,12 +323,15 @@ def read_workbook_model_data(
     Raises
     ------
     ImportError
-        If optional OpenPyXL or safe XML parsing support is unavailable or incomplete.
+        If optional OpenPyXL or safe XML parsing support is unavailable or incomplete. For an
+        ``.ods`` path without python-calamine or defusedxml, the message is
+        ``OpenDocument workbooks (.ods) require the optional dependency: pip install
+        'designoptpy-core[io]'``.
     TypeError
         If has_header, quantity_columns, limits, or workbook_loader has an unsupported type.
     ValueError
         If workbook metadata, resource limits, sheet counts, row pairing, or column selection
-        is invalid.
+        is invalid, or an ``.ods`` file fails its preflight or cannot be parsed.
 
     Notes
     -----
@@ -317,9 +347,12 @@ def read_workbook_model_data(
 
     Trailing wholly blank rows are removed, and short rows are padded with ``NaN``.
 
-    Without a supplied loader, the function imports OpenPyXL only when it is called. Install the
-    ``designoptpy-core[io]`` extra to enable it. A supplied loader controls workbook creation at
-    the file-reading boundary. Existing files still receive archive and coordinate checks.
+    Without a supplied loader, the function imports OpenPyXL or python-calamine only when it is
+    called. Install the ``designoptpy-core[io]`` extra to enable them. A supplied loader controls
+    workbook creation at the file-reading boundary. Existing files still receive archive and
+    coordinate checks: :func:`preflight_workbook_worksheets` for an ``.xlsx`` path and
+    :func:`preflight_opendocument_worksheets` for an ``.ods`` path. The default ``.ods`` loader
+    runs that preflight on the bytes that it parses, so it needs no second preflight.
 
     The reader closes the workbook after success or failure. Checked worksheet extents prevent
     misleading dimension metadata from truncating values or expanding sparse cells without limits.
@@ -339,30 +372,39 @@ def read_workbook_model_data(
             f"workbook is {path.stat().st_size:,} bytes; the configured limit is "
             f"{resource_limits.maximum_file_bytes:,} bytes"
         )
-    worksheet_info = preflight_workbook_worksheets(path, resource_limits) if path.is_file() else ()
-    if workbook_loader is None:
-        try:
-            openpyxl = import_module("openpyxl")
-        except ImportError as error:
-            raise ImportError(
-                "Excel workbook support requires the optional 'designoptpy-core[io]' extra"
-            ) from error
-        load_workbook_object = openpyxl.__dict__.get("load_workbook")
-        if not callable(load_workbook_object):
-            raise ImportError("the installed OpenPyXL package does not expose load_workbook")
-        load_workbook = cast(Callable[..., object], load_workbook_object)
+    opendocument = path.suffix.casefold() == ".ods"
+    worksheet_info: tuple[WorksheetXMLInfo, ...]
+    if opendocument and workbook_loader is None:
+        # The loader checks the bytes that it parses, so its records replace a preflight.
+        opendocument_workbook = load_opendocument_workbook(path, resource_limits)
+        worksheet_info = opendocument_workbook.worksheet_info
+        workbook = cast(_Workbook, opendocument_workbook)
     else:
-        load_workbook = workbook_loader
-    workbook = cast(
-        _Workbook,
-        load_workbook(filename=path, read_only=True, data_only=True),
-    )
+        preflight = (
+            preflight_opendocument_worksheets if opendocument else preflight_workbook_worksheets
+        )
+        worksheet_info = preflight(path, resource_limits) if path.is_file() else ()
+        if workbook_loader is None:
+            try:
+                openpyxl = import_module("openpyxl")
+            except ImportError as error:
+                raise ImportError(
+                    "Excel workbook support requires the optional 'designoptpy-core[io]' extra"
+                ) from error
+            load_workbook_object = openpyxl.__dict__.get("load_workbook")
+            if not callable(load_workbook_object):
+                raise ImportError("the installed OpenPyXL package does not expose load_workbook")
+            load_workbook = cast(Callable[..., object], load_workbook_object)
+        else:
+            load_workbook = workbook_loader
+        workbook = cast(
+            _Workbook,
+            load_workbook(filename=path, read_only=True, data_only=True),
+        )
     try:
         worksheets = tuple(workbook.worksheets)
         if len(worksheets) not in {1, 2}:
-            raise ValueError(
-                f"Excel workbooks must contain one or two sheets; found {len(worksheets)}"
-            )
+            raise ValueError(f"workbooks must contain one or two sheets; found {len(worksheets)}")
         if len(worksheets) == 2:
             design, design_names = _read_numeric_sheet(
                 worksheets[0],
@@ -553,8 +595,9 @@ class WorksheetXMLInfo:
     title : str
         Workbook-visible worksheet name.
     archive_member : str
-        Extensible Markup Language (XML) member path in the Excel Open XML workbook (XLSX)
-        archive.
+        Extensible Markup Language (XML) member path in the workbook archive: the worksheet
+        part of an Excel Open XML workbook (XLSX), or ``content.xml`` for every sheet of an
+        OpenDocument spreadsheet (``.ods``).
     maximum_row, maximum_column : int
         Header-inclusive extent from declared dimensions and actual coordinates.
     uncached_formula_coordinates : frozenset[str]
@@ -563,6 +606,14 @@ class WorksheetXMLInfo:
     formula_coordinates : frozenset[str], optional
         Every formula cell, including cells with cached values. Readers following the field
         rules validate cached result types when a field requires real numeric data.
+    error_coordinates : frozenset[str], optional
+        Cells that hold an error result, such as ``#DIV/0!``: an XLSX cell whose type
+        attribute ``t`` is ``e``, or an OpenDocument cell with ``calcext:value-type="error"``.
+        The field means the same for both formats.
+
+    Notes
+    -----
+    Every coordinate is an A1 coordinate in uppercase, such as ``B12``.
     """
 
     title: str
@@ -571,6 +622,7 @@ class WorksheetXMLInfo:
     maximum_column: int
     uncached_formula_coordinates: frozenset[str]
     formula_coordinates: frozenset[str] = frozenset()
+    error_coordinates: frozenset[str] = frozenset()
 
 
 # An Excel cell coordinate: column letters, then a row number without a leading zero.
@@ -831,6 +883,7 @@ def preflight_workbook_worksheets(
                 cell_text_length = phonetic_depth = 0
                 uncached: set[str] = set()
                 formulas: set[str] = set()
+                errors: set[str] = set()
                 row_digits = len(str(limits.maximum_rows))
                 local_names = {}
                 # Every change of the extent is checked at once, so an unchanged extent has
@@ -887,6 +940,8 @@ def preflight_workbook_worksheets(
                             children = {
                                 _local_name(child.tag, local_names): child for child in node
                             }
+                            if node.attrib.get("t") == "e":
+                                errors.add(coordinate.upper())
                             if "f" in children:
                                 formulas.add(coordinate.upper())
                             cached = children.get("v")
@@ -922,6 +977,7 @@ def preflight_workbook_worksheets(
                         columns,
                         frozenset(uncached),
                         frozenset(formulas),
+                        frozenset(errors),
                     )
                 )
     except (KeyError, ParseError, DefusedXmlException) as error:
@@ -1180,3 +1236,1346 @@ def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
         except ValueError:
             return np.nan
     return np.nan
+
+
+# --- OpenDocument spreadsheets (.ods) -------------------------------------------------------
+
+# The exact bytes of the ``mimetype`` member of an OpenDocument spreadsheet. The template media
+# type (``...spreadsheet-template``) differs, so a template is rejected.
+_OPENDOCUMENT_MEDIA_TYPE = b"application/vnd.oasis.opendocument.spreadsheet"
+_OPENDOCUMENT_IMPORT_ERROR = (
+    "OpenDocument workbooks (.ods) require the optional dependency: "
+    "pip install 'designoptpy-core[io]'"
+)
+# The spreadsheet grid of the shared parser: positions at or beyond these zero-based limits are
+# dropped by the parser with a log warning only, so the preflight rejects them.
+_GRID_ROWS = 1_048_576
+_GRID_COLUMNS = 16_384
+# The cell attributes that make the parser store a cell. A cell with none of them is blank.
+_OCCUPYING_ATTRIBUTES = frozenset(
+    {
+        "office:value-type",
+        "office:value",
+        "office:string-value",
+        "office:date-value",
+        "office:time-value",
+        "office:boolean-value",
+        "table:formula",
+    }
+)
+_CELL_ELEMENTS = frozenset({"table:table-cell", "table:covered-table-cell"})
+# A repeat or space count: ASCII digits only.
+_DECIMAL_COUNT = re.compile(r"[0-9]+", re.ASCII)
+# A cell fill: "#" and six hexadecimal digits in any letter case.
+_FILL_TEXT = re.compile(r"#[0-9A-Fa-f]{6}", re.ASCII)
+# The longest parent chain of one cell style that the fill resolution follows.
+_MAXIMUM_STYLE_CHAIN = 16
+
+type OpenDocumentValue = str | float | bool | date | time | timedelta | None
+"""A cell value of an OpenDocument sheet: text, a number, a Boolean, a date or time, or blank."""
+type _CellType = Literal["n", "s", "b", "d", "e"]
+
+
+@dataclass(frozen=True, slots=True)
+class OpenDocumentCell:
+    """Store one cell of an OpenDocument sheet with an OpenPyXL-like type code.
+
+    Attributes
+    ----------
+    value : str | float | bool | datetime.date | datetime.time | datetime.timedelta | None
+        Cell value from the parser. A number is a ``float``, also a whole number (``100``
+        gives ``100.0``). ``None`` is a blank cell, an empty text cell, or a formula without a
+        saved result. An error cell holds its text, such as ``"#DIV/0!"``.
+    data_type : {"n", "s", "b", "d", "e"}
+        OpenPyXL cell type code: ``"n"`` for a number or a blank cell, ``"s"`` for text,
+        ``"b"`` for a Boolean, ``"d"`` for a date, time, or duration, and ``"e"`` for an error
+        cell.
+    coordinate : str
+        A1 coordinate of the cell, such as ``B12``.
+    fill_color : str | None, default=None
+        Background color as ``#rrggbb`` in lowercase, or ``None`` without a resolved fill.
+        Only a workbook loaded with this sheet in ``fill_worksheets`` resolves fills.
+
+    Notes
+    -----
+    The type codes are the OpenPyXL codes, so the batch and X-Ray rules for error and date
+    cells apply to both formats unchanged. OpenDocument has no error value type. A program
+    that saves an error result writes it as text with ``calcext:value-type="error"``, and the
+    preflight marks such cells, so their type is ``"e"``.
+    """
+
+    value: OpenDocumentValue
+    data_type: _CellType
+    coordinate: str
+    fill_color: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _FillRuns:
+    """Store resolved cell fills of one sheet as runs, without one entry per position.
+
+    Attributes
+    ----------
+    rows : tuple[tuple[int, int, tuple[tuple[int, int, str], ...]], ...]
+        One entry per row element with at least one filled cell: the zero-based first row,
+        the row after the last, and the column runs ``(first column, column after the last,
+        "#rrggbb")``. Row entries and column runs are in increasing order and do not overlap.
+
+    Notes
+    -----
+    A repeated row or cell stands for many positions. Runs keep the memory proportional to
+    the XML elements, not to the positions that they describe.
+    """
+
+    rows: tuple[tuple[int, int, tuple[tuple[int, int, str], ...]], ...] = ()
+
+    def at(self, row: int, column: int) -> str | None:
+        """Return the fill of one zero-based position, or ``None``.
+
+        Parameters
+        ----------
+        row, column : int
+            Zero-based position.
+
+        Returns
+        -------
+        str | None
+            ``#rrggbb`` fill text, or ``None`` when no run covers the position.
+        """
+        index = bisect_right(self.rows, (row, _GRID_ROWS * 2)) - 1
+        if index < 0:
+            return None
+        first, stop, runs = self.rows[index]
+        if not first <= row < stop:
+            return None
+        run = bisect_right(runs, (column, _GRID_COLUMNS * 2)) - 1
+        if run < 0:
+            return None
+        start, end, color = runs[run]
+        return color if start <= column < end else None
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenDocumentScan:
+    """Store the result of one OpenDocument preflight.
+
+    Attributes
+    ----------
+    worksheets : tuple[WorksheetXMLInfo, ...]
+        One record per sheet in document order.
+    error_positions : tuple[frozenset[tuple[int, int]], ...]
+        Zero-based ``(row, column)`` positions of the error cells of each sheet.
+    fills : Mapping[str, _FillRuns]
+        Resolved fills of each requested sheet that exists, keyed by its title.
+    """
+
+    worksheets: tuple[WorksheetXMLInfo, ...]
+    error_positions: tuple[frozenset[tuple[int, int]], ...]
+    fills: Mapping[str, _FillRuns]
+
+
+def _decimal_count(attributes: AttributesImpl, name: str) -> int:
+    """Return a repeat or space count attribute, 1 when it is absent.
+
+    Parameters
+    ----------
+    attributes : xml.sax.xmlreader.AttributesImpl
+        Attributes of one element, keyed by their qualified names.
+    name : str
+        Qualified attribute name, such as ``table:number-rows-repeated``.
+
+    Returns
+    -------
+    int
+        The count, at least 1.
+
+    Raises
+    ------
+    ValueError
+        If the text is not a decimal integer of ASCII digits with a value of at least 1.
+        Python refuses to convert more than 4,300 digits; such a count is also invalid.
+    """
+    text = attributes.get(name)
+    if text is None:
+        return 1
+    try:
+        count = int(text) if _DECIMAL_COUNT.fullmatch(text) else 0
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise ValueError(f"the .ods workbook has an invalid {name} value '{text}'")
+    return count
+
+
+class _StyleCollector(ContentHandler):
+    """Collect the table-cell styles of an OpenDocument part as a streaming handler.
+
+    A style is a ``style:style`` element with ``style:family="table-cell"`` inside
+    ``office:automatic-styles`` or, when ``include_common`` is true, ``office:styles``. Each
+    style records its optional ``style:parent-style-name`` and the optional
+    ``fo:background-color`` of its ``style:table-cell-properties`` child. The first definition
+    of a name wins.
+    """
+
+    def __init__(
+        self, styles: dict[str, tuple[str | None, str | None]], *, include_common: bool
+    ) -> None:
+        """Start a collector that adds styles to a shared mapping.
+
+        Parameters
+        ----------
+        styles : dict[str, tuple[str | None, str | None]]
+            Mapping from a style name to its parent name and background text. The collector
+            adds new names only.
+        include_common : bool
+            True also collects the common styles of ``office:styles``.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__()
+        self.styles = styles
+        self._sections = (
+            {"office:automatic-styles", "office:styles"}
+            if include_common
+            else {"office:automatic-styles"}
+        )
+        self._section_depth = 0
+        self._style: str | None = None
+        self._parent: str | None = None
+        self._background: str | None = None
+
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:  # noqa: N802
+        """Open a style section, a cell style, or its cell properties.
+
+        Parameters
+        ----------
+        name : str
+            Qualified element name.
+        attrs : xml.sax.xmlreader.AttributesImpl
+            Element attributes keyed by qualified name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if name in self._sections:
+            self._section_depth += 1
+        elif self._section_depth and name == "style:style":
+            if attrs.get("style:family") == "table-cell":
+                self._style = attrs.get("style:name")
+                self._parent = attrs.get("style:parent-style-name")
+                self._background = None
+        elif self._style is not None and name == "style:table-cell-properties":
+            background = attrs.get("fo:background-color")
+            if background is not None:
+                self._background = background
+
+    def endElement(self, name: str) -> None:  # noqa: N802
+        """Store a completed cell style or close a style section.
+
+        Parameters
+        ----------
+        name : str
+            Qualified element name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if name in self._sections:
+            self._section_depth -= 1
+        elif name == "style:style" and self._style is not None:
+            self.styles.setdefault(self._style, (self._parent, self._background))
+            self._style = None
+
+
+class _ContentScan(ContentHandler):
+    """Scan ``content.xml`` once and bound every sheet before the parser builds cells.
+
+    The handler sees the qualified element and attribute names, such as ``table:table-row``,
+    as the shared parser does, so a rebound namespace prefix cannot hide a sheet from it.
+    It applies contract rules 4 to 11 of :func:`preflight_opendocument_worksheets` and raises
+    ``ValueError`` at the first violation, before the scan reads further.
+    """
+
+    def __init__(self, limits: InputLimits, fill_worksheets: frozenset[str]) -> None:
+        """Start a scan with its limits and the sheets whose fills are needed.
+
+        Parameters
+        ----------
+        limits : InputLimits
+            Row, column, cell, text, and expanded-byte limits.
+        fill_worksheets : frozenset[str]
+            Titles of the sheets whose styled cells are recorded for fill resolution. An
+            empty set records no style and no style run.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__()
+        self.limits = limits
+        self.fill_worksheets = fill_worksheets
+        self.styles: dict[str, tuple[str | None, str | None]] = {}
+        self._styles = (
+            _StyleCollector(self.styles, include_common=False) if fill_worksheets else None
+        )
+        self.worksheets: list[WorksheetXMLInfo] = []
+        self.error_positions: list[frozenset[tuple[int, int]]] = []
+        self.style_runs: dict[str, list[tuple[int, int, int, int, str]]] = {}
+        self._titles: set[str] = set()
+        self._completed_cells = 0
+        self._text_total = 0
+        self._depth = 0
+        self._title: str | None = None
+        self._table_depth = 0
+
+    def _start_sheet(self, attrs: AttributesImpl) -> None:
+        """Begin one sheet after the name checks of rule 4.
+
+        Parameters
+        ----------
+        attrs : xml.sax.xmlreader.AttributesImpl
+            Attributes of the ``table:table`` element.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If the table lies inside another table, has no name, or repeats a name.
+        """
+        if self._title is not None:
+            raise ValueError(
+                "the .ods workbook has a table inside a table; "
+                "the reader supports plain sheets only"
+            )
+        title = attrs.get("table:name")
+        if not title:
+            raise ValueError("the .ods workbook has a sheet without a name")
+        if title in self._titles:
+            raise ValueError(f"the .ods workbook has two sheets named '{title}'")
+        self._titles.add(title)
+        self._title = title
+        self._table_depth = self._depth
+        self._row_position = self._row_start = self._row_repeat = self._column = 0
+        self._in_row = False
+        self._row_depth = 0
+        self._cell_depth = 0
+        self._rows = self._columns = 0
+        self._uncached: set[str] = set()
+        self._formulas: set[str] = set()
+        self._errors: set[tuple[int, int]] = set()
+        self._runs: list[tuple[int, int, int, int, str]] | None = (
+            [] if title in self.fill_worksheets else None
+        )
+
+    def _occupy(self, column: int, columns: int) -> None:
+        """Extend the sheet extent by one occupied cell and check rules 8 and 9.
+
+        Parameters
+        ----------
+        column : int
+            Zero-based first column of the cell.
+        columns : int
+            Column repeat count of the cell.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If a position lies beyond the grid, or the extent exceeds a limit.
+        """
+        last_row = self._row_start + self._row_repeat - 1
+        last_column = column + columns - 1
+        if last_row >= _GRID_ROWS or last_column >= _GRID_COLUMNS:
+            raise ValueError(
+                f"the .ods sheet '{self._title}' has a value beyond row 1,048,576 or column 16,384"
+            )
+        rows = max(self._rows, last_row + 1)
+        width = max(self._columns, last_column + 1)
+        if (rows, width) != (self._rows, self._columns):
+            self._rows, self._columns = rows, width
+            _check_sheet_extent(rows, width, self.limits)
+            if self._completed_cells + rows * width > self.limits.maximum_cells:
+                raise ValueError("workbook sheets exceed maximum_cells together")
+
+    def _add_text(self, length: int) -> None:
+        """Add characters to the current cell text and check the cell limit.
+
+        Parameters
+        ----------
+        length : int
+            Nonnegative number of characters.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If the cell text exceeds ``maximum_string_length``.
+        """
+        self._cell_text += length
+        if self._cell_text > self.limits.maximum_string_length:
+            raise ValueError("workbook cell exceeds maximum_string_length")
+
+    def _add_total(self, length: int) -> None:
+        """Add text of all repeated positions to the workbook total and check its limit.
+
+        Parameters
+        ----------
+        length : int
+            Nonnegative number of characters, already multiplied by the positions.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If the total exceeds ``maximum_archive_expanded_bytes``.
+        """
+        self._text_total += length
+        if self._text_total > self.limits.maximum_archive_expanded_bytes:
+            raise ValueError("workbook text exceeds maximum_archive_expanded_bytes")
+
+    def _start_cell(self, attrs: AttributesImpl) -> None:
+        """Count one cell element of a row: rules 5, 6, 10, and 11.
+
+        Parameters
+        ----------
+        attrs : xml.sax.xmlreader.AttributesImpl
+            Attributes of the cell element.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        start = self._column
+        columns = _decimal_count(attrs, "table:number-columns-repeated")
+        self._cell_start, self._cell_columns = start, columns
+        self._cell_depth = self._depth
+        self._measuring = False
+        self._annotation_depth = 0
+        names = attrs.getNames()
+        if any(name in _OCCUPYING_ATTRIBUTES for name in names):
+            self._occupy(start, columns)
+            positions = self._row_repeat * columns
+            rows = range(self._row_start, self._row_start + self._row_repeat)
+            formula = attrs.get("table:formula")
+            if formula is not None:
+                # The parser keeps a copy of the formula text for every position.
+                self._add_total(len(formula) * positions)
+                coordinates = {
+                    _xml_cell_coordinate(row + 1, column + 1)
+                    for row in rows
+                    for column in range(start, start + columns)
+                }
+                self._formulas.update(coordinates)
+                if "office:value-type" not in names:
+                    self._uncached.update(coordinates)
+            if attrs.get("calcext:value-type") == "error":
+                self._errors.update(
+                    (row, column) for row in rows for column in range(start, start + columns)
+                )
+            string_value = attrs.get("office:string-value")
+            self._cell_text = 0
+            if string_value is not None:
+                self._add_text(len(string_value))
+                self._add_total(len(string_value) * positions)
+            elif attrs.get("office:value-type") == "string":
+                self._measuring = True
+                self._paragraphs = 0
+        style = attrs.get("table:style-name")
+        if self._runs is not None and style is not None:
+            self._runs.append((self._row_start, self._row_repeat, start, columns, style))
+
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:  # noqa: N802
+        """Handle one start element of ``content.xml``.
+
+        Parameters
+        ----------
+        name : str
+            Qualified element name.
+        attrs : xml.sax.xmlreader.AttributesImpl
+            Element attributes keyed by qualified name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self._depth += 1
+        if self._styles is not None and self._title is None:
+            self._styles.startElement(name, attrs)
+        if name == "table:table":
+            self._start_sheet(attrs)
+        elif self._title is None:
+            return
+        elif self._cell_depth:
+            if not self._measuring:
+                return
+            if name == "office:annotation":
+                self._annotation_depth += 1
+            elif self._annotation_depth:
+                return
+            elif name == "text:p":
+                self._paragraphs += 1
+                if self._paragraphs > 1:
+                    self._add_text(1)
+            elif name == "text:s":
+                self._add_text(_decimal_count(attrs, "text:c"))
+        elif name == "table:table-row":
+            if not self._in_row:
+                self._in_row = True
+                self._row_depth = self._depth
+                self._row_start = self._row_position
+                self._row_repeat = _decimal_count(attrs, "table:number-rows-repeated")
+                self._column = 0
+        elif name in _CELL_ELEMENTS and self._in_row:
+            self._start_cell(attrs)
+
+    def characters(self, content: str) -> None:
+        """Count the text of a measured string cell outside its annotations.
+
+        Parameters
+        ----------
+        content : str
+            Character data.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if (
+            self._title is not None
+            and self._cell_depth
+            and self._measuring
+            and not self._annotation_depth
+        ):
+            self._add_text(len(content))
+
+    def endElement(self, name: str) -> None:  # noqa: N802
+        """Handle one end element of ``content.xml``.
+
+        Parameters
+        ----------
+        name : str
+            Qualified element name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        depth = self._depth
+        self._depth -= 1
+        if self._styles is not None and self._title is None:
+            self._styles.endElement(name)
+        if self._title is None:
+            return
+        if self._cell_depth:
+            if depth == self._cell_depth:
+                if self._measuring:
+                    self._add_total(self._cell_text * self._row_repeat * self._cell_columns)
+                self._column = self._cell_start + self._cell_columns
+                self._cell_depth = 0
+                self._measuring = False
+            elif name == "office:annotation" and self._measuring:
+                self._annotation_depth -= 1
+        elif name == "table:table-row" and self._in_row and depth == self._row_depth:
+            self._in_row = False
+            self._row_position = self._row_start + self._row_repeat
+        elif name == "table:table" and depth == self._table_depth:
+            self._finish_sheet()
+
+    def _finish_sheet(self) -> None:
+        """Store the record of the completed sheet and add its rectangle to the total.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        assert self._title is not None
+        self.worksheets.append(
+            WorksheetXMLInfo(
+                self._title,
+                "content.xml",
+                self._rows,
+                self._columns,
+                frozenset(self._uncached),
+                frozenset(self._formulas),
+                frozenset(
+                    _xml_cell_coordinate(row + 1, column + 1) for row, column in self._errors
+                ),
+            )
+        )
+        self.error_positions.append(frozenset(self._errors))
+        if self._runs is not None:
+            self.style_runs[self._title] = self._runs
+        self._completed_cells += self._rows * self._columns
+        self._title = None
+
+
+def _parse_part(archive: ZipFile, member: str, handler: ContentHandler) -> None:
+    """Stream one XML member of an OpenDocument archive through a SAX handler.
+
+    Parameters
+    ----------
+    archive : zipfile.ZipFile
+        Archive that passed the member checks.
+    member : str
+        Member name, such as ``content.xml``.
+    handler : xml.sax.handler.ContentHandler
+        Handler that receives qualified element names.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the member is not well-formed XML, holds a document type declaration, or the
+        handler rejects its content.
+
+    Notes
+    -----
+    The Simple API for XML (SAX) parser streams the part without building a tree. Namespace
+    processing is off, so the handler sees qualified names such as ``table:table``, as the
+    shared parser does. ``forbid_dtd=True`` rejects any document type declaration, which also
+    blocks every entity definition.
+    """
+    from defusedxml import sax as defensive_sax
+    from defusedxml.common import DefusedXmlException
+
+    try:
+        with archive.open(member) as stream:
+            defensive_sax.parse(stream, handler, forbid_dtd=True)
+    except DefusedXmlException as error:
+        raise ValueError(
+            f"the .ods workbook member {member} declares a document type, which the reader rejects"
+        ) from error
+    except SAXParseException as error:
+        raise ValueError(f"the .ods workbook member {member} is not well-formed XML") from error
+
+
+class _EncryptionScan(ContentHandler):
+    """Detect a ``manifest:encryption-data`` element in ``META-INF/manifest.xml``."""
+
+    def __init__(self) -> None:
+        """Start a scan that has found no encryption.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__()
+        self.encrypted = False
+
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:  # noqa: N802
+        """Mark the package as encrypted at a ``manifest:encryption-data`` element.
+
+        Parameters
+        ----------
+        name : str
+            Qualified element name.
+        attrs : xml.sax.xmlreader.AttributesImpl
+            Element attributes. Unused.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        del attrs
+        if name == "manifest:encryption-data":
+            self.encrypted = True
+
+
+def _style_fill(name: str, styles: Mapping[str, tuple[str | None, str | None]]) -> str | None:
+    """Resolve the background fill of one cell style through its parent chain (rule 13).
+
+    Parameters
+    ----------
+    name : str
+        Style name of the cell, from ``table:style-name``.
+    styles : Mapping[str, tuple[str | None, str | None]]
+        Parent name and background text of each table-cell style.
+
+    Returns
+    -------
+    str | None
+        ``#rrggbb`` in lowercase, or ``None`` for no fill: the first style of the chain that
+        holds ``fo:background-color`` holds ``transparent`` or another value, a name is
+        missing or repeated (a cycle), or the chain holds more than 16 styles.
+    """
+    visited: set[str] = set()
+    current: str | None = name
+    while current is not None:
+        if current in visited or len(visited) == _MAXIMUM_STYLE_CHAIN or current not in styles:
+            return None
+        visited.add(current)
+        parent, background = styles[current]
+        if background is not None:
+            return background.lower() if _FILL_TEXT.fullmatch(background) else None
+        current = parent
+    return None
+
+
+def _fill_runs(
+    runs: Sequence[tuple[int, int, int, int, str]],
+    styles: Mapping[str, tuple[str | None, str | None]],
+    extent: tuple[int, int],
+) -> _FillRuns:
+    """Resolve the style runs of one sheet into fill runs inside its extent.
+
+    Parameters
+    ----------
+    runs : Sequence[tuple[int, int, int, int, str]]
+        ``(first row, row repeat, first column, column repeat, style name)`` of each styled
+        cell element, in document order.
+    styles : Mapping[str, tuple[str | None, str | None]]
+        Collected table-cell styles.
+    extent : tuple[int, int]
+        Rows and columns of the sheet extent. Positions outside it get no fill.
+
+    Returns
+    -------
+    _FillRuns
+        Runs of the positions with a resolved fill.
+    """
+    rows, columns = extent
+    resolved: dict[str, str | None] = {}
+    blocks: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
+    for first_row, row_repeat, first_column, column_repeat, style in runs:
+        stop_row = min(first_row + row_repeat, rows)
+        stop_column = min(first_column + column_repeat, columns)
+        if first_row >= stop_row or first_column >= stop_column:
+            continue
+        if style not in resolved:
+            resolved[style] = _style_fill(style, styles)
+        color = resolved[style]
+        if color is not None:
+            blocks.setdefault((first_row, stop_row), []).append((first_column, stop_column, color))
+    return _FillRuns(tuple((first, stop, tuple(cells)) for (first, stop), cells in blocks.items()))
+
+
+def _read_bounded_bytes(path: Path, limits: InputLimits) -> bytes:
+    """Read a whole workbook file once, bounded by ``maximum_file_bytes``.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Workbook file.
+    limits : InputLimits
+        Source of the file-size limit.
+
+    Returns
+    -------
+    bytes
+        The file content.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read, such as ``FileNotFoundError``.
+    ValueError
+        If the file is larger than ``maximum_file_bytes``, also when it grows during the read.
+    """
+    if path.stat().st_size > limits.maximum_file_bytes:
+        raise ValueError("workbook exceeds maximum_file_bytes")
+    with path.open("rb") as stream:
+        data = stream.read(limits.maximum_file_bytes + 1)
+    if len(data) > limits.maximum_file_bytes:
+        raise ValueError("workbook exceeds maximum_file_bytes")
+    return data
+
+
+def _preflight_opendocument_bytes(
+    data: bytes, limits: InputLimits, *, fill_worksheets: Iterable[str] = ()
+) -> _OpenDocumentScan:
+    """Apply the OpenDocument archive and sheet checks to the bytes of one file.
+
+    Parameters
+    ----------
+    data : bytes
+        Complete file content.
+    limits : InputLimits
+        Archive, row, column, cell, and text limits.
+    fill_worksheets : Iterable[str], default=()
+        Titles of the sheets whose fills are resolved. A title without a sheet is ignored.
+
+    Returns
+    -------
+    _OpenDocumentScan
+        Sheet records, error positions, and the fills of the requested sheets.
+
+    Raises
+    ------
+    ImportError
+        If ``defusedxml`` is absent.
+    ValueError
+        If a check of :func:`preflight_opendocument_worksheets` fails.
+    """
+    try:
+        import_module("defusedxml.sax")
+    except ImportError as error:
+        raise ImportError(_OPENDOCUMENT_IMPORT_ERROR) from error
+    try:
+        return _scan_opendocument_archive(data, limits, frozenset(fill_worksheets))
+    except (BadZipFile, EOFError, zlib.error) as error:
+        raise ValueError("the .ods workbook is not a readable ZIP archive") from error
+
+
+def _scan_opendocument_archive(
+    data: bytes, limits: InputLimits, requested: frozenset[str]
+) -> _OpenDocumentScan:
+    """Run the checks of :func:`_preflight_opendocument_bytes` on an archive.
+
+    Parameters
+    ----------
+    data : bytes
+        Complete file content.
+    limits : InputLimits
+        Archive, row, column, cell, and text limits.
+    requested : frozenset[str]
+        Titles of the sheets whose fills are resolved.
+
+    Returns
+    -------
+    _OpenDocumentScan
+        Sheet records, error positions, and fills.
+
+    Raises
+    ------
+    zipfile.BadZipFile, EOFError, zlib.error
+        If the archive or a member cannot be read.
+    ValueError
+        If a check fails.
+    """
+    with ZipFile(io.BytesIO(data)) as archive:
+        validate_archive_members(archive.infolist(), limits)
+        members = set(archive.namelist())
+        if "mimetype" not in members or archive.read("mimetype") != _OPENDOCUMENT_MEDIA_TYPE:
+            raise ValueError(
+                "an .ods workbook must declare the media type "
+                "application/vnd.oasis.opendocument.spreadsheet in its mimetype member"
+            )
+        for member in ("META-INF/manifest.xml", "content.xml"):
+            if member not in members:
+                raise ValueError(f"the .ods workbook has no {member} member")
+        encryption = _EncryptionScan()
+        _parse_part(archive, "META-INF/manifest.xml", encryption)
+        if encryption.encrypted:
+            raise ValueError("the .ods workbook is encrypted; save it without a password")
+        scan = _ContentScan(limits, requested)
+        _parse_part(archive, "content.xml", scan)
+        if not scan.worksheets:
+            raise ValueError("the .ods workbook has no sheet")
+        styles = scan.styles
+        if scan.style_runs and "styles.xml" in members:
+            # A name found in content.xml wins, so the common styles only add new names.
+            _parse_part(archive, "styles.xml", _StyleCollector(styles, include_common=True))
+    extents = {item.title: (item.maximum_row, item.maximum_column) for item in scan.worksheets}
+    return _OpenDocumentScan(
+        tuple(scan.worksheets),
+        tuple(scan.error_positions),
+        {
+            title: _fill_runs(runs, styles, extents[title])
+            for title, runs in scan.style_runs.items()
+        },
+    )
+
+
+def preflight_opendocument_worksheets(
+    filename: str | Path, limits: InputLimits
+) -> tuple[WorksheetXMLInfo, ...]:
+    """Check an OpenDocument spreadsheet (``.ods``) before any parser builds its cells.
+
+    The function reads the file once, applies the archive checks, scans ``content.xml`` as a
+    stream, and returns one record per sheet in document order. No cell value is created.
+
+    Parameters
+    ----------
+    filename : str | pathlib.Path
+        Existing ``.ods`` file.
+    limits : InputLimits
+        File, archive, row, column, cell, and text limits.
+
+    Returns
+    -------
+    tuple[WorksheetXMLInfo, ...]
+        One record per sheet: its title, ``archive_member="content.xml"``, its extent, and
+        the A1 coordinates of its uncached formula, formula, and error cells.
+
+    Raises
+    ------
+    TypeError
+        If ``limits`` is not an :class:`InputLimits`.
+    ValueError
+        If a check below fails. The messages are shared with DesignOptRs.
+    ImportError
+        If the optional ``defusedxml`` parser of ``designoptpy-core[io]`` is absent.
+    OSError
+        If the file cannot be read.
+
+    Notes
+    -----
+    Behavior, in check order:
+
+    1. One read. The file is read once into memory, bounded by ``maximum_file_bytes``. The
+       loader checks and parses the same bytes, so a file that changes during the read
+       cannot pass with one content and parse another.
+    2. Archive. The shared ZIP member checks (:func:`validate_archive_members`) apply first.
+       The member ``mimetype`` must hold exactly
+       ``application/vnd.oasis.opendocument.spreadsheet``; a template or another type fails.
+       The members ``META-INF/manifest.xml`` and ``content.xml`` must exist, and the manifest
+       must hold no ``manifest:encryption-data`` element (a password-protected package).
+       Every XML part is streamed with ``defusedxml`` and ``forbid_dtd=True``.
+    3. Sheets. Each ``table:table`` element of ``content.xml`` is one sheet, named by
+       ``table:name``. A sheet without a name, two sheets with one name, a table inside a
+       table, and a file without a sheet are errors.
+    4. Positions. Every ``table:table-row`` element of a sheet, also inside row groups and
+       header rows, advances the row position by ``table:number-rows-repeated`` (default 1).
+       Every ``table:table-cell`` and ``table:covered-table-cell`` element of a row advances
+       the column position by ``table:number-columns-repeated`` (default 1). A count must be
+       a decimal integer of at least 1.
+    5. Occupied cells. A cell is occupied when it has ``office:value-type``,
+       ``office:value``, ``office:string-value``, ``office:date-value``,
+       ``office:time-value``, ``office:boolean-value``, or ``table:formula``. Other cells,
+       also styled ones, are blank.
+    6. Extent. The extent of a sheet is ``1 +`` the last row and ``1 +`` the last column of
+       an occupied position, repeats included, counted from cell A1; both are 0 without an
+       occupied cell. An occupied position at zero-based row 1,048,576 or column 16,384 or
+       later raises, whatever the limits are, because the parser would drop it silently.
+    7. Limits. Per sheet, the extent must meet ``maximum_rows``, ``maximum_columns``, and
+       ``maximum_cells`` (rows times columns). The sum of the sheet rectangles must meet
+       ``maximum_cells`` too, because the parser builds every sheet when it opens the file.
+       This sum rule is stricter than the XLSX rule, whose reader loads one sheet at a time.
+    8. Text. The text of an occupied cell is ``office:string-value`` when present. For
+       ``office:value-type="string"`` without it, the text is the character data outside
+       ``office:annotation`` elements, plus ``text:c`` (default 1) spaces for each
+       ``text:s``, plus one line feed for each ``text:p`` after the first. Each cell text
+       must meet ``maximum_string_length``. The total over all sheets, counted once per
+       repeated position, must meet ``maximum_archive_expanded_bytes`` characters; the total
+       also counts each ``table:formula`` text once per position, because the parser keeps a
+       copy of it for every position.
+    9. Formula and error cells. A cell with ``table:formula`` is a formula cell; without
+       ``office:value-type`` it has no saved result (uncached). A cell with
+       ``calcext:value-type="error"`` is an error cell. Each repeated position counts.
+
+    Theory: the repeat attributes compress a grid, so only a scan of the XML can bound what
+    the parser builds. The set of occupied cells holds every cell that the parser stores, so
+    the bounds hold for its result. The scan compares qualified names, such as
+    ``table:table-row``, as the parser does, so a namespace prefix bound to another URI
+    cannot hide a sheet from the scan. Limit: formulas are not recalculated, and column
+    default styles, row styles, and conditional formats are not resolved.
+    """
+    if not isinstance(limits, InputLimits):
+        raise TypeError("limits must be InputLimits")
+    data = _read_bounded_bytes(Path(filename), limits)
+    return _preflight_opendocument_bytes(data, limits).worksheets
+
+
+def _opendocument_value(raw: object, *, error: bool) -> tuple[OpenDocumentValue, _CellType]:
+    """Convert one parser value into a cell value and an OpenPyXL type code (rule 12).
+
+    Parameters
+    ----------
+    raw : object
+        Value of the python-calamine grid: ``str`` (``""`` for blank), ``float``, ``int``,
+        ``bool``, or a date or time object.
+    error : bool
+        True when the preflight marked the position as an error cell.
+
+    Returns
+    -------
+    tuple[OpenDocumentValue, _CellType]
+        ``(value, data_type)``. Blank and empty text give ``(None, "n")``; an error cell
+        keeps its text, also ``""``, with ``"e"``.
+    """
+    if error:
+        return (raw if isinstance(raw, str) else str(raw)), "e"
+    if isinstance(raw, str):
+        return (None, "n") if raw == "" else (raw, "s")
+    if isinstance(raw, bool):
+        return raw, "b"
+    if isinstance(raw, (int, float)):
+        return float(raw), "n"
+    if isinstance(raw, (date, time, timedelta)):
+        return raw, "d"
+    raise ValueError(f"the .ods parser returned an unsupported {type(raw).__name__} value")
+
+
+class OpenDocumentWorksheet:
+    """Read the rows of one parsed OpenDocument sheet like a read-only OpenPyXL worksheet.
+
+    Attributes
+    ----------
+    title : str
+        Sheet name.
+
+    Notes
+    -----
+    The worksheet converts the parser rows of its sheet at the first ``iter_rows`` call, so a
+    sheet that no reader reads creates no Python objects. ``max_row`` and ``max_column`` give
+    the parser grid from cell A1 to its last valued cell, which can be smaller than the
+    preflight extent of :attr:`OpenDocumentWorkbook.worksheet_info`.
+    """
+
+    def __init__(
+        self,
+        workbook: OpenDocumentWorkbook,
+        title: str,
+        error_positions: frozenset[tuple[int, int]],
+        fills: _FillRuns,
+    ) -> None:
+        """Bind one sheet of a loaded workbook.
+
+        Parameters
+        ----------
+        workbook : OpenDocumentWorkbook
+            Owning workbook, which holds the parser.
+        title : str
+            Sheet name.
+        error_positions : frozenset[tuple[int, int]]
+            Zero-based positions of the error cells.
+        fills : _FillRuns
+            Resolved fills, empty when the sheet was not requested.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.title = title
+        self._workbook = workbook
+        self._errors = error_positions
+        self._fills = fills
+        self._sheet: CalamineSheet | None = None
+        self._rows: list[list[object]] | None = None
+
+    def _parser_sheet(self) -> CalamineSheet:
+        """Return the parser sheet, loaded once.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        python_calamine.CalamineSheet
+            Sheet of the parser workbook.
+
+        Raises
+        ------
+        ValueError
+            If the workbook is closed.
+        """
+        self._workbook._require_open()
+        if self._sheet is None:
+            self._sheet = self._workbook._parser.get_sheet_by_name(self.title)
+        return self._sheet
+
+    @property
+    def max_row(self) -> int:
+        """Return the number of rows of the parser grid from cell A1.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Nonnegative row count; 0 for a sheet without valued cells.
+        """
+        end = self._parser_sheet().end
+        return 0 if end is None else end[0] + 1
+
+    @property
+    def max_column(self) -> int:
+        """Return the number of columns of the parser grid from cell A1.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Nonnegative column count; 0 for a sheet without valued cells.
+        """
+        end = self._parser_sheet().end
+        return 0 if end is None else end[1] + 1
+
+    def iter_rows(
+        self, *, values_only: bool, max_col: int | None = None
+    ) -> Iterator[tuple[OpenDocumentValue | OpenDocumentCell, ...]]:
+        """Return an iterator over the rows of the parser grid from cell A1.
+
+        Parameters
+        ----------
+        values_only : bool
+            True yields the plain values (an error cell gives its text, as OpenPyXL does).
+            False yields :class:`OpenDocumentCell` objects with type codes and fills.
+        max_col : int | None, default=None
+            With a count, each row holds exactly this many entries, padded with blank cells.
+            ``None`` keeps the width of the parser grid.
+
+        Returns
+        -------
+        Iterator[tuple[OpenDocumentValue | OpenDocumentCell, ...]]
+            One tuple per grid row, in row order.
+
+        Raises
+        ------
+        ValueError
+            If the workbook is closed or ``max_col`` is negative.
+        """
+        if max_col is not None and max_col < 0:
+            raise ValueError("max_col must be nonnegative or None")
+        sheet = self._parser_sheet()
+        if self._rows is None:
+            self._rows = cast(list[list[object]], sheet.to_python(skip_empty_area=False))
+        return self._iter_rows(self._rows, values_only=values_only, max_col=max_col)
+
+    def _iter_rows(
+        self, rows: list[list[object]], *, values_only: bool, max_col: int | None
+    ) -> Iterator[tuple[OpenDocumentValue | OpenDocumentCell, ...]]:
+        """Yield converted rows of the cached parser grid.
+
+        Parameters
+        ----------
+        rows : list[list[object]]
+            Parser grid rows.
+        values_only : bool
+            True yields values; False yields cells.
+        max_col : int | None
+            Exact row width, or ``None`` for the grid width.
+
+        Yields
+        ------
+        tuple[OpenDocumentValue | OpenDocumentCell, ...]
+            One converted row.
+        """
+        for row_index, raw_row in enumerate(rows):
+            width = len(raw_row) if max_col is None else max_col
+            entries: list[OpenDocumentValue | OpenDocumentCell] = []
+            for column_index in range(width):
+                raw = raw_row[column_index] if column_index < len(raw_row) else ""
+                value, kind = _opendocument_value(
+                    raw, error=(row_index, column_index) in self._errors
+                )
+                if values_only:
+                    entries.append(value)
+                else:
+                    entries.append(
+                        OpenDocumentCell(
+                            value,
+                            kind,
+                            _xml_cell_coordinate(row_index + 1, column_index + 1),
+                            self._fills.at(row_index, column_index),
+                        )
+                    )
+            yield tuple(entries)
+
+
+class OpenDocumentWorkbook:
+    """Hold one parsed OpenDocument spreadsheet with an OpenPyXL-like interface.
+
+    Attributes
+    ----------
+    worksheets : tuple[OpenDocumentWorksheet, ...]
+        Sheets in document order.
+    sheetnames : list[str]
+        Sheet names in document order.
+    worksheet_info : tuple[WorksheetXMLInfo, ...]
+        Preflight records of the sheets, in document order.
+
+    Notes
+    -----
+    The types satisfy the worksheet and workbook protocols of this module, so the bounded row
+    iterator and the row code of the readers work unchanged. This adapter buys one
+    conversion of the parser values and one place for the error and fill rules, instead of a
+    copy in each reader. Call :meth:`close` to release the parser workbook; a read after it
+    raises ``ValueError``.
+    """
+
+    def __init__(self, parser: CalamineWorkbook, scan: _OpenDocumentScan) -> None:
+        """Bind a parser workbook to its preflight scan.
+
+        Parameters
+        ----------
+        parser : python_calamine.CalamineWorkbook
+            Open parser workbook of the checked bytes.
+        scan : _OpenDocumentScan
+            Preflight result of the same bytes.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self._parser = parser
+        self._closed = False
+        self.worksheet_info = scan.worksheets
+        self.sheetnames = [item.title for item in scan.worksheets]
+        self.worksheets = tuple(
+            OpenDocumentWorksheet(self, item.title, errors, scan.fills.get(item.title, _FillRuns()))
+            for item, errors in zip(scan.worksheets, scan.error_positions, strict=True)
+        )
+
+    def _require_open(self) -> None:
+        """Raise ``ValueError`` after :meth:`close`.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if self._closed:
+            raise ValueError("the .ods workbook is closed")
+
+    def __getitem__(self, title: str) -> OpenDocumentWorksheet:
+        """Return the sheet with one name.
+
+        Parameters
+        ----------
+        title : str
+            Exact sheet name.
+
+        Returns
+        -------
+        OpenDocumentWorksheet
+            The named sheet.
+
+        Raises
+        ------
+        KeyError
+            If no sheet has this name.
+        """
+        for worksheet in self.worksheets:
+            if worksheet.title == title:
+                return worksheet
+        raise KeyError(f"Worksheet {title} does not exist.")
+
+    def close(self) -> None:
+        """Release the parser workbook. A second call does nothing.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if not self._closed:
+            self._closed = True
+            self._parser.close()
+
+
+def load_opendocument_workbook(
+    filename: str | Path, limits: InputLimits, *, fill_worksheets: Iterable[str] = ()
+) -> OpenDocumentWorkbook:
+    """Check and parse an OpenDocument spreadsheet (``.ods``) from one read of its bytes.
+
+    The function imports python-calamine and ``defusedxml``, reads the bounded file bytes once,
+    applies :func:`preflight_opendocument_worksheets` to them, parses the same bytes with
+    python-calamine, and resolves the cell fills of the requested sheets.
+
+    Parameters
+    ----------
+    filename : str | pathlib.Path
+        Existing ``.ods`` file.
+    limits : InputLimits
+        File, archive, row, column, cell, and text limits.
+    fill_worksheets : Iterable[str], default=()
+        Titles of the sheets whose cells get :attr:`OpenDocumentCell.fill_color`. A title
+        without a sheet is ignored, so the caller keeps its own missing-sheet message.
+
+    Returns
+    -------
+    OpenDocumentWorkbook
+        Parsed workbook. The caller closes it.
+
+    Raises
+    ------
+    ImportError
+        If python-calamine or ``defusedxml`` is absent:
+        ``OpenDocument workbooks (.ods) require the optional dependency: pip install
+        'designoptpy-core[io]'``.
+    TypeError
+        If ``limits`` is not an :class:`InputLimits`.
+    ValueError
+        If the preflight fails, or the parser rejects the file:
+        ``the .ods workbook cannot be parsed: <detail>``. The parser rejects, for example,
+        white space between the cells of a row.
+    OSError
+        If the file cannot be read.
+
+    Notes
+    -----
+    Values follow the parser grid from cell A1 (see :class:`OpenDocumentCell`): a float,
+    percentage, or currency cell gives a ``float``; a Boolean a ``bool``; a date or time a
+    ``date``, ``datetime``, ``time``, or ``timedelta``; nonempty text a ``str``; a blank
+    cell, an empty text, or a formula without a saved result ``None``; and an error cell its
+    text with the type ``"e"``.
+
+    Fills: the cell-style names of ``office:automatic-styles`` in ``content.xml`` come first,
+    then the common and automatic styles of the optional ``styles.xml``; a name found in
+    ``content.xml`` wins. A cell with ``table:style-name`` follows the
+    ``style:parent-style-name`` chain until a style holds ``fo:background-color`` on its
+    ``style:table-cell-properties``. ``#`` with six hexadecimal digits is the fill;
+    ``transparent`` or another value is no fill. A missing name, a cycle, or more than 16
+    styles give no fill. Column default styles, row styles, conditional formats, and default
+    styles are not resolved, as the XLSX fill reader does not resolve their counterparts. A
+    position gets a fill only inside the sheet extent.
+
+    Theory: python-calamine 0.9.1 bundles calamine 0.37.0, the parser of DesignOptRs, so both
+    implementations parse a file with the same code. That parser builds every sheet when it
+    opens the file, so the preflight bounds every sheet, also those that no reader reads.
+    """
+    try:
+        python_calamine = import_module("python_calamine")
+        import_module("defusedxml.sax")
+    except ImportError as error:
+        raise ImportError(_OPENDOCUMENT_IMPORT_ERROR) from error
+    if not isinstance(limits, InputLimits):
+        raise TypeError("limits must be InputLimits")
+    data = _read_bounded_bytes(Path(filename), limits)
+    scan = _preflight_opendocument_bytes(data, limits, fill_worksheets=fill_worksheets)
+    try:
+        parser = cast(
+            "CalamineWorkbook", python_calamine.CalamineWorkbook.from_filelike(io.BytesIO(data))
+        )
+    except python_calamine.CalamineError as error:
+        raise ValueError(f"the .ods workbook cannot be parsed: {error}") from error
+    if list(parser.sheet_names) != [item.title for item in scan.worksheets]:
+        parser.close()
+        raise ValueError("the .ods workbook cannot be parsed: its sheets differ from the preflight")
+    return OpenDocumentWorkbook(parser, scan)

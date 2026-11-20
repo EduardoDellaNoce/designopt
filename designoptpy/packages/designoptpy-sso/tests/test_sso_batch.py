@@ -20,6 +20,7 @@ from typing import Never
 import numpy as np
 import openpyxl
 import pytest
+from opendocument_fixtures import content_text, write_opendocument
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator, InputLimits
 from designoptpy.core.arrays import FloatArray
@@ -1207,6 +1208,113 @@ def test_csv_and_workbook_share_header_inclusive_caps(
         token = "row" if rows + 1 > maximum_rows else "maximum_cells"
         with pytest.raises(ValueError, match=token):
             read_batch_cases(path, limits=limits)
+
+
+def _ods_text(text: str) -> str:
+    """Return an OpenDocument text cell with one paragraph.
+
+    Parameters
+    ----------
+    text : str
+        Paragraph text.
+
+    Returns
+    -------
+    str
+        ``table:table-cell`` element text.
+    """
+    return (
+        f'<table:table-cell office:value-type="string"><text:p>{text}</text:p></table:table-cell>'
+    )
+
+
+def _ods_number(value: str) -> str:
+    """Return an OpenDocument float cell.
+
+    Parameters
+    ----------
+    value : str
+        Decimal text of ``office:value``.
+
+    Returns
+    -------
+    str
+        ``table:table-cell`` element text.
+    """
+    return f'<table:table-cell office:value-type="float" office:value="{value}"/>'
+
+
+def _ods_batch_content(slack_b: str) -> str:
+    """Return the ``content.xml`` of the OpenDocument batch table of the reference vector.
+
+    Parameters
+    ----------
+    slack_b : str
+        Cell element of ``trimming_slack`` in the row of case ``B``.
+
+    Returns
+    -------
+    str
+        Document text with the sheet ``Cases`` and a second sheet ``Notes``.
+    """
+    rows = (
+        (
+            _ods_text("id"),
+            _ods_text("reference_id"),
+            _ods_text("number_samples"),
+            _ods_text("trimming_slack"),
+        ),
+        (_ods_text("A"), "<table:table-cell/>", _ods_number("100"), _ods_number("0.25")),
+        (_ods_text("B"), _ods_text("A"), "<table:table-cell/>", slack_b),
+    )
+    cases = "".join(f"<table:table-row>{''.join(row)}</table:table-row>" for row in rows)
+    return content_text(
+        f'<table:table table:name="Cases">{cases}</table:table>'
+        '<table:table table:name="Notes"><table:table-row>'
+        f"{_ods_text('not read')}</table:table-row></table:table>"
+    )
+
+
+# The batch-table and batch-error-cell cases of G332-opendocument-readers.json.
+_ODS_BATCH_CONTENT = _ods_batch_content(_ods_number("0.5"))
+_ODS_BATCH_ERROR_CONTENT = _ods_batch_content(
+    '<table:table-cell office:value-type="string" office:string-value="#DIV/0!" '
+    'calcext:value-type="error"><text:p>#DIV/0!</text:p></table:table-cell>'
+)
+
+
+def test_opendocument_batch_tables_read_like_workbooks(tmp_path: Path) -> None:
+    """An ``.ods`` batch table gives the cases of its first sheet; an error cell fails.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the archives.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The ``batch-table`` and ``batch-error-cell`` cases of ``G332-opendocument-readers.json``.
+    The first sheet ``Cases`` holds the table; the second sheet ``Notes`` is not read. The
+    parser gives every number as a float, so ``100`` is the option value ``100.0``, which the
+    batch runner turns into the integer 100. A blank cell is no option value and a blank
+    ``reference_id`` is no reference. An error result reads as an error cell, which fails with
+    its coordinate, as in an ``.xlsx`` table.
+
+    Regression: an ``.ods`` batch table is rejected, or an error result reads as text.
+    """
+    cases = read_batch_cases(write_opendocument(tmp_path / "cases.ods", _ODS_BATCH_CONTENT))
+    assert cases == (
+        BatchCase("A", "", {"number_samples": 100.0, "trimming_slack": 0.25}, from_table=True),
+        BatchCase("B", "A", {"number_samples": None, "trimming_slack": 0.5}, from_table=True),
+    )
+    error = write_opendocument(tmp_path / "error.ods", _ODS_BATCH_ERROR_CONTENT)
+    with pytest.raises(ValueError, match=r"batch worksheet cell D3 holds an error or date value"):
+        read_batch_cases(error)
 
 
 def test_batch_sso_returns_best_design_and_run_results() -> None:
