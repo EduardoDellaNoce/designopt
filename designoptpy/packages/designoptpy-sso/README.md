@@ -587,8 +587,14 @@ A chord is the segment of a random line that lies inside the region. This walk i
 
 Each region owns its proposal options and interprets its selected proposal descriptions.
 
-- `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, and tolerance.
-- `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, and `use_vectorized_operations`.
+- `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, tolerance, and `maximum_candidates`.
+- `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, `use_vectorized_operations`, and `maximum_candidates`.
+- `maximum_candidates` (default `None`, no cap) refuses a proposal call whose enumeration exceeds the cap, before any enumeration or distance work.
+  Corner proposals count `2**dimension` orientations for `"all"` and one for `"away"`; a cap of 1024 permits the complete search through ten coordinates.
+  Planar proposals, also those of bounding-box and hull regions, count the selected reference rows plus one for the keep centroid, before equal normals merge.
+  A call without a keep row returns zero proposals before the check. Zero is a valid cap and refuses every other call.
+  A refused call raises `GeometryUnavailableError` with status `work-limit`, which component trimming records as an incomplete search, not as a search without useful cuts.
+  `planar_trimming_candidates` and `corner_removal_candidates` take the same keyword.
 - With `trimming_slack=1`, the new boundary can stay at the rejected target, so a proposal need not remove it.
 - Keep-row protection can also limit displacement. Inspect the removal mask before you treat a trim as an exclusion.
 - The planar proposal `tolerance` only selects the rows that may limit the displacement. The raw distance to the nearest such row places the anchor.

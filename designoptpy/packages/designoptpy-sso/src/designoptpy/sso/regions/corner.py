@@ -53,7 +53,7 @@ from .base import (
     _validate_region_fields,
     _with_geometric_labels,
 )
-from .trimming import CornerTrimmingOptions, _proposal_inputs
+from .trimming import CornerTrimmingOptions, _check_candidate_count, _proposal_inputs
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1961,6 +1961,7 @@ def corner_removal_candidates(
     consider_only_keep_in_slack: bool = True,
     normalize_variables: bool = True,
     use_vectorized_operations: bool = False,
+    maximum_candidates: int | None = None,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Construct corner-removal masks and cuts from labeled samples.
 
@@ -2001,6 +2002,12 @@ def corner_removal_candidates(
         maximum of the sample-by-corner distances, with workspace samples times corners. Both
         give the same masks and cuts and retain sample-by-corner distances and masks. The
         default matches :class:`CornerTrimmingOptions`.
+    maximum_candidates : int | None
+        Optional nonnegative cap on the orientation count, default ``None`` (no cap). The
+        count is the "Candidate count" column of the table below. The check runs after the
+        input checks and after the zero-proposal return of an all-false ``is_keep``, before
+        the orientation table is built. The count is an exact Python integer, so a large
+        dimension cannot overflow it.
 
     Returns
     -------
@@ -2012,13 +2019,19 @@ def corner_removal_candidates(
 
     Raises
     ------
+    GeometryUnavailableError
+        The orientation count exceeds ``maximum_candidates`` (status ``work-limit``). The
+        message names the count and the cap. This error is not a
+        :class:`TrimmingGeometryUnavailableError`, so a caller that catches only the
+        arithmetic error does not hide a work limit.
     TrimmingGeometryUnavailableError
         A sample span, corner distance, or anchor is outside the floating-point range.
         Unavailable arithmetic never means an ordinary proposal that removes no rows.
     TypeError
-        A setting has the wrong type: a switch is not Boolean.
+        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
+        neither ``None`` nor an integer.
     ValueError
-        Samples or settings are invalid.
+        Samples or settings are invalid, or ``maximum_candidates`` is negative.
 
     Notes
     -----
@@ -2042,22 +2055,31 @@ def corner_removal_candidates(
     All exhausts orientations for this anchor construction, not every possible
     corner placement. Its count grows exponentially with dimension. Away saves
     distance work and memory but can miss an orientation with a better retained
-    region or less preferred-row loss.
+    region or less preferred-row loss. ``maximum_candidates`` refuses an exhaustive search
+    above its cap before allocation; a cap of 1024 permits it through ten coordinates.
     """
 
     points, keep = _proposal_inputs(samples, remove_index, is_keep)
     # The options record validates every keyword setting and normalizes the corner mode.
-    mode = CornerTrimmingOptions(
+    options = CornerTrimmingOptions(
         corners_to_test,
         trimming_slack,
         consider_only_keep_in_slack,
         normalize_variables,
         use_vectorized_operations,
-    ).corners_to_test
+        maximum_candidates,
+    )
+    mode = options.corners_to_test
     if not np.any(keep):
         # Without a keep reference no cut can be constructed. Zero proposals state that fact;
         # they are not a proposal that removes no rows.
         return np.empty((points.shape[0], 0), dtype=bool), ()
+    # The exact integer count needs no table, so the cap refuses an exponential enumeration
+    # before any allocation.
+    count = 1 << points.shape[1] if mode == "all" else 1
+    _check_candidate_count(
+        count, options.maximum_candidates, f"corner trimming needs {count} orientations"
+    )
     remove = points[remove_index]
     if mode == "all":
         directions = _corner_direction_table(points.shape[1])

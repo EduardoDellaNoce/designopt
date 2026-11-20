@@ -349,6 +349,12 @@
 - `trimming_order` accepts a score of negative infinity. NaN stays an error.
 - `make_box_lean` returns early when every inside row is kept.
 - Remove `maximum_candidates` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and the proposal functions. The `convex_hull` combination cap stays.
+- Restore `maximum_candidates` in `PlanarTrimmingOptions`, `CornerTrimmingOptions`, `planar_trimming_candidates`, and
+  `corner_removal_candidates`, with the DesignOptRs name and default (`None`, no cap). A proposal call whose count exceeds the cap
+  raises `GeometryUnavailableError` with status `work-limit` before any enumeration: `2**dimension` orientations for the complete
+  corner search, one for `"away"`, and the selected planar reference rows plus the keep centroid. A call without a keep row still
+  returns zero proposals. Bounding-box, hull, planar, and corner regions apply the cap of their options, and component trimming
+  records a refused call as an incomplete search. Zero is a valid cap. Before, nothing bounded the exponential corner enumeration.
 - New `PlanarRegion(redundancy_rule="exact")` option and `prune_planar_cuts_by_witness` function, with the DesignOptRs name and
   rule. The default `"exact"` keeps every result. The opt-in `"witness"` rule solves no linear program in the detailed check: it
   tests the cuts one at a time against the cuts that are still kept, projects witness rows onto each plane, and removes without

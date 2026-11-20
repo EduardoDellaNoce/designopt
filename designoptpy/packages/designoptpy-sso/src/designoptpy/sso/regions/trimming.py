@@ -22,6 +22,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.core.validation import validate_integer
 
+from ..geometry_policy import GeometryUnavailableError
 from .base import _binary_labels
 
 
@@ -61,6 +62,16 @@ class PlanarTrimmingOptions:
         None selects the pairwise rounding allowance of the planar membership test. The
         tolerance selects references only; it does not move anchors or change removal masks,
         which replay the membership test of the region.
+    maximum_candidates : int | None
+        Optional cap on the candidate count of one proposal call, default ``None`` (no cap).
+        The count is the number of reference rows that ``reference_designs`` selects, plus
+        one for the keep centroid, before equal normals merge: ``n - 1`` for ``all``, the keep
+        count for ``keep``, the distinct kept rows at a coordinate minimum or maximum for the
+        boundary modes, and zero for ``center``. A call without a keep row returns zero
+        proposals before the check. A count above the cap raises
+        :class:`~designoptpy.sso.geometry_policy.GeometryUnavailableError` with status
+        ``work-limit`` before any distance work. Zero is valid and rejects every call that
+        reaches the check. Component trimming records the error as an incomplete search.
     """
 
     reference_designs: str = "keep"
@@ -68,6 +79,7 @@ class PlanarTrimmingOptions:
     consider_only_keep_in_slack: bool = True
     normalize_variables: bool = True
     tolerance: float | None = None
+    maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the reference selector and reject invalid proposal settings.
@@ -75,15 +87,25 @@ class PlanarTrimmingOptions:
         No call-time inputs.
 
         The method reads ``reference_designs``, ``trimming_slack``, Boolean proposal flags,
-        and optional tolerance. It normalizes the selector to a documented reference mode.
-        Slack lies in [0, 1], and a supplied tolerance is finite and nonnegative. These
-        settings select proposals; construction does not evaluate their retained-region
-        measures.
+        optional tolerance, and the optional candidate cap. It normalizes the selector to a
+        documented reference mode. Slack lies in [0, 1], a supplied tolerance is finite and
+        nonnegative, and a supplied cap is a nonnegative integer. These settings select
+        proposals; construction does not evaluate their retained-region measures.
 
         Returns
         -------
         None
             No return value.
+
+        Raises
+        ------
+        TypeError
+            ``reference_designs`` is not text, a switch is not Boolean, or
+            ``maximum_candidates`` is neither ``None`` nor an integer (a Boolean is not an
+            integer).
+        ValueError
+            The selector is unknown, the slack is outside ``[0, 1]``, the tolerance is
+            negative or not finite, or ``maximum_candidates`` is negative.
         """
         if not isinstance(self.reference_designs, str):
             raise TypeError("reference_designs must be str")
@@ -101,6 +123,7 @@ class PlanarTrimmingOptions:
             or self.tolerance < 0
         ):
             raise ValueError("tolerance must be finite and nonnegative or None")
+        _validate_candidate_cap(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +158,15 @@ class CornerTrimmingOptions:
         Both give the same masks and cuts and retain sample-by-corner distances and removal
         masks. The direct :func:`~designoptpy.sso.regions.corner.corner_removal_candidates`
         helper has the same default.
+    maximum_candidates : int | None
+        Optional cap on the orientation count of one proposal call, default ``None`` (no
+        cap). The count is ``2**dimension`` for ``all`` and one for ``away``. A call without a
+        keep row returns zero proposals before the check. A count above the cap raises
+        :class:`~designoptpy.sso.geometry_policy.GeometryUnavailableError` with status
+        ``work-limit`` before the orientation table is built, so an exponential enumeration
+        can be refused before allocation. Zero is valid and rejects every call that reaches
+        the check. For example, a cap of 1024 permits the complete search through ten
+        coordinates. Component trimming records the error as an incomplete search.
     """
 
     corners_to_test: str = "all"
@@ -142,20 +174,32 @@ class CornerTrimmingOptions:
     consider_only_keep_in_slack: bool = True
     normalize_variables: bool = True
     use_vectorized_operations: bool = False
+    maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the corner selector and reject invalid proposal settings.
 
         No call-time inputs.
 
-        The method reads ``corners_to_test``, ``trimming_slack``, and Boolean proposal flags.
-        It normalizes the selector to all or away. Slack lies in [0, 1]. The controls
-        define which corner cuts to consider without changing membership evidence.
+        The method reads ``corners_to_test``, ``trimming_slack``, Boolean proposal flags, and
+        the optional orientation cap. It normalizes the selector to all or away. Slack lies in
+        [0, 1], and a supplied cap is a nonnegative integer. The controls define which corner
+        cuts to consider without changing membership evidence.
 
         Returns
         -------
         None
             No return value.
+
+        Raises
+        ------
+        TypeError
+            ``corners_to_test`` is not text, a switch is not Boolean, or
+            ``maximum_candidates`` is neither ``None`` nor an integer (a Boolean is not an
+            integer).
+        ValueError
+            The selector is unknown, the slack is outside ``[0, 1]``, or
+            ``maximum_candidates`` is negative.
         """
         if not isinstance(self.corners_to_test, str):
             raise TypeError("corners_to_test must be str")
@@ -171,6 +215,65 @@ class CornerTrimmingOptions:
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
+        _validate_candidate_cap(self)
+
+
+def _validate_candidate_cap(options: PlanarTrimmingOptions | CornerTrimmingOptions) -> None:
+    """Check the optional proposal candidate cap and store it as a built-in integer.
+
+    Parameters
+    ----------
+    options : PlanarTrimmingOptions or CornerTrimmingOptions
+        Record whose ``maximum_candidates`` field is checked and normalized in place.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    TypeError
+        ``maximum_candidates`` is neither ``None`` nor a Python or NumPy integer. A Boolean is
+        not an integer.
+    ValueError
+        ``maximum_candidates`` is a negative integer.
+    """
+    if options.maximum_candidates is not None:
+        object.__setattr__(
+            options,
+            "maximum_candidates",
+            validate_integer(options.maximum_candidates, "maximum_candidates", minimum=0),
+        )
+
+
+def _check_candidate_count(count: int, maximum_candidates: int | None, work: str) -> None:
+    """Refuse a proposal call whose enumeration exceeds the optional candidate cap.
+
+    Parameters
+    ----------
+    count : int
+        Nonnegative number of candidates (planar references) or orientations (corners) that
+        the call would examine.
+    maximum_candidates : int or None
+        Validated nonnegative cap, or ``None`` for no cap.
+    work : str
+        Start of the error message that names the count, such as
+        ``"planar trimming needs 4 candidates"``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        ``count`` exceeds ``maximum_candidates`` (status ``work-limit``). This is a work limit,
+        not a :class:`~designoptpy.sso.regions.base.TrimmingGeometryUnavailableError`.
+    """
+    if maximum_candidates is not None and count > maximum_candidates:
+        raise GeometryUnavailableError(f"{work}, above maximum_candidates", status="work-limit")
 
 
 def _validate_slack(value: float) -> None:

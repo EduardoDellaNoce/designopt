@@ -66,7 +66,7 @@ from .base import (
     _validate_region_fields,
     _with_geometric_labels,
 )
-from .trimming import PlanarTrimmingOptions, _proposal_inputs
+from .trimming import PlanarTrimmingOptions, _check_candidate_count, _proposal_inputs
 
 #: Cut count of the first chunk of :meth:`PlanarRegion.contains`; each later chunk doubles it.
 #: A chunk of cuts tests only the rows that the earlier chunks kept. The chunk sizes set only
@@ -3056,6 +3056,7 @@ def planar_trimming_candidates(
     normalize_variables: bool = True,
     tolerance: float | None = None,
     membership_tolerance: float | None = None,
+    maximum_candidates: int | None = None,
 ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
     """Construct planar removal masks and cuts from labeled samples.
 
@@ -3099,6 +3100,12 @@ def planar_trimming_candidates(
         Nonnegative membership tolerance used to replay the removal masks, as in
         :meth:`PlanarRegion.classify`. ``None``, the default, uses the pairwise rounding
         allowance. :meth:`PlanarRegion.propose_trimming` passes the region's ``tolerance``.
+    maximum_candidates : int | None
+        Optional nonnegative cap on the candidate count, default ``None`` (no cap). The count
+        is the number of selected references plus one for the centroid, before equal normals
+        merge (the "References before centroid" column of the table below, plus one). The
+        check runs after the input checks and after the zero-proposal return of an all-false
+        ``is_keep``, before any distance work.
 
     Returns
     -------
@@ -3112,13 +3119,20 @@ def planar_trimming_candidates(
 
     Raises
     ------
+    GeometryUnavailableError
+        The candidate count exceeds ``maximum_candidates`` (status ``work-limit``). The
+        message names the count and the cap. This error is not a
+        :class:`TrimmingGeometryUnavailableError`, so a caller that catches only the
+        arithmetic error does not hide a work limit.
     TrimmingGeometryUnavailableError
         A span, distance, projection, anchor, or cut direction is outside the
         floating-point range. Unavailable arithmetic never means an empty proposal.
     TypeError
-        A setting has the wrong type: a switch is not Boolean.
+        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
+        neither ``None`` nor an integer.
     ValueError
-        Samples or settings are invalid, or ``membership_tolerance`` is negative or not finite.
+        Samples or settings are invalid, ``membership_tolerance`` is negative or not finite,
+        or ``maximum_candidates`` is negative.
 
     Notes
     -----
@@ -3169,6 +3183,7 @@ def planar_trimming_candidates(
         consider_only_keep_in_slack,
         normalize_variables,
         tolerance,
+        maximum_candidates,
     )
     return _planar_trimming_candidates(points, remove_index, keep, options, membership_tolerance)
 
@@ -3207,6 +3222,8 @@ def _planar_trimming_candidates(
 
     Raises
     ------
+    GeometryUnavailableError
+        The candidate count exceeds ``options.maximum_candidates`` (status ``work-limit``).
     TrimmingGeometryUnavailableError
         Proposal arithmetic is outside the floating-point range.
     ValueError
@@ -3228,12 +3245,6 @@ def _planar_trimming_candidates(
         # they are not a proposal that removes no rows.
         return np.empty((points.shape[0], 0), dtype=bool), ()
     retained = points[keep]
-    scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
-    if not np.all(np.isfinite(scale)):
-        raise TrimmingGeometryUnavailableError(
-            "planar trimming span is outside the floating-point range"
-        )
-    scale = np.where(scale != 0, scale, 1.0)
     if mode == "all":
         references = np.delete(points, remove_index, axis=0)
     elif mode == "keep":
@@ -3245,6 +3256,18 @@ def _planar_trimming_candidates(
         references = retained[boundary]
     else:  # center
         references = np.empty((0, points.shape[1]))
+    # The cap counts the selected references and the centroid before equal normals merge, and
+    # it applies before any distance work.
+    count = references.shape[0] + 1
+    _check_candidate_count(
+        count, options.maximum_candidates, f"planar trimming needs {count} candidates"
+    )
+    scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
+    if not np.all(np.isfinite(scale)):
+        raise TrimmingGeometryUnavailableError(
+            "planar trimming span is outside the floating-point range"
+        )
+    scale = np.where(scale != 0, scale, 1.0)
     references = np.vstack((references, np.mean(retained, axis=0)))
     remove = points[remove_index]
     with np.errstate(over="ignore", invalid="ignore"):
