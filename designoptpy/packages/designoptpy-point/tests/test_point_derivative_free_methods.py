@@ -1004,7 +1004,7 @@ def test_nelder_mead_deferred_witness_keeps_the_path_and_calls_constraints_once(
 def test_nelder_mead_initial_simplex_records_follow_the_evaluation_order() -> None:
     """The retained initial simplex keeps the construction order and only complete observations.
 
-    This test takes no arguments. Its fixture is the P12 reference vector
+    This test takes no arguments. Its fixture is also the cross-implementation reference vector
     ``G340-nelder-mead-initial-simplex.json``.
 
     Returns

@@ -111,7 +111,8 @@ def _sampled_run(*, lazy_sampling: bool) -> tuple[list[int], FloatArray, Samplin
 def test_lazy_sampling_calls_the_sampler_only_for_evaluated_batches() -> None:
     """Lazy sampling asks the sampler only for the missing rows of each evaluated batch.
 
-    No explicit inputs. The case is the P12 reference vector ``G096-lazy-sampling-batches.json``.
+    No explicit inputs. The case is also the cross-implementation reference vector
+    ``G096-lazy-sampling-batches.json``.
 
     Returns
     -------
@@ -202,7 +203,8 @@ def test_lazy_sampling_rejects_explicit_points() -> None:
 def test_zero_sampling_budget_calls_no_model_and_reports_a_budget_stop() -> None:
     """A zero row budget calls no model and no sampler and returns a placeholder design.
 
-    No explicit inputs. The cases are the P12 reference vector ``G097-zero-budget-sampling.json``.
+    No explicit inputs. The cases are also the reference vector
+    ``G097-zero-budget-sampling.json``.
 
     Returns
     -------

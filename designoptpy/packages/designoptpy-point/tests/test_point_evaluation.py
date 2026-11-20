@@ -120,8 +120,8 @@ def test_objective_meta_terms_derive_limit_normalization() -> None:
 def test_objective_base_terms_mark_the_defined_targets() -> None:
     """The base-term masks mark declared targets, and a zero weight gives an exact zero term.
 
-    No explicit inputs. The two cases are the cases of the P12 reference vector
-    ``G109-objective-base-terms.json``.
+    No explicit inputs. The two cases are also the cases of the cross-implementation reference
+    vector ``G109-objective-base-terms.json``.
 
     Returns
     -------

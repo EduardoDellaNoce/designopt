@@ -121,9 +121,11 @@ This distribution provides point optimization: the search for one best design. I
 - `ParetoIteration` has four new required fields: `offspring` and `offspring_objectives` (the children evaluated in the generation and their raw objective rows),
   `front_change` (the Hausdorff archive change that the stall test reads; `inf` after a size change or an empty previous archive), and `stall_iterations`.
   Before, these values existed only inside `pareto_search`. Search results do not change. Memory: each retained record also holds its offspring arrays.
+  Code that builds a `ParetoIteration` directly must pass the four fields.
 - `DifferentialEvolutionIteration` has the new required field `recombination_factors`, the uniform draws that binomial crossover compared with `CR`,
   and the properties `base_vectors` (`x_r1`) and `difference_vectors` (`x_r2 - x_r3`, unscaled and unclipped).
   Before, the record kept only the mask, so the draw behind a decision was lost. The random stream and seeded results do not change.
+  Code that builds a `DifferentialEvolutionIteration` directly must pass `recombination_factors`.
 - `PopulationOptions.retain_evaluations` and `CovarianceMatrixAdaptationOptions.retain_evaluations` (default False) keep the objective decomposition (`ObjectiveEvaluation`) of every evaluated row.
   The records fill `PopulationIteration.population_evaluations` and `evaluation` (the incumbent; it was always None before), `DifferentialEvolutionIteration.trial_evaluations`,
   and `PopulationOptimizationResult.initial_population_evaluations` and `final_evaluation`. Each entry explains the value at the same index; `None` marks a skipped objective.
