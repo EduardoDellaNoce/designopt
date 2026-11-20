@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import inspect
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -84,6 +85,7 @@ from designoptpy.surrogate.model_protocols import (
     _acquisition_prediction,
     _real_numeric_array,
     _selected_mean,
+    _training_matrices,
     predict_measures,
     validate_prediction_batch,
 )
@@ -106,8 +108,90 @@ type ConfigurableRegionalSamplingFunction = Callable[..., CandidateSelection | F
 # The exact names of the two model families of train_top_down_mapping; DesignOptRs uses
 # the same names.
 type TopDownModelType = Literal["gaussian", "point-prediction"]
+# Called as function(measures, lower_limits, upper_limits) before every top-down fit.
+type TrainingWeightFunction = Callable[[FloatArray, FloatArray, FloatArray], ArrayLike]
 
 _MAX_PAIRWISE_DISTANCE_VALUES = 1_000_000
+
+
+def _require_sample_weight_support(model: SurrogateModel) -> None:
+    """Check that a model's ``fit`` accepts the keyword ``sample_weight``.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        New or resumed top-down model.
+
+    Returns
+    -------
+    None
+        The check passes without a change.
+
+    Raises
+    ------
+    TypeError
+        If the signature of ``model.fit`` has no parameter named ``sample_weight``.
+
+    Notes
+    -----
+    The rule reads only the signature, so it runs before any expensive evaluation. A
+    model whose ``fit`` takes ``sample_weight`` but forwards it to a collaborator, such
+    as the estimator of ``SklearnRegressorSurrogate``, can still reject the weights later,
+    inside the fit.
+    """
+    if "sample_weight" not in inspect.signature(model.fit).parameters:
+        raise TypeError(
+            "training_weight_function requires a model whose fit accepts sample_weight; "
+            f"{type(model).__name__} does not"
+        )
+
+
+def _training_weights(
+    function: TrainingWeightFunction,
+    measures: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+) -> FloatArray:
+    """Compute the observation weights of one top-down fit.
+
+    Parameters
+    ----------
+    function : TrainingWeightFunction
+        Caller weight rule, called as ``function(measures, lower, upper)``.
+    measures : ndarray of shape (n_rows, n_measures)
+        Selected measures of the fit rows, in fit order. Signed infinity marks a
+        rejected design.
+    lower, upper : ndarray of shape (n_measures,)
+        Normalized limits: a missing lower limit is ``-inf``, a missing upper limit is
+        ``+inf``.
+
+    Returns
+    -------
+    ndarray of shape (n_rows,)
+        One float64 weight per fit row. A row with a nonfinite measure has the weight
+        zero. The model checks the other values.
+
+    Raises
+    ------
+    ValueError
+        If the result is not real numeric, or does not hold one weight per fit row.
+
+    Notes
+    -----
+    The function receives copies, so changing them does not change the run. The fit
+    leaves a row with an infinite measure out, so the weight of that row has no effect.
+    Its weight is set to zero, because a weight rule need not handle infinite measures
+    (``inf - inf`` is NaN) and some models check every supplied weight.
+    """
+    weights = _real_numeric_array(
+        function(measures.copy(), lower.copy(), upper.copy()), "training_weight_function"
+    )
+    n_rows = measures.shape[0]
+    if weights.shape not in {(n_rows,), (n_rows, 1)}:
+        raise ValueError("training_weight_function must return one weight per fit row")
+    weights = weights.reshape(n_rows).copy()
+    weights[~np.all(np.isfinite(measures), axis=1)] = 0.0
+    return weights
 
 
 def _minimum_scaled_distance(
@@ -1686,6 +1770,7 @@ def train_top_down(
     individual_limit_cadence: int | float | None = 3,
     pure_exploration_cadence: int | float | None = None,
     initial_model: SurrogateModel | None = None,
+    training_weight_function: TrainingWeightFunction | None = None,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
@@ -1733,6 +1818,39 @@ def train_top_down(
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
         Retained observations can lie outside the current proposal bounds.
+    training_weight_function : callable, optional
+        Rule for the observation weights of every fit. None (default) fits and updates
+        without weights. The trainer calls
+        ``training_weight_function(measures, lower_limits, upper_limits)`` before each fit
+        and passes the result to the model's ``fit`` as ``sample_weight``:
+
+        - ``measures`` is a new float64 array of shape ``(n_rows, n_measures)`` with the
+          selected measures of the fit rows, in fit order. At the initial fit, the rows are
+          the evaluated initial rows in evaluation order. At each update, the rows are the
+          model's retained training rows in their stored order, followed by the rows
+          evaluated in this round.
+        - ``lower_limits`` and ``upper_limits`` are copies of the normalized limit vectors
+          of the result, one entry per measure: a missing lower limit is ``-inf``, and a
+          missing upper limit is ``+inf``.
+        - The function returns one weight per fit row, with shape ``(n_rows,)`` or
+          ``(n_rows, 1)``. The trainer sets the weight of a row with an infinite measure
+          (a rejected design) to zero, because the fit leaves that row out. The model
+          checks the other weights; ``PolynomialSurrogate`` requires finite nonnegative
+          weights with at least one positive weight.
+
+        The model's ``fit`` must accept the keyword ``sample_weight``.
+        ``PolynomialSurrogate``, ``LinearSurrogate``, and ``SklearnRegressorSurrogate``
+        accept it; ``GaussianProcessSurrogate``, ``CascadeForwardSurrogate``, and
+        ``NonlinearSurrogate`` do not. The trainer checks a resumed ``initial_model``
+        before any work and a new model before the initial evaluation. The check reads
+        only the signature of the surrogate's ``fit``. ``SklearnRegressorSurrogate``
+        forwards the weights to its estimator, so an estimator whose ``fit`` takes no
+        ``sample_weight`` raises inside the initial fit, after the initial evaluation.
+        Every weighted update is a complete refit of all rows through ``fit``, so a model
+        option that saves work between updates, such as
+        ``SklearnRegressorSurrogate.search_interval``, does not apply. A resumed
+        ``initial_model`` keeps its fit until the first update, so no weight call happens
+        before it. See Notes, "Weighted fits".
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models.
         The default keeps every pre-update model. The cadence counts completed model
@@ -1795,9 +1913,13 @@ def train_top_down(
     ------
     ValueError
         If controls, sampling/prediction batches or evaluated measures are invalid. If a
-        measure holds NaN. If a fit or an update batch has no finite row.
+        measure holds NaN. If a fit or an update batch has no finite row. If
+        ``training_weight_function`` does not return one real weight per fit row, or the
+        model rejects the weights.
     TypeError
-        If ``snapshot_policy`` or ``retain_trace`` has the wrong type.
+        If ``snapshot_policy`` or ``retain_trace`` has the wrong type. If
+        ``training_weight_function`` is neither callable nor None, or the model's ``fit``
+        accepts no ``sample_weight``.
 
     Notes
     -----
@@ -1805,6 +1927,30 @@ def train_top_down(
     supplemental exploration. Each round combines eligible proposals, evaluates actual
     responses, and updates the current model. By default, only the iteration count and
     the evaluation budget stop the run.
+
+    A new run creates its model with ``model_factory`` after the initial designs pass
+    the novelty filter and before their evaluation. It then resolves the limits and fits.
+    So a factory error or an unsupported weighted model costs no expensive evaluation.
+
+    Weighted fits. A good or bad label depends only on where the predicted response
+    crosses a limit. An ordinary least-squares fit gives every row the same weight. When
+    the model cannot follow the response everywhere, rows far from the limits can then
+    move the predicted limit crossing away from the true one. Weights that are large near
+    a limit make the rows near the limit dominate the fit. This is weighted least
+    squares, here a local fit near the limits. The trainer computes the weights again at
+    every fit, because each update adds rows. The weights use evaluated measures, not
+    predictions, so they do not depend on the current model. For example, with one
+    measure, this rule gives the weight ``exp(-1)`` to a row at the distance ``0.3`` (in
+    measure units) from its nearest limit. A missing limit gives an infinite distance, so
+    the other limit decides. ``np.fmin`` ignores a NaN distance, which ``inf - inf`` gives
+    for a rejected design::
+
+        lambda m, lo, up: np.exp(
+            -np.sum(np.fmin(np.abs(m - lo), np.abs(m - up)) ** 2, axis=1) / 0.3**2
+        )
+
+    Limits: weights cannot repair a model that is too simple near the limits. A narrow
+    weight profile leaves fewer effective rows, which can make the fit rank deficient.
 
     A round without a scheduled request is not a learning round. The run skips it with
     a warning. An update in the last round that requests proposals is the final update
@@ -1841,6 +1987,10 @@ def train_top_down(
         raise ValueError("iterations must be a nonnegative integer")
     if not isinstance(stop_without_progress, bool):
         raise TypeError("stop_without_progress must be bool")
+    if training_weight_function is not None and not callable(training_weight_function):
+        raise TypeError("training_weight_function must be callable or None")
+    if training_weight_function is not None and initial_model is not None:
+        _require_sample_weight_support(initial_model)
     resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
     progress = ProgressLog(
         logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
@@ -1859,6 +2009,7 @@ def train_top_down(
             "individual_limit_cadence": individual_limit_cadence,
             "pure_exploration_cadence": pure_exploration_cadence,
             "stop_without_progress": stop_without_progress,
+            "training_weight_function": training_weight_function,
         },
     )
     for name, cadence in (
@@ -1910,14 +2061,29 @@ def train_top_down(
                 evaluation_ledger=designs,
                 elapsed_seconds=time.perf_counter() - started,
             )
+        # Create and check the model before the expensive evaluation, so a factory error
+        # or a model without weight support costs no evaluation.
+        model = model_factory()
+        if training_weight_function is not None:
+            _require_sample_weight_support(model)
         measures = _evaluate_measure(measure_function, designs)
+        lower, upper = _response_limits(lower_limits, upper_limits, measures.shape[1])
         # The fit leaves out a row whose response is infinite (a rejected design).
-        model = model_factory().fit(designs, measures)
+        if training_weight_function is None:
+            model = model.fit(designs, measures)
+        else:
+            # _require_sample_weight_support checked that fit accepts this keyword.
+            weighted: dict[str, object] = {
+                "sample_weight": _training_weights(training_weight_function, measures, lower, upper)
+            }
+            model = model.fit(designs, measures, **weighted)
         evaluated_rows, fits = designs.shape[0], 1
     else:
         designs, measures = _model_training_data(initial_model)
         if designs.shape[1] != design_space.dimension:
             raise ValueError("initial_model design dimension does not match design_space")
+        lower, upper = _response_limits(lower_limits, upper_limits, measures.shape[1])
+        # A resumed model keeps its fit until the first update.
         model = initial_model
     # In-run ledger: the training rows and every evaluated row.
     known = _stable_unique_rows(designs)
@@ -1925,7 +2091,6 @@ def train_top_down(
     # The result training data are the rows that the model fitted, so a rejected design
     # stays in the ledger and in the records but not in the training data.
     designs, measures = _model_training_data(model, "model")
-    lower, upper = _response_limits(lower_limits, upper_limits, measures.shape[1])
 
     def requests_proposals(round_number: int) -> bool:
         """Return whether the cadences schedule at least one candidate request in a round.
@@ -2124,7 +2289,21 @@ def train_top_down(
             # out of the fit and raises only when no new row is finite.
             selected_measures = _evaluate_measure(measure_function, proposed, measures.shape[1])
             known = _stable_unique_rows(np.vstack((known, proposed)))
-            model = model.update(proposed, selected_measures)
+            if training_weight_function is None:
+                model = model.update(proposed, selected_measures)
+            else:
+                # A weighted update refits the retained rows followed by the new rows, so
+                # every weight follows the fit order. As in update, the new batch needs a
+                # finite row.
+                _training_matrices(proposed, selected_measures)
+                fit_designs = np.vstack((designs, proposed))
+                fit_measures = np.vstack((measures, selected_measures))
+                weighted = {
+                    "sample_weight": _training_weights(
+                        training_weight_function, fit_measures, lower, upper
+                    )
+                }
+                model = model.fit(fit_designs, fit_measures, **weighted)
             designs, measures = _model_training_data(model, "model")
             evaluated_rows += proposed.shape[0]
             fits += 1
@@ -2290,6 +2469,7 @@ def train_top_down_mapping(
     initial_model: SurrogateModel | None = None,
     model_factory: ConfigurableModelFactory | None = None,
     model_options: Mapping[str, object] | None = None,
+    training_weight_function: TrainingWeightFunction | None = None,
     new_model_initial_region: Box | FloatArray | None = None,
     new_model_initial_region_growth: float = 0.1,
     iterations: int = 30,
@@ -2366,6 +2546,18 @@ def train_top_down_mapping(
         ``model_type``.
     model_options : mapping, optional
         Keyword arguments forwarded to the selected model factory.
+    training_weight_function : callable, optional
+        Rule for the observation weights of every fit, called as
+        ``training_weight_function(measures, lower_limits, upper_limits)`` with the
+        selected measures of the fit rows in fit order and the normalized limits. None
+        (default) fits without weights. :func:`train_top_down` states the row order, the
+        zero weight of rejected designs, and the refit of all rows at every update.
+        The model's ``fit`` must accept ``sample_weight``. The default models of both
+        ``model_type`` values do not, so pass a ``model_factory`` such as
+        ``PolynomialSurrogate`` or ``LinearSurrogate``. An unsupported model raises
+        ``TypeError`` after the initial sampling and before the initial evaluation; a
+        resumed ``initial_model`` is checked before any work and keeps its fit until the
+        first update.
     new_model_initial_region : Box or ndarray, optional
         Initial-sampling box or ``(2, n_dimensions)`` lower/upper matrix.
     new_model_initial_region_growth : float
@@ -2465,9 +2657,12 @@ def train_top_down_mapping(
     ValueError
         If initialization, controls or collaborator outputs violate the input and result rules.
         If ``model_type`` is a string other than ``"gaussian"`` or ``"point-prediction"``.
+        If ``training_weight_function`` does not return one real weight per fit row, or
+        the model rejects the weights.
     TypeError
         If merged sampling options repeat a workflow keyword, or a control has the wrong
-        type. If ``model_type`` is not a string.
+        type. If ``model_type`` is not a string. If ``training_weight_function`` is neither
+        callable nor None, or the model's ``fit`` accepts no ``sample_weight``.
 
     Notes
     -----
@@ -2544,6 +2739,9 @@ def train_top_down_mapping(
         or point_candidate_count < 1
     ):
         raise ValueError("point_candidate_count must be a positive integer or None")
+    # The initial designs are drawn before train_top_down runs, so check the callable here.
+    if training_weight_function is not None and not callable(training_weight_function):
+        raise TypeError("training_weight_function must be callable or None")
     # Exact names only, so a name that DesignOptRs rejects also fails here.
     if not isinstance(model_type, str):
         raise TypeError("model_type must be a string")
