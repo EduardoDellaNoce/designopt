@@ -1840,7 +1840,7 @@ Each desired plot row names the horizontal and then the vertical variable. Witho
 Each `Description` cell of Other Options holds the exact name of one option. The names are:
 
 - `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, `reuse_transposed_pair_samples`, and `maximum_evaluation_batch_size`;
-- `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler;
+- `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler. Nonempty sampler options need `sampling_method`; a model projection without one raises `ValueError`;
 - the plot option groups above, `draggable_lines_color`, `patch_relative_width`, `patch_alpha`, `physical_lower`, and `physical_upper`;
 - `physical_feasibility_columns`, described below.
 

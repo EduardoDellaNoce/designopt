@@ -381,7 +381,8 @@ def projection_samples(
         Custom sampler ``sampling_method(projection_box, number_samples, rng, **options)``.
         ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object], optional
-        Keywords passed unchanged to ``sampling_method``.
+        Keywords passed unchanged to ``sampling_method``. The uniform default sampler takes
+        no keywords, so nonempty options without ``sampling_method`` raise ``ValueError``.
 
     Returns
     -------
@@ -391,8 +392,10 @@ def projection_samples(
     Raises
     ------
     ValueError
-        If a custom sampler returns a wrong shape, non-finite values, or rows outside the
-        projection box.
+        If ``sampling_options`` holds an entry and ``sampling_method`` is ``None``
+        (``"sampling_options requires sampling_method"``), before any draw, so ``rng`` does not
+        advance. Also if a custom sampler returns a wrong shape, non-finite values, or rows
+        outside the projection box.
 
     Notes
     -----
@@ -400,7 +403,12 @@ def projection_samples(
     The function therefore copies the rows of a custom sampler. A caller that keeps the rows
     of several pairs before it evaluates them, as cross-pair batching does, then keeps the
     rows of each pair and not the last rows of the buffer.
+
+    The uniform default draw has no keywords. An option without a sampler would change
+    nothing and report nothing, so the function rejects it instead of ignoring it.
     """
+    if sampling_method is None and sampling_options:
+        raise ValueError("sampling_options requires sampling_method")
     bounds = projection_box(solution_box, design_space, pair)
     if sampling_method is None:
         return rng.uniform(bounds.lower, bounds.upper, (number_samples, design_space.dimension))
@@ -526,9 +534,10 @@ def evaluate_projection_pair(
     Raises
     ------
     ValueError
-        If a custom sampler returns a wrong shape, non-finite values, or rows outside the
-        projection box. Also if the active mask is not a Boolean vector of the deficit
-        width.
+        If ``sampling_options`` holds an entry without ``sampling_method``, before any draw
+        or evaluator call. If a custom sampler returns a wrong shape, non-finite values, or
+        rows outside the projection box. Also if the active mask is not a Boolean vector of
+        the deficit width.
     XRayEvaluationCancelledError
         If cancellation is requested before an evaluation batch.
 

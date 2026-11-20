@@ -244,7 +244,11 @@ class XRayDomain:
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
         uniformly.
     sampling_options : Mapping[str, object]
-        Keyword arguments of the sampler. The keys are its exact keyword names.
+        Keyword arguments of the sampler. The keys are its exact keyword names. Nonempty
+        options without ``sampling_method`` raise ``ValueError`` when samples are drawn: the
+        uniform default draw takes no keywords. The domain accepts the options before the
+        sampler, so a caller can set the two fields in any order; a model projection checks
+        them before it draws a sample.
     number_samples_per_plot : int | None
         Samples of each model projection. ``None`` uses 3,000. Stored projections use every
         eligible observation and ignore this configuration value.
