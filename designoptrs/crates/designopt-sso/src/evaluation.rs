@@ -1654,6 +1654,12 @@ fn checked_custom_distance(distance: f64) -> Result<f64> {
     Ok(distance)
 }
 
+/// Derive the metadata of one start from the metadata of a batched base-evaluator call.
+/// Inputs: the call metadata and the zero-based row of the start in that call.
+/// Output: the metadata of that start, or `None` for a start without metadata. An error stops the row.
+pub type StartBatchRowMetadata<'a> =
+    dyn FnMut(&EvaluationMetadata, usize) -> Result<Option<EvaluationMetadata>> + 'a;
+
 /// Optional mutable scorer and distance callbacks for one compensation operation.
 #[derive(Default)]
 pub struct CompensationCallbacks<'a> {
@@ -1673,8 +1679,7 @@ pub struct CompensationCallbacks<'a> {
     /// DesignOptRs keeps the separate `batch_start_evaluation` flag.
     /// Input: the call metadata and the zero-based row. Output: the metadata of that start, or `None`.
     /// An error stops the row as a scorer error does.
-    pub start_batch_row_metadata:
-        Option<&'a mut dyn FnMut(&EvaluationMetadata, usize) -> Result<Option<EvaluationMetadata>>>,
+    pub start_batch_row_metadata: Option<&'a mut StartBatchRowMetadata<'a>>,
 }
 
 /// Explicit compensation work, search, warm-start, selection, and retention choices.

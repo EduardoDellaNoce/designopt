@@ -171,13 +171,8 @@ fn batched_starts_keep_row_metadata_through_the_callback() -> Result<()> {
             Ok(Some(EvaluationMetadata::new((call, row))))
         };
         let mut callbacks = CompensationCallbacks {
-            start_batch_row_metadata: with_callback.then_some(
-                &mut derive
-                    as &mut dyn FnMut(
-                        &EvaluationMetadata,
-                        usize,
-                    ) -> Result<Option<EvaluationMetadata>>,
-            ),
+            start_batch_row_metadata: with_callback
+                .then_some(&mut derive as &mut StartBatchRowMetadata<'_>),
             ..Default::default()
         };
         evaluator.evaluate_with_callbacks(array![[0.25]].view(), &mut callbacks)?;
