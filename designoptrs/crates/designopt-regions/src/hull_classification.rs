@@ -6,7 +6,7 @@
 use super::ConvexHullRegion;
 use crate::base::{
     compare_rows, merge_labeled_rows, projection_rounding_factor, sorted_unique_last_rows,
-    unavailable, validate_domain, validate_points,
+    unavailable, validate_domain, validate_points, validate_sampling_box_slack,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
@@ -17,7 +17,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::sync::OnceLock;
 
-/// Hull fit, membership, and growth choices. Fitting retains the native incremental hull algorithm.
+/// Hull fit, membership, growth, and proposal choices. Fitting retains the native incremental hull algorithm.
+/// The derived `Default` gives physical fit coordinates, automatic tolerances, no scoring, no shortcuts,
+/// full evidence, and `sampling_box_slack = 0`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HullRegionOptions {
     /// Use domain-normalized fit coordinates when true. Default false uses physical coordinates.
@@ -80,10 +82,27 @@ pub struct HullRegionOptions {
     /// Later labels, measures, and statuses can therefore change. The stored diagnostics change: `definition`,
     /// `active_design`, and the evidence rows that seed hit-and-run sampling hold fewer rows.
     pub keep_defining_rows_only: bool,
+    /// Fraction in `[0, 1]` that widens the proposal box (`sampling_box`) of a fitted hull toward the relaxed
+    /// evidence box. Default 0.
+    ///
+    /// Behavior. Zero gives the evidence box of the fit, as before. A positive slack `s` gives the endpoints
+    /// `strict * (1 - s) + relaxed * s` for each coordinate. With definition evidence, `strict` is the box of the
+    /// inside rows and `relaxed` is the relaxed evidence box (each face reaches the nearest outside row whose other
+    /// coordinates lie inside `strict`, or the data extremum without such a row), both clipped to the domain.
+    /// Without definition evidence, `strict` is the box of the hull vertices and `relaxed` is the domain.
+    /// A hull before its first fit proposes in its pending box (or the domain) for every slack.
+    /// The result is clipped to the domain, which changes an endpoint only at rounding level.
+    ///
+    /// The slack changes proposals, not membership: the facets, `classify`, `membership_box`, `plot_envelope`,
+    /// the measure, trimming, and geometry comparisons do not change. Tradeoff: a larger box lets samplers propose
+    /// designs between the hull and the nearest outside evidence, so the acceptance rate of rejection sampling falls.
+    pub sampling_box_slack: f64,
 }
 
 impl HullRegionOptions {
-    /// Require a finite nonnegative explicit tolerance when supplied.
+    /// Require a finite nonnegative explicit tolerance when supplied, and `sampling_box_slack` in `[0, 1]`.
+    ///
+    /// Output: `Ok`, or `InvalidInput` that names the field. A NaN slack is rejected.
     pub fn validate(&self) -> RegionResult<()> {
         if self
             .classification_tolerance
@@ -93,7 +112,7 @@ impl HullRegionOptions {
                 "classification_tolerance must be finite and nonnegative".into(),
             ));
         }
-        Ok(())
+        validate_sampling_box_slack(self.sampling_box_slack)
     }
 }
 
@@ -129,6 +148,7 @@ impl ConvexHullRegion {
             classification_references: Array2::zeros((0, dimension)),
             classification_normals: Array2::zeros((0, dimension)),
             classification_offsets: Array1::zeros(0),
+            proposal: None,
         })
     }
     /// Return the configured classification and growth choices.
@@ -136,13 +156,14 @@ impl ConvexHullRegion {
         &self.options
     }
     /// Replace validated choices and rebuild local planes from existing geometry, without classifying a query.
+    /// A positive `sampling_box_slack` recomputes the proposal box of a fitted hull.
     pub fn with_options(mut self, options: HullRegionOptions) -> RegionResult<Self> {
         options.validate()?;
         self.options = options;
         if self.fitted {
             self.rebuild_classification()?;
         }
-        Ok(self)
+        self.with_proposal_box()
     }
     /// Fit inside evidence and apply explicit classification/growth choices to the resulting hull.
     pub fn fit_with_options(
@@ -717,7 +738,8 @@ impl ConvexHullRegion {
             )?
             .with_shape_mask(definition.is_shape().select(Axis(0), &rows))?,
         );
-        Ok(self)
+        // The relaxed evidence box of a positive `sampling_box_slack` sees only the kept rows.
+        self.with_proposal_box()
     }
     /// Return the merged rows and labels that `refit` fits. This is the first part of `refit`.
     ///

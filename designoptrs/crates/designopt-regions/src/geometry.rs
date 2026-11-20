@@ -33,7 +33,7 @@ const MODEL_ERROR_TOLERANCE: f64 = LP_TOLERANCE / 16.0;
 fn box_description(region: &Region) -> Option<&DesignBox> {
     match region {
         Region::BoundingBox(value) => value.membership_box(),
-        Region::ConvexHull(value) if !value.is_fitted() => Some(value.sampling_box()),
+        Region::ConvexHull(value) if !value.is_fitted() => Some(value.envelope()),
         Region::Planar(value) if value.cuts().is_empty() => value.membership_box(),
         _ => None,
     }
@@ -674,7 +674,7 @@ fn convex_polytope(region: &Region) -> RegionResult<ConvexPolytope> {
                 "convex box membership certificate is unavailable",
             )
         })?,
-        _ => region.sampling_box(),
+        _ => comparison_envelope(region),
     };
     let unit = region
         .bounds()
@@ -1454,13 +1454,27 @@ fn rounded_projection(exact: BigRational) -> RegionResult<f64> {
     }
 }
 
+/// Return the envelope box that a geometry comparison reads for a region.
+///
+/// A bounding box gives its fitted box and a hull gives its evidence or pending box. These are their sampling
+/// boxes without `sampling_box_slack`, which changes proposals only and so must not change a comparison.
+/// Other regions give their sampling box.
+fn comparison_envelope(region: &Region) -> &DesignBox {
+    match region {
+        Region::BoundingBox(bounded) => bounded.fitted_box(),
+        Region::ConvexHull(hull) => hull.envelope(),
+        _ => region.sampling_box(),
+    }
+}
+
 /// Reject normalization that collapses distinct finite defining coordinates in either region.
 fn check_coordinate_resolution(first: &Region, second: &Region) -> RegionResult<()> {
     let dimension = first.bounds().dimension();
     let mut physical = Vec::new();
     for region in [first, second] {
-        physical.push(region.sampling_box().lower().to_vec());
-        physical.push(region.sampling_box().upper().to_vec());
+        let envelope = comparison_envelope(region);
+        physical.push(envelope.lower().to_vec());
+        physical.push(envelope.upper().to_vec());
         match region {
             Region::ConvexHull(hull) => {
                 physical.extend(hull.vertices().rows().into_iter().map(|row| row.to_vec()))

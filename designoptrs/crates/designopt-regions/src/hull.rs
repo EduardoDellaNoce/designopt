@@ -13,8 +13,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    box_labels, check_work, classify_box, evidence_box, sorted_unique_last_rows, unavailable,
-    validate_domain, validate_points, validate_rate,
+    box_labels, check_work, classify_box, definition_boxes, evidence_box, interpolated_box,
+    sorted_unique_last_rows, unavailable, validate_domain, validate_points, validate_rate,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
@@ -60,6 +60,10 @@ pub struct ConvexHullRegion {
     classification_references: Array2<f64>,
     classification_normals: Array2<f64>,
     classification_offsets: Array1<f64>,
+    /// Proposal box of a fitted hull widened by a positive `sampling_box_slack`, computed whenever the fit,
+    /// the evidence, or the options change. None for zero slack or before a fit: the envelope is then the proposal box.
+    #[serde(skip)]
+    proposal: Option<DesignBox>,
 }
 
 impl ConvexHullRegion {
@@ -240,9 +244,55 @@ impl ConvexHullRegion {
             classification_references: Array2::zeros((0, dimension)),
             classification_normals: Array2::zeros((0, dimension)),
             classification_offsets: Array1::zeros(0),
+            proposal: None,
         };
         region.rebuild_classification()?;
-        Ok(region)
+        region.with_proposal_box()
+    }
+
+    /// Return the evidence box of a fitted hull, or the pending box (the domain when uninitialized) before a fit.
+    ///
+    /// This is the box of `sampling_box` without `sampling_box_slack`. Geometry comparisons use it,
+    /// so the slack, which changes proposals only, cannot change a comparison.
+    pub(crate) fn envelope(&self) -> &DesignBox {
+        &self.envelope
+    }
+
+    /// Return this hull with its stored proposal box recomputed for the current fit, evidence, and slack.
+    pub(super) fn with_proposal_box(mut self) -> RegionResult<Self> {
+        self.proposal = self.slack_proposal_box()?;
+        Ok(self)
+    }
+
+    /// Compute the proposal box of a fitted hull with a positive `sampling_box_slack`, or None.
+    ///
+    /// None for zero slack and before a fit: the envelope is then the proposal box. With definition evidence,
+    /// the clipped strict inside-row box is interpolated toward the clipped relaxed evidence box. Without definition
+    /// evidence, the box of the hull vertices is interpolated toward the domain. Errors come only from evidence that
+    /// the relaxed-box rule rejects, which validated evidence cannot hold.
+    fn slack_proposal_box(&self) -> RegionResult<Option<DesignBox>> {
+        let slack = self.options.sampling_box_slack;
+        if slack == 0.0 || !self.fitted {
+            return Ok(None);
+        }
+        let (strict, relaxed) = match &self.definition {
+            Some(definition) => definition_boxes(definition, &self.bounds)?,
+            None => {
+                let lower = self
+                    .vertices
+                    .fold_axis(Axis(0), f64::INFINITY, |low, &value| low.min(value));
+                let upper = self
+                    .vertices
+                    .fold_axis(Axis(0), f64::NEG_INFINITY, |high, &value| high.max(value));
+                (DesignBox::new(lower, upper)?, self.bounds.clone())
+            }
+        };
+        Ok(Some(interpolated_box(
+            &strict,
+            &relaxed,
+            slack,
+            &self.bounds,
+        )?))
     }
 
     /// Store a pending box seed without enumerating corners or fitting facets.
@@ -303,7 +353,7 @@ impl ConvexHullRegion {
         let labels = self.classify(evidence.view())?.is_inside;
         let shape = Array1::from_shape_fn(evidence.nrows(), |i| i >= samples.nrows());
         self.definition = Some(RegionDefinition::new(evidence, labels)?.with_shape_mask(shape)?);
-        Ok(self)
+        self.with_proposal_box()
     }
 }
 
@@ -321,7 +371,13 @@ impl CandidateRegion for ConvexHullRegion {
     fn bounds(&self) -> &DesignBox {
         &self.bounds
     }
+    /// Return the proposal box: the evidence box of a fitted hull, widened by a positive `sampling_box_slack`,
+    /// or the pending box before a fit.
     fn sampling_box(&self) -> &DesignBox {
+        self.proposal.as_ref().unwrap_or(&self.envelope)
+    }
+    /// Return the evidence box or the pending box. The display envelope ignores `sampling_box_slack`.
+    fn plot_envelope(&self) -> &DesignBox {
         &self.envelope
     }
     fn definition(&self) -> Option<&RegionDefinition> {

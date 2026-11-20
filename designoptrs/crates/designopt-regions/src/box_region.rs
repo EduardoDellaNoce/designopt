@@ -4,8 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    box_labels, checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows,
-    merge_sorted_labeled_rows, unavailable, validate_contained, validate_domain, validate_points,
+    box_labels, checked_volume, classify_box, definition_boxes, equal_rows, evidence_box,
+    interpolated_box, merge_labeled_rows, merge_sorted_labeled_rows, unavailable,
+    validate_contained, validate_domain, validate_points, validate_sampling_box_slack,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
@@ -15,9 +16,10 @@ use designopt_core::DesignBox;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 
-/// Evidence options of a bounding-box region. Planar, corner, and hull regions keep their evidence options
-/// in `PlanarRegionOptions`, `CornerRegionOptions`, and `HullRegionOptions`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// Evidence and proposal options of a bounding-box region. Planar, corner, and hull regions keep their evidence
+/// options in `PlanarRegionOptions`, `CornerRegionOptions`, and `HullRegionOptions`.
+/// The derived `Default` gives `keep_defining_rows_only = false` and `sampling_box_slack = 0`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BoxRegionOptions {
     /// Keep only the evidence rows that define the box record after a full update. Default false keeps every row.
     ///
@@ -42,6 +44,29 @@ pub struct BoxRegionOptions {
     /// evidence still holds an inside row. The stored diagnostics change: `definition`, `active_design`, and the
     /// evidence rows that seed hit-and-run sampling hold fewer rows.
     pub keep_defining_rows_only: bool,
+    /// Fraction in `[0, 1]` that widens the proposal box (`sampling_box`) toward the relaxed evidence box. Default 0.
+    ///
+    /// Behavior. The proposal box has the endpoints `fitted * (1 - s) + relaxed * s` for each coordinate, with
+    /// `s` this slack. Zero gives the fitted box, as before. With definition evidence, `relaxed` is the relaxed
+    /// evidence box (each face reaches the nearest outside row whose other coordinates lie inside the inside-row box,
+    /// or the data extremum without such a row), clipped to the domain and enlarged to contain the fitted box.
+    /// Without definition evidence, `relaxed` is the domain. A region without a fitted box proposes in the domain
+    /// for every slack. The result is clipped to the domain, which changes an endpoint only at rounding level.
+    ///
+    /// The slack changes proposals, not membership: `classify`, `membership_box`, `plot_envelope`, the measure,
+    /// trimming, and geometry comparisons stay those of the fitted box. Tradeoff: a larger box lets samplers
+    /// propose designs near the box faces, also designs that the evidence labeled outside, so the acceptance rate
+    /// of rejection sampling falls and the sampled region evidence reaches beyond the box.
+    pub sampling_box_slack: f64,
+}
+
+impl BoxRegionOptions {
+    /// Require `sampling_box_slack` in `[0, 1]`. A NaN slack is rejected.
+    ///
+    /// Output: `Ok`, or `InvalidInput("sampling_box_slack must lie in [0, 1]")`.
+    pub fn validate(&self) -> RegionResult<()> {
+        validate_sampling_box_slack(self.sampling_box_slack)
+    }
 }
 
 /// An inclusive candidate box inside a positive-width outer domain.
@@ -59,6 +84,10 @@ pub struct BoundingBoxRegion {
     /// The next full update then sorts only its new rows and merges the two sorted lists in one pass.
     #[serde(skip)]
     evidence_is_sorted: bool,
+    /// Proposal box widened by a positive `sampling_box_slack`, computed whenever the box, the evidence,
+    /// or the options change. None for zero slack: the fitted box is then the proposal box.
+    #[serde(skip)]
+    proposal: Option<DesignBox>,
 }
 
 impl BoundingBoxRegion {
@@ -72,6 +101,7 @@ impl BoundingBoxRegion {
             options: BoxRegionOptions::default(),
             has_fitted_box: false,
             evidence_is_sorted: false,
+            proposal: None,
         })
     }
 
@@ -80,11 +110,58 @@ impl BoundingBoxRegion {
         &self.options
     }
 
-    /// Replace the evidence options. The box and its current evidence stay the same.
-    /// The options act at the next full update (see `BoxRegionOptions`).
-    pub fn with_options(mut self, options: BoxRegionOptions) -> Self {
+    /// Replace the evidence and proposal options. The box and its current evidence stay the same.
+    ///
+    /// Input: options with `sampling_box_slack` in `[0, 1]`. Output: the region with these options.
+    /// `keep_defining_rows_only` acts at the next full update; `sampling_box_slack` sets the proposal box at once
+    /// (see `BoxRegionOptions`). Errors: `InvalidInput` for a slack outside `[0, 1]` or NaN, before any work.
+    pub fn with_options(mut self, options: BoxRegionOptions) -> RegionResult<Self> {
+        options.validate()?;
         self.options = options;
-        self
+        self.with_proposal_box()
+    }
+
+    /// Return this region with its stored proposal box recomputed for the current box, evidence, and slack.
+    fn with_proposal_box(mut self) -> RegionResult<Self> {
+        self.proposal = self.slack_proposal_box()?;
+        Ok(self)
+    }
+
+    /// Compute the proposal box of a positive `sampling_box_slack`, or None for zero slack.
+    ///
+    /// Without a fitted box the proposal box is the domain. Without definition evidence the fitted box is
+    /// interpolated toward the domain. Otherwise it is interpolated toward the relaxed evidence box, clipped
+    /// to the domain and enlarged to contain the fitted box. Errors come only from evidence that the
+    /// relaxed-box rule rejects, which validated evidence cannot hold.
+    fn slack_proposal_box(&self) -> RegionResult<Option<DesignBox>> {
+        let slack = self.options.sampling_box_slack;
+        if slack == 0.0 {
+            return Ok(None);
+        }
+        if !self.has_fitted_box {
+            return Ok(Some(self.bounds.clone()));
+        }
+        let relaxed = match &self.definition {
+            None => self.bounds.clone(),
+            Some(definition) => {
+                let (_, relaxed) = definition_boxes(definition, &self.bounds)?;
+                let dimension = self.bounds.dimension();
+                DesignBox::new(
+                    Array1::from_shape_fn(dimension, |j| {
+                        relaxed.lower()[j].min(self.candidate.lower()[j])
+                    }),
+                    Array1::from_shape_fn(dimension, |j| {
+                        relaxed.upper()[j].max(self.candidate.upper()[j])
+                    }),
+                )?
+            }
+        };
+        Ok(Some(interpolated_box(
+            &self.candidate,
+            &relaxed,
+            slack,
+            &self.bounds,
+        )?))
     }
 
     /// Initialize an inclusive candidate box contained in `bounds`. Fixed seed coordinates are valid.
@@ -98,6 +175,7 @@ impl BoundingBoxRegion {
             options: BoxRegionOptions::default(),
             has_fitted_box: true,
             evidence_is_sorted: false,
+            proposal: None,
         }
         .with_evidence(evidence.view())
     }
@@ -121,6 +199,7 @@ impl BoundingBoxRegion {
             options: BoxRegionOptions::default(),
             has_fitted_box: true,
             evidence_is_sorted: false,
+            proposal: None,
         })
     }
 
@@ -129,15 +208,21 @@ impl BoundingBoxRegion {
         Some(&self.candidate)
     }
 
+    /// Return the fitted box (the domain before a fit): the sampling box without `sampling_box_slack`.
+    pub(crate) fn fitted_box(&self) -> &DesignBox {
+        &self.candidate
+    }
+
     /// Replace retained evidence with finite rows labeled by current inclusive box membership.
     /// Preserve the candidate geometry. This refresh does not merge, deduplicate, or refit rows.
     /// Membership uses coordinate comparisons only. Unused violation scores cannot fail the refresh.
+    /// A positive `sampling_box_slack` recomputes the proposal box from the new evidence.
     pub fn with_evidence(mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Self> {
         validate_points(samples, self.bounds.dimension())?;
         let labels = self.candidate.contains(samples)?;
         self.definition = Some(box_definition(samples.to_owned(), labels, &self.candidate)?);
         self.evidence_is_sorted = false;
-        Ok(self)
+        self.with_proposal_box()
     }
 
     /// Return exact trial membership for a provable mixed-label update, otherwise `None`.
@@ -178,14 +263,16 @@ impl BoundingBoxRegion {
             && let Some(candidate) = self.mixed_trial_box(samples, retained)?
             && !has_zero_bound(&candidate)
         {
-            return Ok(Self {
+            return Self {
                 bounds: self.bounds.clone(),
                 candidate,
                 definition: None,
                 options: self.options.clone(),
                 has_fitted_box: true,
                 evidence_is_sorted: false,
-            });
+                proposal: None,
+            }
+            .with_proposal_box();
         }
         let (points, labels) = self.merged_evidence(samples, retained)?;
         if !labels.iter().any(|inside| *inside) {
@@ -208,14 +295,16 @@ impl BoundingBoxRegion {
         // The merged rows are sorted and unique, so a later full update can merge into them.
         // A selection of those rows in their order keeps this property.
         let evidence_is_sorted = definition.is_some();
-        Ok(Self {
+        Self {
             bounds: self.bounds.clone(),
             candidate,
             definition,
             options: self.options.clone(),
             has_fitted_box: true,
             evidence_is_sorted,
-        })
+            proposal: None,
+        }
+        .with_proposal_box()
     }
 
     /// Prepare the fresh mixed-label box when duplicate face labels cannot change its extent.
@@ -412,8 +501,13 @@ impl CandidateRegion for BoundingBoxRegion {
     fn bounds(&self) -> &DesignBox {
         &self.bounds
     }
+    /// Return the proposal box: the fitted box, widened by a positive `sampling_box_slack`.
     fn sampling_box(&self) -> &DesignBox {
-        &self.candidate
+        self.proposal.as_ref().unwrap_or(&self.candidate)
+    }
+    /// Return the fitted box. The display envelope ignores `sampling_box_slack`.
+    fn plot_envelope(&self) -> &DesignBox {
+        self.fitted_box()
     }
     fn definition(&self) -> Option<&RegionDefinition> {
         self.definition.as_ref()
@@ -450,13 +544,15 @@ impl CandidateRegion for BoundingBoxRegion {
         } else {
             None
         };
-        Ok(Self {
+        Self {
             bounds: self.bounds.clone(),
             candidate,
             definition,
             options: self.options.clone(),
             has_fitted_box: self.has_fitted_box,
             evidence_is_sorted: false,
-        })
+            proposal: None,
+        }
+        .with_proposal_box()
     }
 }

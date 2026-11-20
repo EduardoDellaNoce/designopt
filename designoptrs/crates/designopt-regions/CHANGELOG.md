@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-### Candidate-space options and samplers (result signal)
+### Candidate-space options and samplers (breaking; result signal)
 
+- Add `BoxRegionOptions::sampling_box_slack` and `HullRegionOptions::sampling_box_slack` (a fraction in `[0, 1]`, default `0`, no change). A positive slack `s` moves each endpoint of the proposal box of a fitted box or hull to `strict * (1 - s) + relaxed * s`, toward the relaxed evidence box (each face reaches the nearest outside row whose other coordinates lie inside the strict box), clipped to the domain. It changes `sampling_box` only: membership, `membership_box`, `plot_envelope`, exact measures, trimming, and geometry comparisons do not change. Tradeoff: samplers propose near the box faces, also designs that the evidence labeled outside, so the acceptance rate falls. `estimate_measure` reports its fraction relative to the wider box. Add `BoxRegionOptions::validate`. A slack outside `[0, 1]` or NaN is `InvalidInput("sampling_box_slack must lie in [0, 1]")`.
+- `BoundingBoxRegion::with_options` returns `RegionResult<Self>`, because it validates the options (breaking). `BoxRegionOptions` no longer derives `Eq`, because it holds an `f64`; it keeps `PartialEq`.
 - Result signal: `corner_removal_candidates` with `CornerSearch::All` returns its proposals in the DesignOptPy order. Proposal `k` (zero-based) sets orientation entry `j` to bit `d - 1 - j` of `k`, so the last coordinate changes fastest (`FFF, FFT, FTF, FTT, TFF, TFT, TTF, TTT` for three coordinates). Formerly the first coordinate changed fastest. The set of proposals, each anchor and mask, the orientation count and its `maximum_candidates` check, and the `CornerSearch::Away` proposal are unchanged. Component trimming keeps the first of exactly tied proposals, so it can now select another corner among tied proposals, and seeded component runs with corner regions can return other regions, measures, and statuses. No existing test changed its expected corner selection.
 
 ### Performance work from the audit of 2026-11-11

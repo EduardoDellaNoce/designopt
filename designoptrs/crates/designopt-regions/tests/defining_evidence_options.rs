@@ -42,9 +42,14 @@ fn box_option_keeps_the_box_and_bounds_its_evidence() {
     let start = BoundingBoxRegion::from_box(domain.clone(), domain).unwrap();
     assert!(!start.options().keep_defining_rows_only);
     let mut plain = Region::BoundingBox(start.clone());
-    let mut bounded = Region::BoundingBox(start.with_options(BoxRegionOptions {
-        keep_defining_rows_only: true,
-    }));
+    let mut bounded = Region::BoundingBox(
+        start
+            .with_options(BoxRegionOptions {
+                keep_defining_rows_only: true,
+                ..Default::default()
+            })
+            .unwrap(),
+    );
     let queries = Array2::from_shape_fn((400, 2), |_| rng.random_range(-0.1..1.1));
     for step in 0..6 {
         let (rows, labels) = update_rows(&mut rng, step);

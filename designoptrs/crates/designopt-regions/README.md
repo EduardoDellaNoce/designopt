@@ -11,6 +11,7 @@ It does not call Python, Qhull, or C/C++ geometry libraries.
 - `bounds()` returns the positive-width outer design domain.
 - `membership_box()` returns optional certified containing bounds for accepted points.
 - `sampling_box()` returns a uniform-proposal envelope. It need not contain all accepted points of custom regions.
+  Box and hull regions can widen it with `sampling_box_slack`.
 - `classify(samples)` returns aligned `is_inside` and `score` arrays.
 - `inside_labels(samples)` returns the `is_inside` labels of `classify` without scores.
   Native box, hull, planar, and corner regions compare coordinates for the box test and stop the cut or facet tests of a
@@ -82,6 +83,18 @@ Explicit seeded boxes retain their envelope before evidence exists.
 The first inferred cut envelope uses retained in-domain rows; later refreshes preserve initialized envelopes.
 `generated` replaces cuts/evidence. `updated` adds cuts and prepares extrema/surviving anchors before one classification.
 `membership_box` certifies support, `sampling_box` controls proposals, and `plot_envelope` controls display extent.
+
+`BoxRegionOptions::sampling_box_slack` and `HullRegionOptions::sampling_box_slack` (a fraction in `[0, 1]`, default 0)
+widen the proposal box of a fitted box or hull toward the relaxed evidence box. Each endpoint becomes
+`strict * (1 - s) + relaxed * s`. The strict box is the fitted box (box) or the box of the inside rows (hull).
+Each face of the relaxed box reaches the nearest outside row whose other coordinates lie inside the strict box,
+or the data extremum without such a row, and the box is clipped to the domain.
+Without definition evidence, the relaxed box is the domain. Zero gives the former proposal box bit for bit.
+The slack changes proposals only. Membership, `membership_box`, `plot_envelope`, exact measures, trimming, and geometry
+comparisons stay those of the fitted geometry. Samplers and purity estimates read the wider box, so they see more
+outside proposals and a lower acceptance rate. `estimate_measure` reports its fraction relative to the wider box,
+and a Monte Carlo estimate (`prefer_exact = false`) draws in it; the measure value keeps its meaning.
+`BoundingBoxRegion::with_options` validates the slack and therefore returns a `RegionResult`.
 
 Pending hull boxes avoid corner enumeration and permit fixed-coordinate seeds.
 A real refit preserves positive-width seed corners after a 100,000-corner preflight.
