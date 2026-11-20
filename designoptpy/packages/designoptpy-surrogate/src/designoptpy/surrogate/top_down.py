@@ -1943,11 +1943,15 @@ def train_top_down(
     measure, this rule gives the weight ``exp(-1)`` to a row at the distance ``0.3`` (in
     measure units) from its nearest limit. A missing limit gives an infinite distance, so
     the other limit decides. ``np.fmin`` ignores a NaN distance, which ``inf - inf`` gives
-    for a rejected design::
+    for a rejected design on the side of a missing limit::
 
         lambda m, lo, up: np.exp(
             -np.sum(np.fmin(np.abs(m - lo), np.abs(m - up)) ** 2, axis=1) / 0.3**2
         )
+
+    NumPy warns about the subtraction ``inf - inf``. Run the rule inside
+    ``np.errstate(invalid="ignore")`` to silence the warning; the weight of that row is
+    zero in every case.
 
     Limits: weights cannot repair a model that is too simple near the limits. A narrow
     weight profile leaves fewer effective rows, which can make the fit rank deficient.
@@ -2072,7 +2076,8 @@ def train_top_down(
         if training_weight_function is None:
             model = model.fit(designs, measures)
         else:
-            # _require_sample_weight_support checked that fit accepts this keyword.
+            # _require_sample_weight_support checked that fit accepts this keyword. The
+            # SurrogateModel protocol does not declare it, so a mapping passes it.
             weighted: dict[str, object] = {
                 "sample_weight": _training_weights(training_weight_function, measures, lower, upper)
             }
@@ -2926,6 +2931,7 @@ def train_top_down_mapping(
         _record_enricher=enrich_record,
         pure_exploration_cadence=pure_exploration_cadence,
         initial_model=initial_model,
+        training_weight_function=training_weight_function,
         snapshot_policy=snapshot_policy,
         rng=generator,
         logging_level=logging_level,

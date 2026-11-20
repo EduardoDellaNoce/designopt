@@ -344,6 +344,8 @@ Only weight ratios change the minimizer, so the scaling keeps the coefficients a
 Equal weights reproduce the unweighted fit bit for bit. Weights of rows removed for NaN or infinite data are ignored;
 at least one retained weight must be positive. `sample_weight` keeps the weights of the retained rows,
 and `update(..., sample_weight=...)` adds weights for the new rows (weight 1 when omitted from a weighted model).
+The top-down `training_weight_function` (see [Top-down options](#top-down-options)) refits all rows through `fit` with weights computed again for every row,
+so these new-row semantics of `update` do not apply there.
 Weights that are large near a response limit give a fit that is accurate near that limit, where the labels of a classification by regression change.
 
 ### Overflow checks
@@ -729,6 +731,63 @@ Top-down requests carry no acquisition state, and the trainers have no acquisiti
 Each sampler owns its settings.
 Bind a setting in the route options, for example `sampling_limits_options={"acquisition_parameters": {"ExplorationFactor": 0.8}}`.
 A custom regional sampler receives `(model, design_space, measure_index, lower_limit, upper_limit)` and the keywords `rng`, `evaluation_ledger`, and `allow_repeated_evaluations`.
+
+Training weights: `train_top_down` and `train_top_down_mapping` take `training_weight_function`, a rule for the observation weights of every fit.
+None (default) fits and updates without weights.
+
+- The trainer calls `training_weight_function(measures, lower_limits, upper_limits)` before each fit and passes the result to the model's `fit` as `sample_weight`.
+- `measures` holds the selected measures of the fit rows in fit order, shape `(n_rows, n_measures)`.
+  At the initial fit, these are the evaluated initial rows. At each update, these are the model's retained training rows followed by the rows evaluated in this round.
+- `lower_limits` and `upper_limits` are copies of the normalized limit vectors: a missing lower limit is `-inf`, and a missing upper limit is `+inf`.
+- The function returns one weight per fit row, shape `(n_rows,)` or `(n_rows, 1)`.
+  The trainer sets the weight of a rejected design (an infinite measure) to zero, because the fit leaves that row out. The model checks the other weights.
+- Every weighted update is a complete refit of all rows through `fit`, with weights computed again for all rows.
+  So a model option that saves work between updates, such as `SklearnRegressorSurrogate.search_interval`, does not apply.
+- The model's `fit` must accept the keyword `sample_weight`. `PolynomialSurrogate`, `LinearSurrogate`, and `SklearnRegressorSurrogate` accept it.
+  `GaussianProcessSurrogate`, `CascadeForwardSurrogate`, and `NonlinearSurrogate` do not, so the default models of both `model_type` values need a `model_factory` override.
+- An unsupported model raises `TypeError` before the initial evaluation. A resumed `initial_model` is checked before any work and keeps its fit until the first update.
+  Limit: the check reads only the signature of the surrogate's `fit`. `SklearnRegressorSurrogate` forwards the weights to its estimator,
+  so an estimator whose `fit` takes no `sample_weight` raises inside the initial fit, after the initial evaluation.
+
+A good or bad label depends only on where the predicted response crosses a limit.
+An ordinary least-squares fit gives every row the same weight, so rows far from the limits can move the predicted crossing when the model cannot follow the response everywhere.
+Weights that are large near a limit make the rows near the limit dominate the fit. This is weighted least squares, here a local fit near the limits.
+The weights use evaluated measures, not predictions, so they do not depend on the current model.
+The band rule below gives the weight `exp(-1)` to a row at the distance 0.3 (in measure units) from its nearest limit.
+A missing limit gives an infinite distance, so the other limit decides.
+`np.fmin` ignores the NaN distance `inf - inf` of a rejected design on the side of a missing limit, and `np.errstate` silences the NumPy warning of that subtraction.
+The example replaces the cascade-forward default model of the point-prediction route by a line model, which accepts weights:
+
+```python
+import numpy as np
+from designoptpy.surrogate import PolynomialSurrogate, train_top_down_mapping
+
+
+def band_weight(measures, lower_limits, upper_limits):
+    with np.errstate(invalid="ignore"):
+        distance = np.fmin(np.abs(measures - lower_limits), np.abs(measures - upper_limits))
+    return np.exp(-np.sum(distance**2, axis=1) / 0.3**2)
+
+
+result = train_top_down_mapping(
+    lambda x: x[:, :1] ** 2,  # performance measure x**2 on [0, 1]
+    [0.0],
+    [1.0],
+    0.1,  # lower limit
+    0.5,  # upper limit
+    model_type="point-prediction",
+    model_factory=PolynomialSurrogate,
+    model_options={"degree": 1},
+    point_candidate_count=1000,
+    iterations=5,
+    training_weight_function=band_weight,
+    rng=0,
+)
+print(result.model.sample_weight.shape)  # one stored weight per training row
+```
+
+Limits: weights cannot repair a model that is too simple near the limits.
+A narrow weight profile leaves fewer effective rows, which can make the fit rank deficient.
 
 The regression trainers accept signed infinity in the selected measures as a rejected design, for example after a failed analysis.
 Such a row gives no regression information, but its rejection is an expected result, not malformed data.

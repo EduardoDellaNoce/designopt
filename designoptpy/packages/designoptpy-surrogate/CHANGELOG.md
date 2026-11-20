@@ -460,3 +460,23 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `AttributeError`). The check still runs before the initial sampling, so a wrong name costs no mapping call. The new
   type alias `designoptpy.surrogate.top_down.TopDownModelType` names the two values, and
   `TopDownActiveLearningResult.model_type` uses it.
+- Add `training_weight_function` to `train_top_down` and `train_top_down_mapping` (default None: no weights). The
+  trainer calls `training_weight_function(measures, lower_limits, upper_limits)` before every fit and passes the
+  result to the model's `fit` as `sample_weight`. The initial fit weights the evaluated initial rows; each update
+  refits the model's retained rows followed by the new rows through `fit`, with weights computed again for all rows.
+  The limits are the normalized vectors of the result (`-inf` and `+inf` for a missing limit). A rejected design (an
+  infinite measure) gets the weight zero, because the fit leaves it out. Reason: a good or bad label depends only on
+  where the prediction crosses a limit, and weights that are large near a limit make the rows near the limit dominate
+  a fit that cannot follow the response everywhere (weighted least squares). The model's `fit` must accept
+  `sample_weight` (`PolynomialSurrogate`, `LinearSurrogate`, `SklearnRegressorSurrogate`); another model raises
+  `TypeError` before the initial evaluation, and a resumed `initial_model` is checked before any work. A wrong weight
+  count raises `ValueError`. `effective_options.route_options` records the function. Without the function, every fit
+  and update is unchanged. Limit: the support check reads only the signature of the surrogate's `fit`, so a
+  `SklearnRegressorSurrogate` estimator without `sample_weight` still fails inside the initial fit, after the initial
+  evaluation. Tradeoff: a weighted update is a complete refit, so a model option that saves work between updates,
+  such as `SklearnRegressorSurrogate.search_interval`, does not apply.
+- `train_top_down` now creates the model with `model_factory` before the initial evaluation, after the novelty filter,
+  and resolves the limits before the initial fit. Before, it evaluated first, then created and fitted the model, and
+  resolved the limits after the fit. Results do not change. A factory error now costs no expensive evaluation, and an
+  invalid limit raises before the initial fit (still after the initial evaluation, because the measure width is known
+  only then).
