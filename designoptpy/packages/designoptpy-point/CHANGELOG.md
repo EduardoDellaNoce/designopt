@@ -206,6 +206,9 @@ This distribution provides point optimization: the search for one best design. I
   and `ConstraintLinearization` (point, objective gradient, inequality and equality Jacobians). Constrained results gain `stationarity_evidence`,
   the evidence of the final check of SLP, SQP, MMA, and the penalty and barrier methods. Before, the check and its evidence were private and only
   the status change was visible. Verdicts, statuses, and counts do not change.
+- `MmaIteration` gains `positive_coefficients`, `negative_coefficients`, and `constant`: the reciprocal coefficients `p`, `q`, and `r` of the
+  objective row and the inequality rows that produced the step (zero columns for fixed coordinates; None when every coordinate is fixed).
+  Before, the records kept only the asymptotes, move bounds, and subproblem. Results, counts, and statuses do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

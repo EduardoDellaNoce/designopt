@@ -495,6 +495,28 @@ class MmaIteration(ConstrainedIteration):
         fixed coordinate.
     subproblem : MmaSubproblemResult | None
         Subproblem solution with its artificial variables; None when every coordinate is fixed.
+    positive_coefficients : FloatArray | None
+        Reciprocal coefficients ``p``, shape (1 + n_inequalities, n_variables): the objective
+        row, then one row per inequality residual. Fixed coordinates have zero columns. None
+        when every coordinate is fixed.
+    negative_coefficients : FloatArray | None
+        Reciprocal coefficients ``q`` with the layout of ``positive_coefficients``.
+    constant : FloatArray | None
+        Row constants ``r``, shape (1 + n_inequalities,). None when every coordinate is fixed.
+
+    The coefficients describe the approximation that produced this step. At the design x before
+    the iteration, with derivative rows df (objective gradient, then the inequality Jacobian),
+    the asymptotes L and U, and the design widths w:
+
+    - ``p_ij = (U_j - x_j)**2 * (max(df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)``,
+    - ``q_ij = (x_j - L_j)**2 * (max(-df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)``,
+    - ``r_i = f_i(x) - sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j))`` over the free
+      coordinates.
+
+    Each approximation matches the value and the gradient at x:
+    ``r_i + sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j)) = f_i(x)`` and
+    ``p_ij / (U_j - x_j)**2 - q_ij / (x_j - L_j)**2 = df_ij``. Equality rows are linearized
+    separately and are not part of these arrays.
     """
 
     lower_asymptote: FloatArray
@@ -502,6 +524,9 @@ class MmaIteration(ConstrainedIteration):
     lower_bound: FloatArray
     upper_bound: FloatArray
     subproblem: MmaSubproblemResult | None
+    positive_coefficients: FloatArray | None = None
+    negative_coefficients: FloatArray | None = None
+    constant: FloatArray | None = None
 
 
 @account_evaluations
@@ -775,6 +800,17 @@ def method_of_moving_asymptotes(
             candidate = problem.bounds.clip(candidate)[0]
             next_objective_value = evaluator.scalar(candidate)
             next_constraints = constraints(candidate)
+            # The reciprocal rows of the objective and the inequalities, scattered to full width;
+            # fixed coordinates get zero columns.
+            inequality_count = current_constraints.inequality.shape[1]
+            positive_coefficients = np.zeros((1 + inequality_count, current.size))
+            negative_coefficients = np.zeros((1 + inequality_count, current.size))
+            positive_coefficients[:, free] = np.vstack(
+                (model.objective_positive, model.positive[:inequality_count])
+            )
+            negative_coefficients[:, free] = np.vstack(
+                (model.objective_negative, model.negative[:inequality_count])
+            )
             history.append(
                 MmaIteration(
                     iteration=iteration,
@@ -787,6 +823,11 @@ def method_of_moving_asymptotes(
                     lower_bound=lower.copy(),
                     upper_bound=upper.copy(),
                     subproblem=subproblem,
+                    positive_coefficients=positive_coefficients,
+                    negative_coefficients=negative_coefficients,
+                    constant=np.concatenate(
+                        ([model.objective_constant], model.constant[:inequality_count])
+                    ),
                 )
             )
             converged = _constrained_has_converged(

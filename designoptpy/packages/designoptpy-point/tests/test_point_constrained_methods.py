@@ -2789,6 +2789,109 @@ def test_mma_interior_optimum_converges_with_regularized_approximation() -> None
     assert result.objective_value == pytest.approx(0.0, abs=1e-8)
 
 
+def test_mma_records_reproduce_the_reciprocal_approximation() -> None:
+    """Each MMA record holds the reciprocal coefficients that match value and gradient at x.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem ``min (x1 - 0.3)^2 + (x2 - 0.6)^2`` subject to ``x1 + x2 - 1.5 <= 0`` on
+    [0, 1]^2 starts at [0.5, 0.5] with exact derivatives, so the model uses the analytic
+    gradient and the Jacobian row [1, 1]. Record k was built at the design x before the
+    iteration: the start for record 1, else the point of record k - 1. Its reciprocal rows
+    satisfy ``r + sum(p / (U - x) + q / (x - L)) = f(x)`` and
+    ``p / (U - x)^2 - q / (x - L)^2 = df`` for the objective row and the inequality row.
+
+    Regression: the record omits or misstates the approximation that produced the step.
+    """
+
+    def objective(rows: FloatArray) -> FloatArray:
+        """Return the shifted squared distance of each design row.
+
+        Parameters
+        ----------
+        rows : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Objective values, shape (n_rows,).
+        """
+        return (rows[:, 0] - 0.3) ** 2 + (rows[:, 1] - 0.6) ** 2
+
+    def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
+        """Return the exact objective gradient.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Solver scalar (unused by this exact gradient).
+        point : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            Gradient ``[2 (x1 - 0.3), 2 (x2 - 0.6)]``.
+        """
+        return np.array([2.0 * (point[0] - 0.3), 2.0 * (point[1] - 0.6)])
+
+    def jacobian(problem: OptimizationProblem, point: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the exact inequality Jacobian and the empty equality Jacobian.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Solved problem (unused by this exact model).
+        point : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            The row [[1, 1]] and an empty (0, 2) matrix.
+        """
+        return np.array([[1.0, 1.0]]), np.empty((0, 2))
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.5, 0.5]],
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, 0] + x[:, 1] - 1.5),
+    )
+    result = method_of_moving_asymptotes(
+        problem,
+        options=MmaOptions(max_iterations=3),
+        gradient_function=gradient,
+        jacobian_function=jacobian,
+    )
+    assert result.history
+    before = np.array([0.5, 0.5])
+    for record in result.history:
+        assert isinstance(record, MmaIteration)
+        assert record.positive_coefficients is not None
+        assert record.negative_coefficients is not None
+        assert record.constant is not None
+        upper = record.upper_asymptote - before
+        lower = before - record.lower_asymptote
+        values = record.constant + np.sum(
+            record.positive_coefficients / upper + record.negative_coefficients / lower, axis=1
+        )
+        expected_values = [float(objective(before[None, :])[0]), before[0] + before[1] - 1.5]
+        assert_allclose(values, expected_values, rtol=0.0, atol=1e-12)
+        slopes = record.positive_coefficients / upper**2 - record.negative_coefficients / lower**2
+        expected_slopes = np.vstack((gradient(lambda x: 0.0, before), [[1.0, 1.0]]))
+        assert_allclose(slopes, expected_slopes, rtol=0.0, atol=1e-12)
+        before = record.point
+
+
 def test_mma_all_fixed_coordinates_have_a_finite_stationary_result() -> None:
     """A fully fixed model is a legitimate bounded optimization problem.
 

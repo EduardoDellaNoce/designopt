@@ -485,6 +485,10 @@ Fixed coordinates and records:
 - When every coordinate is fixed, one iteration applies the stopping rule at the unchanged design without derivatives or a subproblem, and then stops.
   The status is `CONVERGED` at a feasible design and `INFEASIBLE` when the rule passed at an infeasible design. Otherwise it is `NO_FEASIBLE_STEP`.
 - Each `MmaIteration` keeps the asymptotes, move bounds, and the `MmaSubproblemResult` with its artificial variables.
+- It also keeps the reciprocal approximation that produced the step: `positive_coefficients` (`p`) and `negative_coefficients` (`q`), shape `(1 + n_inequalities, n_variables)` with the objective row first and zero columns for fixed coordinates, and `constant` (`r`), shape `(1 + n_inequalities,)`.
+  At the design x before the iteration, `p_ij = (U_j - x_j)^2 * (max(df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, `q_ij = (x_j - L_j)^2 * (max(-df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, and `r_i = f_i(x) - sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j))`.
+  Each row matches the value and the gradient at x: `p_ij / (U_j - x_j)^2 - q_ij / (x_j - L_j)^2 = df_ij`. Equality rows are linearized separately and are not part of these arrays.
+  All three are `None` when every coordinate is fixed.
 
 The default cost `c = 1000` assumes objective and constraint values of order 1 to 100.
 For larger multipliers, scale the problem or raise `c`.
