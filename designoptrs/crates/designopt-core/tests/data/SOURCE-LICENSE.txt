@@ -1,0 +1,18 @@
+The JSON files in reference-vectors/ are reference vectors. Each file holds the
+deterministic inputs and the expected outputs of one behavior, with a short
+description and the comparison tolerances. A script wrote each file from the
+DesignOptPy implementation of the same behavior (package designoptpy-core):
+
+- G014-format-general.json: the text of the C conversion %.<precision>g, which
+  is also Python '%.*g' % (precision, value), for the float text of progress
+  records. The tests in general_number_format.rs read it.
+- G170-affine-rank.json: the affine rank of point matrices
+  (designoptpy.core.geometry.compute_affine_rank). The tests in affine_rank.rs
+  read it.
+
+The tests of this crate compare the native results with these values within the
+tolerance that each test states, so the native and the Python behavior stay in
+agreement without the Python source tree.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

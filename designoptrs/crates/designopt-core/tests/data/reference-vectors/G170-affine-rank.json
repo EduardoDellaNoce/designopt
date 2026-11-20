@@ -1,0 +1,17 @@
+{
+ "description": "Affine rank of a point matrix: the number of independent directions of the offsets x_i - x_0 from the first row. One coordinate: 1 when min < max, else 0. More coordinates: the count of singular values above s_max * (max(n_points, d) * eps). No row gives 0. An offset, a length, or a singular value that is not finite gives the unavailable rank. 'shape' gives the (n_points, d) shape, so a matrix without rows keeps its column count. Compare exactly.",
+ "cases": [
+  {"name": "no-point", "shape": [0, 2], "points": [], "rank": 0},
+  {"name": "one-point", "shape": [1, 2], "points": [[1.0, 2.0]], "rank": 0},
+  {"name": "interval", "shape": [3, 1], "points": [[0.0], [1.0], [0.5]], "rank": 1},
+  {"name": "repeated-value", "shape": [2, 1], "points": [[2.0], [2.0]], "rank": 0},
+  {"name": "overflowing-length", "shape": [2, 1], "points": [[-1e+308], [1e+308]], "rank": {"state": "unavailable"}},
+  {"name": "line", "shape": [3, 2], "points": [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], "rank": 1},
+  {"name": "triangle", "shape": [3, 2], "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], "rank": 2},
+  {"name": "planar-square", "shape": [4, 3], "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], "rank": 2},
+  {"name": "tetrahedron", "shape": [4, 3], "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "rank": 3},
+  {"name": "overflowing-offset", "shape": [2, 2], "points": [[-1e+308, 0.0], [1e+308, 0.0]], "rank": {"state": "unavailable"}},
+  {"name": "overflowing-singular-value", "shape": [12, 2], "points": [[0.0, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [8e+307, 0.0], [0.0, 8e+307]], "rank": {"state": "unavailable"}},
+  {"name": "repeated-point", "shape": [3, 3], "points": [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], "rank": 1}
+ ]
+}

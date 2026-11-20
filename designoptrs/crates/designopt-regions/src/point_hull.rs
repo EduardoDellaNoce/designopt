@@ -207,53 +207,6 @@ pub struct LinearProgrammingMembership {
     pub elapsed_seconds: f64,
 }
 
-/// Return the affine rank of finite rows: the number of independent directions that they span, or None.
-///
-/// Inputs: finite rows with at least one column. Output: `Some(rank)` with `rank` in `[0, d]`, or None when the
-/// rank is unavailable. None is never zero: zero is the rank of one repeated point.
-/// 1. No row: rank 0.
-/// 2. One column: None when `max - min` is not finite; else 1 when `min < max`, and 0 otherwise.
-/// 3. More columns: the offsets `x_i - x_0` from the first row and their singular values. None when an offset or
-///    a singular value is not finite. The rank counts the singular values above `(max(rows, d) * eps) * s_max`.
-///    The small factor comes first, so a finite product cannot overflow.
-///
-/// This is the rule of the planned public affine-rank test of `designopt-core`, which will replace this
-/// crate-private copy. The tolerance holds the rounding of the singular value decomposition, and it grows with
-/// the row count. Finite offsets can still give an infinite singular value, for example `(0, 0)`, ten rows
-/// `(8e307, 0)`, and `(0, 8e307)`; the rank would then come out too low, so it is unavailable instead.
-/// The coordinates are not scaled, so strongly different units can hide a small independent direction.
-fn affine_rank(points: ArrayView2<'_, f64>) -> Option<usize> {
-    let (rows, dimension) = points.dim();
-    if rows == 0 {
-        return Some(0);
-    }
-    if dimension == 1 {
-        let column = points.column(0);
-        let lowest = column.iter().copied().fold(f64::INFINITY, f64::min);
-        let highest = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if !(highest - lowest).is_finite() {
-            return None;
-        }
-        return Some(usize::from(lowest < highest));
-    }
-    let offsets = DMatrix::from_fn(rows, dimension, |i, j| points[[i, j]] - points[[0, j]]);
-    if offsets.iter().any(|value| !value.is_finite()) {
-        return None;
-    }
-    let singular_values = offsets.svd(false, false).singular_values;
-    if singular_values.iter().any(|value| !value.is_finite()) {
-        return None;
-    }
-    let largest = singular_values.iter().copied().fold(0.0_f64, f64::max);
-    let tolerance = (rows.max(dimension) as f64 * f64::EPSILON) * largest;
-    Some(
-        singular_values
-            .iter()
-            .filter(|value| **value > tolerance)
-            .count(),
-    )
-}
-
 /// Construct the convex hull of a point matrix and return its facet indices and measure.
 ///
 /// Inputs: `points` with one point per row, finite, at least one column; and `policy`, whose `maximum_facets`
@@ -262,8 +215,8 @@ fn affine_rank(points: ArrayView2<'_, f64>) -> Option<usize> {
 ///
 /// Steps:
 /// 1. Rank test on the unique rows in lexicographic order (rows that compare equal, with `-0.0 == 0.0`, are one
-///    row). The rank counts singular values above `(max(rows, d) * eps) * s_max` of the offsets from the first
-///    unique row.
+///    row) with `designopt_core::compute_affine_rank`. The rank counts singular values above
+///    `(max(rows, d) * eps) * s_max` of the offsets from the first unique row.
 /// 2. One coordinate: the facets are the first row of the minimum and the first row of the maximum, in this
 ///    order, and the measure is `max - min`.
 /// 3. More coordinates: the native incremental construction of `ConvexHullRegion` on all rows, in the
@@ -290,7 +243,8 @@ pub fn compute_convex_hull(
         ));
     }
     let unique = points.select(Axis(0), &sorted_unique_last_rows(points));
-    match affine_rank(unique.view()) {
+    // The points were validated above, so the rank test returns no input error here.
+    match designopt_core::compute_affine_rank(unique.view())? {
         None => {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,

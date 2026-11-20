@@ -15,6 +15,16 @@
 
 ## Unreleased
 
+### Affine rank, masked-subset positions, and distance functions
+
+- Add `compute_affine_rank(points) -> Result<Option<usize>>`, the number of independent directions of the offsets
+  `x_i - x_0` from the first row: 0 for no row, the `min < max` test in one coordinate, and otherwise the count of
+  singular values above `(max(rows, d) * eps) * s_max`. `None` means unavailable (a length, an offset, or a singular
+  value exceeds the float64 range), never zero. Zero columns and nonfinite entries return `InvalidInput`.
+  The rule equals DesignOptPy `compute_affine_rank`. `designopt_regions::compute_convex_hull` now uses it.
+- The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`; `tests/data/SOURCE-LICENSE.txt`
+  describes them.
+
 ### Pooled statistics in hit-and-run thinning (breaking)
 
 - Interface change: `HitAndRunOptions::thinning_distance_metric` is a `DistanceMetricSource` (was `DistanceMetric`).

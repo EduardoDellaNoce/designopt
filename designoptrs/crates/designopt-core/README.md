@@ -417,6 +417,15 @@ Membership uses principal-axis coordinates. Quadratic forms separately validate 
 Circle, ellipse, sphere, and three-dimensional ellipsoid constructors use the Python rotation conventions.
 Volume uses the unit-ball recurrence and logarithmic axis products.
 
+`compute_affine_rank` returns the affine rank of a finite point matrix: the dimension of the smallest affine subspace
+(a point, a line, a plane, and so on) that contains its rows. It equals the matrix rank of the offsets `x_i - x_0` from
+the first row. No row gives rank 0. One coordinate gives 1 when `min < max` and 0 otherwise. More coordinates count the
+singular values above `(max(rows, d) * eps) * s_max`; the small factor comes first, so a finite `s_max` cannot overflow.
+`Ok(None)` means unavailable, never zero: a length, an offset, or a singular value exceeds the float64 range.
+For example, `(0, 0)`, ten rows `(8e307, 0)`, and `(0, 8e307)` have finite offsets but an infinite singular value.
+The tolerance grows with the row count, and the coordinates are not scaled. Zero columns and nonfinite entries are input errors.
+`designopt_regions::compute_convex_hull` applies this test to its unique rows.
+
 `PreparedDistanceMetric` fixes metric parameters before comparisons.
 Supported metrics include Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, standardized Euclidean, Mahalanobis, cosine, and correlation.
 Mahalanobis preparation validates positive definiteness and stores a Cholesky factor.

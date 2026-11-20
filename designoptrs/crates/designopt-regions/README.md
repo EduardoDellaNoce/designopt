@@ -300,7 +300,8 @@ DesignOptPy has functions with the same names and contracts. Indices are zero-ba
 - `is_in_convex_hull_linear_programming(hull_points, query_points, &LinearProgrammingMembershipOptions, policy)`
   returns `LinearProgrammingMembership` with labels, categorical scores, and work counts.
 
-`compute_convex_hull` first tests the affine rank of the unique rows, in lexicographic order.
+`compute_convex_hull` first tests the affine rank of the unique rows, in lexicographic order, with the public
+`designopt_core::compute_affine_rank`.
 The affine rank counts singular values of the offsets from the first row above `(max(rows, d) * eps) * s_max`.
 An unavailable rank (offsets or singular values outside the float64 range) returns `ArithmeticUnavailable`.
 A rank below `d` returns `Degenerate`, with a message that states `d` and the rank.
