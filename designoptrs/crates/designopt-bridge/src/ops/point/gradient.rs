@@ -4,7 +4,7 @@ use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::differentiation::{Hessian, ObjectiveHessian};
 use designopt_point::gradient_methods::*;
-use designopt_point::{Gradient, Objective, ObjectiveGradient};
+use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
 use ndarray::{Array1, Array2, ArrayView1};
 
 option_record!(LocalOptions, "local gradient" { max_iterations, max_evaluations,
@@ -129,11 +129,16 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             )
         },
     );
-    let mut stop = |old: f64, new: f64, iteration: usize| {
+    // The host callback keeps its arguments `(previous, next, iteration)` until the binding exposes the state.
+    let mut stop = |state: &ConvergenceState<'_>| {
         callbacks
             .call::<bool>(
                 convergence.expect("supplied convergence"),
-                vec![old.value(), new.value(), iteration.value()],
+                vec![
+                    state.starting_objective_value.value(),
+                    state.objective_value.value(),
+                    state.iteration.value(),
+                ],
                 None,
             )
             .unwrap_or(true)

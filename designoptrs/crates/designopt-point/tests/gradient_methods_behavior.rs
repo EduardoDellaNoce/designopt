@@ -87,7 +87,7 @@ fn progress_stop_is_stalled_until_stationarity_is_verified() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![2.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0].exp());
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![x[0].exp()]);
-    let mut stop = |_previous: f64, _next: f64, _iteration: usize| true;
+    let mut stop = |_state: &designopt_point::ConvergenceState<'_>| true;
     // A deliberately short golden-section bracket stops inside the nonstationary interval.
     let options = LocalOptions {
         line_search: designopt_point::line_search::LineSearchOptions::GoldenSection(

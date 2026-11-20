@@ -407,11 +407,16 @@ fn optimize_gradient<'py>(
             }
         },
     );
-    let mut stop_rule = |old: f64, new: f64, iteration: usize| {
+    // The host callback keeps its arguments `(previous, next, iteration)` until the binding exposes the state.
+    let mut stop_rule = |state: &designopt_point::ConvergenceState<'_>| {
         let result = convergence
             .as_ref()
             .expect("convergence adapter is used only when supplied")
-            .call1((old, new, iteration))
+            .call1((
+                state.starting_objective_value,
+                state.objective_value,
+                state.iteration,
+            ))
             .and_then(|value| super::scalars::checked_extract::<bool>(&value));
         match result {
             Ok(stop) => stop,

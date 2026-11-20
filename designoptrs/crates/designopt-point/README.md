@@ -293,6 +293,8 @@ See [population.md](population.md), "Feasible-first comparison".
 
 Constrained methods accept `PointBounds` and one total objective-plus-constraint row budget.
 The removed per-channel constrained caps have no aliases.
+A custom convergence callback receives one `ConvergenceState` per completed iteration, with both designs, both
+objectives, the tolerance, and the endpoint residuals; the gradient methods use the same callback type.
 Final first-order verification solves a native feasible-direction linear program.
 Its result is local stationarity evidence, not a global certificate.
 Penalty, barrier, SLP, SQP, and MMA results keep that evidence in `stationarity_evidence` (`StationarityEvidence`).

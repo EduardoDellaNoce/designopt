@@ -53,7 +53,11 @@ so under a binding budget its row counts can differ from the row-by-row path.
 The denial still ends the outer solve at the same accepted design, so the outer status and design stay the same.
 The nested solver counts merit rows in its own diagnostics, without charging another physical row.
 Its own merit limit stays separate from the shared physical row limit.
-The convergence callback's final tolerance argument defaults to `common.objective_tolerance`.
+The custom convergence callback (`ConstrainedCallbacks::convergence`) has the type `ConvergenceCallback` of the
+gradient methods. It receives one `ConvergenceState` after each completed outer iteration: the designs
+`starting_point` and `point`, their original objectives, the endpoint residuals in `constraints`, the iteration,
+and `tolerance`, which is `convergence_tolerance` or else `common.objective_tolerance`.
+For the augmented Lagrangian and penalty methods, `starting_point` is the accepted design where the inner solve started.
 Final stationarity controls remain in `common.stationarity`.
 
 A true custom convergence decision has these method-specific effects:

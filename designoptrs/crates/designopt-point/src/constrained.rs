@@ -24,7 +24,8 @@ use crate::evaluation::{
     validate_point,
 };
 use crate::gradient_methods::{
-    GradientCallbacks, GradientOptimizationResult, LocalOptions, quasi_newton_counted,
+    ConvergenceCallback, GradientCallbacks, GradientOptimizationResult, LocalOptions,
+    quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
 use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch};
@@ -37,7 +38,7 @@ use crate::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, ProgramResult,
     QuadraticProgram, SimplexOptions, solve_linear_program, solve_quadratic_program,
 };
-use crate::results::{ObservationWitness, QualificationEvidence, qualify_result};
+use crate::results::{ConvergenceState, ObservationWitness, QualificationEvidence, qualify_result};
 use crate::{
     EvaluationCounts, Gradient, LimitedMemoryBfgsOptions, Objective, OptimizationResult,
     OptimizationStatus, PatternSearchOptions, PatternSearchResult,
@@ -468,13 +469,6 @@ where
 /// Select a physical move box from the current point, scalar allowance, and physical box.
 pub type MoveLimitCallback<'a> =
     dyn FnMut(ArrayView1<'_, f64>, f64, &PointBounds) -> Result<DesignBox> + 'a;
-/// Request termination from consecutive original values and actual endpoint residuals.
-/// MMA and penalty methods honor infeasible custom stops, then report Infeasible after qualification.
-/// Barriers also require their duality gap. SLP and SQP require feasibility before declaring convergence.
-/// Augmented Lagrangian reports Stalled when a custom stop fails its Karush-Kuhn-Tucker (KKT) conditions.
-/// Feasible success uses each method's selected optimality checks.
-pub type ConstraintConvergenceCallback<'a> =
-    dyn FnMut(f64, f64, &ConstraintResiduals, usize, f64) -> bool + 'a;
 /// Update a positive penalty divisor from initial divisor, current divisor, and completed iteration.
 pub type PenaltyFactorCallback<'a> = dyn FnMut(f64, f64, usize) -> Result<f64> + 'a;
 
@@ -516,8 +510,15 @@ pub struct ConstrainedCallbacks<'a> {
     pub line_search: Option<&'a mut dyn LineSearch>,
     /// Physical move-box replacement for sequential programming.
     pub move_limits: Option<&'a mut MoveLimitCallback<'a>>,
-    /// Original-value stop policy, with method-specific gates described by ConstraintConvergenceCallback.
-    pub convergence: Option<&'a mut ConstraintConvergenceCallback<'a>>,
+    /// Custom stop rule: it receives the `ConvergenceState` of each completed outer iteration (both designs, both
+    /// original objectives, the tolerance, and the endpoint residuals) and returns true to request a stop.
+    ///
+    /// Method-specific gates apply to a true decision. MMA and penalty methods honor infeasible custom stops, then
+    /// report `Infeasible` after qualification. Barriers also require their duality gap. SLP and SQP require
+    /// feasibility before declaring convergence. The augmented Lagrangian reports `Stalled` when a custom stop fails
+    /// its Karush-Kuhn-Tucker (KKT) conditions. Feasible success uses each method's selected optimality checks.
+    /// For the augmented Lagrangian and penalty methods, `starting_point` is the design before the inner solve.
+    pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Optional convergence-hook tolerance, independent of physical first-order tolerances.
     /// None supplies the common objective-change tolerance for the hook's final scalar argument.
     pub convergence_tolerance: Option<f64>,
@@ -2567,8 +2568,18 @@ fn complementarity(residuals: &ConstraintResiduals, multipliers: &Array1<f64>) -
 }
 
 /// Let a custom convergence policy request a stop, then qualify it with independent physical evidence.
+///
+/// Inputs are the callbacks, the design and objective where the iteration started, the endpoint observation, the
+/// one-based iteration, the common objective tolerance, and the verdict of the default checks. Without a custom
+/// rule the default verdict requests the stop. Output is `Converged` for a requested stop that passed the checks,
+/// `Stalled` for a requested stop that failed them, and `None` without a request.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep both designs, both objectives, and the default verdict explicit at the stop decision."
+)]
 fn convergence_status(
     callbacks: &mut ConstrainedCallbacks<'_>,
+    starting_point: ArrayView1<'_, f64>,
     previous: f64,
     value: &ModelPoint,
     iteration: usize,
@@ -2576,13 +2587,15 @@ fn convergence_status(
     passed: bool,
 ) -> Option<OptimizationStatus> {
     let requested = if let Some(provider) = callbacks.convergence.as_deref_mut() {
-        provider(
-            previous,
-            value.objective,
-            &value.residuals,
+        provider(&ConvergenceState {
             iteration,
-            callbacks.convergence_tolerance.unwrap_or(tolerance),
-        )
+            point: value.point.view(),
+            starting_point,
+            objective_value: value.objective,
+            starting_objective_value: previous,
+            tolerance: callbacks.convergence_tolerance.unwrap_or(tolerance),
+            constraints: Some(&value.residuals),
+        })
     } else {
         passed
     };
@@ -3670,7 +3683,6 @@ pub fn penalty_barrier_with_callbacks(
             } else {
                 None
             };
-            let old_objective = previous;
             let criterion = (value.objective - previous).abs() <= controls.objective_tolerance
                 && value.residuals.feasible(&calls.constraints.tolerances)?
                 && gap.is_none_or(|g| g <= options.duality_gap_tolerance);
@@ -3700,8 +3712,11 @@ pub fn penalty_barrier_with_callbacks(
                 elapsed_seconds: start.elapsed().as_secs_f64(),
             };
             previous = value.objective;
-            point = candidate;
-            current = Some(value);
+            // The inner solve started at the accepted design, which the custom stop rule receives.
+            let starting_point = std::mem::replace(&mut point, candidate);
+            let starting = current
+                .replace(value)
+                .expect("an accepted endpoint precedes each inner solve");
             n_iterations = iteration;
             let stopped = progress.as_mut().is_some_and(|p| p(&record));
             if keeps_records(controls) {
@@ -3716,15 +3731,17 @@ pub fn penalty_barrier_with_callbacks(
                 break;
             }
             let requested = if let Some(rule) = callbacks.convergence.as_deref_mut() {
-                rule(
-                    old_objective,
-                    previous,
-                    &current.as_ref().expect("completed endpoint").residuals,
+                rule(&ConvergenceState {
                     iteration,
-                    callbacks
+                    point: point.view(),
+                    starting_point: starting_point.view(),
+                    objective_value: previous,
+                    starting_objective_value: starting.objective,
+                    tolerance: callbacks
                         .convergence_tolerance
                         .unwrap_or(controls.objective_tolerance),
-                )
+                    constraints: Some(&current.as_ref().expect("completed endpoint").residuals),
+                })
             } else {
                 criterion
             };
@@ -4003,7 +4020,8 @@ fn augmented_lagrangian_impl(
             counts: calls.counts,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };
-        point = candidate;
+        // The custom stop rule receives the design where this inner solve started.
+        let starting_point = std::mem::replace(&mut point, candidate);
         current = Some(value);
         lambda = next_lambda;
         mu = next_mu;
@@ -4024,6 +4042,7 @@ fn augmented_lagrangian_impl(
         }
         if let Some(stop) = convergence_status(
             callbacks,
+            starting_point.view(),
             old,
             current.as_ref().expect("accepted endpoint"),
             iteration,
@@ -5432,15 +5451,17 @@ fn slp_impl(
         }
         let next = selected.unwrap_or_else(|| value.clone());
         let criterion = if let Some(rule) = callbacks.convergence.as_deref_mut() {
-            rule(
-                value.objective,
-                next.objective,
-                &next.residuals,
+            rule(&ConvergenceState {
                 iteration,
-                callbacks
+                point: next.point.view(),
+                starting_point: value.point.view(),
+                objective_value: next.objective,
+                starting_objective_value: value.objective,
+                tolerance: callbacks
                     .convergence_tolerance
                     .unwrap_or(controls.objective_tolerance),
-            )
+                constraints: Some(&next.residuals),
+            })
         } else {
             (next.objective - value.objective).abs() <= controls.objective_tolerance
         };
@@ -6241,15 +6262,17 @@ fn sqp_impl(
             search = Some(outcome);
         }
         let criterion = if let Some(rule) = callbacks.convergence.as_deref_mut() {
-            rule(
-                value.objective,
-                next.objective,
-                &next.residuals,
+            rule(&ConvergenceState {
                 iteration,
-                callbacks
+                point: next.point.view(),
+                starting_point: value.point.view(),
+                objective_value: next.objective,
+                starting_objective_value: value.objective,
+                tolerance: callbacks
                     .convergence_tolerance
                     .unwrap_or(controls.objective_tolerance),
-            )
+                constraints: Some(&next.residuals),
+            })
         } else {
             (next.objective - value.objective).abs() <= controls.objective_tolerance
         };
@@ -6629,15 +6652,17 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         }
         if free.is_empty() {
             let requested = callbacks.convergence.as_deref_mut().is_none_or(|rule| {
-                rule(
-                    value.objective,
-                    value.objective,
-                    &value.residuals,
+                rule(&ConvergenceState {
                     iteration,
-                    callbacks
+                    point: value.point.view(),
+                    starting_point: value.point.view(),
+                    objective_value: value.objective,
+                    starting_objective_value: value.objective,
+                    tolerance: callbacks
                         .convergence_tolerance
                         .unwrap_or(controls.objective_tolerance),
-                )
+                    constraints: Some(&value.residuals),
+                })
             });
             let record = ConstrainedIteration {
                 iteration,
@@ -6889,15 +6914,17 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         });
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         let requested = if let Some(rule) = callbacks.convergence.as_deref_mut() {
-            rule(
-                value.objective,
-                next.objective,
-                &next.residuals,
+            rule(&ConvergenceState {
                 iteration,
-                callbacks
+                point: next.point.view(),
+                starting_point: value.point.view(),
+                objective_value: next.objective,
+                starting_objective_value: value.objective,
+                tolerance: callbacks
                     .convergence_tolerance
                     .unwrap_or(controls.objective_tolerance),
-            )
+                constraints: Some(&next.residuals),
+            })
         } else {
             (next.objective - value.objective).abs() <= controls.objective_tolerance && feasible
         };

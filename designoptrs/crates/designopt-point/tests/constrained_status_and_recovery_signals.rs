@@ -17,7 +17,7 @@ fn mma_true_custom_stop_at_an_infeasible_design_ends_infeasible() -> Result<()> 
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![1.0], array![]);
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
-    let mut always = |_: f64, _: f64, _: &ConstraintResiduals, _: usize, _: f64| true;
+    let mut always = |_: &designopt_point::ConvergenceState<'_>| true;
     let options = MovingAsymptotesOptions {
         common: ConstrainedOptions {
             max_iterations: 5,

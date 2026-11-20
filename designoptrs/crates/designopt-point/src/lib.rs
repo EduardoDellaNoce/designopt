@@ -51,9 +51,10 @@ pub use pattern_search::{
     pattern_search_with_constraints,
 };
 pub use results::{
-    CurvaturePair, EvaluationCounts, LimitedMemoryBfgsIteration, LineSearchIteration,
-    LineSearchResult, ObservationWitness, OptimizationResult, OptimizationStatus, ProgressCallback,
-    QualificationEvidence, ResultQualification, observed_feasibility, qualify_result,
+    ConvergenceState, CurvaturePair, EvaluationCounts, LimitedMemoryBfgsIteration,
+    LineSearchIteration, LineSearchResult, ObservationWitness, OptimizationResult,
+    OptimizationStatus, ProgressCallback, QualificationEvidence, ResultQualification,
+    observed_feasibility, qualify_result,
 };
 pub use scalarization::{
     Aggregation, ObjectiveBaseTerms, ScalarizationOptions, ScalarizationResult,

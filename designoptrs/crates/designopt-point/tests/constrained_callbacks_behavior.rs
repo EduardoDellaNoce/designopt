@@ -167,12 +167,8 @@ fn custom_slp_policies_select_steps_without_bypassing_physical_verification() ->
         solver_calls += 1;
         solve_linear_program(program, options)
     };
-    let mut converge = |_previous: f64,
-                        _next: f64,
-                        _residuals: &ConstraintResiduals,
-                        _iteration: usize,
-                        tolerance: f64| {
-        assert_eq!(tolerance, 0.123);
+    let mut converge = |state: &designopt_point::ConvergenceState<'_>| {
+        assert_eq!(state.tolerance, 0.123);
         true
     };
     let options = SequentialOptions {
@@ -415,11 +411,7 @@ fn false_convergence_policy_does_not_become_an_automatic_success() -> Result<()>
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
     let mut observed = 0;
-    let mut convergence = |_previous: f64,
-                           _next: f64,
-                           _values: &ConstraintResiduals,
-                           _iteration: usize,
-                           _tolerance: f64| {
+    let mut convergence = |_state: &designopt_point::ConvergenceState<'_>| {
         observed += 1;
         false
     };
