@@ -1394,6 +1394,8 @@ For a rejected trust-region trial, that endpoint remains the starting point.
 Separate trial fields preserve the rejected proposal and its model agreement.
 Python gradient records require `starting_point`, including when `history_stride` omits intermediate steps.
 These two states make each retained transition understandable without the omitted records.
+SLP, SQP, and MMA records describe the same kind of transition: `linearization.point` is the design before the iteration, where the gradient and the Jacobians were taken, and `point` is the accepted design.
+`evaluation` holds the objective decomposition of `point`. See [Retained history and plots](#retained-history-and-plots) for the switches that drop these fields.
 
 Scalar results expose `point`, `objective_value`, `initial_point`, and `initial_objective_value`.
 A gradient method records an accepted endpoint. A population method selects an incumbent, its current best candidate.
@@ -1927,7 +1929,7 @@ Omitted evidence and constraint plots:
 - [`differentiation.py`](src/designoptpy/point/differentiation.py) and [`line_search.py`](src/designoptpy/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
 - [`options.py`](src/designoptpy/point/options.py) and [`results.py`](src/designoptpy/point/results.py) define common input and result rules.
-  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, `OptimizationResult`, and the constrained evidence records `ConstraintLinearization` and `StationarityEvidence`.
+  These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, `OptimizationResult`, the constrained evidence records `ConstraintLinearization` and `StationarityEvidence`, the simplex evidence records, and the stop-rule state `ConvergenceState`.
 - [`program_models.py`](src/designoptpy/point/program_models.py) and [`coefficients.py`](src/designoptpy/point/coefficients.py) define LP and QP models and coefficient recovery.
 - [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions` and `verify_constrained_stationarity`.

@@ -210,8 +210,9 @@ This distribution provides point optimization: the search for one best design. I
   objective row and the inequality rows that produced the step (zero columns for fixed coordinates; None when every coordinate is fixed).
   Before, the records kept only the asymptotes, move bounds, and subproblem. Results, counts, and statuses do not change.
 - The `history_limit` of `SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, and `PenaltyOptions` accepts `0`,
-  which keeps no record. Before, only a positive cap was valid. The methods now count completed iterations themselves and pass the
-  record of each iteration to `stop_callback`, so `n_iterations` and the callback do not depend on the history. Results, counts, and statuses do not change.
+  which keeps no record. Before, only a positive cap was valid. SLP, SQP, MMA, and the penalty methods now count completed iterations
+  themselves and pass the record of each iteration to `stop_callback`, as the augmented Lagrangian already did, so `n_iterations` and the
+  callback do not depend on the history. Results, counts, and statuses do not change.
 - `SlpOptions`, `SqpOptions`, and `MmaOptions` gain `retain_evaluations` (default True): each record's `evaluation` holds the
   `ObjectiveEvaluation` of its point from the objective call that produced `objective_value`, at no extra row. Before, `evaluation` was always None.
   Results, counts, and statuses do not change.
