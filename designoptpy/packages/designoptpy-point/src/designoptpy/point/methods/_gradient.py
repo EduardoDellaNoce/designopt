@@ -38,11 +38,19 @@ from typing import Protocol
 
 import numpy as np
 
+from numpy.typing import ArrayLike
+
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.point.differentiation import (
     FirstDerivativeStencil,
-    finite_difference_gradient,
-    finite_difference_jacobian,
+    _general_stencil_derivative,
+    _gradient_sweep,
+    _jacobian_sweep,
+    _require_finite_gradient,
+    _require_finite_hessian,
+    _second_order_sweep,
+    _sweep_callback,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import GoldenSectionOptions
@@ -347,7 +355,7 @@ def _projected_gradient(
 def _gradient(
     objective: Callable[[FloatArray], float],
     point: FloatArray,
-    relative_step: float | FloatArray,
+    step: float | FloatArray,
     gradient_function: GradientFunction | None,
     bounds: Bounds,
     *,
@@ -355,7 +363,11 @@ def _gradient(
     typical_x: float | FloatArray = 1.0,
     objective_rows: Callable[[FloatArray], FloatArray] | None = None,
     stencil: FirstDerivativeStencil = "three-point",
-) -> FloatArray:
+    relative_points: tuple[int, ...] | None = None,
+    use_relative_step_size: bool = True,
+    evaluation_batch_size: int | None = 1,
+    retain_record: bool = False,
+) -> tuple[FloatArray, DerivativeResult | None]:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
     The function uses bound-aware finite differences unless a gradient callback is supplied. It
@@ -367,15 +379,20 @@ def _gradient(
     callback at ``point``. For a deterministic objective the gradient is unchanged; the run
     saves one objective row per gradient.
 
+    Without ``relative_points`` the gradient uses the nominal three-point or two-point stencil of
+    :mod:`designoptpy.point.differentiation`. With ``relative_points`` it uses the general stencil
+    of :func:`designoptpy.core.numdiff.gradient` with the same step, step mode, ``typical_x``,
+    bounds, known value, and row cap.
+
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
         Scalar function of one design vector.
     point : FloatArray
         Design vector inside ``bounds``, shape ``(n_variables,)``.
-    relative_step : float | FloatArray
-        Finite positive relative step of the built-in finite differences, one scalar or one
-        value per variable.
+    step : float | FloatArray
+        Finite positive step of the built-in finite differences, one scalar or one value per
+        variable: relative, or absolute with ``use_relative_step_size=False``.
     gradient_function : GradientFunction | None
         Optional ``(scalar, point) -> gradient`` callback that replaces finite differences.
     bounds : Bounds
@@ -388,44 +405,190 @@ def _gradient(
         ``max(|x_i|, typical_x_i)``; default ``1.0``.
     objective_rows : Callable[[FloatArray], FloatArray] | None
         Batch form of ``objective``: design rows, shape ``(n_rows, n_variables)``, to one value
-        per row, for example ``ObjectiveEvaluator.values``. When supplied, the finite
-        differences evaluate all probe designs in one call (the ``batch_derivative_probes``
-        option of the solvers). None (default) evaluates one probe per ``objective`` call. A
-        ``gradient_function`` replaces both.
+        per row, for example ``ObjectiveEvaluator.values``. The finite differences use it for
+        every ``evaluation_batch_size`` other than ``1`` and for general stencils. None is
+        allowed only with ``evaluation_batch_size=1`` and without ``relative_points``. A
+        ``gradient_function`` replaces both callbacks.
     stencil : {"three-point", "two-point"}
-        Finite-difference stencil, the ``first_derivative_stencil`` option of the solvers;
-        default ``"three-point"``. Final stationarity checks keep the default.
+        Nominal finite-difference stencil, the ``first_derivative_stencil`` option of the
+        solvers; default ``"three-point"``. Final stationarity checks keep the default.
+    relative_points : tuple[int, ...] | None
+        Offsets of a general stencil, or None (default) for the nominal stencil.
+    use_relative_step_size : bool
+        True (default) scales ``step`` by ``max(|x_i|, typical_x_i)``; False uses it as the
+        absolute step.
+    evaluation_batch_size : int | None
+        Largest number of probe rows in one objective call: ``1`` (default) evaluates one probe
+        per ``objective`` call, None sends the sweep in one ``objective_rows`` call, and ``k``
+        cuts it into calls of at most ``k`` rows.
+    retain_record : bool
+        True also returns the finite-difference record of the gradient.
 
     Returns
     -------
-    ndarray of shape (n_variables,)
+    gradient : ndarray of shape (n_variables,)
         Finite gradient of ``objective`` at ``point``.
+    record : DerivativeResult | None
+        Finite-difference record with ``retain_record``; None without it or when
+        ``gradient_function`` supplied the gradient.
 
     Raises
     ------
     ValueError
         The callback or the stencil returns a value that is not one finite real number per
-        variable.
+        variable, or the core function rejects a general stencil.
     """
 
-    value = (
-        finite_difference_gradient(
-            objective if objective_rows is None else objective_rows,
+    record: DerivativeResult | None = None
+    if gradient_function is not None:
+        value: ArrayLike = gradient_function(objective, point.copy())
+    elif relative_points is not None:
+        if objective_rows is None:
+            raise ValueError("a row evaluator is required for a general stencil.")
+        result = _general_stencil_derivative(
+            objective_rows,
             point,
-            relative_step=relative_step,
+            order=1,
+            relative_points=relative_points,
+            base_step=step,
+            typical_x=typical_x,
+            use_relative_step_size=use_relative_step_size,
+            bounds=bounds,
+            value_at_point=value_at_point,
+            output_width=1,
+            evaluation_batch_size=evaluation_batch_size,
+            retain_record=retain_record,
+        )
+        value = result.values[0, 0]
+        record = result if retain_record else None
+    else:
+        callback, batched = _sweep_callback(objective, objective_rows, evaluation_batch_size)
+        value, record = _gradient_sweep(
+            callback,
+            point,
+            base_step=step,
             typical_x=typical_x,
             bounds=bounds,
             value_at_point=value_at_point,
-            batched=objective_rows is not None,
+            batched=batched,
             stencil=stencil,
+            use_relative_step_size=use_relative_step_size,
+            retain_record=retain_record,
         )
-        if gradient_function is None
-        else gradient_function(objective, point.copy())
-    )
     gradient = as_float_array(value, name="gradient_function").reshape(-1)
     if gradient.shape != point.shape or not np.all(np.isfinite(gradient)):
         raise ValueError("gradient_function must return one finite value per variable.")
-    return gradient
+    return gradient, record
+
+
+def _objective_hessian(
+    objective: Callable[[FloatArray], float],
+    objective_rows: Callable[[FloatArray], FloatArray],
+    point: FloatArray,
+    step: float | FloatArray,
+    bounds: Bounds,
+    *,
+    value_at_point: float | None,
+    typical_x: float | FloatArray,
+    relative_points: tuple[int, ...] | None,
+    use_relative_step_size: bool,
+    evaluation_batch_size: int | None,
+    two_probe_mixed: bool,
+    with_gradient: bool,
+    retain_record: bool,
+) -> tuple[FloatArray | None, FloatArray, DerivativeResult | None]:
+    """Estimate the Hessian of a scalar objective, and its gradient from the same stencil.
+
+    Without ``relative_points`` the function runs the nominal Hessian sweep of
+    :func:`~designoptpy.point.differentiation.finite_difference_hessian`. With
+    ``relative_points`` it runs :func:`designoptpy.core.numdiff.hessian` with the same step,
+    step mode, ``typical_x``, bounds, known value, and row cap. The diagonal probes of either
+    stencil also give the gradient, so ``with_gradient`` returns it without more rows.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Scalar function of one design vector.
+    objective_rows : Callable[[FloatArray], FloatArray]
+        Batch form of ``objective``: design rows to one value per row.
+    point : FloatArray
+        Design vector inside ``bounds``, shape ``(n_variables,)``.
+    step : float | FloatArray
+        Positive finite step, one scalar or one value per variable: relative, or absolute with
+        ``use_relative_step_size=False``.
+    bounds : Bounds
+        Design box; every probe stays inside it.
+    value_at_point : float | None
+        Known ``objective(point)``, or None to evaluate it.
+    typical_x : float | FloatArray
+        Positive typical magnitude of the relative steps.
+    relative_points : tuple[int, ...] | None
+        Offsets of a general stencil, or None for the nominal stencil.
+    use_relative_step_size : bool
+        True scales ``step`` by ``max(|x_i|, typical_x_i)``; False uses it as is.
+    evaluation_batch_size : int | None
+        Largest number of probe rows in one objective call; see :func:`_gradient`.
+    two_probe_mixed : bool
+        True uses the two-probe mixed formula of the nominal stencil.
+    with_gradient : bool
+        True checks and returns the gradient of the stencil.
+    retain_record : bool
+        True also returns the finite-difference record of the Hessian.
+
+    Returns
+    -------
+    gradient : FloatArray | None
+        Finite gradient of the stencil, shape ``(n_variables,)``, with ``with_gradient``;
+        otherwise None.
+    hessian : FloatArray
+        Finite symmetric Hessian, shape ``(n_variables, n_variables)``.
+    record : DerivativeResult | None
+        Finite-difference record with ``retain_record``, otherwise None.
+
+    Raises
+    ------
+    ValueError
+        A derivative is not finite, or the stencil is outside the supported domain.
+    """
+    if relative_points is not None:
+        result = _general_stencil_derivative(
+            objective_rows,
+            point,
+            order=2,
+            relative_points=relative_points,
+            base_step=step,
+            typical_x=typical_x,
+            use_relative_step_size=use_relative_step_size,
+            bounds=bounds,
+            value_at_point=value_at_point,
+            output_width=1,
+            evaluation_batch_size=evaluation_batch_size,
+            retain_record=retain_record,
+        )
+        assert result.gradient_values is not None
+        gradient = np.array(result.gradient_values[0, 0], dtype=np.float64)
+        return (
+            gradient if with_gradient else None,
+            np.array(result.values[0, 0], dtype=np.float64),
+            result if retain_record else None,
+        )
+    callback, batched = _sweep_callback(objective, objective_rows, evaluation_batch_size)
+    gradient, hessian, record = _second_order_sweep(
+        callback,
+        point,
+        step,
+        typical_x,
+        bounds,
+        value_at_point,
+        batched=batched,
+        two_probe_mixed=two_probe_mixed,
+        use_relative_step_size=use_relative_step_size,
+        retain_record=retain_record,
+    )
+    if with_gradient:
+        _require_finite_gradient(gradient)
+    _require_finite_hessian(hessian)
+    return gradient if with_gradient else None, hessian, record
 
 
 def _has_converged(
@@ -612,9 +775,11 @@ def _gradient_difference_hessian(
     point: FloatArray,
     gradient: FloatArray,
     gradient_function: GradientFunction,
-    relative_step: float | FloatArray,
+    step: float | FloatArray,
     typical_x: float | FloatArray,
     bounds: Bounds,
+    *,
+    use_relative_step_size: bool = True,
 ) -> tuple[FloatArray, int]:
     """Approximate the Hessian by bound-aware differences of a supplied gradient.
 
@@ -635,10 +800,13 @@ def _gradient_difference_hessian(
         Gradient at ``point``, the base value of the stencil.
     gradient_function : GradientFunction
         Analytic ``(scalar, point) -> gradient`` callback.
-    relative_step, typical_x : float | FloatArray
+    step, typical_x : float | FloatArray
         Step controls of the differences, one scalar or one value per variable.
     bounds : Bounds
         Design box; every probe stays inside it.
+    use_relative_step_size : bool
+        True (default) scales ``step`` by ``max(|x_i|, typical_x_i)``; False uses it as the
+        absolute step.
 
     Returns
     -------
@@ -669,15 +837,19 @@ def _gradient_difference_hessian(
         """
         nonlocal calls
         calls += 1
-        return _gradient(objective, design, relative_step, gradient_function, bounds)
+        return _gradient(objective, design, step, gradient_function, bounds)[0]
 
-    jacobian = finite_difference_jacobian(
+    jacobian, _ = _jacobian_sweep(
         probe_gradient,
         point,
-        relative_step=relative_step,
+        base_step=step,
         typical_x=typical_x,
         bounds=bounds,
         value_at_point=gradient,
+        batched=False,
+        stencil="three-point",
+        use_relative_step_size=use_relative_step_size,
+        retain_record=False,
     )
     return 0.5 * jacobian + 0.5 * jacobian.T, calls
 

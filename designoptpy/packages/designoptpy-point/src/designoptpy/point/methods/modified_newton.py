@@ -359,7 +359,7 @@ def modified_newton(
                 )
                 hessian_evaluations += 1
             else:
-                gradient = _gradient(
+                gradient, _ = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -367,8 +367,11 @@ def modified_newton(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
-                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    objective_rows=evaluator.values,
                     stencil=options.first_derivative_stencil,
+                    relative_points=options.gradient_relative_points,
+                    use_relative_step_size=options.use_relative_step_size,
+                    evaluation_batch_size=options.evaluation_batch_size,
                 )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.

@@ -71,7 +71,13 @@ import numpy as np
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
-from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, FirstDerivativeStencil
+from designoptpy.point.differentiation import (
+    DEFAULT_GRADIENT_STEP,
+    FirstDerivativeStencil,
+    _evaluation_batch_size,
+    _positive_coordinate_control,
+    _relative_points,
+)
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods._gradient import (
@@ -86,7 +92,6 @@ from designoptpy.point.methods._gradient import (
     _single_initial_point,
     _TrialRecorder,
 )
-from designoptpy.point.options import _positive_coordinate_control
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
@@ -137,7 +142,12 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     typical_x : float | FloatArray
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
-        step scale where ``|x_i|`` is smaller.
+        step scale where ``|x_i|`` is smaller. Only relative steps use it.
+    use_relative_step_size : bool
+        True (default) scales each finite-difference step by ``max(|x_i|, typical_x[i])``. False
+        uses the steps as absolute steps at every design, for every finite-difference derivative
+        of the solver. Tradeoff: an absolute step can round away at a large coordinate; the
+        stencil check then raises ValueError.
     first_derivative_stencil : {"three-point", "two-point"}
         Stencil of the finite-difference gradient; default ``"three-point"``.
         ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
@@ -147,13 +157,22 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
         test then uses the less accurate derivative, so iterates, counts, and statuses near a
         tolerance can change.
-    batch_derivative_probes : bool
-        False (default) evaluates each finite-difference probe of the gradient in its own
-        objective call. True sends all probe designs of one sweep to the objective in
-        one call, with the same derivative for an objective that treats its rows independently.
-        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a whole sweep is admitted
-        or denied by an evaluation budget, the batch counts fall, and an objective that accepts
-        only one design per call fails.
+    gradient_relative_points : tuple[int, ...] | None
+        None (default) keeps the nominal stencil of ``first_derivative_stencil``. A tuple of at
+        least two distinct integers selects a general stencil of
+        :func:`designoptpy.core.numdiff.gradient` with ``gradient_step``,
+        ``use_relative_step_size``, ``typical_x``, ``evaluation_batch_size``, the problem bounds,
+        and the current objective value. It raises ValueError with
+        ``first_derivative_stencil="two-point"``. Tradeoff: more rows per gradient; set the step
+        to match the stencil (see :class:`designoptpy.point.LocalOptions`).
+    evaluation_batch_size : int | None
+        Largest number of finite-difference probe rows in one objective call; default ``1``,
+        one design row per call. None sends all probe designs of one sweep to the objective in
+        one call; an integer ``k >= 2`` cuts each sweep into consecutive calls of at most ``k``
+        rows. The derivative is the same for an objective that treats its rows independently.
+        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a large call is admitted
+        or denied as a whole by an evaluation budget, the batch counts fall, and an objective
+        that accepts only one design per call needs ``1``.
     curvature_tolerance : float
         The solver stores a pair only if ``s.T y > tolerance * ||s|| * ||y||``. The value lies in
         ``[0, 1)``, because the ratio is the cosine of the angle between s and y.
@@ -203,8 +222,10 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     typical_x: float | FloatArray = 1.0
+    use_relative_step_size: bool = True
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
-    batch_derivative_probes: bool = False
+    gradient_relative_points: tuple[int, ...] | None = None
+    evaluation_batch_size: int | None = 1
     curvature_tolerance: float = 1e-10
     sufficient_decrease_fraction: float = 1e-4
     step_contraction_factor: float = 0.5
@@ -261,7 +282,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
         for name in (
-            "batch_derivative_probes",
+            "use_relative_step_size",
             "adaptive_initial_step",
             "retain_derivatives",
             "retain_line_search",
@@ -271,6 +292,18 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
                 raise TypeError(f"{name} must be a boolean.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):
             raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        object.__setattr__(
+            self,
+            "gradient_relative_points",
+            _relative_points(self.gradient_relative_points, "gradient_relative_points", 2),
+        )
+        object.__setattr__(
+            self, "evaluation_batch_size", _evaluation_batch_size(self.evaluation_batch_size)
+        )
+        if self.gradient_relative_points is not None and self.first_derivative_stencil == "two-point":
+            raise ValueError(
+                'gradient_relative_points conflicts with first_derivative_stencil="two-point".'
+            )
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -426,7 +459,7 @@ def limited_memory_bfgs(
             # Differentiate at the initial design. Later iterations reuse the gradient that
             # the previous accepted step computed.
             if gradient is None:
-                gradient = _gradient(
+                gradient, _ = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -434,8 +467,11 @@ def limited_memory_bfgs(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
-                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    objective_rows=evaluator.values,
                     stencil=options.first_derivative_stencil,
+                    relative_points=options.gradient_relative_points,
+                    use_relative_step_size=options.use_relative_step_size,
+                    evaluation_batch_size=options.evaluation_batch_size,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -550,7 +586,7 @@ def limited_memory_bfgs(
             else:
                 next_value, next_record = trials.value_at(next_point)
                 try:
-                    next_gradient = _gradient(
+                    next_gradient, _ = _gradient(
                         evaluator.scalar,
                         next_point,
                         options.gradient_step,
@@ -558,10 +594,11 @@ def limited_memory_bfgs(
                         problem.bounds,
                         value_at_point=next_value,
                         typical_x=options.typical_x,
-                        objective_rows=evaluator.values
-                        if options.batch_derivative_probes
-                        else None,
+                        objective_rows=evaluator.values,
                         stencil=options.first_derivative_stencil,
+                        relative_points=options.gradient_relative_points,
+                        use_relative_step_size=options.use_relative_step_size,
+                        evaluation_batch_size=options.evaluation_batch_size,
                     )
                     gradient_count += 1
                 except EvaluationBudgetExceededError as error:
