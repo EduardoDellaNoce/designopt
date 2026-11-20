@@ -290,6 +290,10 @@ Bounds in `trust_region`:
 Shared behavior:
 
 - When the evaluation budget denies a callback batch, both methods return the last accepted design with `MAX_EVALUATIONS`.
+- Both methods evaluate the gradient right after an accepted step, so `projected_gradient_norm` also has a value after `MAX_ITERATIONS`.
+  `limited_memory_bfgs` also reports it after `STOPPED`; `trust_region` stops before that gradient, so a stop after an accepted trial gives `None`.
+- `trust_region` returns `TrustRegionResult`. Its `final_radius` is the radius of the next trial: `initial_radius` when no trial completed, else `next_trust_radius` of the last completed trial, also after `STOPPED` and after the radius fell below `minimum_radius`.
+  `return_best_feasible=True` keeps it, because it describes the solver run.
 - Direction normalization scales components before it computes their norm. This prevents finite tiny or large gradients from disappearing through norm arithmetic.
 - If an accepted step cannot change the represented coordinates, steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS return `NO_REPRESENTABLE_PROGRESS`.
 - A zero projected gradient at an exact stationary or bounded minimum remains a successful stop.
@@ -1554,6 +1558,13 @@ A method whose own convergence test is a stall test reports that test as `CONVER
 - `sequential_quadratic_programming`: the quadratic subproblem was infeasible, the merit line search rejected its step, or a zero step did not converge.
 - `bayesian_optimization`: the acquisition returned no unevaluated design. That iteration counts in `n_iterations` and keeps a record without evaluated points.
 - `scipy_minimize` with SLSQP: SciPy exit mode 8, a positive directional derivative in its line search.
+
+Final-design diagnostics of the local derivative methods do not depend on history retention:
+
+- `GradientOptimizationResult.projected_gradient_norm` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, `limited_memory_bfgs`, `trust_region`) and `LeastSquaresResult.gradient_norm` (`gauss_newton`, `levenberg_marquardt`) hold the infinity norm of the projected gradient at the returned design, the stationarity measure.
+  They are `None` when the solver computed no gradient at exactly that design, for example after `MAX_ITERATIONS` that follows a moving step, or after a denied initial evaluation.
+  `CONVERGED` and `STALLED` always have a value. `return_best_feasible=True` sets the field of a selected earlier design to `None`.
+- `trust_region` returns a `TrustRegionResult` with `final_radius`, the radius of the next trial (see [Trust region and limited-memory BFGS](#trust-region-and-limited-memory-bfgs)).
 
 `scipy_minimize` translates the numeric SciPy status code of each method, not its message text.
 A SciPy work limit gives `MAX_ITERATIONS` or `MAX_EVALUATIONS`, so `budget_exhausted` is `True`:

@@ -325,6 +325,8 @@ def gauss_newton(
     message = "Maximum iterations reached."
     completed_iterations = 0
     stationarity_scale: float | None = None
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stagnant = False
     try:
         residuals = evaluator.residual(current)
@@ -343,6 +345,7 @@ def gauss_newton(
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, blocked = _projected_gradient(gradient, current, bounds)
             gradient_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            final_norm = gradient_norm
             if stationarity_scale is None:
                 stationarity_scale = max(1.0, gradient_norm)
             if gradient_norm <= options.gradient_tolerance * stationarity_scale:
@@ -423,6 +426,8 @@ def gauss_newton(
                 1.0 + np.linalg.norm(current)
             )
             current, residuals, current_value = endpoint, endpoint_residuals, endpoint_value
+            if accepted and not unchanged:
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
                 break
@@ -456,4 +461,5 @@ def gauss_newton(
         counts=evaluator.counts(),
         history=tuple(history),
         elapsed_seconds=perf_counter() - started,
+        gradient_norm=final_norm,
     )

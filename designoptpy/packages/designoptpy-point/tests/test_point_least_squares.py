@@ -1217,3 +1217,60 @@ def test_residual_retain_derivatives_drops_only_the_record_matrices(
         assert np.array_equal(full_record.residuals, lean_record.residuals)
         assert lean_record.jacobian.shape == (0, 0)
         assert lean_record.gradient.size == lean_record.search_direction.size == 0
+
+
+def _scaled_offset_residuals() -> LeastSquaresProblem:
+    """Return the residuals ``[x0 - 1, 2 (x1 + 1)]`` without bounds, from the origin.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    LeastSquaresProblem
+        Linear residual problem with the zero-residual solution ``(1, -1)``.
+    """
+    return LeastSquaresProblem(
+        residual=lambda x: np.column_stack((x[:, 0] - 1.0, 2.0 * (x[:, 1] + 1.0))),
+        initial_design=[0.0, 0.0],
+    )
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_least_squares_gradient_norm_is_unavailable_after_an_unlinearized_move(
+    solver: LeastSquaresSolver,
+    options_type: type[GaussNewtonOptions] | type[LevenbergMarquardtOptions],
+) -> None:
+    """The final gradient norm belongs to the returned design or is unavailable.
+
+    Parameters
+    ----------
+    solver : LeastSquaresSolver
+        Gauss-Newton or Levenberg-Marquardt.
+    options_type : type[GaussNewtonOptions] | type[LevenbergMarquardtOptions]
+        Options record of ``solver``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A converged run tested the projected gradient of ``J.T @ r`` at its returned design, so the
+    norm is known. One permitted iteration with ``gradient_tolerance=0`` accepts a moving step
+    and ends with MAX_ITERATIONS without a new Jacobian, so the norm of the new design is
+    unknown.
+
+    Regression: a stale least-squares norm.
+    """
+    problem = _scaled_offset_residuals()
+    converged = solver(problem)
+    assert converged.status is OptimizationStatus.CONVERGED
+    assert converged.gradient_norm is not None
+    moved = solver(problem, options=options_type(max_iterations=1, gradient_tolerance=0.0))
+    assert moved.status is OptimizationStatus.MAX_ITERATIONS
+    assert not np.array_equal(moved.point, problem.initial_design)
+    assert moved.gradient_norm is None

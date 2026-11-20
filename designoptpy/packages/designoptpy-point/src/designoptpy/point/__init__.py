@@ -175,6 +175,7 @@ from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.methods.trust_region import (
     TrustRegionIteration,
     TrustRegionOptions,
+    TrustRegionResult,
     trust_region,
 )
 from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
@@ -307,6 +308,7 @@ __all__ = [
     "SurrogateModel",
     "TrustRegionIteration",
     "TrustRegionOptions",
+    "TrustRegionResult",
     "absolute_move_limits",
     "arithmetic_crossover",
     "augmented_lagrangian",

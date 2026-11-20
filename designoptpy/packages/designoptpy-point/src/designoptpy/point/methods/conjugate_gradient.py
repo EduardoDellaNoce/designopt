@@ -287,6 +287,8 @@ def conjugate_gradient(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stagnant = False
     # Accepted step and slope of the previous iteration, for the adaptive first trial.
     previous_trial: tuple[float, float] | None = None
@@ -313,6 +315,7 @@ def conjugate_gradient(
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, blocked = _projected_gradient(gradient, current, problem.bounds)
             stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            final_norm = stationarity
             if stationarity_scale is None:
                 stationarity_scale = max(1.0, stationarity)
             threshold = options.gradient_tolerance * stationarity_scale
@@ -431,6 +434,8 @@ def conjugate_gradient(
             previous_blocked = blocked
             previous_direction = recurrence_direction
             current, current_value, current_record = next_point, next_value, next_record
+            if not unchanged:
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
@@ -463,4 +468,5 @@ def conjugate_gradient(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        projected_gradient_norm=final_norm,
     )

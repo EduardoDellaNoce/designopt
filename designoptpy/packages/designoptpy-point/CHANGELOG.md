@@ -255,6 +255,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, such an input with zero curvature `y @ s` raised `ZeroDivisionError`, and with a nonzero curvature the update ran and the finiteness check decided the flag, so the update was often applied.
   Now the update is skipped with `skip_reason="curvature"` and `applied=False`, or with `"no-change"` for a zero step, because the relative guard cannot be evaluated.
   The norms and the curvature are computed without overflow warnings. Ordinary magnitudes give the same matrices and flags as before.
+- New result fields `GradientOptimizationResult.projected_gradient_norm` and `LeastSquaresResult.gradient_norm` (default `None`).
+  Before, the final stationarity measure existed only in messages and retained records.
+  Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory BFGS, trust region, Gauss-Newton, and Levenberg-Marquardt now report the infinity norm of the projected gradient at the returned design,
+  or `None` when they computed no gradient at exactly that design (for example `MAX_ITERATIONS` after a moving step). The value does not depend on history retention.
+  `solve(..., return_best_feasible=True)` sets `projected_gradient_norm` to `None` when it selects another design. No existing value changes.
+- New result type `TrustRegionResult` (a `GradientOptimizationResult`) with `final_radius`, returned by `trust_region`.
+  Before, the radius existed only in retained `TrustRegionIteration` records, so a thinned history or `max_iterations=0` lost it.
+  `final_radius` is the radius of the next trial: `initial_radius` without a completed trial, else `next_trust_radius` of the last completed trial, also after `STOPPED`.
 - New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.

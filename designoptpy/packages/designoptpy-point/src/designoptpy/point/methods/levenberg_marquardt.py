@@ -281,6 +281,8 @@ def levenberg_marquardt(
     gradient = np.zeros(current.size)
     blocked = np.zeros(current.size, dtype=bool)
     gradient_norm = np.inf
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stationarity_scale: float | None = None
     stagnant = False
     try:
@@ -300,6 +302,7 @@ def levenberg_marquardt(
                     break
                 projected_gradient, blocked = _projected_gradient(gradient, current, bounds)
                 gradient_norm = float(np.linalg.norm(projected_gradient, ord=np.inf))
+                final_norm = gradient_norm
                 if stationarity_scale is None:
                     stationarity_scale = max(1.0, gradient_norm)
             jacobian = linearized_jacobian
@@ -397,6 +400,7 @@ def levenberg_marquardt(
                 residuals = trial_residuals
                 linearized_jacobian = None
                 factorization = None
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
                 break
@@ -428,6 +432,7 @@ def levenberg_marquardt(
         counts=evaluator.counts(),
         history=tuple(history),
         elapsed_seconds=perf_counter() - started,
+        gradient_norm=final_norm,
     )
 
 

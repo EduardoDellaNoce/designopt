@@ -327,6 +327,8 @@ def modified_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
+    # Projected-gradient norm at the current design; None after a move without a new gradient.
+    final_norm: float | None = None
     stagnant = False
     # With equal steps and no callbacks, the Hessian stencil also supplies the gradient. Its
     # diagonal probes give the three-point gradient, so a two-point gradient needs its own sweep.
@@ -374,6 +376,7 @@ def modified_newton(
             # Converge at first-order stationarity: a small projected gradient.
             projected_gradient, blocked = _projected_gradient(gradient, current, problem.bounds)
             stationarity = float(np.linalg.norm(projected_gradient, ord=np.inf))
+            final_norm = stationarity
             if stationarity_scale is None:
                 stationarity_scale = max(1.0, stationarity)
             threshold = options.gradient_tolerance * stationarity_scale
@@ -505,6 +508,8 @@ def modified_newton(
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
             current, current_value, current_record = next_point, next_value, next_record
+            if not unchanged:
+                final_norm = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
@@ -538,4 +543,5 @@ def modified_newton(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
+        projected_gradient_norm=final_norm,
     )

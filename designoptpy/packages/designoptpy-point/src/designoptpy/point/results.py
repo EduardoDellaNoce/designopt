@@ -850,7 +850,27 @@ class GradientOptimizationResult(OptimizationResult):
     The result uses the common result fields for a local method that computes first or second
     derivatives. Its gradient transition history explains movements from pre-step designs to
     accepted endpoints.
+
+    Attributes
+    ----------
+    projected_gradient_norm : float | None
+        Infinity norm of the projected gradient at the returned design ``point``: the gradient
+        of the solver scalar with each blocked component set to zero, the quantity of the
+        stationarity test. None when the solver did not compute a gradient at exactly that
+        design. The solver sets it after every gradient evaluation at its current design and
+        clears it when an accepted step moves the design. So CONVERGED and STALLED always have a
+        value; MAX_ITERATIONS after a moving last step has none; NO_FEASIBLE_STEP and
+        NO_REPRESENTABLE_PROGRESS keep the value of the unchanged design; STOPPED and a budget
+        denial keep it only when the design did not move after the last gradient; a denied
+        initial evaluation, or ``max_iterations=0``, has none. Limited-memory BFGS evaluates the
+        gradient right after each accepted step, so it also reports the norm after
+        MAX_ITERATIONS and STOPPED. Trust region does so after an accepted trial unless the stop
+        callback ends the run first, so it reports the norm after MAX_ITERATIONS. It does not
+        depend on history retention. ``solve(..., return_best_feasible=True)`` sets it to None
+        when it returns another design than the solver's.
     """
+
+    projected_gradient_norm: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

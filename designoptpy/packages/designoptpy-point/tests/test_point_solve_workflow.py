@@ -57,7 +57,12 @@ from designoptpy.point.adapters import ScipyDifferentialEvolutionOptions, ScipyM
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.problem import Bounds, EvaluationBudget
-from designoptpy.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
+from designoptpy.point.results import (
+    EvaluationCounts,
+    GradientOptimizationResult,
+    OptimizationResult,
+    OptimizationStatus,
+)
 from designoptpy.point.workflow_dispatch import SolverSpec
 from designoptpy.point.workflow_logging import ObjectiveLog
 
@@ -1112,6 +1117,43 @@ def test_best_feasible_selection_status_describes_the_returned_design(
     assert not selected.success
     assert selected.feasible
     np.testing.assert_allclose(selected.point, [0.0], atol=1e-12)
+
+
+def test_best_feasible_selection_clears_the_final_gradient_norm() -> None:
+    """A selected feasible design does not inherit the gradient norm of the solver design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The merit ``(x - 2)**2 + 2 max(0, x - 1)**2`` of the penalty policy has its minimum at
+    ``x = 4/3``, which violates ``x - 1 <= 0``. Steepest descent converges there with a known
+    projected-gradient norm, so the workflow selects the feasible start ``x = 0``. The solver
+    computed no gradient norm that belongs to the start as the returned design.
+
+    Regression: the norm of another design is reported.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 2.0) ** 2,
+        initial_design=[0.0],
+        lower=[-5.0],
+        upper=[5.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, :1] - 1.0),
+    )
+    options = LocalOptions(evaluation=EvaluationOptions(penalty_constant=0.5))
+    solver_result = solve(problem, "steepest-descent", options=options)
+    assert isinstance(solver_result, GradientOptimizationResult)
+    assert solver_result.projected_gradient_norm is not None
+    selected = solve(problem, "steepest-descent", options=options, return_best_feasible=True)
+    assert isinstance(selected, GradientOptimizationResult)
+    assert selected.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
+    np.testing.assert_array_equal(selected.point, [0.0])
+    assert selected.projected_gradient_norm is None
 
 
 def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:

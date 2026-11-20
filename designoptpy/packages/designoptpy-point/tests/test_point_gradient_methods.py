@@ -1926,3 +1926,52 @@ def test_relative_objective_tolerance_two_stops_after_the_first_step() -> None:
     assert default_slp.n_iterations == 7 and default_slp.success
     assert relative_slp.n_iterations == 1
     assert relative_slp.success is False
+
+
+def test_final_projected_gradient_norm_belongs_to_the_returned_design() -> None:
+    """The final projected-gradient norm is reported only for the returned design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Steepest descent on ``(x - 1)**2`` converges, so its last gradient belongs to the returned
+    design and its norm passes the stationarity test. With one permitted iteration and
+    ``objective_tolerance=0`` the run on ``(x0 - 1)**2 + 10 (x1 + 2)**2`` ends with
+    MAX_ITERATIONS after a moving step and no new gradient, so the norm is unavailable. Thin
+    history and no retained derivatives or line searches give the same norm as the default run.
+
+    Regression: a stale norm reported for a moved design, or a norm that depends on retention.
+    """
+    one_variable = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2, initial_design=[0.0], lower=[-2.0], upper=[2.0]
+    )
+    converged = steepest_descent(one_variable)
+    assert converged.status is OptimizationStatus.CONVERGED
+    assert converged.projected_gradient_norm is not None
+    assert converged.projected_gradient_norm <= 1e-6
+
+    two_variables = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 10.0 * (x[:, 1] + 2.0) ** 2,
+        initial_design=[0.0, 0.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+    moved = steepest_descent(
+        two_variables, options=LocalOptions(max_iterations=1, objective_tolerance=0.0)
+    )
+    assert moved.status is OptimizationStatus.MAX_ITERATIONS
+    assert moved.projected_gradient_norm is None
+
+    default = steepest_descent(two_variables)
+    lean = steepest_descent(
+        two_variables,
+        options=LocalOptions(history_limit=1, retain_derivatives=False, retain_line_search=False),
+    )
+    assert default.projected_gradient_norm is not None
+    assert lean.projected_gradient_norm == default.projected_gradient_norm
