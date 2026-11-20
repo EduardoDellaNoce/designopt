@@ -1,0 +1,157 @@
+{
+  "description": "Merit of one design row under the default policy functions of the objective evaluator. Each case gives the raw objective columns, the inequality residuals c (feasible when c <= 0), the equality residuals h, and the evaluation options. 'expected' holds the record of evaluate: the scalarized objective (row sum of the columns), the merit, and the three penalty and barrier totals before scaling by penalty_constant. 'values_merit' is the merit of values, which skips the penalty and barrier policies at penalty_constant 0; the merit is the same. A null inequality_barrier selects the squared inequality penalty. Tolerance: relative 1e-14, absolute 1e-15.",
+  "cases": [
+    {
+      "name": "lagrange-weights-and-penalties",
+      "point": [
+        0.25
+      ],
+      "base_objectives": [
+        3.0
+      ],
+      "inequality": [
+        0.5,
+        -1.0
+      ],
+      "equality": [
+        2.0
+      ],
+      "options": {
+        "penalty_constant": 0.5,
+        "inequality_lagrange": [
+          0.1,
+          0.2
+        ],
+        "equality_lagrange": [
+          -0.3
+        ],
+        "inequality_merit_weight": [
+          1.0
+        ],
+        "equality_merit_weight": [
+          0.5
+        ],
+        "inequality_barrier": null
+      },
+      "expected": {
+        "unconstrained_objective": 3.0,
+        "objective": 12.25,
+        "inequality_penalty": 0.25,
+        "equality_penalty": 4.0,
+        "barrier": 0.0,
+        "values_merit": 12.25
+      }
+    },
+    {
+      "name": "two-columns-without-constraints",
+      "point": [
+        0.25
+      ],
+      "base_objectives": [
+        1.0,
+        2.0
+      ],
+      "inequality": [],
+      "equality": [],
+      "options": {
+        "penalty_constant": 0.0,
+        "inequality_lagrange": [
+          0.0
+        ],
+        "equality_lagrange": [
+          0.0
+        ],
+        "inequality_merit_weight": [
+          0.0
+        ],
+        "equality_merit_weight": [
+          0.0
+        ],
+        "inequality_barrier": null
+      },
+      "expected": {
+        "unconstrained_objective": 3.0,
+        "objective": 3.0,
+        "inequality_penalty": 0.0,
+        "equality_penalty": 0.0,
+        "barrier": 0.0,
+        "values_merit": 3.0
+      }
+    },
+    {
+      "name": "logarithmic-barrier",
+      "point": [
+        0.25
+      ],
+      "base_objectives": [
+        1.0
+      ],
+      "inequality": [
+        -0.5,
+        -1.0
+      ],
+      "equality": [],
+      "options": {
+        "penalty_constant": 2.0,
+        "inequality_lagrange": [
+          0.0
+        ],
+        "equality_lagrange": [
+          0.0
+        ],
+        "inequality_merit_weight": [
+          0.0
+        ],
+        "equality_merit_weight": [
+          0.0
+        ],
+        "inequality_barrier": "logarithmic_barrier"
+      },
+      "expected": {
+        "unconstrained_objective": 1.0,
+        "objective": 2.386294361119891,
+        "inequality_penalty": 0.0,
+        "equality_penalty": 0.0,
+        "barrier": 0.6931471805599453,
+        "values_merit": 2.386294361119891
+      }
+    },
+    {
+      "name": "records-run-a-disabled-penalty",
+      "point": [
+        0.25
+      ],
+      "base_objectives": [
+        1.0
+      ],
+      "inequality": [
+        0.5
+      ],
+      "equality": [],
+      "options": {
+        "penalty_constant": 0.0,
+        "inequality_lagrange": [
+          0.0
+        ],
+        "equality_lagrange": [
+          0.0
+        ],
+        "inequality_merit_weight": [
+          0.0
+        ],
+        "equality_merit_weight": [
+          0.0
+        ],
+        "inequality_barrier": null
+      },
+      "expected": {
+        "unconstrained_objective": 1.0,
+        "objective": 1.0,
+        "inequality_penalty": 0.25,
+        "equality_penalty": 0.0,
+        "barrier": 0.0,
+        "values_merit": 1.0
+      }
+    }
+  ]
+}

@@ -27,6 +27,7 @@ pub mod gradient_methods;
 pub mod hypervolume;
 mod limited_memory_bfgs;
 pub mod line_search;
+pub mod merit; // Merit policies and the objective evaluator.
 pub mod nelder_mead;
 mod pattern_search;
 mod results;
@@ -43,6 +44,7 @@ pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
 };
+pub use merit::{EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluator};
 pub use pattern_search::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,
     ConstrainedPatternSearchProgressCallback, ConstrainedPatternSearchResult,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Workflows and evaluation policies
+
+- Add the public module `merit` with `EvaluationOptions`, `ObjectiveEvaluator`, and `ObjectiveEvaluation` (also root re-exports), the `Scalarizer` callback, and the default policy functions `squared_inequality_penalty`, `squared_equality_penalty`, `logarithmic_barrier`, and `inverse_barrier`. The evaluator composes a scalarized objective with Lagrange, merit-weight, penalty, and barrier terms, with the field names and the formula of the DesignOptPy `ObjectiveEvaluator`. `evaluate` returns one decomposition record per design; `values` runs no policy at `penalty_constant == 0`. The evaluator implements `Objective`, so every scalar solver can minimize the merit. Existing solvers and `PenaltyFunction` do not change.
+
 ### Portable toolchain instructions (documentation)
 
 - The local qualification commands of `population.md` add `%USERPROFILE%\.cargo\bin`, where the rustup installer puts

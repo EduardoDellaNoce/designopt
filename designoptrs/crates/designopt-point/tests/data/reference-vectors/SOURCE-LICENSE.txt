@@ -1,0 +1,10 @@
+The JSON files in this folder are reference vectors: small sets of deterministic inputs and the
+outputs that the DesignOptPy implementation of the same behavior computes for them.
+
+G115-objective-merit.json holds the merit, the scalarized objective, and the penalty and barrier
+totals of the DesignOptPy ObjectiveEvaluator (designoptpy-point, evaluation.py) for four one-row
+cases. A short script evaluated the cases with that evaluator and wrote the file. Each file has a
+"description" field that states the behavior, the encoding, and the comparison tolerance.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is the rest of
+DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

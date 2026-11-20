@@ -219,6 +219,33 @@ Its history reports direction fallback, curvature acceptance, searched trials, a
 History thinning does not change work counts or solver decisions.
 Progress callbacks see attempted searches independently of retained history.
 
+## Merit evaluation
+
+The `merit` module composes one objective scalar from raw objective columns and constraint terms.
+`merit::ObjectiveEvaluator` (also at the crate root) binds an `Objective` or a `population::MultiObjective`,
+optional `constrained::NonlinearConstraints`, and an `EvaluationOptions` policy.
+The policy has the DesignOptPy field names: `scalarizer`, `penalty_constant`, `inequality_penalty`,
+`equality_penalty`, `inequality_barrier`, `inequality_lagrange`, `equality_lagrange`,
+`inequality_merit_weight`, and `equality_merit_weight`.
+`EvaluationOptions::default()` adds no constraint term: the merit is the only objective column, or the row sum of several columns.
+
+With penalty constant `r`, the merit of one design is the scalarized objective plus
+`sum(lambda_i * c) + sum(w_i * max(c, 0)) + sum(lambda_e * h) + sum(w_e * |h|)`, plus
+`r * sum(B(c)) + (sum(P_i(c)) + sum(P_e(h))) / r` when `r > 0`.
+The default penalties are `merit::squared_inequality_penalty` and `merit::squared_equality_penalty`.
+`merit::logarithmic_barrier` and `merit::inverse_barrier` are the provided barriers; wrap one with `PenaltyFunction::new`.
+A length-one multiplier or weight vector applies to every residual of its group.
+Penalties are divided by `r`, so a smaller `r` strengthens them. A barrier is multiplied by `r`, so a smaller `r` weakens it.
+The terms change the minimized scalar. They never certify feasibility.
+
+`evaluate` returns one `ObjectiveEvaluation` record per design with the raw columns, the scalarized objective, the merit,
+the residuals, and the penalty and barrier totals before scaling. It runs the policies also at `r == 0`, so records explain the merit.
+`values` and `values_and_constraints` run no policy at `r == 0`. `values_and_constraints` also returns the residuals of the same call.
+Policy values may be `+inf` (a saturated penalty or a barrier at its boundary); NaN and `-inf` are evaluation errors.
+Under `NonfiniteModelPolicy::Reject`, a rejected design has merit `+inf` and an inactive `-inf` inequality adds no term.
+The evaluator implements `Objective`, so every scalar solver of the crate can minimize the merit.
+`counts()` reports the objective and constraint rows and batches that the evaluator invoked; it enforces no budget.
+
 ## Other local and programming methods
 
 Golden-section and Armijo line searches start with absolute step one by default.

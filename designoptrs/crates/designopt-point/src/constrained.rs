@@ -1207,6 +1207,15 @@ impl PenaltyFunction {
         })
     }
 
+    /// Run the callback on one residual vector and return its output without any check.
+    ///
+    /// The input is one residual vector. The output is the raw callback vector, or the callback
+    /// error. The merit module applies its own value rules to this output, so the checks of the
+    /// existing solvers (`values`) stay unchanged.
+    pub(crate) fn call(&self, residuals: &Array1<f64>) -> Result<Array1<f64>> {
+        (self.0.borrow_mut())(residuals)
+    }
+
     /// Validate callback dimensions and values. A barrier may return negative finite values.
     fn values(&self, residuals: &Array1<f64>, barrier: bool) -> Result<Array1<f64>> {
         let values = (self.0.borrow_mut())(residuals)?;
