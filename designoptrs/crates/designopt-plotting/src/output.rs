@@ -2,12 +2,14 @@
 //!
 //! A program that saves its results calls [`create_run_folder`] once. The function creates
 //! `PARENT/NAME/YYYY-MM-DD_HH-MM-SS` and adds `_001`, `_002`, and later suffixes when that folder
-//! already exists. [`write_gallery_index`] writes `index.html`, which shows every SVG file below the
-//! run folder through relative links. [`open_in_default_viewer`] starts the default program for a file
-//! and returns without waiting for it.
+//! already exists. [`write_gallery_index`] writes `index.html`, which shows every SVG and GIF file
+//! below the run folder through relative links, and plays each frame sequence of
+//! [`crate::animation`] with a slider. [`open_in_default_viewer`] starts the default program for a
+//! file and returns without waiting for it.
 //!
-//! The module uses only the Rust standard library. Times use Coordinated Universal Time (UTC),
-//! because the standard library cannot read the local time zone.
+//! The module uses the Rust standard library, and `serde_json` to read the manifest of a frame
+//! sequence. Times use Coordinated Universal Time (UTC), because the standard library cannot read
+//! the local time zone.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -142,37 +144,82 @@ fn utc_timestamp(time: SystemTime) -> Result<String> {
     ))
 }
 
-/// SVG files of one folder, as relative path components below the indexed folder.
-struct Section {
-    /// Folder components below the indexed folder. Empty for the indexed folder itself.
-    folder: Vec<String>,
-    /// SVG file names in this folder, in sorted order.
-    files: Vec<String>,
+/// Figures of one folder below the indexed folder.
+enum Section {
+    /// SVG and GIF files of one folder.
+    Files {
+        /// Folder components below the indexed folder. Empty for the indexed folder itself.
+        folder: Vec<String>,
+        /// SVG and GIF file names in this folder, in sorted order.
+        files: Vec<String>,
+    },
+    /// A frame-sequence folder, shown as one animated figure.
+    Sequence {
+        /// Folder components below the indexed folder. Empty for the indexed folder itself.
+        folder: Vec<String>,
+        /// The checked manifest of the folder.
+        manifest: crate::animation::FrameManifest,
+    },
 }
 
-/// Write `index.html` into `folder`, with every SVG file below `folder`, when at least one exists.
+impl Section {
+    /// Return the folder components of the section.
+    fn folder(&self) -> &[String] {
+        match self {
+            Self::Files { folder, .. } | Self::Sequence { folder, .. } => folder,
+        }
+    }
+}
+
+/// Write `index.html` into `folder`, with every SVG and GIF file and every frame sequence below
+/// `folder`, when at least one exists.
 ///
 /// Inputs: `folder` is an existing folder, usually a run folder. `title` is plain text for the page
 /// heading and the browser tab; the function escapes it.
-/// Output: `Some(path)` of the written `index.html`, or `None` when no SVG file exists below `folder`.
-/// `None` writes no file.
+/// Output: `Some(path)` of the written `index.html`, or `None` when no SVG file, no GIF file, and no
+/// frame sequence exists below `folder`. `None` writes no file.
 ///
 /// The page shows each figure and links to its file. Links are relative, so the page keeps working
 /// after the folder moves. Files of `folder` come first, then each subfolder in sorted order.
-/// The search follows no links. A file is an SVG file when its extension is `svg` in any letter case.
+/// The search follows no links. A file is an SVG or GIF file when its extension is `svg` or `gif`
+/// in any letter case; GIF files are shown like SVG files.
+///
+/// A folder (or `folder` itself) that holds [`crate::animation::FRAME_MANIFEST_FILE`] is a frame
+/// sequence of [`crate::animation::write_frame_sequence`]. The page shows it as one figure: its
+/// heading (the manifest title, or the relative folder path), the image of the initial frame, a
+/// range slider labeled with the slider label, the text "{label} {p} of {n}" (one-based position),
+/// and a play button that advances at the frame rate of the manifest and stops at the last frame.
+/// The slider also moves with the arrow keys. An inline script drives the slider; the page loads
+/// no external resource. A `<noscript>` note says that the frames are the SVG files of the folder.
+/// The frames of a sequence folder are not listed again, and its subfolders are not searched.
 /// The page uses the light or dark colors of the viewer's system setting.
 /// An existing `index.html` is replaced.
 ///
-/// Errors: an input error when an SVG file or a folder below `folder` has a name that is not valid
-/// Unicode, because the page cannot link it. An I/O error when reading or writing fails.
+/// Errors: an input error when a file or a folder below `folder` has a name that is not valid
+/// Unicode, because the page cannot link it, or when a manifest is unreadable, invalid, or names a
+/// missing file (the error names the manifest path). An I/O error when reading or writing fails.
 pub fn write_gallery_index(folder: impl AsRef<Path>, title: &str) -> Result<Option<PathBuf>> {
     let folder = folder.as_ref();
     let mut sections = Vec::new();
-    collect_svg_files(folder, &[], &mut sections)?;
+    collect_figures(folder, &[], &mut sections)?;
     if sections.is_empty() {
         return Ok(None);
     }
-    let count: usize = sections.iter().map(|section| section.files.len()).sum();
+    let (mut svg_count, mut gif_count, mut sequences) = (0usize, 0usize, 0usize);
+    for section in &sections {
+        match section {
+            Section::Files { files, .. } => {
+                for file in files {
+                    if is_extension(file, "gif") {
+                        gif_count += 1;
+                    } else {
+                        svg_count += 1;
+                    }
+                }
+            }
+            Section::Sequence { .. } => sequences += 1,
+        }
+    }
     let title = escape(title);
     let mut page = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -187,9 +234,11 @@ h2 {{ border-bottom:1px solid var(--line); padding-bottom:4px; margin-top:32px; 
 figure {{ margin:0 0 24px; border:1px solid var(--line); border-radius:8px; padding:8px; }}\n\
 figure img {{ display:block; max-width:100%; height:auto; }}\n\
 figcaption {{ color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:anywhere; }}\n\
+.controls {{ display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:8px; }}\n\
+.controls input {{ width:min(480px, 60vw); }}\n\
 .muted {{ color:var(--muted); }}\n\
 </style></head><body><main>\n<h1>{title}</h1>\n\
-<p class=\"muted\">{count} SVG file(s) below this folder. Select a figure to open its file.</p>\n"
+<p class=\"muted\">{svg_count} SVG file(s), {gif_count} GIF file(s), and {sequences} frame sequence(s) below this folder. Select a figure to open its file.</p>\n"
     );
     if sections.len() > 1 {
         page.push_str("<nav><b>Folders</b>:");
@@ -204,28 +253,30 @@ figcaption {{ color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:
         page.push_str("</nav>\n");
     }
     for (number, section) in sections.iter().enumerate() {
-        let _ = writeln!(
-            page,
-            "<section id=\"folder-{number}\"><h2>{}</h2>",
-            folder_label(section)
-        );
-        for file in &section.files {
-            let components: Vec<&str> = section
-                .folder
-                .iter()
-                .map(String::as_str)
-                .chain([file.as_str()])
-                .collect();
-            let link: Vec<String> = components.iter().map(|part| percent_encode(part)).collect();
-            let link = link.join("/");
-            let shown = escape(&components.join("/"));
-            let _ = writeln!(
-                page,
-                "<figure><a href=\"{link}\"><img src=\"{link}\" alt=\"{shown}\" loading=\"lazy\"></a>\
+        match section {
+            Section::Files { folder, files } => {
+                let _ = writeln!(
+                    page,
+                    "<section id=\"folder-{number}\"><h2>{}</h2>",
+                    folder_label(section)
+                );
+                for file in files {
+                    let (link, shown) = relative_link(folder, file);
+                    let _ = writeln!(
+                        page,
+                        "<figure><a href=\"{link}\"><img src=\"{link}\" alt=\"{shown}\" loading=\"lazy\"></a>\
 <figcaption><a href=\"{link}\">{shown}</a></figcaption></figure>"
-            );
+                    );
+                }
+            }
+            Section::Sequence { folder, manifest } => {
+                write_sequence(&mut page, number, section, folder, manifest);
+            }
         }
         page.push_str("</section>\n");
+    }
+    if sequences > 0 {
+        page.push_str(SEQUENCE_SCRIPT);
     }
     page.push_str("</main></body></html>\n");
     let path = folder.join(GALLERY_INDEX_FILE);
@@ -233,23 +284,133 @@ figcaption {{ color:var(--muted); font-size:13px; margin-top:4px; overflow-wrap:
     Ok(Some(path))
 }
 
+/// Append the section heading and the slider figure of one frame sequence to `page`.
+fn write_sequence(
+    page: &mut String,
+    number: usize,
+    section: &Section,
+    folder: &[String],
+    manifest: &crate::animation::FrameManifest,
+) {
+    let heading = if manifest.title.is_empty() {
+        folder_label(section)
+    } else {
+        escape(&manifest.title)
+    };
+    let _ = writeln!(page, "<section id=\"folder-{number}\"><h2>{heading}</h2>");
+    let links: Vec<String> = manifest
+        .frames
+        .iter()
+        .map(|frame| relative_link(folder, &frame.file).0)
+        .collect();
+    let count = links.len();
+    let position = manifest.initial_position + 1;
+    let initial = &links[manifest.initial_position];
+    let label = escape(&manifest.slider_label);
+    let (folder_link, folder_shown) = if folder.is_empty() {
+        (".".to_string(), "this folder".to_string())
+    } else {
+        (
+            folder
+                .iter()
+                .map(|part| percent_encode(part))
+                .collect::<Vec<_>>()
+                .join("/"),
+            escape(&folder.join("/")),
+        )
+    };
+    let _ = writeln!(
+        page,
+        "<figure class=\"sequence\" data-files=\"{}\" data-fps=\"{}\" data-label=\"{label}\">\
+<a href=\"{initial}\"><img src=\"{initial}\" alt=\"{heading}\"></a>\
+<div class=\"controls\"><button type=\"button\">Play</button>\
+<label>{label} <input type=\"range\" min=\"1\" max=\"{count}\" step=\"1\" value=\"{position}\"></label>\
+<output>{label} {position} of {count}</output></div>\
+<noscript><p class=\"muted\">The slider needs JavaScript. The frames are the SVG files of <a href=\"{folder_link}\">{folder_shown}</a>.</p></noscript>\
+<figcaption><a href=\"{folder_link}\">{folder_shown}</a>: {count} of {} frames, {} frames per second</figcaption></figure>",
+        links.join(" "),
+        manifest.frames_per_second,
+        manifest.frame_count,
+        manifest.frames_per_second,
+    );
+}
+
+/// Inline script of the frame-sequence figures: the slider shows one frame, and the button plays
+/// the frames at the frame rate of the sequence and stops at the last frame.
+const SEQUENCE_SCRIPT: &str = r#"<script>
+document.querySelectorAll("figure.sequence").forEach(function (figure) {
+  var files = figure.dataset.files.split(" ");
+  var image = figure.querySelector("img"), link = figure.querySelector("a");
+  var range = figure.querySelector("input"), text = figure.querySelector("output");
+  var button = figure.querySelector("button");
+  var label = figure.dataset.label, delay = 1000 / Number(figure.dataset.fps), timer = null;
+  function show(position) {
+    range.value = String(position);
+    image.src = files[position - 1];
+    link.href = files[position - 1];
+    text.textContent = label + " " + position + " of " + files.length;
+  }
+  function stop() {
+    if (timer !== null) { clearInterval(timer); timer = null; }
+    button.textContent = "Play";
+  }
+  range.addEventListener("input", function () { stop(); show(Number(range.value)); });
+  button.addEventListener("click", function () {
+    if (timer !== null) { stop(); return; }
+    if (Number(range.value) >= files.length) { show(1); }
+    button.textContent = "Pause";
+    timer = setInterval(function () {
+      var next = Number(range.value) + 1;
+      if (next > files.length) { stop(); return; }
+      show(next);
+      if (next === files.length) { stop(); }
+    }, delay);
+  });
+});
+</script>
+"#;
+
+/// Return the percent-encoded relative link of `file` in `folder` and its escaped display text.
+fn relative_link(folder: &[String], file: &str) -> (String, String) {
+    let components: Vec<&str> = folder.iter().map(String::as_str).chain([file]).collect();
+    let link: Vec<String> = components.iter().map(|part| percent_encode(part)).collect();
+    (link.join("/"), escape(&components.join("/")))
+}
+
+/// Return whether `name` has the extension `extension` in any letter case.
+fn is_extension(name: &str, extension: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+}
+
 /// Return the escaped heading of one index section: `This folder` or the relative subfolder path.
 fn folder_label(section: &Section) -> String {
-    if section.folder.is_empty() {
+    if section.folder().is_empty() {
         "This folder".to_owned()
     } else {
-        escape(&section.folder.join("/"))
+        escape(&section.folder().join("/"))
     }
 }
 
-/// Add the SVG files of `directory` and of its subfolders to `sections`, depth first.
+/// Add the figures of `directory` and of its subfolders to `sections`, depth first.
 /// `relative` holds the components of `directory` below the indexed folder.
-/// Folder entries that are links are not followed, so a link loop cannot repeat the search.
-fn collect_svg_files(
+/// A folder with a frame-sequence manifest is one sequence section; its files and subfolders are
+/// not searched. Folder entries that are links are not followed, so a link loop cannot repeat the
+/// search.
+fn collect_figures(
     directory: &Path,
     relative: &[String],
     sections: &mut Vec<Section>,
 ) -> Result<()> {
+    let manifest = directory.join(crate::animation::FRAME_MANIFEST_FILE);
+    if fs::symlink_metadata(&manifest).is_ok_and(|metadata| metadata.is_file()) {
+        sections.push(Section::Sequence {
+            folder: relative.to_vec(),
+            manifest: crate::animation::read_manifest(&manifest)?,
+        });
+        return Ok(());
+    }
     let mut files = Vec::new();
     let mut subfolders = Vec::new();
     let entries = fs::read_dir(directory).map_err(|error| io_error("read", directory, error))?;
@@ -260,19 +421,19 @@ fn collect_svg_files(
             .file_type()
             .map_err(|error| io_error("inspect", &entry.path(), error))?;
         let name = entry.file_name();
-        let is_svg = Path::new(&name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+        let figure = Path::new(&name).extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("svg") || extension.eq_ignore_ascii_case("gif")
+        });
         if kind.is_dir() {
             subfolders.push(unicode_name(&name, directory)?);
-        } else if kind.is_file() && is_svg {
+        } else if kind.is_file() && figure {
             files.push(unicode_name(&name, directory)?);
         }
     }
     files.sort();
     subfolders.sort();
     if !files.is_empty() {
-        sections.push(Section {
+        sections.push(Section::Files {
             folder: relative.to_vec(),
             files,
         });
@@ -281,7 +442,7 @@ fn collect_svg_files(
         let path = directory.join(&subfolder);
         let mut components = relative.to_vec();
         components.push(subfolder);
-        collect_svg_files(&path, &components, sections)?;
+        collect_figures(&path, &components, sections)?;
     }
     Ok(())
 }

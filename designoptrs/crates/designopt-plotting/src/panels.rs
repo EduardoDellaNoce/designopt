@@ -903,7 +903,7 @@ fn histogram_panel(
 
 /// Nest the content of one panel document at `(x, y)` with unique identifiers.
 /// `size` is the drawn size and `view` the panel's own width and height.
-fn nest(
+pub(crate) fn nest(
     svg: &mut String,
     content: &str,
     index: usize,
@@ -924,8 +924,10 @@ fn nest(
     .unwrap();
 }
 
-/// Read one integer root attribute. Generated plots use explicit pixel dimensions.
-fn dimension(root: &str, name: &str) -> Result<u32> {
+/// Read one integer root attribute, such as `width` or `height`, from the opening tag `root` of an
+/// SVG document. Generated plots use explicit pixel dimensions. The figure grid and the frame
+/// writers of [`crate::animation`] use this one rule. A missing or invalid value is an input error.
+pub(crate) fn dimension(root: &str, name: &str) -> Result<u32> {
     root.split_once(&format!(" {name}=\""))
         .and_then(|(_, tail)| tail.split_once('"'))
         .and_then(|(value, _)| value.parse().ok())

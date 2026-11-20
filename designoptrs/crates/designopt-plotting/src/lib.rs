@@ -4,13 +4,16 @@
 //! are skipped and counted. Axis limits are linear. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
-//! a file in the default viewer for programs that save and show their figures.
+//! a file in the default viewer for programs that save and show their figures. The [`animation`]
+//! module writes numbered SVG frame sequences and, with the `gif-export` feature, GIF files.
 
 #![doc = include_str!("../README.md")]
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Frame sequences with a manifest and optional GIF export. Callers name it as `designopt_plotting::animation`.
+pub mod animation;
 mod candidate;
 mod chart;
 mod diagnostic;
