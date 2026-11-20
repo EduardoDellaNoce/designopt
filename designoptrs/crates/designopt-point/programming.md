@@ -387,8 +387,23 @@ The algorithm follows these steps:
 5. Stop at the first inactive blocking inequality. Add an independent blocker to the working set.
 6. At each iterate, solve `W' lambda = -(g + H p)` for working-set multipliers, where `p` is the tangent step.
    These multipliers belong to the corrected point `x + p`.
-7. At a small tangent step, release an inequality with a negative multiplier.
+7. At a small tangent step, release an inequality with a material negative multiplier.
    Otherwise apply the final small correction and check original-model optimality evidence at `x + p`.
+
+`ActiveSetOptions::lagrange_tolerance` (default `1e-10`) decides when a negative multiplier is material in step 7.
+For an active inequality `k` and a coordinate `j`, the solver compares the contribution `max(0, -lambda_k) |W_kj|`
+with the gradient-balance terms `s_j = (|H| |x|)_j + |c_j| + (|W'| |lambda|)_j` of that coordinate.
+Here `H` is the Hessian, `c` the linear coefficients, and `W` the normalized working rows.
+Row `k` is material when some coordinate has `contribution_kj > lagrange_tolerance * s_j`.
+The solver releases the row with the largest severity `max_j contribution_kj / s_j` and repeats the iteration
+with a zero step.
+The test compares contributions, not raw multipliers, so it keeps its meaning when the objective or a row is rescaled.
+`optimality_tolerance` stays the tolerance of the KKT residuals and the gap of the final certificate.
+The two tolerances are independent. A larger `lagrange_tolerance` keeps rows whose negative multipliers are small
+against the gradient balance. If such a multiplier still fails the final certificate, the result reports the failure.
+In `min x^2 - 2 x` on `[0, 4]` from `x = 0`, the lower bound has severity `0.5`.
+A tolerance below `0.5` releases it and reaches the optimum `x = 1`.
+A tolerance of `1` keeps it, and the certificate of `x = 0` fails with `NumericalError`.
 
 `ActiveSetOptions::tangent_basis` selects how step 2 builds the orthonormal tangent basis `Z` with `W Z = 0`.
 The default `TangentBasis::GramSchmidt` projects each coordinate axis against the Gram-Schmidt row basis and the
@@ -420,7 +435,7 @@ The check requires primal feasibility, a finite objective, stationarity, multipl
 A passing check returns `Optimal` only when the direction is not a proposed recession ray.
 The full tangent step `x + direction` must also round back to `x` in every coordinate.
 Rounding of only the shortened step `x + alpha * direction` does not establish stationarity.
-The existing coordinate-scale multiplier test must find no active inequality that requires release.
+The coordinate-scale multiplier test of step 7, with `lagrange_tolerance`, must find no active inequality that requires release.
 A failed guard or complete evidence check still returns `NoRepresentableProgress`.
 This endpoint qualification adds no completed step or history record.
 A full-rank working set can leave no tangent freedom while its computed multipliers retain rounding residuals.

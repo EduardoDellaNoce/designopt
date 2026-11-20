@@ -1,0 +1,8 @@
+The JSON files in reference-vectors/ are reference vectors. Each file holds the
+deterministic inputs and the expected outputs of one behavior, with a short
+description. A script wrote each file from the DesignOptPy implementation of
+the same behavior. The tests of this crate compare the native results with
+these values within the tolerance that each test states.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.
