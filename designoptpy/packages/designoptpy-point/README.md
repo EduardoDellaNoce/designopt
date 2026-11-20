@@ -2008,7 +2008,7 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | View | Function | Retained evidence |
 | --- | --- | --- |
 | Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, and per-variable panels) | Point and objective histories |
-| Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
+| Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds, or draws a prepared `LandscapeGrid` |
 | Constraint boundaries in existing axes | `plot_constraint_boundaries_2d` | Precomputed inequality and equality values on a two-dimensional grid |
 | Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
 | Path projections for each variable pair beside the objective history | `plot_objective_value_progress_nd` | Point and objective histories |
@@ -2056,6 +2056,8 @@ Population and animation plots:
 
 - `plot_population_progress` shows the current and next populations by default.
   `stage="differential_evolution"`, `"genetic_algorithm"`, or `"particle_swarm"` shows the recorded decisions of that algorithm, and `stage="auto"` selects them from the record type.
+- The generic view shows the first six variables (`MAX_MATRIX_VARIABLES`) as a lower-triangle scatterplot matrix. `selected_variables=(0, 3, 7)` shows the chosen variables instead, in this order, with no upper limit.
+  `k` variables give `k(k - 1)/2` panels, and the title notes `", 3 of 8 variables"` when the selection leaves variables out. A stage figure takes `selected_pairs` instead and rejects `selected_variables`.
 - `PlotOptions` separates figure, line, axes, legend, grid, export, and close-after-save settings.
 - `AnimationOptions` holds every animation setting: frame rate, the `slider` (`SliderOptions`), writer, dots per inch (DPI), still-image and animation export, and `selected_frames` for still images.
 - `plot_create_gif_video_slider` animates any figure through one frame-update callback.
@@ -2065,8 +2067,12 @@ Progress plot layout:
 - Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 - To show fewer views, use `selected_pairs` or `panel_budget`. `panel_budget` keeps the objective history.
 - `subplot_structure="grid"` (the default) arranges a two-column dashboard in one figure; `"horizontal"` puts all panels in one row and `"vertical"` in one column.
-- Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair.
+- Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each evaluated grid (one per displayed pair).
   These evaluations are outside the completed solver counts. Disabling both backgrounds avoids model work.
+- `max_landscape_evaluations` (default 1,000,000) caps the grid points of one view, summed over its grids, and is checked before the first callback.
+  A larger landscape raises `ValueError` that names the keywords that make it smaller. `None` removes the cap.
+- `landscape_batch_size` evaluates the grid rows in consecutive blocks of at most that many rows per callback call (objective, merit, and constraint callbacks).
+  The values do not depend on the block size. The default `None` evaluates each grid in one call.
 - For more than two dimensions, unplotted coordinates stay at `initial_point`.
 - With infinite bounds, contours use finite display extents from the recorded trajectory. The problem does not change.
 - Plots reject complex callback values before numeric conversion, including complex values with zero imaginary parts.
@@ -2080,6 +2086,20 @@ Merit contours:
 - Without `evaluation_options`, for example in a result built by hand, contours use the problem objective.
 - The merit adds no local function to a result, so a solver result whose callbacks are module-level functions can be saved with `pickle`.
   This also holds for a `solve` workflow result that retains phase results (`search_result`, `refinement_result`) or a recovery `feasibility_result`.
+- `objective_landscape(result)` evaluates the landscape of coordinates 0 and 1 once and returns a `LandscapeGrid` (nodes `x` and `y`, values `values[row, column]` at `(x[column], y[row])`).
+  The views `plot_point_optimization_results`, `plot_point_optimization_contour_2d`, `plot_point_gradient_progress`, `plot_constraint_optimization_progress`, and `plot_population_progress` take it as `landscape_grid=` and draw it without objective calls:
+
+  ```python
+  grid = objective_landscape(result)
+  plot_point_optimization_results(result, landscape_grid=grid)
+  plot_point_gradient_progress(result, landscape_grid=grid)
+  ```
+
+  With a prepared grid, `contour_resolution` and `contour_use_design_space_limits` do not choose the grid. A panel with coordinate 1 across uses the transposed grid.
+  Constraint boundaries are still evaluated on the grid points, and the dashboard's schematic gradient arrow still evaluates finite differences unless `gradient_arrow_scale=0` or `show_contour=False`.
+- Positive infinity in a landscape marks an unavailable value, for example a design that the model rejects.
+  The plots mask it: levels, field, and colorbar use the finite values, and a grey cross hatch with the legend entry "objective unavailable" covers the unavailable points (the dashboard surface has holes there).
+  NaN, negative infinity, and a landscape without a finite value raise `ValueError`.
 
 Counted callbacks and the rebuild:
 
