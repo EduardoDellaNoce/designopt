@@ -215,3 +215,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - **Breaking:** a trusted range or a measure index of `SurrogateMapping` without the model of its group raises `ValueError` at
   construction (`"performance_trusted_range requires a performance model"`, then the feasibility range, then the two indices).
   Before, a range without its model was accepted and had no effect on the default row. Reason: an unused input is a defect.
+- Add `free_interpolation_nodes` to `ContinuousVariableMapping.from_design_spaces`: one strictly increasing, finite node
+  vector per functional variable, inside its location bounds, in place of the uniform grid. Fixed points, bounds, initial values,
+  and component indices then expand over the remaining free nodes, as for the grid. Before, explicit nodes needed a
+  `ContinuousVariableMapping(parameter_points=...)` and a manual expansion of the design data. A node count other than one
+  together with explicit nodes raises `ValueError`.

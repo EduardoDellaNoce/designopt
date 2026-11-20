@@ -1734,12 +1734,19 @@ class ContinuousVariableMapping:
         *,
         component_indices: Sequence[object] = (),
         number_of_free_interpolation_nodes: int | Sequence[int] = 1,
+        free_interpolation_nodes: Sequence[ArrayLike] | None = None,
         fixed_point_locations: ArrayLike | None = None,
         fixed_point_values: ArrayLike | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
         interpolation_options: Mapping[str, object] | None = None,
     ) -> ContinuousMappingSetup:
         """Construct a functional-variable mapping and expand design data over its nodes.
+
+        The free interpolation nodes of each functional variable come from a uniform grid of
+        ``number_of_free_interpolation_nodes`` nodes, or from the explicit coordinates of
+        ``free_interpolation_nodes``. Fixed points then replace coincident free nodes, and the
+        value bounds, the initial values, and the component indices expand over the remaining
+        free nodes in both cases.
 
         Parameters
         ----------
@@ -1762,6 +1769,11 @@ class ContinuousVariableMapping:
         number_of_free_interpolation_nodes : int or sequence of int, default=1
             Positive grid-node count per functional variable before fixed-node replacement.
             A count of one places the sole node at the midpoint.
+        free_interpolation_nodes : sequence of array_like or None, default=None
+            Explicit free node coordinates: one nonempty, strictly increasing, finite vector per
+            functional variable, inside the base-variable bounds (bounds included). They replace
+            the uniform grid. ``None`` uses the grid. They cannot be combined with a node count
+            other than one; the default count one is indistinguishable from an omitted count.
         fixed_point_locations, fixed_point_values : array_like, optional
             Equal row-by-variable matrices. NaN locations mark absent fixed points; values
             at present locations must be finite.
@@ -1781,7 +1793,11 @@ class ContinuousVariableMapping:
             domain requests more than one free node. Also if the value bounds are reversed or
             contain NaN, or the initial design lies outside the value bounds. Also if a node
             count is not a positive integer or the fixed points are invalid. Also if a
-            component index lies outside the functional variables.
+            component index lies outside the functional variables. Also if
+            ``free_interpolation_nodes`` has not one vector per functional variable (``"...must
+            contain one node vector per functional variable"``), a vector is not nonempty,
+            one-dimensional, finite, strictly increasing, and inside its bounds, or a node count
+            other than one is also given (``"...cannot be combined..."``).
 
         Notes
         -----
@@ -1792,6 +1808,11 @@ class ContinuousVariableMapping:
         More nodes would coincide there, so that case raises. A fixed point at a node location
         replaces that free node. The value bounds and the initial value of a variable are
         repeated at each of its remaining free nodes.
+
+        Explicit nodes place the free values where the design needs resolution, for example
+        denser near a load. Example: nodes ``([0, 0.25, 1], [15])`` with a fixed point at
+        ``0.25`` for the first variable leave the free nodes ``([0, 1], [15])``, so its value
+        bounds and initial value appear twice and those of the second variable once.
         """
 
         base_bounds = _as_two_by_n(base_variable_bounds, "base_variable_bounds")
@@ -1809,23 +1830,35 @@ class ContinuousVariableMapping:
             number_of_free_interpolation_nodes,
             base_bounds.shape[1],
         )
-        # An equal-endpoint location domain holds one distinct node: its midpoint is the endpoint.
-        # Two or more nodes would coincide, so the interpolation grid would be degenerate.
-        degenerate_domain = base_bounds[0] == base_bounds[1]
-        if np.any(degenerate_domain & (np.asarray(free_node_count) > 1)):
-            raise ValueError(
-                "an equal-endpoint base-variable domain accepts only one free interpolation node"
+        parameter_points: tuple[FloatArray, ...]
+        if free_interpolation_nodes is not None:
+            # A count other than one asks for a grid, which explicit nodes replace.
+            if np.any(free_node_count != 1):
+                raise ValueError(
+                    "free_interpolation_nodes and number_of_free_interpolation_nodes cannot be "
+                    "combined"
+                )
+            parameter_points = _explicit_free_nodes(free_interpolation_nodes, base_bounds)
+        else:
+            # An equal-endpoint location domain holds one distinct node: its midpoint is the
+            # endpoint. Two or more nodes would coincide, so the interpolation grid would be
+            # degenerate.
+            degenerate_domain = base_bounds[0] == base_bounds[1]
+            if np.any(degenerate_domain & (np.asarray(free_node_count) > 1)):
+                raise ValueError(
+                    "an equal-endpoint base-variable domain accepts only one free "
+                    "interpolation node"
+                )
+            parameter_points = tuple(
+                Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
+                    (
+                        np.asarray([0.5])
+                        if free_node_count[index] == 1
+                        else np.linspace(0.0, 1.0, free_node_count[index])
+                    )[:, None]
+                )[:, 0]
+                for index in range(base_bounds.shape[1])
             )
-        parameter_points = tuple(
-            Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
-                (
-                    np.asarray([0.5])
-                    if free_node_count[index] == 1
-                    else np.linspace(0.0, 1.0, free_node_count[index])
-                )[:, None]
-            )[:, 0]
-            for index in range(base_bounds.shape[1])
-        )
         fixed_points = _coerce_fixed_point_matrices(
             fixed_point_locations,
             fixed_point_values,
@@ -1980,6 +2013,54 @@ def _as_two_by_n(value: ArrayLike, name: str) -> FloatArray:
     if array.ndim != 2 or array.shape[0] != 2 or array.shape[1] == 0:
         raise ValueError(f"{name} must have shape (2, n_variables)")
     return array
+
+
+def _explicit_free_nodes(
+    nodes: Sequence[ArrayLike], base_bounds: FloatArray
+) -> tuple[FloatArray, ...]:
+    """Validate explicit free node coordinates, one vector per functional variable.
+
+    Parameters
+    ----------
+    nodes : sequence of array_like
+        One candidate node vector per functional variable.
+    base_bounds : numpy.ndarray
+        Validated finite, ordered location bounds of shape ``(2, n_functional_variables)``.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        One ``float64`` node vector per functional variable, in variable order.
+
+    Raises
+    ------
+    ValueError
+        If the number of vectors differs from the number of functional variables, or a vector is
+        empty, not one-dimensional, not real, not finite, not strictly increasing, or outside the
+        bounds of its variable.
+    """
+    if isinstance(nodes, (str, bytes)) or len(nodes) != base_bounds.shape[1]:
+        raise ValueError(
+            "free_interpolation_nodes must contain one node vector per functional variable"
+        )
+    vectors: list[FloatArray] = []
+    for index, value in enumerate(nodes):
+        vector = np.asarray(value)
+        if (
+            vector.ndim != 1
+            or vector.size == 0
+            or vector.dtype.kind not in "iuf"
+            or not np.all(np.isfinite(vector))
+            or np.any(np.diff(vector) <= 0)
+            or vector[0] < base_bounds[0, index]
+            or vector[-1] > base_bounds[1, index]
+        ):
+            raise ValueError(
+                "free_interpolation_nodes must be strictly increasing finite vectors inside "
+                "the base-variable bounds"
+            )
+        vectors.append(np.asarray(vector, dtype=np.float64))
+    return tuple(vectors)
 
 
 def _coerce_free_interpolation_node_count(

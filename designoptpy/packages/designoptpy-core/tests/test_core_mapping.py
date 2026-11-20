@@ -23,6 +23,7 @@ from scipy.interpolate import PchipInterpolator
 from designoptpy.core import (
     CallableMapping,
     CallableMappingMetadata,
+    ContinuousMappingSetup,
     ContinuousVariableMapping,
     DesignEvaluation,
     FixedVariableMapping,
@@ -739,6 +740,109 @@ def test_continuous_mapping_setup_expands_nodes_and_components() -> None:
     result = setup.mapping.response(np.array([[0.0, 2.0, 3.0]]))
     # The first variable interpolates 0 and 2 at the midpoint; the second is constant 3.
     assert_allclose(result.performance, [[1.0, 3.0]])
+
+
+def _explicit_node_setup(**settings: object) -> ContinuousMappingSetup:
+    """Build the two-variable functional setup of the explicit-node tests.
+
+    Parameters
+    ----------
+    **settings : object
+        Keyword arguments of :meth:`ContinuousVariableMapping.from_design_spaces` that replace
+        the defaults of this fixture.
+
+    Returns
+    -------
+    ContinuousMappingSetup
+        Setup with base bounds ``[0, 1]`` and ``[10, 20]``, value bounds ``[-1, 1]`` and ``[0, 5]``,
+        the initial values ``[0, 2]``, and one component of both variables.
+    """
+    arguments: dict[str, object] = {
+        "component_indices": ([0, 1],),
+        "free_interpolation_nodes": ([0.0, 0.25, 1.0], [15.0]),
+        "fixed_point_locations": [[0.25, np.nan]],
+        "fixed_point_values": [[0.5, np.nan]],
+    }
+    arguments.update(settings)
+    return ContinuousVariableMapping.from_design_spaces(
+        lambda rows: np.array([[row[0](0.5), row[1](15.0)] for row in rows]),
+        [[0.0, 10.0], [1.0, 20.0]],
+        [[-1.0, 0.0], [1.0, 5.0]],
+        [0.0, 2.0],
+        **arguments,  # type: ignore[arg-type]
+    )
+
+
+def test_explicit_free_nodes_expand_bounds_initial_design_and_components() -> None:
+    """Explicit node coordinates replace the grid and expand the design data like the grid.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The first variable has the nodes ``0, 0.25, 1`` and a fixed point at ``0.25``, so two free
+    nodes remain, ``0`` and ``1``. The second variable has the one node ``15``. Its value bounds and
+    initial value appear once, those of the first variable twice: bounds
+    ``[[-1, -1, 0], [1, 1, 5]]``, initial design ``[0, 0, 2]``, and the component ``[0, 1]`` covers
+    the values ``[0, 1, 2]``.
+
+    Regression: Explicit nodes need a manual expansion of bounds, starts, and components.
+    """
+    setup = _explicit_node_setup()
+    points = setup.mapping.parameter_points
+    assert len(points) == 2
+    assert_array_equal(points[0], [0.0, 1.0])
+    assert_array_equal(points[1], [15.0])
+    assert_array_equal(setup.functional_bounds, [[-1.0, -1.0, 0.0], [1.0, 1.0, 5.0]])
+    assert_array_equal(setup.initial_design, [0.0, 0.0, 2.0])
+    assert_array_equal(setup.component_indices[0], [0, 1, 2])
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"free_interpolation_nodes": ([0.0, 1.0],)}, "one node vector per functional variable"),
+        ({"free_interpolation_nodes": ([1.0, 0.0], [15.0])}, "strictly increasing finite"),
+        ({"free_interpolation_nodes": ([0.0, 2.0], [15.0])}, "strictly increasing finite"),
+        ({"free_interpolation_nodes": ([0.0, np.nan], [15.0])}, "strictly increasing finite"),
+        ({"free_interpolation_nodes": ([], [15.0])}, "strictly increasing finite"),
+        ({"free_interpolation_nodes": ([[0.0, 1.0]], [15.0])}, "strictly increasing finite"),
+        ({"number_of_free_interpolation_nodes": 2}, "cannot be combined"),
+        ({"number_of_free_interpolation_nodes": [1, 2]}, "cannot be combined"),
+    ],
+)
+def test_explicit_free_nodes_reject_invalid_or_conflicting_settings(
+    settings: dict[str, object], message: str
+) -> None:
+    """Invalid explicit nodes, or explicit nodes with a grid count, raise before construction.
+
+    Parameters
+    ----------
+    settings : dict[str, object]
+        One invalid or conflicting setting of the explicit-node fixture.
+    message : str
+        Expected part of the error message.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each functional variable needs one nonempty, strictly increasing, finite node vector inside
+    its base bounds. A node count other than one requests a grid, which explicit nodes replace.
+    The default count one cannot be told apart from an omitted count, so it is accepted.
+
+    Regression: Invalid nodes pass, or a grid count is silently ignored.
+    """
+    with pytest.raises(ValueError, match=message):
+        _explicit_node_setup(**settings)
 
 
 def test_fixed_functional_points_replace_free_nodes_and_transform_design_data() -> None:

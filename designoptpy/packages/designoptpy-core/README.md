@@ -238,9 +238,13 @@ They do not copy supplied functions, models, or parameter objects.
 A change to such a mutable object changes later responses.
 
 `ContinuousVariableMapping.from_design_spaces` describes functional variables, such as a stiffness profile along a bar.
-It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes.
+It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes,
+or over explicit node coordinates.
 
 - Two or more free nodes are equally spaced and include both location bounds. One free node lies at the domain midpoint.
+- `free_interpolation_nodes` gives one nonempty, strictly increasing, finite vector of node coordinates per functional variable, inside its location bounds (bounds included).
+  It replaces the uniform grid, for example to place nodes densely where the design needs resolution. The expansion over the remaining free nodes is the same as for the grid.
+  It cannot be combined with a `number_of_free_interpolation_nodes` other than one; the default count one is indistinguishable from an omitted count.
 - Location bounds must be finite with lower <= upper.
   An equal-endpoint location domain accepts only one free node, which lies at that endpoint.
 - Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
