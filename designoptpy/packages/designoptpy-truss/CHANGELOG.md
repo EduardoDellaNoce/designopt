@@ -73,8 +73,38 @@ This distribution provides truss analysis, plotting, and parametric design model
   strength, and without a Poisson ratio, the result equals `evaluate_truss_bar_properties_fixed_material`. No existing
   evaluator, default, or column layout changes. Limit: the local critical stress uses the outer radius (conservative by
   the factor `(r - t/2)/r`) and no knock-down factor for imperfections, so for imperfect tubes the ratio is optimistic.
+- New function `movable_node_positions(designs, definition)`, exported from `designoptpy.truss`: it returns the complete
+  node coordinates of each movable-node design, shape `(n_samples, n_nodes, n_dimensions)`, by filling the NaN entries
+  of `definition.node_positions` in row-major order (node rows first, then coordinate columns). A wrong column count
+  raises the `ValueError` of `evaluate_movable_node_truss`. Before, the fill existed only inside the two movable-node
+  evaluators. `evaluate_movable_node_truss` and `evaluate_truss_bar_properties_movable_nodes` now call it, so one rule
+  exists; their results do not change.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
+- New structure figure of movable-node trusses in `designoptpy.truss.plotting`. `plot_truss_structure(axes, definition,
+  ...)` draws an initial truss (light grey), an optimized truss (Tol blue), sampled trusses, their deformed copies over
+  dashed references, a support wall, the applied loads, optional supports, and an optional legend, and returns a
+  `TrussStructureArtists` record. `plot_truss_samples` draws sampled trusses alone and `plot_truss_wall` draws the wall
+  alone. Each truss takes `TrussDeformationOptions`, the keywords of `plot_truss_deformation`, merged over the defaults
+  `deformation_scale` 25 and `maximum_linewidth` 3 points (`STRUCTURE_DEFORMATION_SCALE`, `STRUCTURE_MAXIMUM_LINEWIDTH`);
+  an unknown key raises `TypeError`. The wall, the supports, and the loads sit at the optimized geometry, else the
+  initial geometry, else the first sample. Switches: `show_wall` and `show_loads` (default on), `show_supports`,
+  `show_axes`, and `show_legend` (default off). The figure sets an equal aspect ratio, also in 2-D, because hidden axes
+  give no cue of a distorted scale. Legend texts are lowercase and name the magnification and the sample count, for
+  example `"optimized truss, deformed, displacement × 25"` and `"sampled trusses (3)"`; the scale uses the number text
+  of the DesignOptRs figures. Every input is checked before drawing, and a later failure removes every added artist.
+  Tradeoffs and limits: the sample colors cycle cyan, yellow, and purple, so they leave out blue (the optimized truss)
+  and red and green, which mean bad and good designs. A sample color replaces only the color of the shared
+  `truss_options`. The load arrows keep the rules of `plot_truss_supports_and_loads` (dark grey, proportional lengths,
+  the largest 8 % of the largest span in 2-D and 16 % in 3-D), instead of a fixed arrow length that suits only trusses
+  near unit size. The wall covers the supported nodes plus 10 % (2-D) or 50 % (3-D) of their coordinate range, so it
+  fits trusses of any size (`WALL_MARGIN_FRACTION`, `WALL_MARGIN_FRACTION_3D`); it is a dark grey line of 8 points below
+  every truss in 2-D (`WALL_LINEWIDTH`, `WALL_ZORDER`) and a light grey rectangle of opacity 0.4 in 3-D
+  (`WALL_FACE_ALPHA`), because a white face is invisible on a white figure. Displacements of a truss that is not drawn
+  raise `ValueError`, because an input without effect hides a caller error. Sample displacements have the shape
+  `(n_samples, n_nodes, n_dimensions)`; a flattened row converts with `row.reshape(n_nodes, n_dimensions)`. On 3-D axes
+  the legend is drawn above the depth-sorted 3-D artists, so the translucent wall cannot cover it. The wall is an
+  illustration of the support; it models no constraint.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.
   With displacements, `plot_truss_deformation` draws the deformed truss as solid Tol blue lines and the undeformed truss as a
   light grey reference at half the area-scaled width, dashed for at most 60 elements and solid for denser trusses.
