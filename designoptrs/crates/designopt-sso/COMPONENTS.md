@@ -33,7 +33,9 @@ The counts count executed trial attempts. Trimming skips a repeated retained mas
 On the `component_hull_4d` benchmark case, every unavailable trial was rank-deficient: it kept 1 or 2 of about
 100 inside rows of a 2-variable component. Seed 1 ended with the geometry-unavailable status before this rule.
 
-Leanness gives planar regions, and corner regions with zero detach tolerance, one combined update.
+By default, leanness applies the update of every accepted exclusion at once, one update per exclusion and component,
+as DesignOptPy does with `defer_leanness_updates=False`. `ComponentTrimmingOptions::defer_leanness_updates = true`
+(batch column `defer_leanness_updates`) gives planar regions, and corner regions with zero detach tolerance, one combined update.
 Their proposal masks give each exclusion's membership exactly, so during the exclusions such a component takes its
 membership from the masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts
 to the starting region. A check requires that the update is available and that the starting members inside the
@@ -45,6 +47,10 @@ region of the last per-exclusion update. `ComponentLeannessResult` counts `combi
 `combined_update_fallbacks` (0 or 1). Each iteration record holds `leanness_combined_updates`,
 `leanness_per_removal_updates`, and `leanness_combined_update_fallbacks`, and the run result holds their totals.
 They are `None` when leanness did not run. `candidates_evaluated` counts one construction per combined update.
+Tradeoff: the combined update saves most of the leanness time when many rows are not useful. Both modes give the same
+regions while every per-exclusion update is available; they differ in the update counts, `candidates_evaluated`, and time.
+With retained cut diagnostics, DesignOptRs keeps per-removal updates also with the option, because each diagnostic needs
+the measure after its exclusion. DesignOptPy defers then too and builds diagnostic copies.
 
 Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
@@ -396,6 +402,7 @@ Invalid inputs return errors. Ordinary work limits return a typed termination re
 - `retain_iterations` keeps iteration metrics and stage durations.
 - `retain_samples` keeps evaluated full-design arrays.
 - `retain_evaluations` keeps deficits, labels, and scores.
+- `save_evaluation_metadata` (also `retain_evaluations`) keeps the evaluator metadata of each batch in `evaluation_metadata`.
 - `retain_regions` keeps independent pre-trim and accepted post-trim geometry copies.
 - `retain_trimming` keeps complete trimming outcomes in iteration records.
 - `trimming.retain_diagnostics` keeps selected-cut histories.
@@ -408,7 +415,13 @@ Summary trim status, completion, residual count, pass count, and candidate count
 Work counters remain valid when history retention is disabled.
 Retained metrics include generated/used padding counts, shape counts, reused counts, and leanness work.
 `phase_converged` records the active phase decision. `geometry_evidence` keeps each requested comparison and its availability.
-Stage times also include growth adaptation and convergence checks.
+Stage times use the `IterationTimings` of box records, with the DesignOptPy stage names. The stages do not overlap.
+`grow` includes the measurement of the grown regions. In consolidation, the pre-trim measure counts in `measure`.
+`shape` builds the boundary-shape rows, and `prepare` assembles the reused, shape, and padding rows of the trim.
+`trimming_order` builds the removal orders, and `trim` runs the search.
+`measure` holds the measures of the trimmed and the lean regions outside the search. A trim measures its selected
+regions inside `trim` when `retain_trimming` keeps the trim, when leanness does not follow every trim, or with a custom trimmer.
+`leanness` excludes the measure of the lean regions. `convergence` times the geometry comparison and the purity test.
 Comparison records retain actual linear-program calls, simplex pivots, and reconstruction work.
 Result-level `geometry_linear_programs`, `geometry_linear_program_iterations`, and `geometry_cells` remain available without stored iteration history.
 Complete leanness results follow `retain_trimming`; final completion remains in `final_leanness_status`.

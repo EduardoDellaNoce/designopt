@@ -16,13 +16,14 @@ use std::{
     cell::RefCell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::Instant,
 };
 
 use crate::LabelScorers;
 use designopt_core::{
     DeficitConversionPolicy, DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation,
-    DesignEvaluator, DesignOptError, DistanceMetric, PreparedDeficitConversion,
+    DesignEvaluator, DesignOptError, DistanceMetric, EvaluationMetadata, PreparedDeficitConversion,
     PreparedDistanceMetric, Result, StatisticalDistance, measure_to_deficit,
     score_deficits_with_callbacks, score_deficits_with_policy,
 };
@@ -123,8 +124,31 @@ pub struct MultiFidelityDiagnostics {
     pub high_evaluation: Option<DesignEvaluation>,
 }
 
+/// Evaluator metadata that `MultiFidelityEvaluator` attaches to every returned evaluation.
+///
+/// The decision callback receives the low-fidelity evaluation with its metadata. The returned evaluation then
+/// holds this record as its `EvaluationMetadata`, so a run that retains evaluator metadata keeps the member
+/// metadata of both fidelities. DesignOptPy returns a record of the same name and fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct MultiFidelityEvaluationMetadata {
+    /// The performance selection, one flag per input row in input order: the decision mask OR the rows with
+    /// positive infinity in a low-fidelity deficit group. An empty batch gives an empty mask. With
+    /// `PhysicalFidelityPolicy::VerifyAll`, rows that reach high fidelity only for their physical deficits are not
+    /// marked; `MultiFidelityDiagnostics::high_evaluated` shows them.
+    pub is_uncertain: Array1<bool>,
+    /// Metadata of the low-fidelity call, which evaluated every row, or `None` when the low evaluator attached none.
+    #[serde(skip)]
+    pub low_fidelity_evaluation_metadata: Option<EvaluationMetadata>,
+    /// Metadata of the high-fidelity call, or `None` when no high call ran or the high evaluator attached none.
+    /// With the default `TrustLowFidelity`, a high call runs exactly when a row is selected. With `VerifyAll` and
+    /// physical requirements, it runs for every row of a nonempty batch, also without a selected row.
+    #[serde(skip)]
+    pub high_fidelity_evaluation_metadata: Option<EvaluationMetadata>,
+}
+
 /// Combine approximate performance with detailed replacements and an explicit physical evidence policy.
 /// Low-model rejection in either deficit group always forces high-fidelity replacement.
+/// Every returned evaluation carries a `MultiFidelityEvaluationMetadata` record as its metadata.
 pub struct MultiFidelityEvaluator<L, H, D> {
     low: L,
     high: H,
@@ -176,6 +200,8 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
     /// Evaluate finite rows with the low model, then replace both deficit groups of the rows that need high fidelity.
     /// Rows with positive infinity in either low group always need it. Return one row per input row, in input order.
     /// Output rows mix fidelities by design. A model failure propagates, and the diagnostics keep the row counts.
+    /// The returned evaluation carries a `MultiFidelityEvaluationMetadata` with the selection mask and the
+    /// metadata of both member calls, also for an empty batch and a batch without a high call.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         validate_samples(samples)?;
         let started = Instant::now();
@@ -223,8 +249,14 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
                 .enumerate()
                 .filter_map(|(index, &value)| value.then_some(index))
                 .collect();
+            let low_metadata = low.metadata().cloned();
             if indices.is_empty() {
-                return Ok(low);
+                let metadata = MultiFidelityEvaluationMetadata {
+                    is_uncertain: selected,
+                    low_fidelity_evaluation_metadata: low_metadata,
+                    high_fidelity_evaluation_metadata: None,
+                };
+                return Ok(low.with_metadata(Some(EvaluationMetadata::new(metadata))));
             }
             let high_samples = samples.select(Axis(0), &indices);
             diagnostics.high_rows = indices.len();
@@ -235,6 +267,7 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
                     "high- and low-fidelity deficit groups must have equal widths".into(),
                 ));
             }
+            let high_metadata = high.metadata().cloned();
             let mut performance = low.performance_deficit().clone();
             let mut physical = low.physical_feasibility_deficit().clone();
             for (high_row, &input_row) in indices.iter().enumerate() {
@@ -250,7 +283,13 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
             if self.retain_evaluations {
                 diagnostics.high_evaluation = Some(high);
             }
-            DesignEvaluation::new(performance, physical)
+            let metadata = MultiFidelityEvaluationMetadata {
+                is_uncertain: selected,
+                low_fidelity_evaluation_metadata: low_metadata,
+                high_fidelity_evaluation_metadata: high_metadata,
+            };
+            Ok(DesignEvaluation::new(performance, physical)?
+                .with_metadata(Some(EvaluationMetadata::new(metadata))))
         })();
         diagnostics.completed = result.is_ok();
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
@@ -1615,6 +1654,12 @@ fn checked_custom_distance(distance: f64) -> Result<f64> {
     Ok(distance)
 }
 
+/// Derive the metadata of one start from the metadata of a batched base-evaluator call.
+/// Inputs: the call metadata and the zero-based row of the start in that call.
+/// Output: the metadata of that start, or `None` for a start without metadata. An error stops the row.
+pub type StartBatchRowMetadata<'a> =
+    dyn FnMut(&EvaluationMetadata, usize) -> Result<Option<EvaluationMetadata>> + 'a;
+
 /// Optional mutable scorer and distance callbacks for one compensation operation.
 #[derive(Default)]
 pub struct CompensationCallbacks<'a> {
@@ -1622,6 +1667,19 @@ pub struct CompensationCallbacks<'a> {
     pub scorers: LabelScorers<'a>,
     /// Override configured supplied or pooled distances with a mutable native metric.
     pub distance: Option<&'a mut dyn CompensationDistance>,
+    /// Derive the metadata of each start from the metadata of a batched base call.
+    ///
+    /// With `CompensationOptions::batch_start_evaluation` (and `do_not_optimize_if_initial_is_valid = false`), one
+    /// base call evaluates all starts of an A-space row. The metadata of that call describes the whole batch, not
+    /// one start. This callback receives the call metadata and the zero-based row of one start in that call, and
+    /// returns the metadata of that start. Each start candidate, and so a selected evaluation that came from a start,
+    /// keeps the result. A call without metadata gives `None` without a callback call. Without this callback, a
+    /// batched start has no metadata. One-row calls keep their own metadata and never call it.
+    /// DesignOptPy uses its adapter `CompensationEvaluator.start_batch_row_metadata` also as the batching switch;
+    /// DesignOptRs keeps the separate `batch_start_evaluation` flag.
+    /// Input: the call metadata and the zero-based row. Output: the metadata of that start, or `None`.
+    /// An error stops the row as a scorer error does.
+    pub start_batch_row_metadata: Option<&'a mut StartBatchRowMetadata<'a>>,
 }
 
 /// Explicit compensation work, search, warm-start, selection, and retention choices.
@@ -1748,7 +1806,8 @@ pub enum CompensationRowTermination {
 
 /// One actual verified base-model evaluation after a compensation optimizer proposal.
 /// The full design uses declared A/B column positions. Deficit matrices have exactly one row.
-/// No host metadata is invented: the native evaluation contract contains only typed deficit groups.
+/// The record keeps the metadata of the verified base evaluation, shared and not copied, or `None` when the base
+/// evaluator attached none. No metadata is invented.
 #[derive(Debug, Clone, Serialize)]
 pub struct CompensationBaseEvaluationRecord {
     /// Finite full-design coordinates submitted to the owned base evaluator.
@@ -1757,6 +1816,9 @@ pub struct CompensationBaseEvaluationRecord {
     pub performance_deficit: Array2<f64>,
     /// Actual physical feasibility deficits; zero columns means no physical requirements.
     pub physical_feasibility_deficit: Array2<f64>,
+    /// Metadata of the verified base evaluation, or `None` when the base evaluator attached none. Not serialized.
+    #[serde(skip)]
+    pub evaluation_metadata: Option<EvaluationMetadata>,
 }
 
 /// Counts, status, and independently optional data for one A-space row in original input order.
@@ -1786,6 +1848,9 @@ pub struct CompensationSampleDiagnostics {
     /// An inner `None` marks a custom solver without native constrained evidence.
     pub solver_evidence: Option<Vec<Option<CompensationSolverEvidence>>>,
     /// Actual selected deficits, or `None` when not requested or unavailable.
+    /// The evaluation keeps the base evaluator metadata of the selected candidate, shared and not copied. A batched
+    /// start has metadata only through `CompensationCallbacks::start_batch_row_metadata`. DesignOptPy keeps this
+    /// metadata with its separate flag `save_base_evaluation_metadata_optimal`; here `retention.evaluations` keeps it.
     pub selected_evaluation: Option<DesignEvaluation>,
     /// Verified base records in optimizer execution order, or None when retention is disabled.
     /// This can be shorter than search_outputs when a proposal could not receive final verification.
@@ -1828,7 +1893,8 @@ pub struct CompensationEvaluator<E, O = SequentialCompensationOptimizer> {
     options: CompensationOptions,
     cached_designs: Vec<Array1<f64>>,
     observed_widths: Option<(usize, usize)>,
-    diagnostics: Option<CompensationDiagnostics>,
+    /// Diagnostics of the latest call, shared with the metadata of the evaluation that the call returned.
+    diagnostics: Option<Arc<CompensationDiagnostics>>,
     a_initial: Option<Array1<f64>>,
     a_components: Vec<Vec<usize>>,
 }
@@ -1944,8 +2010,9 @@ impl<E, O> CompensationEvaluator<E, O> {
     }
 
     /// Return diagnostics from the latest valid attempted call, or `None` before the first call.
+    /// The evaluation that a successful call returned shares these diagnostics as its metadata.
     pub fn diagnostics(&self) -> Option<&CompensationDiagnostics> {
-        self.diagnostics.as_ref()
+        self.diagnostics.as_deref()
     }
 
     /// Consume this adapter and return the owned base evaluator and optimizer.
@@ -1972,6 +2039,10 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
     /// The incumbent of a row changes only for an evaluated start or a verified refinement.
     /// A trial point of a solver cannot become the selected design, so solver scores do not choose it.
     /// In noisy mode each refinement result is a fresh observation, and the selected row is that observation.
+    /// The returned evaluation carries the `CompensationDiagnostics` of this call as its metadata, shared with
+    /// `diagnostics()`. Retained base records and selected evaluations keep the base evaluator metadata. This is the
+    /// counterpart of the DesignOptPy `CompensationEvaluationMetadata`; Rust keeps the selected base metadata with
+    /// `retention.evaluations`, where DesignOptPy has `save_base_evaluation_metadata_optimal`.
     pub fn evaluate_with_callbacks(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -2140,6 +2211,14 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                         // The shortcut is disabled here, so every start competes.
                         for (row, start) in starts.iter().enumerate() {
                             let rows = Slice::from(row..row + 1);
+                            // The call metadata describes the batch. Only the callback derives one start's metadata.
+                            let start_metadata = match (
+                                evaluation.metadata(),
+                                callbacks.start_batch_row_metadata.as_mut(),
+                            ) {
+                                (Some(metadata), Some(derive)) => derive(metadata, row)?,
+                                _ => None,
+                            };
                             let single = DesignEvaluation::new(
                                 evaluation
                                     .performance_deficit()
@@ -2149,7 +2228,8 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                                     .physical_feasibility_deficit()
                                     .slice_axis(Axis(0), rows)
                                     .to_owned(),
-                            )?;
+                            )?
+                            .with_metadata(start_metadata);
                             let candidate = self.options.scoring.candidate_with_scorers(
                                 start.clone(),
                                 single,
@@ -2247,6 +2327,7 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                                         .evaluation
                                         .physical_feasibility_deficit()
                                         .clone(),
+                                    evaluation_metadata: verified.evaluation.metadata().cloned(),
                                 });
                             }
                             if verified.valid {
@@ -2312,8 +2393,12 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
             }
             self.cached_designs = cached;
         }
-        self.diagnostics = Some(diagnostics);
-        result
+        // The returned evaluation and the stored diagnostics share one record, so no retained array is copied.
+        let diagnostics = Arc::new(diagnostics);
+        self.diagnostics = Some(Arc::clone(&diagnostics));
+        result.map(|evaluation| {
+            evaluation.with_metadata(Some(EvaluationMetadata::from_arc(diagnostics)))
+        })
     }
 }
 

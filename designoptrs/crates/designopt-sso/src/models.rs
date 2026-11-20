@@ -5,10 +5,12 @@
 
 use designopt_core::parallel::WorkerCount;
 use designopt_core::{
-    DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
+    DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError,
+    EvaluationMetadata, Result,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::RngCore;
+use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
@@ -469,6 +471,17 @@ pub struct BoxSsoOptions {
     pub minimum_purity_reset: f64,
     /// Growth response policy.
     pub growth_adaptation: GrowthAdaptation,
+    /// Lower endpoint `m` of the effective dimensional exponent of the two volume policies. Default `1.0`.
+    ///
+    /// Domain: finite and positive, normally at most the design dimension `n`. The volume policies use the
+    /// exponent `e = n - (n - m) * f`, where `f` in `[0, 1]` is the acceptable fraction of the added volume.
+    /// So `e` lies between `m` and `n`. Little acceptable added volume uses the dimensional exponent `n`;
+    /// mostly acceptable added volume uses an exponent close to `m`. `m = n` gives the fixed exponent `n`.
+    /// `GrowthAdaptation::Linear` and a custom growth callback ignore it. DesignOptPy passes it as the
+    /// keyword `minimum_growth_exponent` of `growth_rate_adaptation_volume` and its conservative variant.
+    /// Saved records without this field read back with the default.
+    #[serde(default = "default_minimum_growth_exponent")]
+    pub minimum_growth_exponent: f64,
     /// Relative endpoint tolerance for nonfixed exploration convergence.
     pub exploration_geometry_tolerance: f64,
     /// Sampled acceptable fraction required for exploration convergence.
@@ -491,8 +504,13 @@ pub struct BoxSsoOptions {
     pub retain_history: bool,
     /// Retain copied sample arrays in each retained record.
     pub save_evaluated_samples: bool,
-    /// Retain evaluation records in each retained iteration.
+    /// Retain evaluation records in each retained iteration. They carry the evaluator metadata too.
     pub save_evaluation: bool,
+    /// Retain the evaluator metadata of each batch in `BoxIterationRecord::evaluation_metadata`. Default false.
+    /// The value is shared with the evaluation, not copied, and not serialized. `save_evaluation` also keeps it.
+    /// DesignOptPy has the same option name. Saved records without this field read back with false.
+    #[serde(default)]
+    pub save_evaluation_metadata: bool,
     /// Retain all labels and scores in each retained iteration.
     pub save_labels: bool,
     /// Retain pre-trim box snapshots.
@@ -529,6 +547,7 @@ impl Default for BoxSsoOptions {
             target_accepted_fraction: 0.7,
             minimum_purity_reset: 0.15,
             growth_adaptation: GrowthAdaptation::Volume,
+            minimum_growth_exponent: default_minimum_growth_exponent(),
             exploration_geometry_tolerance: 0.01,
             exploration_purity: 0.95,
             consolidation_purity: 1.0,
@@ -541,6 +560,7 @@ impl Default for BoxSsoOptions {
             retain_history: true,
             save_evaluated_samples: false,
             save_evaluation: false,
+            save_evaluation_metadata: false,
             save_labels: false,
             save_candidate_box_before_trim: false,
             save_candidate_box_after_trim: false,
@@ -548,11 +568,33 @@ impl Default for BoxSsoOptions {
     }
 }
 
+/// Return the default minimum growth exponent `1.0` of the volume growth policies.
+/// Serde uses it for saved box option records that do not hold the field.
+pub(crate) const fn default_minimum_growth_exponent() -> f64 {
+    1.0
+}
+
+/// Check the minimum growth exponent of the volume growth policies.
+///
+/// Input: any value. Output: `Ok(())` for a finite positive value. Otherwise an input error with the
+/// message `minimum_growth_exponent must be finite and positive`. A positive exponent keeps the effective
+/// exponent `n - (n - m) * f` positive for every added-volume fraction `f` in `[0, 1]`.
+pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(DesignOptError::InvalidInput(
+            "minimum_growth_exponent must be finite and positive".into(),
+        ))
+    }
+}
+
 impl BoxSsoOptions {
     /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
-    /// and ordered fraction bounds.
+    /// ordered fraction bounds, and a finite positive minimum growth exponent.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
+        validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
         if self
             .performance_weights
             .iter()
@@ -660,31 +702,64 @@ pub struct TrimmingTimings {
     pub apply: f64,
 }
 
-/// Nonnegative elapsed seconds for the defining stages of one box iteration.
+/// Nonnegative elapsed seconds for the defining stages of one box or component iteration.
 ///
-/// Stages do not overlap. Their sum can be less than `total` because other iteration work is not timed separately.
-/// Skipped stages remain zero. `total` excludes the progress callback.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Box and component records share this type and the DesignOptPy field names. Each field times one stage:
+///
+/// | Field | Work |
+/// | --- | --- |
+/// | `adapt_growth_rate` | rollback decision and growth-rate update of an exploration batch |
+/// | `grow` | growth of the accepted region; component runs include the measurement of the grown regions |
+/// | `generate` | sampling, including padding rows and the sampler output checks |
+/// | `evaluate` | the evaluator call and its output checks |
+/// | `label` | deficits to labels and scores |
+/// | `count` | counting the label populations |
+/// | `shape` | building boundary-shape rows (component) |
+/// | `prepare` | assembling the trimming rows: reused, padding, and shape rows (component) |
+/// | `trimming_order` | the removal order of the trimming search |
+/// | `trim` | the trimming function and the checks of its order and result |
+/// | `leanness` | iteration leanness with its own order |
+/// | `measure` | region measurement outside growth and outside the trimming search: the pre-trim measure, and the measures of trimmed and lean regions |
+/// | `convergence` | the convergence test: geometry comparison and purity test of exploration, purity test of consolidation |
+/// | `total` | the whole iteration, before the progress callback and record retention |
+///
+/// The stages do not overlap, so their sum is at most `total`. Other iteration work, such as building the record
+/// copies, is not timed separately. A stage that did not run, such as `shape` and `prepare` of a box iteration,
+/// stays zero. A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its
+/// candidate boxes, and component trimming measures its selected regions when a record keeps the trim or the
+/// cut ranking needs measures. In exploration, the component pre-trim measure is the measure of the grown regions,
+/// so it belongs to `grow`. In consolidation, it belongs to `measure`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IterationTimings {
-    /// Sampling elapsed seconds.
+    /// Rollback decision and growth-rate update seconds of an exploration batch.
+    pub adapt_growth_rate: f64,
+    /// Growth seconds of the accepted region. Component runs include the measurement of the grown regions.
+    pub grow: f64,
+    /// Sampling seconds, including padding rows and the sampler output checks.
     pub generate: f64,
-    /// Growth adaptation elapsed seconds.
-    pub adapt_growth: f64,
-    /// Evaluator elapsed seconds.
+    /// Evaluator seconds, including the check of its output rows.
     pub evaluate: f64,
-    /// Label construction elapsed seconds.
+    /// Seconds that turn deficits into labels and scores.
     pub label: f64,
-    /// Removal-order generation elapsed seconds, excluding the leanness order.
+    /// Seconds that count the label populations and the sampled purity.
+    pub count: f64,
+    /// Seconds that build the boundary-shape rows of a component iteration.
+    pub shape: f64,
+    /// Seconds that assemble the reused, padding, and shape rows of a component trim.
+    pub prepare: f64,
+    /// Removal-order seconds of the trimming search, excluding the leanness order.
     pub trimming_order: f64,
-    /// Trimmer elapsed seconds, including its input/order checks and the result checks.
-    /// Order generation and iteration leanness are separate stages.
+    /// Trimming seconds, including the input, order, and result checks.
+    /// Order generation, iteration leanness, and measures outside the search are separate stages.
     pub trim: f64,
-    /// Iteration leanness elapsed seconds, including its own order but excluding lean-box measurement.
+    /// Iteration leanness seconds, including its own order but excluding the measure of the lean geometry.
     pub leanness: f64,
-    /// Candidate measurement elapsed seconds, including lean-box membership and useful-fraction calculation.
-    /// Measures evaluated inside the trimmer remain part of `trim`.
+    /// Region measurement seconds outside growth and outside the trimming search: the pre-trim measure, and the
+    /// measures of trimmed and lean geometry, with the lean-box membership and useful fraction.
     pub measure: f64,
-    /// Full iteration elapsed seconds before the progress callback and history retention.
+    /// Convergence test seconds: geometry comparison and purity test.
+    pub convergence: f64,
+    /// Whole-iteration seconds before the progress callback and record retention.
     pub total: f64,
 }
 
@@ -721,25 +796,38 @@ pub struct BoxIterationRecord {
     pub rolled_back: bool,
     /// Pre-trim weighted geometric measure.
     pub measure_before: f64,
-    /// Post-trim weighted geometric measure, or prior measure on rollback.
+    /// Weighted geometric measure of the accepted box: the lean box when iteration leanness ran, else the
+    /// trimmed box. The prior measure on rollback.
     pub measure_after: f64,
     /// Stage elapsed times.
     pub timings: IterationTimings,
     /// Candidate-box side lengths before trimming, one per design variable.
     pub interval_size_before_trim: Array1<f64>,
-    /// Candidate-box side lengths after trimming, one per design variable. Rollback keeps the prior box.
+    /// Side lengths of the accepted box, one per design variable: the lean box when iteration leanness ran, else
+    /// the trimmed box. Rollback keeps the prior box.
     pub interval_size_after_trim: Array1<f64>,
     /// Optional independent pre-trim geometry.
     pub candidate_box_before_trim: Option<DesignBox>,
-    /// Optional independent post-trim geometry.
+    /// Optional independent accepted geometry: the lean box when iteration leanness ran, else the trimmed box.
     pub candidate_box_after_trim: Option<DesignBox>,
     /// Optional sampled design matrix.
     pub samples: Option<Array2<f64>>,
     /// Optional evaluator output.
     pub evaluation: Option<DesignEvaluation>,
+    /// Evaluator metadata of this batch when `save_evaluation_metadata` or `save_evaluation` is true; otherwise
+    /// `None`, also when the evaluator attached none. The value is shared with the evaluation and not serialized.
+    #[serde(skip)]
+    pub evaluation_metadata: Option<EvaluationMetadata>,
     /// Optional row labels and scores.
     pub labels: Option<DesignLabels>,
     /// Actual trimming evidence; absent for rollback or a purity-satisfied consolidation step.
+    ///
+    /// It describes the result of the trimming function: its box, its measure, its pass count and completion, and
+    /// the requested exclusions that remain inside its box (`residual_exclusions`, recounted by the workflow).
+    /// Iteration leanness (`apply_leanness = Always`) then changes the accepted box, but not this evidence. The
+    /// after-trim fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) describe the
+    /// accepted box. So a residual exclusion that leanness removes still counts here: the count measures the trim,
+    /// not the leanness. DesignOptPy reports `residual_exclusions` the same way.
     pub trimming: Option<TrimResult>,
 }
 
@@ -786,6 +874,24 @@ pub struct BoxOptimizationResult {
     pub elapsed_seconds: f64,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
     pub random_provenance: Option<RandomProvenance>,
+    /// Copy of the run generator after option and input validation and before the first draw.
+    /// `None` when the generator is not a `ChaCha8Rng`: the run cannot copy the state of an unknown generator type.
+    /// The copy holds values (key, stream, and word position), not a reference, so later draws do not change it.
+    /// It also works for a generator that the caller advanced before the run. Replay: passing
+    /// `result.initial_rng_state.clone()` as the generator, with the same inputs, options, callbacks, and a
+    /// deterministic evaluator, repeats the run. The seeded entry point records `ChaCha8Rng::seed_from_u64(seed)`.
+    pub initial_rng_state: Option<ChaCha8Rng>,
+}
+
+/// Copy the state of a run generator when it is a `ChaCha8Rng`, or return `None` for another generator type.
+///
+/// Input: the caller-owned generator of a run. Output: an independent copy of its current state.
+/// The run calls this after its checks and before its first draw. Type erasure (`std::any::Any`) finds the
+/// concrete generator type at run time; it needs a generator type that owns its state (`'static`).
+pub(crate) fn initial_generator_state<R: rand::Rng + 'static>(rng: &R) -> Option<ChaCha8Rng> {
+    (rng as &dyn std::any::Any)
+        .downcast_ref::<ChaCha8Rng>()
+        .cloned()
 }
 
 /// Custom finite nonnegative box measure from geometry and a useful fraction in [0, 1].

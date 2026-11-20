@@ -38,6 +38,8 @@ Algorithms that consume different numbers of draws can diverge later.
 The generator's `Clone` implementation must copy independent state.
 The standard `ChaCha8Rng` implementation satisfies this requirement.
 Custom generators with shared mutable clone state do not satisfy the batch contract.
+The native SSO runners also need a generator type that owns its state (`'static`), because each run records its
+`ChaCha8Rng` start state in `initial_rng_state`.
 The caller's independently cloned baseline does not advance.
 Pass a seeded generator to reproduce native starts across invocations.
 Native seeds do not reproduce NumPy's generator sequences.
@@ -160,6 +162,7 @@ These include the original exactness and statistical uncertainty fields.
 An estimated measure remains an estimate.
 The summary also preserves unavailable-geometry status, sampler proposal counts, and actual model work.
 Optional iteration metrics retain per-component pre-trim and post-trim measurements.
+Box and component iteration metrics carry the same `IterationTimings` stage times, with the DesignOptPy stage names.
 Its `final_measure` is `Some(value)` after successful measurement and `None` when measurement was unavailable.
 An initial measurement work limit preserves the initial regions and evaluates no model rows.
 It reports primary `NotRun` and retains `WorkLimit` in `termination_reasons`.
@@ -269,7 +272,13 @@ Both workflows accept the growth, purity, iteration, and evaluation columns:
 `growth_adaptation` takes the exact, case-sensitive text `linear`, `volume`, or `volume-conservative`.
 DesignOptPy maps these names to `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, and
 `growth_rate_adaptation_volume_conservative`, the same three policies. Other text, such as `Volume`, fails.
-`growth_adaptation_options` is a DesignOptPy-only column, so it is an unknown column here.
+`growth_adaptation_options` is a name-value cell, such as `{'minimum_growth_exponent',2}`. Its only key,
+`minimum_growth_exponent`, is a finite positive number that sets the field of the same name: the lower endpoint `m` of the
+exponent `n - (n - m) * f` of the two volume policies. Another key fails with `unknown growth_adaptation option: <name>`.
+When the case selects `linear`, from the case or from the fixed options, the key fails with
+`minimum_growth_exponent needs the volume or volume-conservative policy`. `{}` sets nothing, and a blank cell inherits.
+DesignOptPy binds the same key to the selected policy and finds a wrong key or `linear` only at the first growth update.
+This reader finds them before the first case runs. The accepted values are the same.
 
 `number_samples` is a scalar or a schedule vector, with the meaning of DesignOptPy `CommonSsoOptions.number_samples`.
 A scalar is a finite whole number of at least 1. A vector is a numeric matrix with one row or one column,
@@ -297,6 +306,7 @@ Component tables also accept these columns:
 | `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
 | `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
 | `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
+| `defer_leanness_updates` | `trimming.defer_leanness_updates` | Boolean. True combines the leanness cuts of exact-mask components in one update; the default false applies one update per exclusion. |
 | `save_padding_samples` | `retain_padding_samples` | Keep padding rows. |
 | `save_candidate_regions_before_trim`, `save_candidate_regions_after_trim` | `retain_regions` | Keep candidate regions. |
 | `save_sampling_box_before_trim`, `save_sampling_box_after_trim` | none | Accepted only as false or blank. |
@@ -326,8 +336,10 @@ The box field `save_labels` holds `save_design_score`, `save_is_good_performance
 For such a group, the field is true when at least one nonblank column of the group is true in the case.
 It is false when every nonblank column of the group is false, and it inherits the fixed value when all are blank.
 So Rust can keep more arrays than one column requests, and one false column with no true partner clears the whole group.
-`save_evaluation_metadata`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim` name arrays that Rust results do not hold.
-These columns accept false or blank. True is an error that names the column.
+`save_evaluation_metadata` sets the field of the same name in box and component options. The records then keep the
+evaluator metadata of each batch in `evaluation_metadata`, shared with the evaluation and not serialized.
+`save_sampling_box_before_trim` and `save_sampling_box_after_trim` name arrays that Rust results do not hold.
+These two columns accept false or blank. True is an error that names the column.
 
 ### Values
 
@@ -349,6 +361,7 @@ Inside `candidate_sampler_options`, both readers check the two keys when they pr
 
 DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.
 Text cannot name a function, and this crate has no logger, so these columns are errors here.
+`growth_adaptation_options` is the one exception: it sets a typed field of the built-in volume policies.
 
 For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
 

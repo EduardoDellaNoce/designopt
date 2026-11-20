@@ -405,6 +405,7 @@ fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
 /// Regression: a Rust field shared by several save columns took the value of the last sorted column,
 /// a phase shape column overrode `shape_type`, and a misspelled column with only blank cells passed silently.
 /// Regression: a type column turned shape rows back on that the fixed options removed.
+/// Regression: a true `save_evaluation_metadata` cell failed, although Rust records keep the evaluator metadata.
 #[test]
 fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -443,10 +444,23 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
         ("save_is_useful", BatchOptionValue::Blank)
     ])?);
     assert!(labels(&[("save_design_score", BatchOptionValue::Blank)])?);
-    // Rust results hold no evaluation metadata, so only false or blank is accepted.
-    let unsupported = "save_evaluation_metadata";
-    assert!(prepare_box_batch_cases(&[case(&[(unsupported, flag(false))])?], &fixed_box).is_ok());
-    let error = prepare_box_batch_cases(&[case(&[(unsupported, flag(true))])?], &fixed_box)
+    // Box and component records keep the evaluator metadata, so a true cell sets the shared option.
+    let metadata = [case(&[("save_evaluation_metadata", flag(true))])?];
+    assert!(
+        prepare_box_batch_cases(&metadata, &fixed_box)?[0]
+            .options
+            .save_evaluation_metadata
+    );
+    assert!(
+        prepare_component_batch_cases(&metadata, &ComponentSsoOptions::default())?[0]
+            .options
+            .save_evaluation_metadata
+    );
+    // Rust component results hold no sampling boxes, so only false or blank is accepted.
+    let unsupported = "save_sampling_box_before_trim";
+    let fixed = ComponentSsoOptions::default();
+    assert!(prepare_component_batch_cases(&[case(&[(unsupported, flag(false))])?], &fixed).is_ok());
+    let error = prepare_component_batch_cases(&[case(&[(unsupported, flag(true))])?], &fixed)
         .expect_err("an unsupported save request fails");
     assert!(error.to_string().contains(unsupported));
     let trimming = prepare_box_batch_cases(
@@ -585,6 +599,94 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
     let output = directory.0.join("written.csv");
     write_batch_cases(&output, &read_batch_cases(&csv, &limits)?, &limits)?;
     assert!(std::fs::read_to_string(&output)?.starts_with("id,reference_id,"));
+    Ok(())
+}
+
+/// The `growth_adaptation_options` cell sets the minimum growth exponent of the volume policies in both workflows.
+///
+/// Regression: the shared column is unknown, an unknown key passes, or the exponent reaches the linear policy.
+#[test]
+fn growth_adaptation_options_cell_sets_the_minimum_exponent() -> Result<()> {
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let case = |key: &str, policy: Option<&str>| {
+        let mut columns: BatchConfiguration = [(
+            "growth_adaptation_options".to_owned(),
+            BatchOptionValue::Cells(vec![vec![text(key), BatchOptionValue::Number(2.0)]]),
+        )]
+        .into_iter()
+        .collect();
+        if let Some(policy) = policy {
+            columns.insert("growth_adaptation".to_owned(), text(policy));
+        }
+        BatchCase::new("case", None, columns)
+    };
+    let cases = [case("minimum_growth_exponent", Some("volume"))?];
+    let boxes = prepare_box_batch_cases(&cases, &BoxSsoOptions::default())?;
+    assert_eq!(boxes[0].options.minimum_growth_exponent, 2.0);
+    let components = prepare_component_batch_cases(&cases, &ComponentSsoOptions::default())?;
+    assert_eq!(components[0].options.minimum_growth_exponent, 2.0);
+    let error =
+        prepare_box_batch_cases(&[case("other", Some("volume"))?], &BoxSsoOptions::default())
+            .expect_err("an unknown key fails");
+    assert!(
+        error
+            .to_string()
+            .contains("unknown growth_adaptation option: other"),
+        "{error}"
+    );
+    // The linear policy of the case or of the fixed options has no exponent.
+    let linear = BoxSsoOptions {
+        growth_adaptation: GrowthAdaptation::Linear,
+        ..BoxSsoOptions::default()
+    };
+    for (cases, fixed) in [
+        (
+            [case("minimum_growth_exponent", Some("linear"))?],
+            BoxSsoOptions::default(),
+        ),
+        ([case("minimum_growth_exponent", None)?], linear),
+    ] {
+        let error = prepare_box_batch_cases(&cases, &fixed).expect_err("linear has no exponent");
+        assert!(
+            error
+                .to_string()
+                .contains("minimum_growth_exponent needs the volume or volume-conservative policy"),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+/// The component column `defer_leanness_updates` sets the leanness update mode; a blank cell keeps the default.
+///
+/// Regression: the shared column is unknown in component tables.
+#[test]
+fn defer_leanness_updates_column_sets_the_component_option() -> Result<()> {
+    let case = |value: BatchOptionValue| {
+        BatchCase::new(
+            "case",
+            None,
+            [("defer_leanness_updates".to_owned(), value)]
+                .into_iter()
+                .collect(),
+        )
+    };
+    let fixed = ComponentSsoOptions::default();
+    let deferred =
+        prepare_component_batch_cases(&[case(BatchOptionValue::Boolean(true))?], &fixed)?;
+    assert!(deferred[0].options.trimming.defer_leanness_updates);
+    let blank = prepare_component_batch_cases(&[case(BatchOptionValue::Blank)?], &fixed)?;
+    assert!(!blank[0].options.trimming.defer_leanness_updates);
+    // Box tables have no leanness update mode, so the component column fails there.
+    let error = prepare_box_batch_cases(
+        &[case(BatchOptionValue::Boolean(true))?],
+        &BoxSsoOptions::default(),
+    )
+    .expect_err("a component column fails in a box table");
+    assert!(
+        error.to_string().contains("defer_leanness_updates"),
+        "{error}"
+    );
     Ok(())
 }
 

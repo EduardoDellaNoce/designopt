@@ -47,6 +47,8 @@ pub use box_region_sampling::{
 };
 mod classification_membership;
 mod conversion;
+mod evaluation_metadata;
+pub use evaluation_metadata::EvaluationMetadata;
 mod function_evaluation;
 pub use classification_membership::{
     ClassificationEvaluationArrays, classification_membership_metrics,
@@ -299,16 +301,39 @@ impl DesignBox {
 }
 
 /// Requirement deficits with one design per row and two separate requirement groups.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+///
+/// An evaluation can also carry the optional `EvaluationMetadata` of its evaluator call, such as the cost of a
+/// composite evaluator. The metadata is shared, not copied, and serialization skips it.
+/// Two evaluations are equal when their deficits are equal and both have no metadata, or both share one
+/// metadata value (`EvaluationMetadata::ptr_eq`). Two separately created metadata values are never equal,
+/// which is the identity rule of DesignOptPy for opaque metadata.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DesignEvaluation {
     performance_deficit: Array2<f64>,
     physical_feasibility_deficit: Array2<f64>,
+    /// Optional evaluator metadata of this batch. Serde skips it.
+    #[serde(skip)]
+    metadata: Option<EvaluationMetadata>,
+}
+
+impl PartialEq for DesignEvaluation {
+    /// Compare both deficit matrices, and the metadata by identity: both absent, or both share one value.
+    fn eq(&self, other: &Self) -> bool {
+        self.performance_deficit == other.performance_deficit
+            && self.physical_feasibility_deficit == other.physical_feasibility_deficit
+            && match (&self.metadata, &other.metadata) {
+                (None, None) => true,
+                (Some(first), Some(second)) => first.ptr_eq(second),
+                _ => false,
+            }
+    }
 }
 
 impl DesignEvaluation {
     /// Construct an evaluation from two deficit matrices with equal row counts.
     /// Zero-column groups are valid. Reject NaN and preserve signed infinity.
     /// Nonpositive deficits satisfy requirements. Positive infinity explicitly rejects a design.
+    /// The evaluation has no metadata; `with_metadata` attaches it.
     pub fn new(
         performance_deficit: Array2<f64>,
         physical_feasibility_deficit: Array2<f64>,
@@ -337,7 +362,22 @@ impl DesignEvaluation {
         Ok(Self {
             performance_deficit,
             physical_feasibility_deficit,
+            metadata: None,
         })
+    }
+
+    /// Return this evaluation with `metadata` attached, replacing any earlier metadata. `None` removes it.
+    ///
+    /// Input: the evaluation, by value, and the optional shared metadata of the evaluator call that produced it.
+    /// Output: the same deficits with that metadata. Nothing is copied: the deficits move and the metadata is shared.
+    pub fn with_metadata(mut self, metadata: Option<EvaluationMetadata>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Return the evaluator metadata of this evaluation, or `None` when the evaluator attached none.
+    pub fn metadata(&self) -> Option<&EvaluationMetadata> {
+        self.metadata.as_ref()
     }
 
     /// Return sample-major performance deficits without copying them.
@@ -360,7 +400,7 @@ impl DesignEvaluation {
     ///
     /// Input: the evaluation, by value. Output: the two matrices that `new` received, unchanged.
     /// A caller that labels owned deficits uses this to keep them after the labels exist, so the
-    /// labels need no copy of the matrices.
+    /// labels need no copy of the matrices. The metadata is dropped; read `metadata` first to keep it.
     pub fn into_parts(self) -> (Array2<f64>, Array2<f64>) {
         (self.performance_deficit, self.physical_feasibility_deficit)
     }

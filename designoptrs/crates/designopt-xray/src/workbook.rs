@@ -679,8 +679,9 @@ fn core_input(error: designopt_core::DesignOptError) -> XRayError {
 /// Write the portable fields of box options as the text of an `optimization_options` name-value cell.
 ///
 /// The cell has rows of two entries, one per box batch-table column, in name order, such as
-/// `{'adaptive_growth',true;...;'trimming_slack',0.5}`. `save_evaluation_metadata` has no entry, because Rust results
-/// do not hold that array. `requirement_space` equals `XRayConfig::requirement_space` for valid options.
+/// `{'adaptive_growth',true;...;'trimming_slack',0.5}`. The cell leaves out `minimum_growth_exponent`: its shared
+/// form is the nested `growth_adaptation_options` cell, which this writer does not write. The "Native Configuration"
+/// sheet keeps the full options record with the exponent. `requirement_space` equals `XRayConfig::requirement_space` for valid options.
 /// `save_labels` gives the five label columns. `None` caps and empty schedules are `[]`. Enumerated values and
 /// `growth_adaptation` are quoted text. DesignOptPy and this reader read the cell back to the same fields.
 /// A count above 2^53 has no exact spreadsheet number, so it fails instead of changing.
@@ -812,6 +813,10 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
             flag(options.save_evaluated_samples),
         ),
         ("save_evaluation", flag(options.save_evaluation)),
+        (
+            "save_evaluation_metadata",
+            flag(options.save_evaluation_metadata),
+        ),
         ("save_geometry_change", flag(options.save_geometry_change)),
         ("save_is_acceptable", flag(labels)),
         ("save_is_good_performance", flag(labels)),

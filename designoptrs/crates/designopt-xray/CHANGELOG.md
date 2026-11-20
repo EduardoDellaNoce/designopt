@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Archived trimming measures describe the trim (result signal)
+
+- Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,
+  because `BoxIterationRecord::trimming` of `designopt-sso` no longer takes the lean box after iteration leanness.
+  Before, it held the measure of the lean box. The `<prefix>_measure_after` value still holds the accepted lean measure.
+
+### The optimization options cell writes the evaluator metadata switch
+
+- The `optimization_options` cell of an X-Ray workbook now writes `save_evaluation_metadata`, because box options and
+  records keep the evaluator metadata. Before, the cell left the name out. The reader accepts a true value now.
+- The cell leaves out `minimum_growth_exponent`: its shared form is the nested `growth_adaptation_options` cell, which the
+  writer does not write. The "Native Configuration" sheet keeps the full options record with both new fields, and a
+  record without them reads back with their defaults.
+
 ### A bundle export survives a briefly held file on Windows
 
 - `export_bundle` and `BundleEvidence::write` publish the staged bundle folder with one rename. On Windows, a file

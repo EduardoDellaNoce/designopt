@@ -431,12 +431,16 @@ enum TableColumn {
     NumberSamples,
     /// The `growth_adaptation` column: the exact policy text `linear`, `volume`, or `volume-conservative`.
     GrowthAdaptation,
+    /// The `growth_adaptation_options` name-value cell. Its one key `minimum_growth_exponent` sets the field of
+    /// the same name. The workflow applies it after every other column, because it needs the final policy.
+    GrowthAdaptationOptions,
 }
 
 /// Columns that box and component tables share, with the option field that each one sets.
 /// Column names are the option names of DesignOptPy, compared exactly (case-sensitive, no trimming).
 /// These columns have the same meaning in DesignOptPy. `growth_adaptation` takes the policy names
 /// `linear`, `volume`, and `volume-conservative`, which DesignOptPy maps to its three built-in policies.
+/// `growth_adaptation_options` holds the keyword `minimum_growth_exponent` of the two volume policies.
 /// A column that holds a function has no text form. Input text never resolves executable functions.
 /// Use `prepare_batch_cases` with a caller-owned registry for those.
 const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
@@ -482,6 +486,10 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
         TableColumn::Field("maximum_growth_factor"),
     ),
     ("growth_adaptation", TableColumn::GrowthAdaptation),
+    (
+        "growth_adaptation_options",
+        TableColumn::GrowthAdaptationOptions,
+    ),
     (
         "target_accepted_fraction",
         TableColumn::Field("target_accepted_fraction"),
@@ -543,7 +551,10 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
         "save_geometry_change",
         TableColumn::Field("save_geometry_change"),
     ),
-    ("save_evaluation_metadata", TableColumn::Unsupported),
+    (
+        "save_evaluation_metadata",
+        TableColumn::Field("save_evaluation_metadata"),
+    ),
 ];
 
 /// Box-only columns. `save_labels` holds the five label and score arrays together.
@@ -613,6 +624,10 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
     (
         "save_trimming_diagnostics",
         TableColumn::Field("trimming.retain_diagnostics"),
+    ),
+    (
+        "defer_leanness_updates",
+        TableColumn::Field("trimming.defer_leanness_updates"),
     ),
     (
         "save_evaluated_samples",
@@ -836,6 +851,54 @@ fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation>
     })
 }
 
+/// Read a `growth_adaptation_options` name-value cell, such as `{'minimum_growth_exponent',2}`.
+///
+/// Output: the minimum growth exponent of the cell, or `None` for a cell without keys (`{}`).
+/// The only key is `minimum_growth_exponent`, a finite positive number. Another key fails with
+/// `unknown growth_adaptation option: <name>`. DesignOptPy binds the same key to its volume policy
+/// and checks it only at the first growth update; this reader checks it before the first case runs.
+fn batch_growth_adaptation_options(value: &BatchOptionValue) -> Result<Option<f64>> {
+    let mut exponent = None;
+    for (name, item) in batch_name_value_pairs(value)? {
+        if name != "minimum_growth_exponent" {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown growth_adaptation option: {name}"
+            )));
+        }
+        let BatchOptionValue::Number(number) = item else {
+            return Err(DesignOptError::InvalidInput(
+                "minimum_growth_exponent must be finite and positive".into(),
+            ));
+        };
+        crate::models::validate_minimum_growth_exponent(*number)?;
+        exponent = Some(*number);
+    }
+    Ok(exponent)
+}
+
+/// Set the minimum growth exponent of a `growth_adaptation_options` cell after every other column is applied.
+///
+/// Inputs: the exponent of the cell (`None` sets nothing), the resulting growth policy of the case, which
+/// comes from the case or from the fixed options, and the field to set. The exponent exists only for the two
+/// volume policies, so `Linear` fails with `minimum_growth_exponent needs the volume or volume-conservative policy`.
+/// The error names the column.
+fn apply_growth_adaptation_options(
+    exponent: Option<f64>,
+    policy: GrowthAdaptation,
+    field: &mut f64,
+) -> Result<()> {
+    let Some(exponent) = exponent else {
+        return Ok(());
+    };
+    if policy == GrowthAdaptation::Linear {
+        return Err(DesignOptError::InvalidInput(
+            "batch table column 'growth_adaptation_options': minimum_growth_exponent needs the volume or volume-conservative policy".into(),
+        ));
+    }
+    *field = exponent;
+    Ok(())
+}
+
 /// Column values that a workflow decides after every column of a case is applied.
 /// Returning them keeps the result independent of the sorted column order.
 struct CaseColumns<'a> {
@@ -843,6 +906,9 @@ struct CaseColumns<'a> {
     shapes: BTreeMap<&'a str, &'a BatchOptionValue>,
     /// The nonblank `number_samples` value.
     number_samples: Option<SampleCount>,
+    /// The minimum growth exponent of a nonblank `growth_adaptation_options` cell.
+    /// `apply_growth_adaptation_options` sets it once the growth policy of the case is known.
+    minimum_growth_exponent: Option<f64>,
 }
 
 /// Apply every column of one case through the column table of `workflow`.
@@ -894,6 +960,7 @@ fn apply_table_case<'a, O>(
     let mut groups: BTreeMap<&str, Option<bool>> = BTreeMap::new();
     let mut shapes = BTreeMap::new();
     let mut number_samples = None;
+    let mut minimum_growth_exponent = None;
     for (column, kind, value) in columns {
         if matches!(value, BatchOptionValue::Blank) {
             continue;
@@ -959,6 +1026,11 @@ fn apply_table_case<'a, O>(
                     &BatchOptionValue::Text(policy.as_str().into()),
                 )
             }),
+            TableColumn::GrowthAdaptationOptions => {
+                batch_growth_adaptation_options(value).map(|exponent| {
+                    minimum_growth_exponent = exponent;
+                })
+            }
         };
         result.map_err(|error| annotate(column, error))?;
     }
@@ -970,6 +1042,7 @@ fn apply_table_case<'a, O>(
     Ok(CaseColumns {
         shapes,
         number_samples,
+        minimum_growth_exponent,
     })
 }
 
@@ -1048,6 +1121,11 @@ pub fn prepare_box_options(
         &BOX_TABLE,
         apply_box_batch_option,
     )?;
+    apply_growth_adaptation_options(
+        columns.minimum_growth_exponent,
+        options.growth_adaptation,
+        &mut options.minimum_growth_exponent,
+    )?;
     match columns.number_samples {
         Some(SampleCount::Scalar(count)) => options.number_samples = count,
         Some(SampleCount::Schedule(counts)) => {
@@ -1122,6 +1200,7 @@ fn apply_component_batch_option(
         retain_regions,
         retain_samples,
         retain_evaluations,
+        save_evaluation_metadata,
         save_geometry_change,
         requirement_space,
         growth_rate,
@@ -1137,6 +1216,7 @@ fn apply_component_batch_option(
         trimming.order,
         trimming.maximum_passes,
         trimming.retain_diagnostics,
+        trimming.defer_leanness_updates,
     );
     match name {
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,
@@ -1252,6 +1332,11 @@ pub fn prepare_component_batch_cases(
             apply_component_batch_option,
         )?;
         apply_component_shape_columns(options, &columns.shapes)?;
+        apply_growth_adaptation_options(
+            columns.minimum_growth_exponent,
+            options.growth_adaptation,
+            &mut options.minimum_growth_exponent,
+        )?;
         match columns.number_samples {
             Some(SampleCount::Scalar(count)) => {
                 options.number_samples = count;
@@ -1952,7 +2037,8 @@ pub struct BatchBoxRun {
 /// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
 /// Use `run_batch_box_parallel` to run the cases on several threads with one evaluator per case.
 /// The returned value iterates the runs and holds the limit diagnostics.
-pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
+/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
+pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     cases: &[BatchCase<BoxSsoOptions>],
     evaluator: &'a mut E,
     initial: &'a DesignBox,
@@ -2029,7 +2115,7 @@ fn validate_batch_box(initial: &DesignBox, domain: &DesignBox) -> Result<()> {
 /// Inputs: the case evaluator, the common initial box and domain, the executed options of the case,
 /// the common generator start, and the retention choice. Output: the final box, the metrics, the
 /// executed options, and the complete result when `retain_optimization_results` is true.
-fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone>(
+fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -2084,7 +2170,7 @@ pub fn run_batch_box_parallel<E, R>(
 ) -> Result<CollectedBatchRuns<BatchRun<BoxSsoOptions, BatchBoxRun>>>
 where
     E: DesignEvaluator,
-    R: Rng + Clone + Sync,
+    R: Rng + Clone + Sync + 'static,
 {
     validate_batch_box(initial, domain)?;
     let prepared = prepare_box_case_limits(cases, case_limits)?;
@@ -2173,8 +2259,8 @@ pub struct ComponentIterationMetrics {
     pub shape_samples: usize,
     /// Actual component-membership proposal rows used by the sampler.
     pub sampler_proposals: usize,
-    /// Stage durations of this iteration in seconds.
-    pub timings: crate::components::ComponentIterationTimings,
+    /// Stage durations of this iteration in seconds, with the stage names of box records.
+    pub timings: crate::IterationTimings,
     /// Recorded wall time in seconds.
     pub elapsed_seconds: f64,
     /// Cumulative recorded iteration wall time in seconds.
@@ -2391,11 +2477,12 @@ pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Val
 /// Validate all case options before model work. The component optimizer validates common geometry before its first sample.
 /// Metrics-only retention changes stored evidence only. It preserves actual search settings and measurement diagnostics.
 /// Use `run_batch_components_parallel` to run metrics-only cases of native regions on several threads.
+/// The generator type must own its state (`'static`), because each run records a `ChaCha8Rng` start state.
 #[allow(
     clippy::too_many_arguments,
     reason = "Cases, evaluator, geometry, generator, retention, and case limits are independent public controls."
 )]
-pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
+pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'static>(
     cases: &[BatchCase<ComponentSsoOptions>],
     evaluator: &'a mut E,
     initial_regions: &'a [Region],
@@ -2460,7 +2547,7 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
     clippy::too_many_arguments,
     reason = "The case evaluator, geometry, options, generator, and retention are independent inputs."
 )]
-fn run_component_case<E: DesignEvaluator, R: Rng + Clone>(
+fn run_component_case<E: DesignEvaluator, R: Rng + Clone + 'static>(
     evaluator: &mut E,
     initial_regions: &[Region],
     domain: &DesignBox,
@@ -2570,7 +2657,7 @@ pub fn run_batch_components_parallel<E, R>(
 ) -> Result<CollectedBatchRuns<BatchRun<ComponentSsoOptions, BatchComponentRun>>>
 where
     E: DesignEvaluator,
-    R: Rng + Clone + Sync,
+    R: Rng + Clone + Sync + 'static,
 {
     let prepared = prepare_component_case_limits(cases, case_limits)?;
     let native = initial_regions

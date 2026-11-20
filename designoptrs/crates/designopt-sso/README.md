@@ -11,6 +11,8 @@ Component trimming defaults to `Reduced`, and box trimming defaults to `Full`, a
 Budgets count logical designs. No option caps model rows, and each evaluator reports its row counts as metadata.
 The [component guide](COMPONENTS.md) explains guarded replay, pooled shape sampling, and incomplete convergence evidence.
 The [evaluation guide](evaluation.md) explains optional verified compensation records and native work counts.
+Composite evaluators keep the metadata of their members: a multi-fidelity result carries a
+`MultiFidelityEvaluationMetadata` record, and a compensation result carries the `CompensationDiagnostics` of its call.
 The language adapters use these native rules. Search defaults and archive serialization stay unchanged.
 
 ## Run the box workflow
@@ -57,6 +59,12 @@ An independent `leanness_ordering` callback returns one permutation for leanness
 Progress receives every completed iteration, including when `retain_history` is false.
 A progress callback returns true to request a normal `Stopped` result.
 The seeded entry point records the ChaCha8 algorithm and initial seed.
+Every run also records `initial_rng_state`: a copy of its `ChaCha8Rng` after the input checks and before the first draw.
+It holds values, so later draws do not change it, and it also records a generator that the caller advanced before the run.
+Passing a clone of it as the generator, with the same inputs, options, callbacks, and a deterministic evaluator, repeats
+the run. A generator of another type gives `None`, because the run cannot copy an unknown state. The entry points
+therefore take a generator type that owns its state (`'static`). One generator drives every draw of a run, so no
+callback has its own stream; the component measure estimates use the seed of their `MeasureOptions`.
 Equal native seeds do not reproduce NumPy samples.
 
 ## Algorithm and evidence
@@ -79,6 +87,10 @@ Equal measures prefer fewer residual exclusions, then more viable rows, then the
 This rule remains useful when fixed coordinates make ambient-dimensional volume zero.
 Inclusive boundaries can retain a rejected row that coincides with protected evidence.
 `residual_exclusions` reports this fact. Search completeness does not imply zero residual exclusions.
+`trim_box`, its variants, and `make_box_lean` take an explicit start box. DesignOptPy starts without one from the sample
+bounding box. `trimming_bounding_box(samples)` returns that start for trimming: the strict box of all rows.
+`leanness_bounding_box(samples, keep)` returns it for leanness: the relaxed box of the kept rows, whose faces reach to
+the nearest rows that are not kept. It needs at least one kept row.
 
 Sampled purity is the acceptable fraction of evaluated rows.
 It does not prove that every unsampled design inside the returned box satisfies its requirements.
@@ -110,6 +122,12 @@ Computed measures must remain finite and nonnegative. Ordinary engineering magni
 Overflow in volume or a custom measure returns a numerical error.
 The evaluator must return one response row for each input row.
 
+The two volume growth policies raise their volume ratio to the power `1 / e`, with the effective exponent
+`e = n - (n - m) * f`. Here `n` is the design dimension, `f` in `[0, 1]` is the acceptable fraction of the added volume,
+and `m` is `minimum_growth_exponent` (default 1, finite and positive, normally at most `n`). Little acceptable added volume
+uses the dimensional exponent; mostly acceptable added volume uses an exponent close to `m`. `m = n` fixes the exponent at `n`.
+The linear policy and a custom growth callback ignore `m`. Box and component options hold the field, and batch tables set
+it through the `growth_adaptation_options` cell, as in DesignOptPy.
 Growth records distinguish rollback reduction, adaptation, and skipped updates.
 Full purity, unavailable measure, and absent measured increase each have their own skip reason.
 The stored rate describes the rate after any rollback.
@@ -117,13 +135,28 @@ The stored rate describes the rate after any rollback.
 Custom geometry-change callbacks receive prior and current geometry and must return finite nonnegative changes.
 
 History keeps scalar metrics by default. Flags select copied samples, evaluation data, labels, and box snapshots.
+`BoxIterationRecord::trimming` describes the result of the trimming function: its box, its measure, its passes, and the
+requested exclusions inside its box. Iteration leanness changes the accepted box but not this evidence, so a residual
+exclusion that leanness removes still counts there, as in DesignOptPy. `measure_after`, `interval_size_after_trim`, and
+`candidate_box_after_trim` describe the accepted box: the lean box when iteration leanness ran, else the trimmed box.
+`save_evaluation_metadata` (also `save_evaluation`) keeps the `EvaluationMetadata` that the evaluator attached to each
+batch in `evaluation_metadata`. The value is shared with the evaluation, not copied, and not serialized.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.
 `elapsed_seconds` and per-iteration timings use seconds.
-Box timing stages do not overlap. `trimming_order` measures ordinary removal-order generation.
+Box and component records share one `IterationTimings` with the DesignOptPy stage names:
+`adapt_growth_rate`, `grow`, `generate`, `evaluate`, `label`, `count`, `shape`, `prepare`, `trimming_order`, `trim`,
+`leanness`, `measure`, `convergence`, and `total`. The stages do not overlap.
+`grow` times the growth of the accepted geometry; a component run also measures the grown regions there.
+`generate` includes padding rows and the sampler checks, and `evaluate` includes the check of the evaluator rows.
+`label` turns deficits into labels and scores, and `count` counts the label populations.
+`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both zero.
+`trimming_order` measures ordinary removal-order generation.
 `trim` measures the trimmer, its input/order checks, and its result checks.
 `leanness` measures iteration leanness, including its own removal order.
-`measure` combines pre-trim measurement and lean-box measurement, including its membership calculation.
-Measurements inside the trimmer remain in `trim`. Skipped stages remain zero.
+`measure` combines the pre-trim measurement outside growth and the measures of trimmed and lean geometry,
+including the lean-box membership calculation.
+Measurements inside the trimmer remain in `trim`. `convergence` times the geometry comparison and the purity test.
+Skipped stages remain zero.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
 The result records the final candidate, effective options, termination, evaluated rows, batches, and optional history.
@@ -205,6 +238,10 @@ and full-component projection into fixed A-space coordinates are documented in [
 The separate `designopt-xray` crate provides native projections, sessions, exports, and an optional desktop interface.
 The component [trimming strategy guide](COMPONENT_STRATEGIES.md) describes independent whole-trimmer and ranking callbacks.
 Lazy measures retain per-trial observations. Mandatory postvalidation checks actual geometry and original labels.
+Component leanness applies one region update per accepted exclusion by default, as DesignOptPy does.
+`ComponentTrimmingOptions::defer_leanness_updates = true` combines the cuts of planar and zero-tolerance corner
+components into one update after the last exclusion. It saves leanness time and gives the same regions while every
+per-exclusion update is available; the update counts differ.
 Unavailable component leanness measures leave `measure=None` and an incomplete geometry result.
 They do not become zero measures or escape the geometry-unavailable result path.
 Strategy results keep counted native work separate from optional external work and unknown search completion.

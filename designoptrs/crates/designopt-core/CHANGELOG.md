@@ -28,6 +28,18 @@
   This equals the DesignOptPy metrics `"seuclidean"` and `"mahalanobis"` without `V` or `VI`.
   Result signal: none. Seeded results with supplied metrics are unchanged.
 
+### Evaluator metadata of design evaluations
+
+- Add `EvaluationMetadata`: a shared, type-erased, thread-safe value (`Arc<dyn Any + Send + Sync>`) that an evaluator
+  attaches to one batch evaluation. `new` wraps a value, `downcast_ref` reads it back by type (`None` for another type),
+  `type_name` names its type, and `ptr_eq` tests identity. `Clone` shares the value, and `Debug` prints the type name.
+  `from_arc` wraps a value that the caller already shares, so an evaluator can return its stored diagnostics without a copy.
+- `DesignEvaluation` gains optional metadata: `with_metadata` attaches it, and `metadata` returns it. `new` attaches none,
+  and `into_parts` drops it. Serialization skips it, so serialized evaluations do not change.
+- `DesignEvaluation` equality is now written by hand: equal deficits, and both evaluations without metadata or both
+  sharing one metadata value. Evaluations without metadata compare as before.
+- Add `serde_json` as a development dependency for the serialization test. It is a workspace dependency already.
+
 ### Portable toolchain instructions (documentation)
 
 - The qualification section of the README no longer points to historical result logs in disposable `.artifacts`

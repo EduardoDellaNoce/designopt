@@ -1,0 +1,14 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G000-growth-rate-adaptation.json: growth_rate_adaptation_volume and
+  growth_rate_adaptation_volume_conservative of designoptpy.sso.
+- G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
+  without a start box, and bounding_boxes of designoptpy.core.geometry.
+
+Each file states its tolerance in its description field. The native tests read
+these files, so DesignOptRs keeps the DesignOptPy behavior without a Python runtime.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

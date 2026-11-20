@@ -551,12 +551,58 @@ fn validate_inputs(
     Ok(())
 }
 
+/// Return the default start box of trimming: the strict bounding box of all sample rows.
+///
+/// Input: a finite matrix with at least one row and one column, one design per row.
+/// Output: the box whose faces are the per-coordinate minimum and maximum of all rows, so every row lies inside it.
+/// Errors: an input error for an empty matrix or a nonfinite coordinate.
+///
+/// DesignOptPy `trim_box` starts from this box when the caller passes no `candidate_box`. A Rust caller passes
+/// `&trimming_bounding_box(samples)?` as the `candidate` of `trim_box` or its variants to get the same start.
+/// Theory: the smallest axis-aligned box that holds every row is the largest box that the rows support. Trimming
+/// only moves faces inward, so a start from this box examines every evaluated row and claims no unsampled space.
+pub fn trimming_bounding_box(samples: ArrayView2<'_, f64>) -> Result<DesignBox> {
+    Ok(designopt_core::bounding_boxes(samples, None)?.0)
+}
+
+/// Return the default start box of leanness: the relaxed bounding box of the kept rows.
+///
+/// Inputs: a finite matrix with at least one row and one column, and one keep flag per row with at least one
+/// true flag. Output: the strict box of the kept rows with each face moved outward to the nearest row that is not
+/// kept and whose other coordinates lie inside the strict box projection, or to the extremum of all rows in that
+/// coordinate when no such row exists. Every kept row lies inside it.
+/// Errors: an input error without a kept row, for misaligned inputs, for an empty matrix, or a nonfinite coordinate.
+///
+/// DesignOptPy `make_box_lean` starts from this box when the caller passes no `candidate_box`. A Rust caller passes
+/// `&leanness_bounding_box(samples, keep)?` as the `candidate` of `make_box_lean` to get the same start.
+/// Theory: the strict box of the kept rows would cut at the kept rows themselves. The relaxed faces reach to the
+/// nearest rows that must be removed, so leanness can place each face between a kept row and a removed row with
+/// its slack. A face without such a row extends to the sampled extremum, the limit of the available evidence.
+pub fn leanness_bounding_box(
+    samples: ArrayView2<'_, f64>,
+    keep: ArrayView1<'_, bool>,
+) -> Result<DesignBox> {
+    if keep.len() != samples.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "leanness start box needs one keep flag per sample row".into(),
+        ));
+    }
+    if !keep.iter().any(|flag| *flag) {
+        return Err(DesignOptError::InvalidInput(
+            "leanness start box needs at least one kept row".into(),
+        ));
+    }
+    Ok(designopt_core::bounding_boxes(samples, Some(keep))?.1)
+}
+
 /// Greedily trim a finite sample set using usefulness-weighted volume.
 /// Each order lists zero-based row indices to exclude. The viable mask identifies protected evidence.
 /// Return the best complete candidate and truthful pass-cap and residual diagnostics.
 /// Full mode examines every order with no anchor and with each initially contained viable anchor.
 /// It does not enumerate every possible cut sequence or certify unsampled feasibility.
 /// The built-in measure can be shared by threads, so `options.workers` applies (see `trim_box_with_sync_measure`).
+/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
+/// pass `&trimming_bounding_box(samples)?`.
 pub fn trim_box(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -586,6 +632,8 @@ pub fn trim_box(
 /// With `options.workers` above one, the anchored passes of Full mode call `stop` on their worker
 /// threads, so `stop` must be `Sync`. They stop at the first pass, in pass order, that fails or
 /// sees `stop`, as the serial search does. A predicate that never returns true changes no result.
+/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
+/// pass `&trimming_bounding_box(samples)?`.
 pub fn trim_box_until(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -640,6 +688,8 @@ pub type SyncBoxMeasure<'a> = dyn Fn(&DesignBox, Option<f64>) -> Result<f64> + S
 ///
 /// This measure need not be `Sync`, so every pass runs on the calling thread.
 /// `options.workers` above one is an input error here; `trim_box_with_sync_measure` accepts it.
+/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
+/// pass `&trimming_bounding_box(samples)?`.
 pub fn trim_box_with_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -676,6 +726,8 @@ pub fn trim_box_with_measure(
 /// states it holds when a pass looks one up depends on the thread schedule, so a state can be computed twice
 /// and the measure calls can differ from those of the serial search. For a measure that meets the contract,
 /// this changes the run time only, never a result.
+/// To start from the sample bounding box, as DesignOptPy does without `candidate_box`,
+/// pass `&trimming_bounding_box(samples)?`.
 pub fn trim_box_with_sync_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -1133,6 +1185,8 @@ fn greedy_box_pass(
 /// Remove unsupported box edges without changing the retained viable sample set.
 /// Inputs are finite row-major samples, aligned keep flags, and zero-based candidate row indices.
 /// Return a contained box whose in-box keep flags exactly match the starting box.
+/// To start from the relaxed bounding box of the kept rows, as DesignOptPy does without `candidate_box`,
+/// pass `&leanness_bounding_box(samples, keep)?`.
 pub fn make_box_lean(
     samples: ArrayView2<'_, f64>,
     keep: ArrayView1<'_, bool>,

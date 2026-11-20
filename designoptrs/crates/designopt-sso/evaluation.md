@@ -6,6 +6,12 @@ Budgets count logical designs, as in DesignOptPy. No option caps model rows.
 Each evaluator reports its row counts as metadata: `MultiFidelityDiagnostics` holds `low_rows` and `high_rows`,
 and `CompensationDiagnostics` holds `number_of_evaluations`.
 
+An evaluator can also attach a value of its own type to each returned `DesignEvaluation` with
+`with_metadata(Some(EvaluationMetadata::new(value)))`. Box and component runs keep it in the
+`evaluation_metadata` field of each iteration record when `save_evaluation_metadata` is true, and also with
+`save_evaluation` (box) or `retain_evaluations` (component). The value is shared, not copied, and serialization
+skips it. A caller reads it back with `downcast_ref::<T>()`.
+
 Compensation options now use `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
 A valid initial design satisfies both performance and physical feasibility requirements.
 The second flag permits invalid selected designs in the nearby-start store, including physically infeasible good designs.
@@ -13,7 +19,13 @@ Retired option names have no aliases.
 
 `CompensationRetention::base_evaluations` optionally retains `base_evaluation_records_optimization` for each A-space row.
 Each record holds the full design and the actual performance and physical feasibility deficit matrices.
-The native record has no opaque host metadata field. Disabled retention returns `None`.
+The record also keeps the `EvaluationMetadata` of the verified base evaluation in `evaluation_metadata`, shared and
+not copied, or `None` when the base evaluator attached none. Disabled retention returns `None`.
+With `retention.evaluations`, `selected_evaluation` keeps the base metadata of the selected candidate too.
+DesignOptPy keeps that metadata with its own flag `save_base_evaluation_metadata_optimal`.
+The evaluation that a compensation call returns carries the `CompensationDiagnostics` of the call as its metadata,
+shared with `diagnostics()`, so a run that retains evaluator metadata keeps the compensation cost of each batch.
+DesignOptPy returns its `CompensationEvaluationMetadata` for the same purpose.
 The evaluator creates a record after each completed owned verification of an optimizer proposal.
 Retention adds no model evaluation. Failed verification adds no record, so this list can be shorter than `search_outputs`.
 Existing solver evidence and selected-evaluation retention remain independent.
@@ -134,6 +146,15 @@ Detailed evidence describes the configured detailed model, not a certificate abo
 When physical requirements exist, the detailed model evaluates every row, at one detailed row per design.
 Unselected rows then mix approximate performance deficits with detailed physical deficits.
 
+Every returned evaluation carries a `MultiFidelityEvaluationMetadata` record as its metadata, also for an empty batch.
+`is_uncertain` holds the performance selection in input order: the decision mask or the rejected approximate rows.
+Rows that reach the detailed model only for `VerifyAll` physical checks are not marked; `high_evaluated` shows them.
+`low_fidelity_evaluation_metadata` is the metadata of the approximate call, which the decision callback also reads.
+`high_fidelity_evaluation_metadata` is the metadata of the detailed call when one ran, else `None`.
+With the default policy, the detailed call runs exactly when a row is selected, as in DesignOptPy.
+With `VerifyAll` and physical requirements, it runs for every row of a nonempty batch.
+Serialization skips the two member metadata values.
+
 ```rust
 use designopt_core::{DesignEvaluation, DesignEvaluator};
 use designopt_sso::evaluation::{MultiFidelityEvaluator, PhysicalFidelityPolicy};
@@ -226,6 +247,10 @@ Under that condition the starts, the selected designs, and `number_of_evaluation
 The base receives one call per A-space row instead of one call per start.
 This saves work for models with a fixed cost per call, such as host-language callbacks.
 A failing call charges all its rows. The default `false` keeps one call per start.
+The metadata of a batched call describes all its starts, so a batched start has no metadata by default.
+`CompensationCallbacks::start_batch_row_metadata` receives the call metadata and the zero-based row of a start, and
+returns the metadata of that start. A call without metadata gives `None` without a callback call.
+DesignOptPy uses its adapter `start_batch_row_metadata` also as the batching switch; DesignOptRs keeps `batch_start_evaluation`.
 Both selection policies rank validity first and physical feasibility second.
 `CompensationSelectionPolicy::PerformanceScore` is the default.
 It then prefers lower performance scores, including when both candidates are physically infeasible.

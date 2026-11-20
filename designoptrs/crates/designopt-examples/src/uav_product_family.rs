@@ -662,7 +662,7 @@ pub fn box_solution_space(
     seed: ArrayView1<'_, f64>,
     domain: &DesignBox,
     options: &BoxSsoOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<BoxOptimizationResult> {
@@ -717,7 +717,7 @@ pub fn component_solution_space(
     layout: &ComponentLayout,
     sso: &ComponentSsoOptions,
     planar: &PlanarRegionOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<ComponentOptimizationResult> {
@@ -1699,7 +1699,7 @@ pub fn compensation_study(
     catalogues: &QuadrotorCatalogues,
     seeds: ArrayView2<'_, f64>,
     options: &UavStudyOptions,
-    rng: &mut impl Rng,
+    rng: &mut (impl Rng + 'static),
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<CompensationStudy> {

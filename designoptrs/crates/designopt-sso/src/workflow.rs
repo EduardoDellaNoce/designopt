@@ -121,13 +121,30 @@ fn leanness_order(
 }
 
 /// Compute a growth multiplier from clipped purity, target, dimension and accepted added-volume fraction.
-/// Volume policies require finite added-volume evidence; no unavailable-measure fallback is used.
+///
+/// Inputs: purity `p` in `[0, 1)`, target `t` in `(0, 1]`, a positive design dimension `n`, the acceptable
+/// fraction `f` of the added volume (normally in `[0, 1]`), the built-in policy, and the minimum growth
+/// exponent `m` (finite and positive, normally at most `n`; see `BoxSsoOptions::minimum_growth_exponent`).
+/// Output: a finite nonnegative multiplier of the growth rate. The workflows clip it afterwards.
+///
+/// The volume policies set the effective exponent `e = n - (n - m) * f`, which lies between `m` and `n`
+/// for `f` in `[0, 1]`. `Volume` returns `(((1 - t) * p) / ((1 - p) * t)) ** (1 / e)`: the ratio of accepted
+/// to rejected volume, divided by the target ratio, translated into a rate change by the `e`-th root.
+/// `VolumeConservative` returns `((1 - t) / (1 - p)) ** (1 / e)`, the rejected-fraction ratio only.
+/// `Linear` returns `p / t` and ignores `n`, `f`, and `m`. The exponent interpolation is a heuristic model of
+/// how the boundary responds to growth, not a geometric identity. Volume policies require finite
+/// added-volume evidence; no unavailable-measure fallback is used.
+///
+/// Errors: an input error for inputs outside these domains, also for a nonfinite or nonpositive `m` with
+/// any policy (`minimum_growth_exponent must be finite and positive`). A numerical error when the
+/// multiplier is not finite or is negative.
 pub fn growth_rate_multiplier(
     purity: f64,
     target: f64,
     dimension: usize,
     accepted_increase: f64,
     strategy: GrowthAdaptation,
+    minimum_growth_exponent: f64,
 ) -> Result<f64> {
     if !purity.is_finite()
         || !(0.0..1.0).contains(&purity)
@@ -141,10 +158,12 @@ pub fn growth_rate_multiplier(
                 .into(),
         ));
     }
+    validate_minimum_growth_exponent(minimum_growth_exponent)?;
     let multiplier = if strategy == GrowthAdaptation::Linear {
         purity / target
     } else {
-        let exponent = dimension as f64 - (dimension as f64 - 1.0) * accepted_increase;
+        let exponent =
+            dimension as f64 - (dimension as f64 - minimum_growth_exponent) * accepted_increase;
         let ratio = match strategy {
             GrowthAdaptation::Volume => ((1.0 - target) * purity) / ((1.0 - purity) * target),
             GrowthAdaptation::VolumeConservative => (1.0 - target) / (1.0 - purity),
@@ -191,6 +210,7 @@ fn adapt_growth(
             dimension,
             fraction,
             options.growth_adaptation,
+            options.minimum_growth_exponent,
         )?
     };
     if !factor.is_finite() || factor < 0.0 {
@@ -206,7 +226,9 @@ fn adapt_growth(
 /// The caller owns the random generator. A mutable evaluator receives one design per matrix row.
 /// Return candidate geometry, truthful termination, actual row counts and optional diagnostic history.
 /// Exploration grows before sampling. Consolidation repeats sampling/trimming without growth.
-pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng>(
+/// The generator type must own its state (`'static`), so the run can record a `ChaCha8Rng` start state in
+/// `initial_rng_state`.
+pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -226,6 +248,7 @@ pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng>(
 /// Run the native box workflow with a reproducible ChaCha8 seed and recorded algorithm provenance.
 /// Equal seeds replay the native workflow for identical options, callbacks and dependency versions.
 /// Native seed values do not reproduce NumPy's random samples.
+/// `initial_rng_state` holds `ChaCha8Rng::seed_from_u64(seed)`.
 pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -250,7 +273,9 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 /// `options.trimming.workers` above one runs the anchored trimming passes of Full mode on threads, with the
 /// same results. It needs the built-in measure or a custom trimmer: a custom measure runs on the calling
 /// thread, so that combination is an input error before any evaluation.
-pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
+/// After these checks and before its first draw, the run copies a `ChaCha8Rng` generator into
+/// `initial_rng_state`. Another generator type gives `None`. The generator type must own its state (`'static`).
+pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
     domain: &DesignBox,
@@ -283,6 +308,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             "initial box must have the domain dimension and lie inside the domain".into(),
         ));
     }
+    let initial_rng_state = initial_generator_state(rng);
     let start_run = Instant::now();
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&default_box_measure);
     let mut current = initial.clone();
@@ -328,7 +354,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 break;
             }
             let before = if phase == OptimizationPhase::Exploration {
-                current.grow(domain, rate)?
+                let stage = Instant::now();
+                let grown = current.grow(domain, rate)?;
+                timings.grow = stage.elapsed().as_secs_f64();
+                grown
             } else {
                 current.clone()
             };
@@ -388,6 +417,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
+            timings.label = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
+            let good_count = labels.is_good_performance.iter().filter(|v| **v).count();
+            let feasible_count = labels.is_physically_feasible.iter().filter(|v| **v).count();
             let acceptable_count = labels.is_acceptable.iter().filter(|v| **v).count();
             let useful_count = labels.is_useful.iter().filter(|v| **v).count();
             let joint = Array1::from_iter(
@@ -400,7 +433,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             let joint_count = joint.iter().filter(|v| **v).count();
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
-            timings.label = stage.elapsed().as_secs_f64();
+            timings.count = stage.elapsed().as_secs_f64();
             let rollback = joint_count == 0
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
@@ -435,7 +468,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
             }
             let mut trimming = None;
             let mut after = current.clone();
@@ -600,18 +633,11 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                         let fraction = (n_inside > 0).then(|| n_useful as f64 / n_inside as f64);
                         measure_after = checked_measure(measure(&after, fraction)?)?;
                         timings.measure += stage.elapsed().as_secs_f64();
-                        if let Some(trimming) = &mut trimming {
-                            trimming.candidate_box = after.clone();
-                            trimming.measure = measure_after;
-                            trimming.residual_exclusions = inside
-                                .iter()
-                                .zip(&requested_exclusions)
-                                .filter(|(included, excluded)| **included && **excluded)
-                                .count();
-                        }
+                        // The trimming evidence keeps the trimmed box. The after-trim fields hold the lean box.
                     }
                 }
             }
+            let stage = Instant::now();
             let geometry_change = if phase == OptimizationPhase::Exploration
                 && !rollback
                 && (!options.fixed_exploration_iterations || options.save_geometry_change)
@@ -645,17 +671,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                             && purity >= options.consolidation_purity
                     }
                 };
+            timings.convergence = stage.elapsed().as_secs_f64();
             timings.total = start_iteration.elapsed().as_secs_f64();
             let record = BoxIterationRecord {
                 iteration: iteration + 1,
                 phase,
                 number_samples: requested,
-                number_good: labels.is_good_performance.iter().filter(|v| **v).count(),
-                number_physically_feasible: labels
-                    .is_physically_feasible
-                    .iter()
-                    .filter(|v| **v)
-                    .count(),
+                number_good: good_count,
+                number_physically_feasible: feasible_count,
                 number_acceptable: acceptable_count,
                 number_useful: useful_count,
                 number_joint: joint_count,
@@ -682,6 +705,9 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                     .then(|| after.clone()),
                 samples: options.save_evaluated_samples.then(|| samples.clone()),
                 evaluation: options.save_evaluation.then(|| evaluation.clone()),
+                evaluation_metadata: (options.save_evaluation_metadata || options.save_evaluation)
+                    .then(|| evaluation.metadata().cloned())
+                    .flatten(),
                 labels: options.save_labels.then(|| labels.clone()),
                 trimming,
             };
@@ -790,6 +816,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
         domain_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
         random_provenance: None,
+        initial_rng_state,
     })
 }
 

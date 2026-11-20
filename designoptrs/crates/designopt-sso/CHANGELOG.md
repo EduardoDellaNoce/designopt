@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+### Run records, timings, and growth options (breaking)
+
+- Add `BoxSsoOptions::minimum_growth_exponent` and `ComponentSsoOptions::minimum_growth_exponent` (default `1.0`, no
+  change). The two volume growth policies use the exponent `n - (n - m) * f`; before, `m` was fixed at 1. A value of `n`
+  fixes the exponent at the design dimension. `Linear` and a custom growth callback ignore it. `validate()` rejects a value
+  that is not finite and positive. Saved box option records without the field read back with the default.
+- **Breaking:** `growth_rate_multiplier` takes `minimum_growth_exponent` as its last argument and rejects a value that is
+  not finite and positive, also for `Linear`.
+- Batch tables accept the shared cell `growth_adaptation_options` with the one key `minimum_growth_exponent`, as DesignOptPy
+  does. Another key and the `linear` policy fail before the first case runs; DesignOptPy finds them at the first growth update.
+- **Breaking; result signal:** one `IterationTimings` with the DesignOptPy stage names replaces the box `IterationTimings`
+  and `ComponentIterationTimings`, without an alias. The stages are `adapt_growth_rate` (was `adapt_growth`), `grow`,
+  `generate` (was component `sample`), `evaluate`, `label`, `count`, `shape`, `prepare`, `trimming_order`, `trim`,
+  `leanness`, `measure`, `convergence`, and `total`. `BoxIterationRecord`, `ComponentIterationRecord`, and both batch
+  iteration metrics use it, and the type derives `PartialEq`. Reason: the two languages report the same stages.
+- Result signal: the box workflow now times `grow`, `count`, and `convergence`, and `label` no longer includes counting.
+  The component workflow times `count`; `grow` includes the measurement of the grown regions; `shape` is separate from
+  `prepare`, and `trimming_order` from `trim`; `generate` includes the padding supplement, and `evaluate` the row check;
+  `measure` holds the consolidation pre-trim measure and the measures of trimmed and lean regions, which `leanness` no
+  longer includes. Serialized component records carry the new timing keys at once. The hand-written box dictionary of the
+  Python binding keeps its `adapt_growth` key until the binding package renames it.
+- Add `trimming_bounding_box(samples)` and `leanness_bounding_box(samples, keep)`. They return the start boxes that
+  DesignOptPy `trim_box` and `make_box_lean` use without `candidate_box`: the strict box of all rows, and the relaxed box
+  of the kept rows. Pass them as the `candidate` of the trimming functions. Every trimming signature is unchanged.
+- Add `BoxOptimizationResult::initial_rng_state` and `ComponentOptimizationResult::initial_rng_state`
+  (`Option<ChaCha8Rng>`). Each run copies a `ChaCha8Rng` generator after its input checks and before its first draw, also a
+  generator that the caller advanced. A clone of the copy replays the run. Another generator type gives `None`.
+  The seeded entry points record `ChaCha8Rng::seed_from_u64(seed)`. `RandomProvenance` is unchanged.
+- **Breaking:** the generator type must be `'static` in `optimize_box`, `optimize_box_with`, `optimize_components`,
+  `optimize_components_with`, `optimize_components_with_callbacks`, and `optimize_components_from_box`, and the `R` of
+  `batch::iter_batch_box`, `batch::run_batch_box_parallel`, `batch::iter_batch_components`, and
+  `batch::run_batch_components_parallel` gains `'static`. The run needs it to find a `ChaCha8Rng` by type. Every
+  generator that owns its state, such as `ChaCha8Rng`, satisfies it. The generic `iter_batch`, `run_batch`, and
+  `run_batch_parallel` keep their bounds.
+- Add `BoxSsoOptions::save_evaluation_metadata` and `ComponentSsoOptions::save_evaluation_metadata` (default false, no
+  change), and `evaluation_metadata: Option<EvaluationMetadata>` in `BoxIterationRecord` and `ComponentIterationRecord`.
+  A record keeps the metadata that the evaluator attached to its batch when the option is true, and also with
+  `save_evaluation` (box) or `retain_evaluations` (component). The value is shared, not copied, and not serialized.
+  Saved box option records without the field read back with false.
+- The batch column `save_evaluation_metadata` now sets the option in box and component tables, and a true cell is
+  accepted. This replaces the entry of the section "Batch tables use the option names", which accepted only false or
+  blank because Rust results held no evaluator metadata. `save_sampling_box_before_trim` and
+  `save_sampling_box_after_trim` still accept only false or blank.
+- Add `evaluation::MultiFidelityEvaluationMetadata` (`is_uncertain`, `low_fidelity_evaluation_metadata`,
+  `high_fidelity_evaluation_metadata`). `MultiFidelityEvaluator` attaches it to every returned evaluation, also to an
+  empty batch and a batch without a high call. Deficits, counts, and diagnostics do not change.
+- `CompensationBaseEvaluationRecord` gains `evaluation_metadata`, the metadata of the verified base evaluation. The
+  record documentation no longer states that the record holds no metadata. `selected_evaluation` keeps the base
+  metadata of the selected candidate with `retention.evaluations`.
+- **Breaking:** `CompensationCallbacks` gains `start_batch_row_metadata`, a callback (type `StartBatchRowMetadata`)
+  that derives the metadata of each batched start from the call metadata and its zero-based row. Without it, a batched
+  start has no metadata. A struct literal without `..Default::default()` needs the new field.
+- `CompensationEvaluator` and `CompensationCallbackEvaluator` attach the call's `CompensationDiagnostics` as the
+  metadata of the returned evaluation. The stored diagnostics and the metadata share one record, so no retained array
+  is copied. Deficits, counts, and `diagnostics()` do not change.
+- Add `ComponentTrimmingOptions::defer_leanness_updates` (default `false`) and the component batch column
+  `defer_leanness_updates`. Result signal: the default leanness of planar and corner components now applies one update
+  per exclusion, the DesignOptPy default. Reason: both implementations share one default. By default
+  `combined_updates` becomes 0, and `per_removal_updates`, `candidates_evaluated`, and the run total
+  `leanness_candidates` grow, and leanness takes longer. Regions, labels, measures, and statuses do not change while
+  every per-exclusion update is available. `defer_leanness_updates = true` restores the earlier behavior. This changes
+  the default of the section "Leanness applies exact-mask cuts in one combined update" below.
+- Result signal: `BoxIterationRecord::trimming` keeps the box, the measure, and the residual count of the trimmer.
+  Iteration leanness no longer overwrites them. Before, the record held the lean box, its measure, and the requested
+  exclusions inside the lean box. Reason: the trimming evidence measures the trim, as in DesignOptPy, and the after-trim
+  fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) already describe the accepted lean box.
+  This reverses the entry "Keep retained and live trimming geometry, measures, and residual evidence consistent after
+  leanness" of the "Fixed" section below. Boxes, statuses, and the after-trim fields do not change.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
