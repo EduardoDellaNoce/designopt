@@ -729,7 +729,8 @@ class SvmPartitionValidation(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If ``folds`` is not a one-dimensional array of nonnegative integers.
+        If ``folds`` is not a one-dimensional array of nonnegative integers, or if a fold
+        number exceeds the ``int64`` maximum.
 
     Notes
     -----
@@ -758,11 +759,16 @@ class SvmPartitionValidation(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If ``folds`` is not a one-dimensional array of nonnegative integers.
+            If ``folds`` is not a one-dimensional array of nonnegative integers, or if a
+            fold number exceeds the ``int64`` maximum.
         """
         folds = np.asarray(self.folds)
         if folds.ndim != 1 or not np.issubdtype(folds.dtype, np.integer) or np.any(folds < 0):
             raise ValueError("search partition folds must be nonnegative integers")
+        # An unsigned fold number above the int64 maximum wraps to a negative value in
+        # the int64 copy, so reject it before the conversion.
+        if np.any(folds > np.iinfo(np.int64).max):
+            raise ValueError("search partition folds must not exceed the int64 maximum")
         object.__setattr__(self, "folds", folds.astype(np.int64))
         ImmutableArrayRecord.__post_init__(self)
 

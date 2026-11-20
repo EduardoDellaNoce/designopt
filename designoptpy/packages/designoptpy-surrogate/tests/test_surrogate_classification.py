@@ -674,6 +674,11 @@ def _search_with(validation: object) -> SklearnSvmClassifier:
         (lambda: SvmHoldoutValidation(True), TypeError, "fraction"),
         (lambda: SvmKFoldValidation(repartition=1), TypeError, "repartition must be bool"),  # type: ignore[arg-type]
         (lambda: SvmPartitionValidation(np.array([0.0, 1.0])), ValueError, "nonnegative"),
+        (
+            lambda: SvmPartitionValidation(np.array([0, 2**63, 0, 2**63], dtype=np.uint64)),
+            ValueError,
+            "int64 maximum",
+        ),
         (lambda: _search_with("k-fold"), TypeError, "search_validation must be"),
         (
             lambda: _search_with(SvmPartitionValidation(np.array([0, 1, 0]))),
@@ -710,6 +715,7 @@ def _search_with(validation: object) -> SklearnSvmClassifier:
         "fraction-bool",
         "repartition-int",
         "float-folds",
+        "unsigned-folds-above-int64",
         "not-a-record",
         "wrong-length",
         "fold-gap",
@@ -743,10 +749,13 @@ def test_svm_search_validation_rejects_invalid_partitions(
     partition against the four training rows before the first fit. With the labels
     ``F, F, T, T``, the folds ``[0, 0, 1, 1]`` leave only True rows in the training part
     of fold 0. The periodic trainer refits on more rows after every round, so it rejects
-    a supplied partition when it is built, before any evaluation.
+    a supplied partition when it is built, before any evaluation. An unsigned fold number
+    above the ``int64`` maximum would wrap to a negative value in the stored ``int64``
+    copy, so the record rejects it.
 
-    Regression: Prevent an invalid partition from reaching the fits, or the active route
-    from accepting a partition that fails after expensive evaluations.
+    Regression: Prevent an invalid partition from reaching the fits, an unsigned fold
+    number from being stored as a negative value, or the active route from accepting a
+    partition that fails after expensive evaluations.
     """
     with pytest.raises(error, match=message):
         make_invalid()
