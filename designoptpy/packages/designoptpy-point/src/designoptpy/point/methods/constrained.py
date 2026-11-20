@@ -92,6 +92,7 @@ from designoptpy.point.results import (
     ConstraintLinearization,
     EvaluationBudgetExceededError,
     EvaluationCounts,
+    ObjectiveEvaluation,
     OptimizationStatus,
     StationarityEvidence,
 )
@@ -483,6 +484,37 @@ def _objective_evaluator(problem: OptimizationProblem) -> ObjectiveEvaluator:
     return ObjectiveEvaluator(replace(problem, constraints=None, linear_constraints=None))
 
 
+def _objective_observation(
+    evaluator: ObjectiveEvaluator, point: FloatArray, retain_evaluation: bool
+) -> tuple[float, ObjectiveEvaluation | None]:
+    """Evaluate the objective of one design and keep its decomposition when requested.
+
+    Both branches make the same single objective call, so retention never changes the counts.
+    The decomposition record holds the raw objective columns and the scalarized objective of
+    the design.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the scalarized objective; it counts the callback row.
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    retain_evaluation : bool
+        True builds the :class:`ObjectiveEvaluation` of the design; False returns None.
+
+    Returns
+    -------
+    value : float
+        Evaluator scalar at ``point``.
+    evaluation : ObjectiveEvaluation | None
+        Decomposition of the same evaluation, or None when not retained.
+    """
+    if not retain_evaluation:
+        return evaluator.scalar(point), None
+    values, record = evaluator.evaluate_deferred(point)
+    return float(values[0]), record(0)
+
+
 @dataclass(slots=True, eq=False)
 class _BudgetDenialRecorder:
     """Pass design rows to a subproblem objective and keep an evaluation-budget denial.
@@ -542,6 +574,7 @@ def _constrained_result(
     message: str,
     evaluator: ObjectiveEvaluator,
     *,
+    n_iterations: int,
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     derivative_policy: DerivativePolicy | None = None,
@@ -587,7 +620,7 @@ def _constrained_result(
         caller then passes MAX_EVALUATIONS and the result reports ``final_constraints=None``.
         The objective values can then be finite: the observed start objective.
     history : list[ConstrainedIteration]
-        Retained iteration records.
+        Retained iteration records. ``history_limit=0`` leaves it empty.
     status : OptimizationStatus
         Status claimed by the calling solver.
     message : str
@@ -595,6 +628,9 @@ def _constrained_result(
     evaluator : ObjectiveEvaluator
         Evaluator whose derivative and subproblem counters the result reports. The
         stationarity check adds one gradient evaluation to it.
+    n_iterations : int
+        Completed iterations of the run. The solver passes its own count, because the retained
+        history can hold fewer records or none.
     gradient_function, jacobian_function : GradientFunction | None, JacobianFunction | None
         Optional analytic derivative callbacks for the stationarity check.
     derivative_policy : DerivativePolicy | None
@@ -724,7 +760,7 @@ def _constrained_result(
         status=status,
         success=status is OptimizationStatus.CONVERGED and feasible,
         message=message,
-        n_iterations=history[-1].iteration if history else 0,
+        n_iterations=n_iterations,
         counts=EvaluationCounts(
             gradient=evaluator.gradient_evaluations,
             hessian=evaluator.hessian_evaluations,

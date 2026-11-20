@@ -188,8 +188,14 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         integer.
     history_limit : int | None
         Maximum retained outer records after stride thinning. None keeps every selected
-        record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
-        include every iteration.
+        record; a nonnegative cap keeps the most recent records, and ``0`` keeps no record.
+        Counts and ``n_iterations`` still include every iteration, and ``stop_callback`` still
+        sees every completed record.
+    retain_inner_results : bool
+        True (default) keeps the inner optimization result of each outer iteration in
+        ``AugmentedLagrangianIteration.inner_result``. False stores None; the outer endpoints,
+        multipliers, penalties, and every decision stay. One inner result can hold a full inner
+        history, so False saves memory for long runs.
     stop_callback : StopCallback | None
         Called after each outer solve, before checking convergence.
     """
@@ -209,6 +215,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     reuse_observations: bool = True
     history_stride: int = 1
     history_limit: int | None = None
+    retain_inner_results: bool = True
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -231,8 +238,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If counts are not integers, inner_options has the wrong type, reuse_observations is
-            not a boolean, or stop_callback is not callable.
+            If counts are not integers, inner_options has the wrong type, reuse_observations or
+            retain_inner_results is not a boolean, or stop_callback is not callable.
         ValueError
             If counts, penalties, progress, or tolerances violate their declared limits.
         """
@@ -240,7 +247,9 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        if not isinstance(self.retain_inner_results, bool):
+            raise TypeError("retain_inner_results must be a boolean.")
         for name in ("initial_penalty", "maximum_penalty", "gradient_step"):
             value = getattr(self, name)
             if not np.isfinite(value) or value <= 0:
@@ -281,7 +290,8 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     applies. constraint_violation is the largest positive inequality or absolute equality residual.
     complementarity is max(abs(multiplier * inequality)). progress_measure also checks multipliers
     on inactive inequalities. inner_result retains the bounded subproblem's termination evidence
-    and history. reused_rows counts the design rows of this outer iteration that the observation
+    and history; it is None when ``AugmentedLagrangianOptions.retain_inner_results`` is False.
+    reused_rows counts the design rows of this outer iteration that the observation
     memo answered without a callback (``reuse_observations``); each would otherwise cost one
     objective row and one row per nonlinear constraint callback.
     """
@@ -297,7 +307,7 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     stationarity_threshold: float
     complementarity: float
     progress_measure: float
-    inner_result: OptimizationResult
+    inner_result: OptimizationResult | None
     reused_rows: int = 0
 
 
@@ -532,7 +542,8 @@ def augmented_lagrangian(
                 stationarity_threshold=stationarity_threshold,
                 complementarity=complementarity,
                 progress_measure=progress,
-                inner_result=inner_result,
+                # The loop reads the inner status from its local result, not from the record.
+                inner_result=inner_result if controls.retain_inner_results else None,
                 reused_rows=0 if memo is None else memo.reused_rows,
             )
             history.append(record)

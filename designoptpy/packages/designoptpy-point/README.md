@@ -320,6 +320,7 @@ Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of m
 Augmented Lagrangian checks:
 
 - The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
+  `AugmentedLagrangianOptions(retain_inner_results=False)` stores `inner_result=None`; the outer endpoints, multipliers, penalties, and decisions stay.
 - The checks measure feasibility, stationarity, and complementarity. All three must pass for success.
   Together they are the Karush-Kuhn-Tucker (KKT) conditions. This first-order check does not prove a local minimum.
 - Stationarity means that no feasible first-order direction can decrease the objective.
@@ -370,6 +371,7 @@ Outer convergence:
 Records and stop rules:
 
 - Each penalty iteration retains `inner_result`, the `penalty_factor` of the subproblem, and, in barrier mode, its `duality_gap`.
+  `PenaltyOptions(retain_inner_results=False)` stores `inner_result=None`; the outer endpoints, factors, gaps, and decisions stay.
 - The factor is updated only before a next subproblem, so an `update` callback is not called after the last permitted subproblem.
 - In barrier mode the final stationarity check also receives the multiplier estimates `factor * B'(c)`.
   A barrier design lies a distance `factor / lambda` inside an active inequality, and a large multiplier term keeps that inequality active.
@@ -407,6 +409,8 @@ Stopping and failure:
 Records and move limits:
 
 - Each `SlpIteration` keeps the move limit, penalty weight, predicted and actual merit decrease, rejected trials, step, and LP result.
+  With the default `retain_derivatives=True` it also keeps `linearization`, the objective gradient and Jacobians of the iteration at the design before it.
+  `retain_derivatives=False` stores `None` there and solves the default elastic LPs with `retain_tableau=False`.
 - The ratio test costs one model evaluation per trial. The steering LPs cost none.
 - `relative_move_limits` scales the move limit by `max(|x_i|, 1)`. `absolute_move_limits` scales it by the design-box width `upper_i - lower_i`.
   For `x = 5` in `[2, 8]` with move limit `0.1`, the absolute box is `[4.4, 5.6]`.
@@ -432,6 +436,7 @@ SQP curvature handling:
 - `"strict"` passes the matrix unchanged, so indefinite curvature raises `ValueError`.
 - `SqpResult` reports `curvature_modification_count` and `maximum_curvature_shift`.
 - Each `SqpIteration` keeps its `curvature_shift`, multipliers, merit weights, step size, line search, and damped BFGS `bfgs_update` record.
+  With the default `retain_derivatives=True` it also keeps `linearization` and `curvature_matrix`, the curvature matrix of the step model before the diagonal shift.
 - With `use_bfgs=True`, SQP applies `damped_bfgs_hessian_update` (Powell damping, Nocedal and Wright Procedure 18.2).
   A step with too little or negative curvature is damped, not skipped, so the matrix stays positive definite.
 - The function returns the updated matrix and a `BfgsUpdateRecord` (`skipped`, `damping`, `curvature`, `model_curvature`).
@@ -488,7 +493,7 @@ Fixed coordinates and records:
 - It also keeps the reciprocal approximation that produced the step: `positive_coefficients` (`p`) and `negative_coefficients` (`q`), shape `(1 + n_inequalities, n_variables)` with the objective row first and zero columns for fixed coordinates, and `constant` (`r`), shape `(1 + n_inequalities,)`.
   At the design x before the iteration, `p_ij = (U_j - x_j)^2 * (max(df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, `q_ij = (x_j - L_j)^2 * (max(-df_ij, 0) + 0.001 * |df_ij| + raa0 / w_j)`, and `r_i = f_i(x) - sum_j (p_ij / (U_j - x_j) + q_ij / (x_j - L_j))`.
   Each row matches the value and the gradient at x: `p_ij / (U_j - x_j)^2 - q_ij / (x_j - L_j)^2 = df_ij`. Equality rows are linearized separately and are not part of these arrays.
-  All three are `None` when every coordinate is fixed.
+  All three are `None` when every coordinate is fixed. `MmaOptions(retain_derivatives=False)` stores `None` in `positive_coefficients`, `negative_coefficients`, and `linearization`; `constant` stays.
 
 The default cost `c = 1000` assumes objective and constraint values of order 1 to 100.
 For larger multipliers, scale the problem or raise `c`.
@@ -814,10 +819,10 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
 | Python simplex | `SimplexOptions` `max_iterations` (`100` total pivots), `tolerance` (`1e-10`), `pivot_rule` (`"dantzig"`), `retain_tableau` (`True`), `history_limit` (`None` keeps every pivot record; `0` keeps none) |
-| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
-| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
+| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`), `retain_evaluations` (`True`), `retain_derivatives` (`True`) |
+| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`), `retain_inner_results` (`True`; also `AugmentedLagrangianOptions`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 
@@ -1779,13 +1784,23 @@ Retention options limit saved data. They do not reduce the model work that the s
 `history_limit` caps the retained records after stride thinning.
 Every options class with `history_stride` also has `history_limit`: the `LocalOptions` and `PopulationOptions` methods,
 trust region, L-BFGS, Nelder-Mead, CMA-ES, augmented Lagrangian, least squares, and the constrained, Bayesian,
-pattern, sampling, and Pareto methods. Solver options take `None` or a positive cap, so the newest record stays;
-the exception is `BayesianOptions`, which also accepts `0` (see below).
+pattern, sampling, and Pareto methods. Most solver options take `None` or a positive cap, so the newest record stays.
+`BayesianOptions` and the constrained methods (`SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, `PenaltyOptions`) also accept `0`, which keeps no record.
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
 `TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
 `LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
+The constrained methods have their own switches, all default `True`:
+
+| Switch | Methods | Effect when `False` |
+| --- | --- | --- |
+| `retain_evaluations` | SLP, SQP, MMA | Each record's `evaluation` (the `ObjectiveEvaluation` of its point, from the objective call that produced `objective_value`) is `None` |
+| `retain_derivatives` | SLP, SQP, MMA | `linearization` is `None`; SQP `curvature_matrix` and the MMA `positive_coefficients` and `negative_coefficients` are `None`; SLP elastic LPs keep no tableau |
+| `retain_inner_results` | augmented Lagrangian, penalty and barrier | Each record's `inner_result` is `None` |
+
+A record with `retain_derivatives=True` keeps about `n + n * (m + p)` more numbers for n variables, m inequality residuals, and p equality residuals; SQP adds `n * n`.
+No switch changes the points, the counts, the statuses, or a stop decision, and the stop callback sees every completed record, also with `history_limit=0`.
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
 Full retention is the default. Reduce budgets or use batch callbacks when full evaluated arrays would exceed available memory.

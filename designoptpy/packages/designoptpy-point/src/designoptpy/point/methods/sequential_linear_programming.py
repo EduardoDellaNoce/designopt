@@ -119,7 +119,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -145,6 +145,7 @@ from designoptpy.point.methods.constrained import (
     _constrained_result,
     _jacobians,
     _objective_evaluator,
+    _objective_observation,
     _required_constraints,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
@@ -157,6 +158,7 @@ from designoptpy.point.program_models import LinearProgram
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
     EvaluationBudgetExceededError,
     OptimizationResult,
     OptimizationStatus,
@@ -201,8 +203,21 @@ class SlpOptions(ImmutableArrayRecord):
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. The history keeps the latest selected
-        records. Retention does not change counts or completed iterations.
+        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
+        the latest selected records. Retention does not change counts or completed iterations,
+        and ``stop_callback`` still sees every completed record.
+    retain_evaluations : bool
+        True (default) stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation`
+        of its point: the raw objective columns and the scalarized objective. It comes from the
+        objective call that produced ``objective_value``, so it costs no extra row. False
+        stores None.
+    retain_derivatives : bool
+        True (default) stores in each record's ``linearization`` the objective gradient and the
+        constraint Jacobians of the iteration, taken at the design before the iteration. One
+        record then keeps about ``n + n * (m + p)`` more numbers for n variables, m inequality
+        residuals, and p equality residuals. False stores None, and the default elastic LPs keep
+        their pivot records without tableaus (``retain_tableau=False``). A supplied
+        ``linear_solver`` is not changed.
     max_iterations : int
         Maximum number of linearizations. Rejected trials inside one iteration do not count.
         A nonnegative integer; zero evaluates and classifies the initial design.
@@ -236,6 +251,8 @@ class SlpOptions(ImmutableArrayRecord):
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
+    retain_evaluations: bool = True
+    retain_derivatives: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
     move_limit: float = 0.5
@@ -277,7 +294,10 @@ class SlpOptions(ImmutableArrayRecord):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        for name in ("retain_evaluations", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
@@ -326,6 +346,10 @@ class SlpIteration(ConstrainedIteration):
     subproblem_result : OptimizationResult
         Result of the last elastic LP. Its point holds the step followed by the elastic variables
         ``t``, ``u``, and ``v``.
+    linearization : ConstraintLinearization | None
+        Objective gradient and constraint Jacobians of this iteration, taken at the design
+        before the iteration (``linearization.point``). None when
+        ``SlpOptions.retain_derivatives`` is False.
     """
 
     move_limit: float
@@ -336,6 +360,7 @@ class SlpIteration(ConstrainedIteration):
     rejected_trials: int
     step: FloatArray
     subproblem_result: OptimizationResult
+    linearization: ConstraintLinearization | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -464,7 +489,9 @@ def sequential_linear_programming(
     # Evaluate the start: the objective batch, then the constraint batch.
     initial_objective_value = float("nan")
     try:
-        initial_objective_value = evaluator.scalar(current)
+        initial_objective_value, current_evaluation = _objective_observation(
+            evaluator, current, options.retain_evaluations
+        )
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
         # The start has no complete evaluation, so no step is taken. A denied objective batch
@@ -480,6 +507,7 @@ def sequential_linear_programming(
             OptimizationStatus.MAX_EVALUATIONS,
             _budget_message(error),
             evaluator,
+            n_iterations=0,
         )
         return SlpResult(
             **{
@@ -495,9 +523,16 @@ def sequential_linear_programming(
     initial_gradient: FloatArray | None = None
     last_linearization: tuple[FloatArray, FloatArray, FloatArray, FloatArray] | None = None
     history: list[ConstrainedIteration] = []
+    completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     subproblem_failure: OptimizationResult | None = None
+    # Without retained derivatives, the default elastic LPs keep no tableau in their records.
+    simplex_options = (
+        options.simplex_options
+        if options.retain_derivatives
+        else replace(options.simplex_options, retain_tableau=False)
+    )
 
     def solve_elastic(program: LinearProgram) -> OptimizationResult:
         """Count and solve one elastic LP with the configured solver.
@@ -526,7 +561,7 @@ def sequential_linear_programming(
             program.equality_rhs,
             program.bounds.lower,
             program.bounds.upper,
-            options=options.simplex_options,
+            options=simplex_options,
         )
 
     try:
@@ -562,6 +597,17 @@ def sequential_linear_programming(
                 objective_gradient.copy(),
                 inequality_jacobian.copy(),
                 equality_jacobian.copy(),
+            )
+            # The record keeps read-only copies of the derivatives of this linearization.
+            linearization = (
+                ConstraintLinearization(
+                    point=current,
+                    objective_gradient=objective_gradient,
+                    inequality_jacobian=inequality_jacobian,
+                    equality_jacobian=equality_jacobian,
+                )
+                if options.retain_derivatives
+                else None
             )
             model = _LinearModel(
                 objective=current_objective_value,
@@ -615,7 +661,9 @@ def sequential_linear_programming(
 
                 # 5. Evaluate the trial and compare actual with predicted merit decrease.
                 trial = problem.bounds.clip(current + step)[0]
-                trial_objective_value = evaluator.scalar(trial)
+                trial_objective_value, trial_evaluation = _objective_observation(
+                    evaluator, trial, options.retain_evaluations
+                )
                 trial_constraints = constraints(trial)
                 trial_merit = trial_objective_value + penalty_weight * _violation(
                     trial_constraints.inequality.reshape(-1), trial_constraints.equality.reshape(-1)
@@ -661,12 +709,14 @@ def sequential_linear_programming(
             if accepted:
                 next_point = trial
                 next_objective_value = trial_objective_value
+                next_evaluation = trial_evaluation
                 next_constraints = trial_constraints
             else:
                 # A zero step keeps the design and its known evaluations.
                 step = np.zeros_like(current)
                 next_point = current.copy()
                 next_objective_value = current_objective_value
+                next_evaluation = current_evaluation
                 next_constraints = current_constraints
 
             # 8. Apply the stopping rule; convergence also requires original feasibility.
@@ -680,31 +730,35 @@ def sequential_linear_programming(
                 require_feasible=False,
             )
             converged = criterion_passed and bool(next_constraints.feasible()[0])
-            history.append(
-                SlpIteration(
-                    iteration=iteration,
-                    point=next_point.copy(),
-                    objective_value=next_objective_value,
-                    constraints=next_constraints,
-                    move_limit=move_limit,
-                    penalty_weight=penalty_weight,
-                    merit_value=current_objective_value
-                    + penalty_weight * current_violation
-                    - actual_reduction,
-                    predicted_merit_reduction=merit_step.reduction,
-                    actual_merit_reduction=actual_reduction,
-                    rejected_trials=rejected_trials,
-                    step=step.copy(),
-                    subproblem_result=merit_step.result,
-                )
+            record = SlpIteration(
+                iteration=iteration,
+                point=next_point.copy(),
+                objective_value=next_objective_value,
+                evaluation=next_evaluation,
+                constraints=next_constraints,
+                move_limit=move_limit,
+                penalty_weight=penalty_weight,
+                merit_value=current_objective_value
+                + penalty_weight * current_violation
+                - actual_reduction,
+                predicted_merit_reduction=merit_step.reduction,
+                actual_merit_reduction=actual_reduction,
+                rejected_trials=rejected_trials,
+                step=step.copy(),
+                subproblem_result=merit_step.result,
+                linearization=linearization,
             )
+            history.append(record)
+            completed_iterations = iteration
             current, current_objective_value, current_constraints = (
                 next_point,
                 next_objective_value,
                 next_constraints,
             )
+            current_evaluation = next_evaluation
             _retain_history(history, options.history_stride, options.history_limit)
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
+            # The callback sees every completed record, also when the history keeps none.
+            if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
                 break
@@ -740,6 +794,7 @@ def sequential_linear_programming(
         status,
         message,
         evaluator,
+        n_iterations=completed_iterations,
         gradient_function=gradient_function,
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,

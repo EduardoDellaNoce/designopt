@@ -148,6 +148,7 @@ from designoptpy.point.methods.constrained import (
     _constrained_result,
     _jacobians,
     _objective_evaluator,
+    _objective_observation,
     _required_constraints,
 )
 from designoptpy.point.problem import (
@@ -160,8 +161,10 @@ from designoptpy.point.program_models import QuadraticProgram
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
+    ConstraintLinearization,
     EvaluationBudgetExceededError,
     LineSearchResult,
+    ObjectiveEvaluation,
     OptimizationStatus,
     StopCallback,
     _retain_history,
@@ -198,8 +201,21 @@ class SqpOptions(ImmutableArrayRecord):
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. The history keeps the latest selected
-        records. Retention does not change counts or completed iterations.
+        None or a nonnegative cap on retained records; ``0`` keeps no record. The history keeps
+        the latest selected records. Retention does not change counts or completed iterations,
+        and ``stop_callback`` still sees every completed record.
+    retain_evaluations : bool
+        True (default) stores in each record's ``evaluation`` the :class:`ObjectiveEvaluation`
+        of its point. It comes from the objective call that produced ``objective_value``: the
+        start, the accepted line-search endpoint, or the stored observation of the last merit
+        trial (``reuse_observations``). A zero step or a rejected search keeps the evaluation of
+        the unchanged design. It costs no extra row. False stores None.
+    retain_derivatives : bool
+        True (default) stores in each record's ``linearization`` the objective gradient and the
+        constraint Jacobians of the iteration, taken at the design before the iteration, and in
+        ``curvature_matrix`` the curvature matrix of the step model before the diagonal shift.
+        One record then keeps about ``n + n * (m + p) + n * n`` more numbers for n variables,
+        m inequality residuals, and p equality residuals. False stores None in both fields.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
@@ -278,6 +294,8 @@ class SqpOptions(ImmutableArrayRecord):
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
+    retain_evaluations: bool = True
+    retain_derivatives: bool = True
     max_iterations: int = 100
     tolerance: float = 1e-6
     use_lagrangian_quadratic_formulation: bool = True
@@ -325,7 +343,7 @@ class SqpOptions(ImmutableArrayRecord):
             raise TypeError("stationarity must be StationarityOptions")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            validate_integer(self.history_limit, "history_limit", minimum=1)
+            validate_integer(self.history_limit, "history_limit", minimum=0)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if not isinstance(self.curvature_policy, str):
             raise TypeError("curvature_policy must be 'diagonal-shift' or 'strict'.")
@@ -344,6 +362,8 @@ class SqpOptions(ImmutableArrayRecord):
             "normalize_direction",
             "reuse_final_derivatives",
             "reuse_observations",
+            "retain_evaluations",
+            "retain_derivatives",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -391,6 +411,14 @@ class SqpIteration(ConstrainedIteration):
         QP multipliers of the explicit inequality and equality residuals.
     inequality_weights, equality_weights : FloatArray
         Merit weights of the line search, strictly above the absolute multipliers.
+    linearization : ConstraintLinearization | None
+        Objective gradient and constraint Jacobians of this iteration, taken at
+        ``starting_point``. None when ``SqpOptions.retain_derivatives`` is False.
+    curvature_matrix : FloatArray | None
+        Curvature matrix of the step model before the diagonal shift, shape
+        (n_variables, n_variables): the finite-difference or supplied Hessian of the objective or
+        the Lagrangian, or the damped BFGS matrix. None when ``SqpOptions.retain_derivatives``
+        is False.
     """
 
     starting_point: FloatArray
@@ -403,6 +431,8 @@ class SqpIteration(ConstrainedIteration):
     equality_multipliers: FloatArray
     inequality_weights: FloatArray
     equality_weights: FloatArray
+    linearization: ConstraintLinearization | None = None
+    curvature_matrix: FloatArray | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -546,7 +576,9 @@ def sequential_quadratic_programming(
     # Evaluate the start: the objective batch, then the constraint batch.
     initial_objective_value = float("nan")
     try:
-        initial_objective_value = evaluator.scalar(current)
+        initial_objective_value, current_evaluation = _objective_observation(
+            evaluator, current, options.retain_evaluations
+        )
         current_constraints = constraints(current)
     except EvaluationBudgetExceededError as error:
         # The start has no complete evaluation, so no step is taken. A denied objective batch
@@ -562,6 +594,7 @@ def sequential_quadratic_programming(
             OptimizationStatus.MAX_EVALUATIONS,
             _budget_message(error),
             evaluator,
+            n_iterations=0,
         )
         return SqpResult(
             **{
@@ -581,6 +614,7 @@ def sequential_quadratic_programming(
     previous_derivatives: tuple[FloatArray, FloatArray, FloatArray] | None = None
     previous_point: FloatArray | None = None
     history: list[ConstrainedIteration] = []
+    completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     inequality_multipliers = _initial_multipliers(
@@ -709,6 +743,19 @@ def sequential_quadratic_programming(
                         raise ValueError("hessian_function must return a symmetric matrix.")
                     hessian = 0.5 * hessian + 0.5 * hessian.T
 
+            # The record keeps read-only copies of the linearization and of the matrix before
+            # the shift.
+            linearization = (
+                ConstraintLinearization(
+                    point=current,
+                    objective_gradient=gradient,
+                    inequality_jacobian=inequality_jacobian,
+                    equality_jacobian=equality_jacobian,
+                )
+                if options.retain_derivatives
+                else None
+            )
+            curvature_matrix = hessian if options.retain_derivatives else None
             # 3. Apply the curvature policy. The shift changes only the local step model, not the
             # BFGS matrix that the next update starts from.
             quadratic_matrix = hessian
@@ -799,7 +846,11 @@ def sequential_quadratic_programming(
                 direction = step / norm if options.normalize_direction else step
                 maximum = norm if options.normalize_direction else 1.0
                 merit = _MeritTrials(
-                    evaluator, constraints, inequality_weights.copy(), equality_weights.copy()
+                    evaluator,
+                    constraints,
+                    inequality_weights.copy(),
+                    equality_weights.copy(),
+                    options.retain_evaluations,
                 )
                 start_merit = _merit_from_values(
                     current_objective_value,
@@ -860,16 +911,19 @@ def sequential_quadratic_programming(
             if zero_step or rejected:
                 candidate = current.copy()
                 next_objective_value = current_objective_value
+                next_evaluation = current_evaluation
                 next_constraints = current_constraints
             else:
                 candidate = problem.bounds.clip(current + step_size * direction)[0]
                 # The merit search usually evaluated this endpoint last; reuse its observation.
                 known = merit.observation_at(candidate) if options.reuse_observations else None
                 if known is None:
-                    next_objective_value = evaluator.scalar(candidate)
+                    next_objective_value, next_evaluation = _objective_observation(
+                        evaluator, candidate, options.retain_evaluations
+                    )
                     next_constraints = constraints(candidate)
                 else:
-                    next_objective_value, next_constraints = known
+                    next_objective_value, next_constraints, next_evaluation = known
             criterion_passed = _constrained_has_converged(
                 current_objective_value,
                 next_objective_value,
@@ -884,24 +938,27 @@ def sequential_quadratic_programming(
                 and bool(next_constraints.feasible()[0])
                 and (not rejected or zero_rejection)
             )
-            history.append(
-                SqpIteration(
-                    iteration=iteration,
-                    point=candidate.copy(),
-                    objective_value=next_objective_value,
-                    constraints=next_constraints,
-                    starting_point=current.copy(),
-                    search_direction=direction.copy(),
-                    step_size=step_size,
-                    line_search=search,
-                    curvature_shift=curvature_shift,
-                    bfgs_update=bfgs_update,
-                    inequality_multipliers=inequality_multipliers.copy(),
-                    equality_multipliers=equality_multipliers.copy(),
-                    inequality_weights=inequality_weights.copy(),
-                    equality_weights=equality_weights.copy(),
-                )
+            record = SqpIteration(
+                iteration=iteration,
+                point=candidate.copy(),
+                objective_value=next_objective_value,
+                evaluation=next_evaluation,
+                constraints=next_constraints,
+                starting_point=current.copy(),
+                search_direction=direction.copy(),
+                step_size=step_size,
+                line_search=search,
+                curvature_shift=curvature_shift,
+                bfgs_update=bfgs_update,
+                inequality_multipliers=inequality_multipliers.copy(),
+                equality_multipliers=equality_multipliers.copy(),
+                inequality_weights=inequality_weights.copy(),
+                equality_weights=equality_weights.copy(),
+                linearization=linearization,
+                curvature_matrix=curvature_matrix,
             )
+            history.append(record)
+            completed_iterations = iteration
             previous_point = current
             # Store copies: a callback can return the same output buffer on every call, and the
             # next call would then overwrite the previous derivatives of the secant pair.
@@ -915,8 +972,10 @@ def sequential_quadratic_programming(
                 next_objective_value,
                 next_constraints,
             )
+            current_evaluation = next_evaluation
             _retain_history(history, options.history_stride, options.history_limit)
-            if options.stop_callback is not None and options.stop_callback(history[-1]):
+            # The callback sees every completed record, also when the history keeps none.
+            if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
                 break
@@ -955,6 +1014,7 @@ def sequential_quadratic_programming(
         status,
         message,
         evaluator,
+        n_iterations=completed_iterations,
         gradient_function=gradient_function,
         jacobian_function=jacobian_function,
         derivative_policy=options.derivative_policy,
@@ -1026,10 +1086,11 @@ class _MeritTrials:
     inequalities contribute zero and equality residuals contribute their absolute values. The
     result stores the ordinary objective value, not the merit.
 
-    The instance keeps the last trial design with its objective value and residuals.
-    Golden-section search evaluates its returned step last, so the accepted SQP endpoint is usually
-    that trial. :meth:`observation_at` then returns the kept values, and the endpoint needs no new
-    callback rows. The reuse of an exactly equal design keeps deterministic results unchanged.
+    The instance keeps the last trial design with its objective value and residuals, and with
+    its objective decomposition when ``retain_evaluation`` is True. Golden-section search
+    evaluates its returned step last, so the accepted SQP endpoint is usually that trial.
+    :meth:`observation_at` then returns the kept values, and the endpoint needs no new callback
+    rows. The reuse of an exactly equal design keeps deterministic results unchanged.
 
     Parameters
     ----------
@@ -1039,9 +1100,18 @@ class _MeritTrials:
         Evaluator of the inequality residuals c and equality residuals h.
     inequality_weights, equality_weights : FloatArray
         Nonnegative merit weights w and v, one per residual.
+    retain_evaluation : bool
+        Whether the last trial also keeps its :class:`ObjectiveEvaluation`.
     """
 
-    __slots__ = ("_constraints", "_equality_weights", "_evaluator", "_inequality_weights", "_last")
+    __slots__ = (
+        "_constraints",
+        "_equality_weights",
+        "_evaluator",
+        "_inequality_weights",
+        "_last",
+        "_retain_evaluation",
+    )
 
     def __init__(
         self,
@@ -1049,6 +1119,7 @@ class _MeritTrials:
         constraints: ConstraintEvaluator,
         inequality_weights: FloatArray,
         equality_weights: FloatArray,
+        retain_evaluation: bool = False,
     ) -> None:
         """Initialize the merit scalar of one search without evaluating a design.
 
@@ -1060,6 +1131,9 @@ class _MeritTrials:
             Evaluator of the residuals c and h; it counts the callback rows.
         inequality_weights, equality_weights : FloatArray
             Nonnegative merit weights w and v, one per residual.
+        retain_evaluation : bool
+            Whether each trial keeps its objective decomposition, default False. It makes the
+            same objective call either way.
 
         Returns
         -------
@@ -1070,7 +1144,10 @@ class _MeritTrials:
         self._constraints = constraints
         self._inequality_weights = inequality_weights
         self._equality_weights = equality_weights
-        self._last: tuple[FloatArray, float, ConstraintValues] | None = None
+        self._retain_evaluation = retain_evaluation
+        self._last: (
+            tuple[FloatArray, float, ConstraintValues, ObjectiveEvaluation | None] | None
+        ) = None
 
     def __call__(self, point: FloatArray) -> float:
         """Evaluate one trial design, keep its observation, and return its L1 merit.
@@ -1086,15 +1163,17 @@ class _MeritTrials:
             L1 merit value; it is at least f when the weights are nonnegative.
         """
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
-        value = self._evaluator.scalar(design)
+        value, evaluation = _objective_observation(self._evaluator, design, self._retain_evaluation)
         residuals = self._constraints(design)
-        self._last = (design, value, residuals)
+        self._last = (design, value, residuals, evaluation)
         return _merit_from_values(
             value, residuals, self._inequality_weights, self._equality_weights
         )
 
-    def observation_at(self, point: FloatArray) -> tuple[float, ConstraintValues] | None:
-        """Return the objective value and residuals of the last trial when it equals ``point``.
+    def observation_at(
+        self, point: FloatArray
+    ) -> tuple[float, ConstraintValues, ObjectiveEvaluation | None] | None:
+        """Return the observation of the last trial when it equals ``point``.
 
         Parameters
         ----------
@@ -1103,12 +1182,13 @@ class _MeritTrials:
 
         Returns
         -------
-        tuple[float, ConstraintValues] | None
-            The kept objective value and one-row residuals, or None when no trial was evaluated
-            or the last trial is another design.
+        tuple[float, ConstraintValues, ObjectiveEvaluation | None] | None
+            The kept objective value, the one-row residuals, and the objective decomposition
+            (None when not retained), or None when no trial was evaluated or the last trial is
+            another design.
         """
         if self._last is not None and np.array_equal(self._last[0], point):
-            return self._last[1], self._last[2]
+            return self._last[1], self._last[2], self._last[3]
         return None
 
 

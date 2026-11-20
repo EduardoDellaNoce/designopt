@@ -209,6 +209,18 @@ This distribution provides point optimization: the search for one best design. I
 - `MmaIteration` gains `positive_coefficients`, `negative_coefficients`, and `constant`: the reciprocal coefficients `p`, `q`, and `r` of the
   objective row and the inequality rows that produced the step (zero columns for fixed coordinates; None when every coordinate is fixed).
   Before, the records kept only the asymptotes, move bounds, and subproblem. Results, counts, and statuses do not change.
+- The `history_limit` of `SlpOptions`, `SqpOptions`, `MmaOptions`, `AugmentedLagrangianOptions`, and `PenaltyOptions` accepts `0`,
+  which keeps no record. Before, only a positive cap was valid. The methods now count completed iterations themselves and pass the
+  record of each iteration to `stop_callback`, so `n_iterations` and the callback do not depend on the history. Results, counts, and statuses do not change.
+- `SlpOptions`, `SqpOptions`, and `MmaOptions` gain `retain_evaluations` (default True): each record's `evaluation` holds the
+  `ObjectiveEvaluation` of its point from the objective call that produced `objective_value`, at no extra row. Before, `evaluation` was always None.
+  Results, counts, and statuses do not change.
+- `SlpOptions`, `SqpOptions`, and `MmaOptions` gain `retain_derivatives` (default True): `SlpIteration`, `SqpIteration`, and `MmaIteration`
+  gain `linearization` (`ConstraintLinearization` at the design before the iteration), and `SqpIteration` gains `curvature_matrix`, the step-model
+  matrix before the diagonal shift. False stores None there and in the MMA `positive_coefficients` and `negative_coefficients`, and SLP then solves
+  its default elastic LPs with `retain_tableau=False`. Results, counts, and statuses do not change.
+- `AugmentedLagrangianOptions` and `PenaltyOptions` gain `retain_inner_results` (default True). False stores `inner_result=None` in
+  `AugmentedLagrangianIteration` and `PenaltyIteration`, whose field type becomes `OptimizationResult | None`. Results, counts, and statuses do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 
