@@ -1227,6 +1227,11 @@ def _write_gif_frames(
     None
         The function writes ``destination``.
 
+    Raises
+    ------
+    ValueError
+        If a captured frame is not a palette image.
+
     Notes
     -----
     A GIF file is a sequence of blocks. The header holds the logical screen size and a global
@@ -1241,7 +1246,9 @@ def _write_gif_frames(
 
     Pillow's module-level GIF helpers ``getheader`` and ``getdata`` build the blocks. The
     function never passes ``optimize`` to them: an optimized palette is remapped, and it
-    would then no longer match the frame data.
+    would then no longer match the frame data. Before it writes a frame, the function stores
+    the frame's palette as plain red, green, and blue (RGB) values, the format of a GIF color
+    table.
     """
     from PIL import GifImagePlugin
 
@@ -1251,6 +1258,14 @@ def _write_gif_frames(
     with destination.open("wb") as stream:
         for index in range(frame_count):
             with capture(index) as frame:
+                # A GIF color table holds three bytes per color. An adaptive palette of an RGBA
+                # image has four, and Pillow 10.1 copies those bytes into the table unchanged,
+                # which corrupts every later frame. A plain RGB palette is written correctly by
+                # every supported Pillow version. GIF has no partial transparency to keep.
+                rgb_palette = frame.getpalette("RGB")
+                if frame.mode != "P" or rgb_palette is None:
+                    raise ValueError("GIF frames must be palette images")
+                frame.putpalette(rgb_palette)
                 if index == 0:
                     header, _ = GifImagePlugin.getheader(frame, info=header_info)
                     stream.write(b"".join(header))
