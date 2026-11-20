@@ -2016,7 +2016,8 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | Gradient norms and step sizes | `plot_gradients` | `GradientIteration` derivatives |
 | Gradient and search-direction vectors | `plot_point_gradient_progress` | `GradientIteration` derivatives |
 | One line search | `plot_line_search` (trial curve) or `plot_point_line_search_progress` (phases, selected step, fallback) | Line-search trace |
-| Bayesian surrogate | `plot_bayesian` (final model) or `plot_bayesian_progress_1d` (each iteration's model and expected improvement) | Retained surrogates |
+| Bayesian surrogate | `plot_bayesian` (final model) or `plot_bayesian_progress_1d` (each iteration's model and the acquisition of the previous model) | Retained surrogates |
+| Bayesian run history | `plot_bayesian_history` (best objective and largest acquisition value of each retained iteration; any dimension, no model, no objective call) | `BayesianIteration` records |
 | Populations | `plot_population`, `animate_population`, or `plot_population_progress` | `PopulationIteration` records |
 
 The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
@@ -2060,6 +2061,20 @@ Population and animation plots:
 - `AnimationOptions` holds every animation setting: frame rate, the `slider` (`SliderOptions`), writer, dots per inch (DPI), still-image and animation export, and `selected_frames` for still images.
 - `plot_create_gif_video_slider` animates any figure through one frame-update callback.
 
+Bayesian progress plots:
+
+- `plot_bayesian_progress_1d` draws one frame for the initial data and one for each selected iteration of a one-variable run.
+  The upper panel shows the model prediction with its 95 % band (mean plus or minus 1.96 standard deviations); the lower panel shows the acquisition of the previous model, which chose the new design.
+- `objective_curve="evaluate"` (the default) calls the problem objective once with all grid rows. `"omit"` draws no objective curve and calls nothing.
+  A finite array of shape `(n, 2)` (design, objective) is drawn as given, also without calls. These evaluations are outside the solver counts.
+- `max_evaluation_points` (default 1000000) caps `number_evaluation_points`; a larger grid raises `ValueError` before any allocation or call.
+- `acquisition_function` names the acquisition of the run: `None` or `expected_improvement` (the solver default), `probability_of_improvement`, or another callable.
+  Pass the function that the run used: the result does not record it, and the panel texts and the numerically-zero test follow this choice.
+- `figure_options` applies Matplotlib figure properties to every frame, for example `{"facecolor": "#eeeeee"}`.
+- Saved frames are `InitialData.png` and `Iteration-<n>.png`; `<n>` is padded to the digits of the largest retained iteration number, so the names sort in iteration order.
+- `plot_bayesian_history` draws the best objective and the largest acquisition value of each retained iteration against the iteration number.
+  It needs no model and calls no objective, so it works for any number of design variables and without `retain_surrogates`. A gap in the retained iteration numbers breaks the lines.
+
 Progress plot layout:
 
 - Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
@@ -2094,7 +2109,7 @@ Counted callbacks and the rebuild:
 Omitted evidence and constraint plots:
 
 - Requesting omitted derivative, line-search, or acquisition evidence raises an explicit error.
-- Bayesian progress views require saved prediction models. Keep `BayesianOptions(retain_surrogates=True)` and suitable history.
+- Bayesian progress frames require saved prediction models. Keep `BayesianOptions(retain_surrogates=True)` and suitable history. `plot_bayesian_history` needs only the retained records.
   See [`plotting/bayesian.py`](src/designoptpy/point/plotting/bayesian.py) for the saved-model learning views.
 - Constraint plots align each objective and violation with its record's iteration identifier.
 - The violation curve shows the largest positive inequality or absolute equality residual (`ConstraintValues.violation`), without a tolerance allowance.
