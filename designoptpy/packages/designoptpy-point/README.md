@@ -321,6 +321,9 @@ Augmented Lagrangian checks:
 
 - The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
   `AugmentedLagrangianOptions(retain_inner_results=False)` stores `inner_result=None`; the outer endpoints, multipliers, penalties, and decisions stay.
+- `augmented_lagrangian` returns an `AugmentedLagrangianResult`. It keeps the evidence of the last completed outer iteration independent of the history retention:
+  `inequality_multipliers` and `equality_multipliers` (zeros before the first completed iteration; `None` only when the budget denied the initial evaluation),
+  and `stationarity`, `stationarity_threshold`, and `complementarity` (`None` before the first completed iteration).
 - The checks measure feasibility, stationarity, and complementarity. All three must pass for success.
   Together they are the Karush-Kuhn-Tucker (KKT) conditions. This first-order check does not prove a local minimum.
 - Stationarity means that no feasible first-order direction can decrease the objective.

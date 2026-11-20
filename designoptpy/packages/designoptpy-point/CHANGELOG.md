@@ -221,6 +221,9 @@ This distribution provides point optimization: the search for one best design. I
   its default elastic LPs with `retain_tableau=False`. Results, counts, and statuses do not change.
 - `AugmentedLagrangianOptions` and `PenaltyOptions` gain `retain_inner_results` (default True). False stores `inner_result=None` in
   `AugmentedLagrangianIteration` and `PenaltyIteration`, whose field type becomes `OptimizationResult | None`. Results, counts, and statuses do not change.
+- Add `AugmentedLagrangianResult`, the result of `augmented_lagrangian` on every path. It keeps the final `inequality_multipliers` and
+  `equality_multipliers`, and the `stationarity`, `stationarity_threshold`, and `complementarity` of the last completed outer iteration,
+  independent of `history_limit`, `history_stride`, and `retain_inner_results`. Before, these values existed only in the last retained record.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

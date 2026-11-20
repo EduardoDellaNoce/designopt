@@ -219,6 +219,63 @@ def test_augmented_lagrangian_accepts_outward_infinite_bounds() -> None:
     assert_allclose(result.point, [1.0], atol=1e-6)
 
 
+def test_augmented_lagrangian_result_reports_final_multipliers_without_history() -> None:
+    """The result keeps the final multipliers and KKT residuals also without retained records.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For ``min (x - 2)**2`` subject to ``x - 1 = 0``, stationarity ``2 (x - 2) + nu = 0`` at
+    x = 1 gives the equality multiplier ``nu = 2``. The problem has no inequality, so the
+    complementarity is zero. With ``history_limit=0`` the same final fields come from the run,
+    not from a record. With ``max_iterations=0`` no outer iteration completes: the multipliers
+    are the zero starting values and the KKT residuals are unavailable.
+
+    Regression: final optimality evidence disappears with thinned history.
+    """
+    result = augmented_lagrangian(_equality_problem())
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.equality_multipliers is not None and result.inequality_multipliers is not None
+    assert result.stationarity is not None and result.stationarity_threshold is not None
+    assert_allclose(result.equality_multipliers, [2.0], rtol=0.0, atol=1e-4)
+    assert result.inequality_multipliers.shape == (0,)
+    assert result.stationarity <= result.stationarity_threshold
+    assert result.complementarity == 0.0
+    last = result.history[-1]
+    assert isinstance(last, AugmentedLagrangianIteration)
+    assert_array_equal(result.equality_multipliers, last.equality_multipliers)
+    assert result.stationarity == last.stationarity
+    assert result.stationarity_threshold == last.stationarity_threshold
+    assert result.complementarity == last.complementarity
+
+    unrecorded = augmented_lagrangian(
+        _equality_problem(), options=AugmentedLagrangianOptions(history_limit=0)
+    )
+    assert unrecorded.history == ()
+    assert unrecorded.equality_multipliers is not None
+    assert_array_equal(unrecorded.equality_multipliers, result.equality_multipliers)
+    assert unrecorded.stationarity == result.stationarity
+    assert unrecorded.stationarity_threshold == result.stationarity_threshold
+    assert unrecorded.complementarity == result.complementarity
+
+    unstarted = augmented_lagrangian(
+        _equality_problem(), options=AugmentedLagrangianOptions(max_iterations=0)
+    )
+    assert unstarted.equality_multipliers is not None
+    assert unstarted.inequality_multipliers is not None
+    assert_array_equal(unstarted.equality_multipliers, [0.0])
+    assert unstarted.inequality_multipliers.shape == (0,)
+    assert unstarted.stationarity is None
+    assert unstarted.stationarity_threshold is None
+    assert unstarted.complementarity is None
+
+
 def test_augmented_lagrangian_narrow_box_does_not_certify_a_nonstationary_design() -> None:
     """A box narrower than the tolerance cannot hide a large Lagrangian gradient.
 

@@ -59,6 +59,7 @@ from designoptpy.point.methods.active_set import (
 from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
+    AugmentedLagrangianResult,
     augmented_lagrangian,
 )
 from designoptpy.point.methods.bayesian_optimization import (
@@ -232,6 +233,7 @@ __all__ = [
     "ActiveSetOptions",
     "AugmentedLagrangianIteration",
     "AugmentedLagrangianOptions",
+    "AugmentedLagrangianResult",
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
