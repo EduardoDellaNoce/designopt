@@ -588,9 +588,19 @@ Batches and budgets:
 
 - `batch_size` defaults to `ceil(sqrt(n))` rows for `n` planned rows, independent of the objective threshold.
 - Any `objective_threshold` above negative infinity is active. Positive infinity accepts the first batch with a feasible design.
-- `SamplingResult.selected_observation_index` identifies the evaluated row of the returned design. Final qualification reads that row, so it spends no extra constraint row.
+- `lazy_sampling` (default False) generates the rows of each batch just before the batch is evaluated, instead of all generated rows before the loop.
+  Each batch takes the remaining initial designs first and asks the sampler only for its missing rows; a batch that the initial designs fill makes no sampler call.
+  The default uniform sampler then gives exactly the eager rows. A custom or stratified sampler (for example a Latin hypercube) builds one design per call, so it can give another row set.
+  A threshold or callback stop leaves the later batches ungenerated, so the sampler does no work for them. Explicit `points` with `lazy_sampling=True` raise `ValueError`.
+- `SamplingResult.selected_observation_index` identifies the processing position of the returned design, and `selected_constraints` holds its constraint row.
+  Final qualification reads that row, so it spends no extra constraint row.
+- `max_evaluations=0` evaluates nothing: no model and no sampler runs. The result reports `MAX_EVALUATIONS`, `n_iterations=0`, a NaN objective, no observation, and `feasible=None`.
+  Its design is a placeholder: the first supplied point, or the projected bound midpoint `project(0.5 * lower + 0.5 * upper)` for generated rows.
+  A problem with initial designs and a zero budget still raises `ValueError` ("initial designs cannot exceed max_evaluations.").
 - A problem `evaluation_budget` smaller than the planned rows stops the sweep with `MAX_EVALUATIONS` and the incumbent of the completed batches.
 - A denied first batch returns the first planned row with a NaN objective and no observation.
+- `retain_populations=False` (default True) drops `evaluated_points`, `evaluated_objectives`, and `evaluated_constraints` (they become None).
+  The result keeps the selected observation, the first observation, the counts, the status, and the batch-incumbent history, so its memory does not grow with the row count. Decisions and counts do not change.
 
 ### Bayesian optimization
 
@@ -790,6 +800,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
+| Direct sampling | `sampling_optimization(problem, options=SamplingOptions(...))`; `max_evaluations` (`1000`; `0` evaluates nothing), `batch_size` (`None`: `ceil(sqrt(n))`), `lazy_sampling` (`False`), `retain_populations` (`True`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -1494,7 +1505,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | --- | --- |
 | `CONVERGED`, `OPTIMAL` | The method's convergence criterion or optimality certificate holds; `converged` is `True`. |
 | `OBJECTIVE_THRESHOLD` | A feasible objective reached the requested threshold. |
-| `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. |
+| `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. `sampling_optimization` with `max_evaluations=0` also reports `MAX_EVALUATIONS`: it evaluates nothing and returns a placeholder design with a NaN objective and `feasible=None`. |
 | `EVALUATIONS_COMPLETED` | `sampling_optimization` evaluated every supplied point, fewer than `max_evaluations`, without reaching its threshold. It is not a budget stop. |
 | `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. |
 | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | A fresh final observation is feasible but above the threshold that the run reached: in `bayesian_optimization` (`reevaluate_final_candidate=True`) or in a noisy mapped workflow. |
@@ -1744,7 +1755,8 @@ the exception is `BayesianOptions`, which also accepts `0` (see below).
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
-Full retention is the default. Reduce budgets or use batch callbacks when full evaluated arrays would exceed available memory.
+Full retention is the default. `SamplingOptions(retain_populations=False)` drops the evaluated arrays (they become None) and keeps the selected observation (`selected_observation_index`, `selected_constraints`), so the result memory does not grow with the row count.
+`lazy_sampling=True` also keeps the generated rows of later batches out of memory until their batch runs.
 
 Population methods preserve supplied initial designs, including with a supplied sampler or zero generations.
 Refinement phases and log copies retain linear and integer metadata.

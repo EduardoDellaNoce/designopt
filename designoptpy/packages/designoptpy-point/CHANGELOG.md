@@ -108,6 +108,16 @@ This distribution provides point optimization: the search for one best design. I
   Scalarization selects the term of each column with these masks. A defined term of a zero-weight column is the exact `0.0`.
   Before, an overflowing deviation of a zero-weight column gave NaN and two NumPy warnings; every result that was finite before is unchanged.
   Limit: a mask marks a declared target; it does not certify a finite term.
+- `SamplingOptions.lazy_sampling` (default False) generates the rows of each batch of `sampling_optimization` just before the batch is evaluated.
+  Each batch takes the remaining initial designs first and asks the sampler only for its missing rows. Explicit `points` with `lazy_sampling=True` raise `ValueError`.
+  The default uniform sampler gives exactly the eager rows. Tradeoff: a threshold or callback stop leaves the later rows ungenerated (less memory and no sampler work), but a custom or stratified sampler called once per batch can return another row set.
+- `SamplingOptions.max_evaluations` accepts zero. Before, zero raised `ValueError`.
+  A zero budget calls no model and no sampler and reports `MAX_EVALUATIONS` with `n_iterations=0`, a NaN objective, `selected_observation_index=None`, and `feasible=None`.
+  The design is a placeholder: the first supplied point, or the projected bound midpoint for generated rows. Initial designs with a zero budget still raise `ValueError`.
+- **Breaking:** `SamplingOptions.retain_populations` (default True) keeps or drops the evaluated arrays of `sampling_optimization`.
+  `SamplingResult.evaluated_points`, `evaluated_objectives`, and `evaluated_constraints` are now `| None`: None when `retain_populations=False`, zero rows when nothing was evaluated.
+  `SamplingResult.selected_constraints` is a stored field instead of a property (attribute access is unchanged), so final qualification works without the arrays.
+  Counts, decisions, and status do not depend on the switch.
 - Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
   It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
   Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.

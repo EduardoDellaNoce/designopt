@@ -1825,7 +1825,7 @@ def test_sampling_injection_receives_remaining_count_and_uses_square_root_batche
 
 
 def test_sampling_budget_options_reject_invalid_domains() -> None:
-    """Reject nonpositive and fractional sampling budgets before optimization.
+    """Reject fractional sampling budgets and nonpositive or fractional batch sizes.
 
     This test takes no arguments.
 
@@ -1836,14 +1836,15 @@ def test_sampling_budget_options_reject_invalid_domains() -> None:
 
     Notes
     -----
-    Row and batch counts represent discrete positive work. Zero and fractional
-    counts cannot define a valid sampling plan.
+    Row and batch counts represent discrete work. A fractional count cannot define a valid
+    sampling plan, and a batch needs at least one row. A zero ``max_evaluations`` is valid: it
+    evaluates nothing and reports a budget stop, so it is not part of this test.
 
-    Regression: Prevent nonpositive or fractional sampling row/batch budgets.
+    Regression: Prevent fractional sampling row budgets and nonpositive or fractional batches.
     """
 
     for invalid in (
-        lambda: SamplingOptions(max_evaluations=0),
+        lambda: SamplingOptions(max_evaluations=-1),
         lambda: SamplingOptions(max_evaluations=1.5),
         lambda: SamplingOptions(batch_size=0),
         lambda: SamplingOptions(batch_size=1.5),

@@ -1148,48 +1148,62 @@ class BayesianOptimizationResult(OptimizationResult):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SamplingResult(OptimizationResult):
-    """All processed samples with aligned scalar objectives and constraint residuals.
+    """Direct-sampling result: the selected observation and, optionally, every processed sample.
 
-    These arrays include the final completed batch before a threshold, callback, or budget stop.
-    Batch history separately records the best candidate observed so far. The returned design is
-    one evaluated row, so ``selected_observation_index`` identifies its complete observation: the
-    design, its objective, and its constraint residuals. The accounting boundary qualifies the
-    returned design from that row and spends no extra constraint row.
+    With ``SamplingOptions.retain_populations=True`` (the default), the three evaluated arrays
+    hold every processed row with its scalar objective and constraint residuals. They include the
+    final completed batch before a threshold, callback, or budget stop. With
+    ``retain_populations=False`` the three arrays are None, and the result keeps only the selected
+    observation, the first observation (``initial_point``), the counts, the status, and the
+    batch-incumbent history. Batch history separately records the best candidate observed so far.
+    The returned design is one evaluated row, so ``selected_observation_index`` identifies its
+    complete observation: the design, its objective, and its constraint residuals. The accounting
+    boundary qualifies the returned design from ``selected_constraints`` and spends no extra
+    constraint row.
+
+    None marks a value that the result does not keep. Zero rows mark that no row was evaluated:
+    a zero ``max_evaluations``, or a budget denial of the first batch.
 
     This record lives in the common results module, as :class:`BayesianOptimizationResult` does,
     so the accounting boundary can check results against it without an import cycle.
 
     Attributes
     ----------
-    evaluated_points : FloatArray
-        Evaluated sweep or sampled designs, shape (n_evaluated, n_variables).
-    evaluated_objectives : FloatArray
-        Evaluator scalar at each evaluated design, shape (n_evaluated,).
-    evaluated_constraints : ConstraintValues
-        Constraint residual rows aligned with evaluated_points.
-    selected_observation_index : int | None
-        Zero-based row of the evaluated arrays that the sampling loop selected. None means that
-        no observation exists, because the evaluation budget denied the first batch. The result
-        then holds the first planned design with a NaN objective and empty evaluated arrays. A
-        mapped workflow can replace ``objective_value`` after its final qualification, for
-        example with positive infinity for a rejected design. The index still identifies the
-        selected sampling observation.
+    evaluated_points : FloatArray | None
+        Evaluated sweep or sampled designs in processing order, shape (n_evaluated,
+        n_variables). None when ``retain_populations`` was False.
+    evaluated_objectives : FloatArray | None
+        Evaluator scalar at each evaluated design, shape (n_evaluated,). None when not retained.
+    evaluated_constraints : ConstraintValues | None
+        Constraint residual rows aligned with evaluated_points. None when not retained.
     selected_constraints : ConstraintValues
-        One-row constraint evidence of selected_observation_index with the source tolerances,
-        or zero rows when no observation exists. This property invokes no callback.
+        Constraint residuals of the selected observation, one row, with the tolerances of the
+        constraint sources; zero rows when no observation exists. The solver always sets it,
+        also when the evaluated arrays are not retained. Reading it invokes no callback.
+    selected_observation_index : int | None
+        Zero-based position of the selected observation in the processing order. With retained
+        arrays it indexes them. None means that no observation exists: ``max_evaluations`` is
+        zero, or the evaluation budget denied the first batch. The result then holds a
+        placeholder design with a NaN objective (see :func:`sampling_optimization`). A mapped
+        workflow can replace ``objective_value`` after its final qualification, for example with
+        positive infinity for a rejected design. The index still identifies the selected
+        sampling observation.
     """
 
-    evaluated_points: FloatArray
-    evaluated_objectives: FloatArray
-    evaluated_constraints: ConstraintValues
+    evaluated_points: FloatArray | None
+    evaluated_objectives: FloatArray | None
+    evaluated_constraints: ConstraintValues | None
+    selected_constraints: ConstraintValues
     selected_observation_index: int | None
 
     def __post_init__(self) -> None:
-        """Fill the solver status, then validate the selected observation index.
+        """Fill the solver status, then validate the selected observation and the arrays.
 
         The method runs the common result initialization by name, as
-        :class:`BayesianOptimizationResult` does. Then it requires an index of an existing
-        evaluated row, or None with empty evaluated arrays.
+        :class:`BayesianOptimizationResult` does. Then it requires that the three evaluated
+        arrays are all retained or all None. With retained arrays, the index must identify an
+        existing evaluated row, or be None with empty arrays. ``selected_constraints`` must
+        hold one row with an index and zero rows without one.
 
         No explicit inputs. The initialized fields are documented on :class:`SamplingResult`.
 
@@ -1204,37 +1218,42 @@ class SamplingResult(OptimizationResult):
         TypeError
             If ``selected_observation_index`` is not an integer or None.
         ValueError
-            If the index does not identify an evaluated row, or None comes with evaluated rows.
+            If only some evaluated arrays are None, the index does not identify an evaluated
+            row, None comes with evaluated rows, or ``selected_constraints`` has another row
+            count than the index requires.
         """
         OptimizationResult.__post_init__(self)
+        arrays = (self.evaluated_points, self.evaluated_objectives, self.evaluated_constraints)
+        retained = [value is not None for value in arrays]
+        if any(retained) and not all(retained):
+            raise ValueError(
+                "evaluated_points, evaluated_objectives, and evaluated_constraints must all be "
+                "retained or all be None."
+            )
+        expected_rows = 0 if self.selected_observation_index is None else 1
+        if self.selected_constraints.sample_count != expected_rows:
+            raise ValueError(
+                "selected_constraints must hold one row with a selected index and zero rows "
+                "without one."
+            )
         if self.selected_observation_index is None:
-            if len(self.evaluated_points):
+            if self.evaluated_points is not None and len(self.evaluated_points):
                 raise ValueError("a sampling result with evaluated rows needs a selected index.")
             return
         index = validate_integer(
             self.selected_observation_index, "selected_observation_index", minimum=0
         )
         if (
-            index >= len(self.evaluated_points)
-            or index >= len(self.evaluated_objectives)
-            or index >= self.evaluated_constraints.sample_count
+            self.evaluated_points is not None
+            and self.evaluated_objectives is not None
+            and self.evaluated_constraints is not None
+            and (
+                index >= len(self.evaluated_points)
+                or index >= len(self.evaluated_objectives)
+                or index >= self.evaluated_constraints.sample_count
+            )
         ):
             raise ValueError("selected_observation_index must identify an evaluated row.")
-
-    @property
-    def selected_constraints(self) -> ConstraintValues:
-        """Return the constraint residuals of the selected sampling observation.
-
-        No explicit inputs. The property reads ``evaluated_constraints`` and
-        ``selected_observation_index`` from this SamplingResult instance.
-
-        Returns
-        -------
-        ConstraintValues
-            Inequality and equality residuals of shape ``(1, n_group_constraints)`` with the
-            tolerances of ``evaluated_constraints``; zero rows when no observation exists.
-        """
-        return _observation_constraints(self.evaluated_constraints, self.selected_observation_index)
 
 
 def _observation_constraints(constraints: ConstraintValues, index: int | None) -> ConstraintValues:
