@@ -77,9 +77,10 @@ coefficients. A truly unbounded problem with such a row can therefore give NUMER
 SimplexIteration retains the transformed post-pivot tableau, basis, entering column, leaving row,
 and phase. Its tableau objective belongs to the transformed phase model; its public objective uses
 the caller's model. Dense tableau storage grows with constraint, variable, and completed-pivot
-counts. ``SimplexOptions(save_tableau=False)`` retains no pivot records; the pivots and the
-result do not change. The separate solve_linear_program adapter uses HiGHS and exposes no internal
-pivot history.
+counts. Two retention controls limit it. ``SimplexOptions(retain_tableau=False)`` keeps the
+records without their tableaus, and ``history_limit`` keeps only the newest records (``0`` keeps
+none). Neither control changes the pivots, the pivot count, or the result. The separate
+solve_linear_program adapter uses HiGHS and exposes no internal pivot history.
 
 A tableau is a coefficient table for constraints and the current objective.
 Slack is unused inequality allowance; surplus measures excess in a reversed inequality.
@@ -103,6 +104,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Literal
@@ -138,10 +140,10 @@ from designoptpy.point.results import (
 class SimplexOptions(ImmutableArrayRecord):
     """Configure the Python dense two-phase simplex method.
 
-    The defaults are 100 total pivots, tolerance=1e-10, the Dantzig pivot rule, and a saved
-    tableau for every pivot. The solver allows zero pivots; all phases and artificial-basis
-    cleanup share the supplied budget. It applies relative scaled feasibility and
-    dual-certificate checks. It pivots only on material reduced costs.
+    The defaults are 100 total pivots, tolerance=1e-10, the Dantzig pivot rule, and one retained
+    record with its tableau for every pivot. The solver allows zero pivots; all phases and
+    artificial-basis cleanup share the supplied budget. It applies relative scaled feasibility
+    and dual-certificate checks. It pivots only on material reduced costs.
 
     A reduced cost is the objective-change coefficient after eliminating basic variables. A positive
     reduced cost is material in either of two cases. It exceeds ``tolerance`` times the largest
@@ -170,22 +172,27 @@ class SimplexOptions(ImmutableArrayRecord):
         Entering and leaving rule. ``'dantzig'`` (default) enters the column with the largest
         material reduced cost and breaks ratio ties by the lowest row. ``'bland'`` enters the
         lowest-index material column and breaks ratio ties by the lowest-index basic variable.
-    save_tableau : bool
-        Whether the result retains one :class:`SimplexIteration` per completed pivot, default
-        True. Each record holds the full post-pivot tableau, so one solve retains about
-        ``pivots * rows * columns`` numbers. False retains no pivot records: ``history`` is
-        empty, while ``n_iterations`` still counts every completed pivot and the pivot budget
-        keeps its meaning. The pivots, the result, and every status are the same for both
-        values.
+    retain_tableau : bool
+        Whether each retained :class:`SimplexIteration` holds its full post-pivot tableau,
+        default True. One tableau holds about ``rows * columns`` numbers. False keeps the records
+        with ``tableau=None``.
+    history_limit : int | None
+        ``None`` (default) keeps every record. A nonnegative integer keeps only the newest
+        records, with their absolute iteration numbers. Zero keeps no record: ``history`` is
+        empty. The solver builds no snapshot for a record that it does not keep.
+
+    Neither retention control changes the pivots, ``n_iterations``, the pivot budget, the phase
+    statuses, or the result. ``n_iterations`` still counts every completed pivot.
     """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
     pivot_rule: Literal["dantzig", "bland"] = "dantzig"
-    save_tableau: bool = True
+    retain_tableau: bool = True
+    history_limit: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate the shared pivot budget, the certificate tolerance, and the pivot rule.
+        """Validate the pivot budget, the certificate tolerance, the pivot rule, and retention.
 
         The method permits zero pivots and requires a positive finite tolerance.
         The budget covers both phases; the tolerance qualifies rounded primal and dual evidence.
@@ -201,10 +208,11 @@ class SimplexOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If the pivot budget is not an integer, the pivot rule is not a string, or
-            save_tableau is not a boolean.
+            If the pivot budget or ``history_limit`` is not an integer, the pivot rule is not a
+            string, or ``retain_tableau`` is not a boolean.
         ValueError
-            If the pivot budget, certificate tolerance, or pivot rule is invalid.
+            If the pivot budget, certificate tolerance, or pivot rule is invalid, or
+            ``history_limit`` is negative.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -214,8 +222,10 @@ class SimplexOptions(ImmutableArrayRecord):
             raise TypeError("pivot_rule must be 'dantzig' or 'bland'.")
         if self.pivot_rule not in ("dantzig", "bland"):
             raise ValueError("pivot_rule must be 'dantzig' or 'bland'.")
-        if not isinstance(self.save_tableau, bool):
-            raise TypeError("save_tableau must be a boolean.")
+        if not isinstance(self.retain_tableau, bool):
+            raise TypeError("retain_tableau must be a boolean.")
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=0)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -237,8 +247,9 @@ class SimplexIteration(IterationRecord):
 
     Attributes
     ----------
-    tableau : FloatArray
+    tableau : FloatArray | None
         Tableau after the Gauss--Jordan pivot, including the objective row and right-hand side.
+        None when ``SimplexOptions.retain_tableau`` is False.
     phase : int
         One for feasibility restoration or two for the original objective.
     entering_variable : int
@@ -251,7 +262,7 @@ class SimplexIteration(IterationRecord):
         Objective value of the transformed phase problem at the recorded basis.
     """
 
-    tableau: FloatArray
+    tableau: FloatArray | None
     phase: int
     entering_variable: int
     leaving_row: int
@@ -295,15 +306,18 @@ class _TableauPivot:
 
     The record copies the transformed design, objective, entering column, and leaving row.
     The public history conversion later maps these coordinates to the caller's
-    model.
+    model. ``count`` is the number of pivots of its phase up to and including this pivot, so a
+    capped history keeps the absolute iteration numbers. ``tableau`` is None when the tableau is
+    not retained.
     """
 
-    tableau: FloatArray
+    tableau: FloatArray | None
     design: FloatArray
     tableau_objective: float
     entering_variable: int
     leaving_row: int
     basis: IntArray
+    count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,8 +325,9 @@ class _TableauSolve:
     """Store the endpoint and completed pivots from one simplex phase.
 
     The record holds the final tableau, explicit basis, status, and diagnostic message together.
-    The outer solver uses ``pivot_count`` to enforce the shared phase budget. ``pivots`` holds one
-    snapshot per completed pivot when the tableaus are saved, and is empty otherwise. ``ray`` is
+    The outer solver uses ``pivot_count`` to enforce the shared phase budget. ``pivots`` holds the
+    snapshots of the newest completed pivots that ``SimplexOptions.history_limit`` keeps (every
+    pivot without a limit, none for a zero limit). ``ray`` is
     the proposed tableau direction of an UNBOUNDED end, with one entry per tableau column, and
     None otherwise.
     """
@@ -346,8 +361,9 @@ def simplex(
     two nonnegative parts (see the module Free coordinates section). The function uses the
     supplied SimplexOptions or its defaults. It returns original-coordinate designs and
     objectives with separate phase and termination evidence. Artificial variables construct
-    feasibility before optimization of the original objective. Every completed Gauss--Jordan pivot
-    is retained as a SimplexIteration, unless ``options.save_tableau`` is False.
+    feasibility before optimization of the original objective. Each completed Gauss--Jordan pivot
+    is retained as a SimplexIteration, within ``options.history_limit``. Its tableau is retained
+    unless ``options.retain_tableau`` is False.
 
     A tableau is the constraint and objective coefficient table.
     A basis selects variables determined by the constraint equations.
@@ -376,14 +392,15 @@ def simplex(
         infinity.
     options : SimplexOptions | None
         One shared pivot budget across phase I, artificial-basis cleanup and
-        phase II, the relative scaled-tableau optimality/feasibility tolerance, and the pivot
-        rule.
+        phase II, the relative scaled-tableau optimality/feasibility tolerance, the pivot
+        rule, and the retention controls ``retain_tableau`` and ``history_limit``.
 
     Returns
     -------
     LinearProgrammingResult
         Returned design/objective, slack values, phase summaries, termination
-        data, and the complete Python pivot history (empty with ``save_tableau=False``;
+        data, and the Python pivot history that the retention controls keep (the newest
+        ``history_limit`` records, with ``tableau=None`` when ``retain_tableau`` is False;
         ``n_iterations`` still counts every pivot). ``slack_values`` uses the layout of
         :func:`solve_linear_program`: ``b - A @ x`` for each inequality row, then ``x - lower``
         and ``upper - x`` for each variable. An infinite bound gives an infinite entry.
@@ -788,7 +805,7 @@ def _dense_two_phase_simplex(
     original_rhs = np.concatenate((shifted_rhs, shifted_equalities))
     tableau = np.column_stack((coefficients, original_rhs))
     history: list[SimplexIteration] = []
-    # Completed pivots of all phases; history holds one record per pivot only when saved.
+    # Completed pivots of all phases; history keeps only the newest records within the limit.
     pivot_count = 0
     phase_one_status = None
     phase_two_status = None
@@ -862,8 +879,10 @@ def _dense_two_phase_simplex(
                     entering = int(candidates[0])
                     tableau = _pivot_tableau(tableau, row, entering)
                     basis[row] = entering
-                    if options.save_tableau:
-                        pivot = _pivot_snapshot(tableau, basis, dimension, entering, row)
+                    if options.history_limit != 0:
+                        pivot = _pivot_snapshot(
+                            tableau, basis, dimension, entering, row, 1, options.retain_tableau
+                        )
                         history.extend(
                             _simplex_iterations(
                                 (pivot,),
@@ -875,6 +894,7 @@ def _dense_two_phase_simplex(
                                 constant=constant,
                             )
                         )
+                        _keep_newest_records(history, options.history_limit)
                     pivot_count += 1
                 elif np.all(np.abs(tableau[row, :first_artificial]) <= options.tolerance):
                     tableau = np.delete(tableau, row, axis=0)
@@ -910,6 +930,8 @@ def _dense_two_phase_simplex(
                 constant=constant,
             )
         )
+        # Each phase keeps at most the newest records; the combined history keeps the same cap.
+        _keep_newest_records(history, options.history_limit)
         pivot_count += phase_two.pivot_count
         phase_two_status = phase_two.status
         status, message = phase_two.status, phase_two.message
@@ -1713,15 +1735,22 @@ def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
 
 
 def _pivot_snapshot(
-    tableau: FloatArray, basis: IntArray, dimension: int, entering: int, leaving: int
+    tableau: FloatArray,
+    basis: IntArray,
+    dimension: int,
+    entering: int,
+    leaving: int,
+    count: int,
+    retain_tableau: bool,
 ) -> _TableauPivot:
     """Store one completed pivot in an internal history record.
 
-    The function retains the full tableau and a copy of the basis with the first dimension
-    transformed design coordinates. It records entering/leaving indices and the transformed
-    tableau objective for later public conversion. The record shares the tableau array without a
-    copy: :func:`_pivot_tableau` returns a new array for every pivot, and no later step writes
-    into a tableau in place. The basis is copied, because the solve updates it in place.
+    The function retains the full tableau (when ``retain_tableau``) and a copy of the basis with
+    the first dimension transformed design coordinates. It records entering/leaving indices, the
+    phase pivot count, and the transformed tableau objective for later public conversion. The
+    record shares the tableau array without a copy: :func:`_pivot_tableau` returns a new array
+    for every pivot, and no later step writes into a tableau in place. The basis is copied,
+    because the solve updates it in place.
 
     Parameters
     ----------
@@ -1733,20 +1762,45 @@ def _pivot_snapshot(
         Number of leading variable columns to keep as the design.
     entering, leaving : int
         Entering column and leaving row of the pivot.
+    count : int
+        Positive number of pivots of this phase up to and including this pivot.
+    retain_tableau : bool
+        Whether the record keeps the tableau; False stores None.
 
     Returns
     -------
     _TableauPivot
-        Pivot state with the shared tableau and an independent basis.
+        Pivot state with the shared tableau (or None) and an independent basis.
     """
     return _TableauPivot(
-        tableau,
+        tableau if retain_tableau else None,
         _tableau_values(tableau, basis)[:dimension],
         float(tableau[-1, -1]),
         entering,
         leaving,
         basis.copy(),
+        count,
     )
+
+
+def _keep_newest_records(history: list[SimplexIteration], limit: int | None) -> None:
+    """Remove the oldest pivot records beyond the newest-record cap, in place.
+
+    Parameters
+    ----------
+    history : list[SimplexIteration]
+        Retained pivot records in iteration order.
+    limit : int | None
+        Nonnegative record cap, or None for no cap. Zero removes every record.
+
+    Returns
+    -------
+    None
+        The function changes ``history`` in place and keeps the iteration numbers of the
+        remaining records.
+    """
+    if limit is not None and len(history) > limit:
+        del history[: len(history) - limit]
 
 
 def _improving_columns(
@@ -1834,7 +1888,7 @@ def _solve_tableau(
         Basic column of each constraint row.
     options : SimplexOptions
         Pivot budget of this phase, the relative materiality and ratio-tie tolerance, the
-        pivot rule, and whether pivot snapshots are saved.
+        pivot rule, and the retention controls ``retain_tableau`` and ``history_limit``.
     objective_unit : float
         Tableau value of one objective unit for the materiality gain floor; see
         :func:`_improving_columns`.
@@ -1842,14 +1896,15 @@ def _solve_tableau(
     Returns
     -------
     _TableauSolve
-        Final tableau, completed-pivot snapshots (empty when ``options.save_tableau`` is
-        False), the completed-pivot count, status (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or
-        NUMERICAL_ERROR), message, basis, and the proposed ray of an UNBOUNDED end. The caller
-        verifies this ray.
+        Final tableau, the snapshots of the newest completed pivots (at most
+        ``options.history_limit``; none for a zero limit), the completed-pivot count, status
+        (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or NUMERICAL_ERROR), message, basis, and the
+        proposed ray of an UNBOUNDED end. The caller verifies this ray.
     """
     current = tableau.copy()
     current_basis = basis.copy()
-    pivots: list[_TableauPivot] = []
+    # A bounded deque drops the oldest snapshot, so the phase holds at most the cap at any time.
+    pivots: deque[_TableauPivot] = deque(maxlen=options.history_limit)
     pivot_count = 0
     # Design-variable columns precede slack and artificial-variable columns.
     # Retain all columns in snapshots. Select design columns for the public result.
@@ -1916,9 +1971,17 @@ def _solve_tableau(
             )
         current_basis[leaving] = entering
         pivot_count += 1
-        if options.save_tableau:
+        if options.history_limit != 0:
             pivots.append(
-                _pivot_snapshot(current, current_basis, current.shape[1] - 1, entering, leaving)
+                _pivot_snapshot(
+                    current,
+                    current_basis,
+                    current.shape[1] - 1,
+                    entering,
+                    leaving,
+                    pivot_count,
+                    options.retain_tableau,
+                )
             )
 
 
@@ -1935,13 +1998,14 @@ def _simplex_iterations(
     """Map completed internal pivots to public simplex iteration records.
 
     The function applies ``(design + scaled_lower) * coordinate_scale`` to each transformed
-    design. It evaluates its original linear objective, and retains the phase tableau and pivot
-    indices. It offsets iteration numbers by the pivots completed in earlier phases.
+    design. It evaluates its original linear objective, and retains the phase tableau (or None)
+    and pivot indices. Each iteration number is the phase pivot count of the snapshot offset by
+    the pivots completed in earlier phases, so a capped history keeps absolute numbers.
 
     Parameters
     ----------
     pivots : tuple[_TableauPivot, ...]
-        Completed pivots of one phase, in order.
+        Retained pivots of one phase, in order.
     phase : int
         Phase number, 1 or 2.
     start_iteration : int
@@ -1957,11 +2021,11 @@ def _simplex_iterations(
     Returns
     -------
     list[SimplexIteration]
-        One record per pivot, numbered from ``start_iteration + 1``.
+        One record per retained pivot, numbered ``start_iteration + count``.
     """
     return [
         SimplexIteration(
-            iteration=start_iteration + index,
+            iteration=start_iteration + pivot.count,
             point=(pivot.design[: linear.size] + scaled_lower) * coordinate_scale,
             objective_value=float(
                 linear @ ((pivot.design[: linear.size] + scaled_lower) * coordinate_scale)
@@ -1974,7 +2038,7 @@ def _simplex_iterations(
             basis=pivot.basis,
             tableau_objective=pivot.tableau_objective,
         )
-        for index, pivot in enumerate(pivots, start=1)
+        for pivot in pivots
     ]
 
 

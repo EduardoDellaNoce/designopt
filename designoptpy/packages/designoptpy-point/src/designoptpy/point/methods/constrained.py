@@ -163,8 +163,8 @@ class StationarityOptions(ImmutableArrayRecord):
     Notes
     -----
     The check reads only the status and the value of the LP and exposes no pivot history. It
-    therefore solves the LP with ``SimplexOptions(save_tableau=False)`` and offers only these
-    three simplex controls.
+    therefore solves the LP with ``SimplexOptions(retain_tableau=False, history_limit=0)`` and
+    offers only these three simplex controls.
     """
 
     verify: bool = True
@@ -896,12 +896,13 @@ def _is_stationary(
         np.zeros(equality.shape[0]),
         np.zeros(column_count),
         np.full(column_count, options.radius),
-        # Only the status and the value are read, so the pivot tableaus are not saved.
+        # Only the status and the value are read, so no pivot record is retained.
         options=SimplexOptions(
             max_iterations=options.simplex_max_iterations,
             tolerance=options.simplex_tolerance,
             pivot_rule=options.simplex_pivot_rule,
-            save_tableau=False,
+            retain_tableau=False,
+            history_limit=0,
         ),
     )
     slope = float(result.objective_value)

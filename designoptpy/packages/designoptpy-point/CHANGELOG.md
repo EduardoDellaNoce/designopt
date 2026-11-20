@@ -187,6 +187,10 @@ This distribution provides point optimization: the search for one best design. I
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
+- **Breaking:** `SimplexOptions.save_tableau` is replaced by `retain_tableau` (default True) and `history_limit` (default None).
+  Before, `save_tableau=False` retained no pivot record. Now `retain_tableau=False` keeps the records without tableaus (`SimplexIteration.tableau=None`),
+  and `history_limit` keeps only the newest records with their absolute iteration numbers (`0` keeps none). Pivots, counts, and results do not change.
+  The final stationarity check solves its LP with `retain_tableau=False` and `history_limit=0`.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 
@@ -316,6 +320,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Interface change: `StationarityOptions.simplex_options` is replaced by `simplex_max_iterations` (default 100), `simplex_tolerance` (default `1e-10`), and `simplex_pivot_rule` (default `"dantzig"`), the `SimplexOptions` defaults.
   A `SimplexOptions` record carried `save_tableau`, which the check could not use. The default check does not change.
   Each pivot also no longer copies the tableau once more for its internal snapshot.
+  `retain_tableau` and `history_limit` later replaced `save_tableau` (see the **Breaking** entry above).
 - `PatternSearchOptions.batch_poll` (default False) evaluates each complete poll in one callback batch. It requires `complete_poll=True`.
   Before, every poll row was one callback call, also when the complete poll evaluated all rows anyway.
   A deterministic row-wise model gives the same values, accepted rows, and row counts; in a run with 12 variables the objective calls fell from 4801 to 201 and the time from 1.50 s to 0.83 s.

@@ -809,6 +809,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
+| Python simplex | `SimplexOptions` `max_iterations` (`100` total pivots), `tolerance` (`1e-10`), `pivot_rule` (`"dantzig"`), `retain_tableau` (`True`), `history_limit` (`None` keeps every pivot record; `0` keeps none) |
 | Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
 | Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
 | Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
@@ -939,19 +940,24 @@ An affine function is a weighted sum of variables plus a constant.
 | Solver | Entry point | Bounds | Retained evidence |
 | --- | --- | --- | --- |
 | SciPy HiGHS LP | `solve_linear_program` | Finite or infinite | Backend status; no pivot tableaux |
-| Python two-phase simplex | `simplex` | Finite or `-inf` lower bounds; finite or `+inf` upper bounds | Every pivot as a `SimplexIteration` |
-| Callback LP | `optimization_linear_programming` | As `simplex` | Recovered model, callback counts, and every simplex pivot |
+| Python two-phase simplex | `simplex` | Finite or `-inf` lower bounds; finite or `+inf` upper bounds | The pivots that `retain_tableau` and `history_limit` keep, as `SimplexIteration` records |
+| Callback LP | `optimization_linear_programming` | As `simplex` | Recovered model, callback counts, and the simplex pivots that `retain_tableau` and `history_limit` keep |
 | Active-set convex QP | `solve_quadratic_program` | Box | Active set, multipliers, start-repair pivots, optional iteration records |
 | Callback QP | `optimization_quadratic_programming` | Box | Recovered model, callback counts, and the active-set evidence |
 
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
-`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), and `save_tableau` (default `True`).
-`save_tableau=False` retains no pivot records: `history` is empty, `n_iterations` still counts every pivot, and the pivots and the result do not change.
+`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), `retain_tableau` (default `True`), and `history_limit` (default `None`).
+Two controls limit the pivot records:
+
+- `retain_tableau=False` keeps one `SimplexIteration` per pivot with `tableau=None`. One tableau holds about `rows * columns` numbers.
+- `history_limit` keeps only the newest records, with their absolute iteration numbers. `None` keeps every record, and `0` keeps none (`history` is empty).
+- Neither control changes the pivots, `n_iterations`, the pivot budget, the phase statuses, or the result.
+
 SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too.
-The stationarity check exposes no pivot history, so it always solves its LP with `save_tableau=False`.
+The stationarity check exposes no pivot history, so it always solves its LP with `retain_tableau=False` and `history_limit=0`.
 `StationarityOptions` therefore takes only the three other controls, as `simplex_max_iterations`, `simplex_tolerance`, and `simplex_pivot_rule`, with the `SimplexOptions` defaults.
 `optimization_linear_programming` solves its recovered model with this simplex and accepts `SimplexOptions` as `options`.
-By default the simplex retains every pivot. It certifies its status with relative checks.
+By default the simplex retains every pivot with its tableau. It certifies its status with relative checks.
 HiGHS uses absolute tolerances, so at a small objective scale it can report a suboptimal vertex as optimal; for example, it returns x = 0 for `min -1e-8 * x` on [0, 1].
 The tradeoff is cost: dense tableaus grow with rows times columns, so solve a large coefficient model with `solve_linear_program` instead.
 
