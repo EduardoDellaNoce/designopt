@@ -32,14 +32,16 @@ fn rectangular_requirements(samples: ArrayView2<'_, f64>) -> Result<DesignEvalua
 /// Report the product measure as unavailable if the initial geometry measurement could not complete.
 /// Sampling cannot certify all combinations. In one dimension both cut types remove interval ends.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let out = RunOptions::from_env(
+    let mut run = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: true,
             figures: true,
         },
-    )?
-    .start()?;
+    )?;
+    // The DesignOptPy counterpart displays INFO records, so the SSO iteration records appear live here too.
+    run.log_level = log::LevelFilter::Info;
+    let out = run.start()?;
     let domain = DesignBox::new(array![-1.5, -0.9], array![1.5, 0.9])?;
     let initial = DesignBox::new(array![0.0, 0.0], array![0.0, 0.0])?;
     let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;

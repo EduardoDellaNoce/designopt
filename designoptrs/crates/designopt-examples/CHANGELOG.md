@@ -4,6 +4,20 @@
 
 ### Progress records and archived inputs
 
+- `RunOptions::start` installs the run logger, the `log` backend of the lessons (new dependency `log` 0.4), also with
+  `--no-save`. It prints each library progress record at or above the run threshold as `LEVEL target: message`
+  and records the line in `Console Output.txt` of every active run, in console order with the `say!` lines.
+  Add `RunOptions::log_level` (default `log::LevelFilter::Warn`, the threshold of a DesignOptPy example without
+  `logging.basicConfig`). `tutorial_02_box_solution_space`, `tutorial_09_component_solution_space`, and
+  `application_uav_seed_search` set `Info`, so their SSO progress appears live. `application_continuous_area_stiffness`
+  and `application_uav_product_family` set `Off` with more than one worker, because records from worker threads would
+  break the order of their progress blocks. Other lessons now also show and record warnings, such as SSO rollbacks.
+  `RunOutput::finish` closes `Console Output.txt`, so later records no longer reach it.
+- Add `RunOptions::archive_files` (default empty), `RunOptions::archive_search_folders` (default the current folder),
+  and `ARCHIVE_FOLDER` (`Files`). A saved run copies each found input file to `Files/NAME` before it opens
+  `Console Output.txt`. An absolute name, a name with `..`, a file outside its search folder, and two names with the
+  same case-folded destination are input errors before the run folder exists. A missing file gives the warning record
+  `archive file NAME was not found`, and the run continues. A failed copy removes the new run folder.
 - Remove `continuous_area_stiffness::format_significant`. The study lines use `designopt_core::format_general`,
   the one shared copy of the `%g` text rule. The study lines do not change: they format finite nonnegative purities
   and measures, where both functions give the same text.
