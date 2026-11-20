@@ -11,6 +11,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Progress frames of one-variable Bayesian optimization.
+mod bayesian_progress;
 mod candidate;
 mod chart;
 mod diagnostic;
@@ -26,6 +28,10 @@ mod scene;
 pub mod style;
 mod truss_diagnostic;
 
+pub use bayesian_progress::{
+    AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
+    BayesianFrame, bayesian_frame_svg,
+};
 pub use candidate::{
     CandidateGridPlan, CandidatePlotOptions, CandidateSliceData, candidate_slice,
     candidate_slice_scene, candidate_slice_svg,
