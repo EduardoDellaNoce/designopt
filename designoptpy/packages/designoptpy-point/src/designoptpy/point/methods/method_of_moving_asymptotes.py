@@ -182,6 +182,7 @@ from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import DerivativePolicy
@@ -248,6 +249,16 @@ class MmaOptions(ImmutableArrayRecord):
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of the objective gradient
+        (``gradient_record``) and of the stacked constraint Jacobian
+        (``constraint_jacobian_record``) that the iteration computed by finite differences.
+        A record holds the evaluated probe designs, their values, the stencil offsets, the
+        requested steps, and the row count. It is None for an analytic callback. The switch is
+        independent of history thinning and of the final stationarity check, which keeps no
+        record. Tradeoff: a gradient or Jacobian record holds about ``2 n`` rows of ``n``
+        coordinates per iteration; iterates, counts, and statuses do not change.
     history_stride : int
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
@@ -317,6 +328,7 @@ class MmaOptions(ImmutableArrayRecord):
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 1000
@@ -369,6 +381,8 @@ class MmaOptions(ImmutableArrayRecord):
             raise TypeError("derivative_policy must be DerivativePolicy")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions")
+        if not isinstance(self.retain_derivative_records, bool):
+            raise TypeError("retain_derivative_records must be a boolean.")
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
@@ -497,6 +511,18 @@ class MmaIteration(ConstrainedIteration):
         fixed coordinate.
     subproblem : MmaSubproblemResult | None
         Subproblem solution with its artificial variables; None when every coordinate is fixed.
+    gradient_record : DerivativeResult | None
+        Finite-difference record of the objective gradient at the start of the iteration, kept
+        with ``retain_derivative_records=True``; None (default) otherwise, for
+        ``gradient_function``, and when every coordinate is fixed. Its ``values[0, 0]`` is the
+        gradient.
+    constraint_jacobian_record : DerivativeResult | None
+        Finite-difference record of the stacked constraint Jacobian at the start of the
+        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, for
+        ``jacobian_function``, without constraint residuals, and when every coordinate is
+        fixed. Its ``values[0]`` holds the inequality rows followed by the equality rows, and
+        ``function_values`` holds the inequality residuals followed by the equality residuals
+        of each evaluated design.
     """
 
     lower_asymptote: FloatArray
@@ -504,6 +530,8 @@ class MmaIteration(ConstrainedIteration):
     lower_bound: FloatArray
     upper_bound: FloatArray
     subproblem: MmaSubproblemResult | None
+    gradient_record: DerivativeResult | None = None
+    constraint_jacobian_record: DerivativeResult | None = None
 
 
 @account_evaluations
@@ -672,7 +700,7 @@ def method_of_moving_asymptotes(
 
             # 1. Estimate the objective gradient and the constraint Jacobians.
             policy = options.derivative_policy
-            objective_gradient, _ = _gradient(
+            objective_gradient, gradient_record = _gradient(
                 evaluator.scalar,
                 current,
                 policy.gradient_step,
@@ -685,12 +713,13 @@ def method_of_moving_asymptotes(
                 relative_points=policy.gradient_relative_points,
                 use_relative_step_size=policy.use_relative_step_size,
                 evaluation_batch_size=policy.evaluation_batch_size,
+                retain_record=options.retain_derivative_records,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian, _ = _jacobians(
+            inequality_jacobian, equality_jacobian, constraint_jacobian_record = _jacobians(
                 problem,
                 current,
                 current_constraints,
@@ -698,6 +727,7 @@ def method_of_moving_asymptotes(
                 policy,
                 policy.first_derivative_stencil,
                 relative_points=policy.jacobian_relative_points,
+                retain_record=options.retain_derivative_records,
             )
 
             # 2. Adjust the asymptotes from the signs of successive design changes, then clamp
@@ -793,6 +823,8 @@ def method_of_moving_asymptotes(
                     lower_bound=lower.copy(),
                     upper_bound=upper.copy(),
                     subproblem=subproblem,
+                    gradient_record=gradient_record,
+                    constraint_jacobian_record=constraint_jacobian_record,
                 )
             )
             converged = _constrained_has_converged(

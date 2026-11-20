@@ -110,6 +110,7 @@ from typing import Literal
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
@@ -196,6 +197,18 @@ class SqpOptions(ImmutableArrayRecord):
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
         linear programs. Verification is enabled by default.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of the objective gradient
+        (``gradient_record``), of the stacked constraint Jacobian
+        (``constraint_jacobian_record``), and of the numerical Hessian (``hessian_record``)
+        that the iteration computed by finite differences. A record holds the evaluated probe
+        designs, their values, the stencil offsets, the requested steps, and the row count. It
+        is None for an analytic callback and, for the Hessian, with ``use_bfgs=True``. The
+        switch is independent of history thinning and of the final stationarity check, which
+        keeps no record. Tradeoff: a gradient or Jacobian record holds about ``2 n`` rows and a
+        Hessian record about ``2 n**2`` rows of ``n`` coordinates per iteration; iterates,
+        counts, and statuses do not change.
     history_stride : int
         The history retains the first and latest completed iterations, and every history_stride
         iterations. A positive integer.
@@ -279,6 +292,7 @@ class SqpOptions(ImmutableArrayRecord):
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 100
@@ -347,6 +361,7 @@ class SqpOptions(ImmutableArrayRecord):
             "normalize_direction",
             "reuse_final_derivatives",
             "reuse_observations",
+            "retain_derivative_records",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -394,6 +409,20 @@ class SqpIteration(ConstrainedIteration):
         QP multipliers of the explicit inequality and equality residuals.
     inequality_weights, equality_weights : FloatArray
         Merit weights of the line search, strictly above the absolute multipliers.
+    gradient_record : DerivativeResult | None
+        Finite-difference record of the objective gradient at the start of the iteration, kept
+        with ``retain_derivative_records=True``; None (default) otherwise and for
+        ``gradient_function``. Its ``values[0, 0]`` is the gradient.
+    constraint_jacobian_record : DerivativeResult | None
+        Finite-difference record of the stacked constraint Jacobian at the start of the
+        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, for
+        ``jacobian_function``, and without constraint residuals. Its ``values[0]`` holds the
+        inequality rows followed by the equality rows, and ``function_values`` holds the
+        inequality residuals followed by the equality residuals of each evaluated design.
+    hessian_record : DerivativeResult | None
+        Finite-difference record of the numerical objective or Lagrangian Hessian of this
+        iteration, kept with ``retain_derivative_records=True``; None (default) otherwise, with
+        ``use_bfgs=True``, and for ``hessian_function``. Its ``values[0, 0]`` is the Hessian.
     """
 
     starting_point: FloatArray
@@ -406,6 +435,9 @@ class SqpIteration(ConstrainedIteration):
     equality_multipliers: FloatArray
     inequality_weights: FloatArray
     equality_weights: FloatArray
+    gradient_record: DerivativeResult | None = None
+    constraint_jacobian_record: DerivativeResult | None = None
+    hessian_record: DerivativeResult | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -606,7 +638,7 @@ def sequential_quadratic_programming(
         for iteration in range(1, options.max_iterations + 1):
             # 1. Estimate the objective gradient and the constraint Jacobians.
             policy = options.derivative_policy
-            gradient, _ = _gradient(
+            gradient, gradient_record = _gradient(
                 evaluator.scalar,
                 current,
                 policy.gradient_step,
@@ -619,12 +651,13 @@ def sequential_quadratic_programming(
                 relative_points=policy.gradient_relative_points,
                 use_relative_step_size=policy.use_relative_step_size,
                 evaluation_batch_size=policy.evaluation_batch_size,
+                retain_record=options.retain_derivative_records,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
-            inequality_jacobian, equality_jacobian, _ = _jacobians(
+            inequality_jacobian, equality_jacobian, constraint_jacobian_record = _jacobians(
                 problem,
                 current,
                 current_constraints,
@@ -632,6 +665,7 @@ def sequential_quadratic_programming(
                 policy,
                 policy.first_derivative_stencil,
                 relative_points=policy.jacobian_relative_points,
+                retain_record=options.retain_derivative_records,
             )
 
             # 2. Form the objective or Lagrangian curvature matrix.
@@ -640,6 +674,7 @@ def sequential_quadratic_programming(
                 update_gradient += inequality_jacobian.T @ inequality_multipliers
                 update_gradient += equality_jacobian.T @ equality_multipliers
             bfgs_update: BfgsUpdateRecord | None = None
+            hessian_record: DerivativeResult | None = None
             if options.use_bfgs:
                 if previous_derivatives is not None and previous_point is not None:
                     # The secant pair compares one function at two designs. With the Lagrangian
@@ -688,7 +723,7 @@ def sequential_quadratic_programming(
                         equality_multipliers,
                     )
                 if hessian_function is None:
-                    _, hessian, _ = _objective_hessian(
+                    _, hessian, hessian_record = _objective_hessian(
                         hessian_objective,
                         hessian_rows,
                         current,
@@ -701,7 +736,7 @@ def sequential_quadratic_programming(
                         evaluation_batch_size=policy.evaluation_batch_size,
                         two_probe_mixed=policy.two_probe_mixed_derivatives,
                         with_gradient=False,
-                        retain_record=False,
+                        retain_record=options.retain_derivative_records,
                     )
                 else:
                     hessian = as_float_array(
@@ -913,6 +948,9 @@ def sequential_quadratic_programming(
                     equality_multipliers=equality_multipliers.copy(),
                     inequality_weights=inequality_weights.copy(),
                     equality_weights=equality_weights.copy(),
+                    gradient_record=gradient_record,
+                    constraint_jacobian_record=constraint_jacobian_record,
+                    hessian_record=hessian_record,
                 )
             )
             previous_point = current

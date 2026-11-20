@@ -69,6 +69,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
@@ -198,6 +199,14 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         stores empty arrays (shape ``(0,)`` or ``(0, 0)``) and skips the copy of the pairs, so
         the history no longer grows with ``memory_size * n_variables`` per iteration. A retry
         then keeps ``discarded_search_direction`` as an empty array, not None.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of its starting ``gradient``
+        (``gradient_record``): the evaluated probe designs, their objective values, the stencil
+        offsets, the requested steps, and the row count. It is None for ``gradient_function``.
+        The switch is independent of ``retain_derivatives`` and of history thinning. Tradeoff:
+        a record holds about ``2 n`` rows of ``n`` coordinates per iteration; iterates, counts,
+        and statuses do not change.
     retain_line_search : bool
         Whether each iteration record keeps the Armijo search records, including a discarded
         search; default True. False stores None.
@@ -232,6 +241,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     max_line_search_iterations: int = 40
     adaptive_initial_step: bool = False
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     retain_line_search: bool = True
     retain_evaluations: bool = True
     history_stride: int = 1
@@ -285,6 +295,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
             "use_relative_step_size",
             "adaptive_initial_step",
             "retain_derivatives",
+            "retain_derivative_records",
             "retain_line_search",
             "retain_evaluations",
         ):
@@ -443,6 +454,7 @@ def limited_memory_bfgs(
     gradient_count = 0
     completed_iterations = 0
     gradient: FloatArray | None = None
+    gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
@@ -462,7 +474,7 @@ def limited_memory_bfgs(
             # Differentiate at the initial design. Later iterations reuse the gradient that
             # the previous accepted step computed.
             if gradient is None:
-                gradient, _ = _gradient(
+                gradient, gradient_record = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -475,6 +487,7 @@ def limited_memory_bfgs(
                     relative_points=options.gradient_relative_points,
                     use_relative_step_size=options.use_relative_step_size,
                     evaluation_batch_size=options.evaluation_batch_size,
+                    retain_record=options.retain_derivative_records,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -583,13 +596,15 @@ def limited_memory_bfgs(
             curvature: float | None = None
             update_applied = False
             next_gradient = gradient
+            # An unchanged design reuses its gradient, which needs no new record.
+            next_gradient_record: DerivativeResult | None = None
             budget_error: EvaluationBudgetExceededError | None = None
             if unchanged:
                 next_value, next_record = current_value, current_record
             else:
                 next_value, next_record = trials.value_at(next_point)
                 try:
-                    next_gradient, _ = _gradient(
+                    next_gradient, next_gradient_record = _gradient(
                         evaluator.scalar,
                         next_point,
                         options.gradient_step,
@@ -602,6 +617,7 @@ def limited_memory_bfgs(
                         relative_points=options.gradient_relative_points,
                         use_relative_step_size=options.use_relative_step_size,
                         evaluation_batch_size=options.evaluation_batch_size,
+                        retain_record=options.retain_derivative_records,
                     )
                     gradient_count += 1
                 except EvaluationBudgetExceededError as error:
@@ -643,6 +659,7 @@ def limited_memory_bfgs(
                 step_size=step_size,
                 line_search=search if options.retain_line_search else None,
                 descent_fallback=descent_fallback,
+                gradient_record=gradient_record,
                 memory_steps=memory_steps,
                 memory_gradient_changes=memory_changes,
                 initial_inverse_scale=inverse_scale,
@@ -659,7 +676,7 @@ def limited_memory_bfgs(
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
             current, current_value, current_record = next_point, next_value, next_record
-            gradient = next_gradient
+            gradient, gradient_record = next_gradient, next_gradient_record
             if budget_error is not None:
                 status = OptimizationStatus.MAX_EVALUATIONS
                 message = _budget_message(budget_error)

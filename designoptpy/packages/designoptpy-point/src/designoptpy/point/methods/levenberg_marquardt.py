@@ -76,6 +76,7 @@ from time import perf_counter
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -186,7 +187,11 @@ class LevenbergMarquardtIteration(GradientIteration):
     rejection; a rejected point equals its start. damping generated the trial, and next_damping
     is the updated control. predicted_reduction uses the undamped residual model along the
     evaluated trial step. actual_reduction and agreement_ratio use the true trial cost, including
-    rejected trials.
+    rejected trials. jacobian_record is the finite-difference record of a Jacobian that this
+    iteration computed, with ``retain_derivative_records=True`` (its ``values[0]`` equals
+    jacobian); it is None otherwise, for an analytic Jacobian, and after a rejected trial, which
+    reuses the Jacobian of its unchanged design. The inherited gradient_record stays None,
+    because the gradient is ``J.T @ r``.
     """
 
     residuals: FloatArray
@@ -199,6 +204,7 @@ class LevenbergMarquardtIteration(GradientIteration):
     actual_reduction: float
     agreement_ratio: float
     step_accepted: bool
+    jacobian_record: DerivativeResult | None = None
 
 
 def levenberg_marquardt(
@@ -284,9 +290,13 @@ def levenberg_marquardt(
         iteration = 1
         # After a small trial step, one more pass tests stationarity at the resulting design.
         while iteration <= options.max_iterations or stagnant:
-            # Linearize at a new design. A rejected trial keeps the design and its linearization.
+            # Linearize at a new design. A rejected trial keeps the design and its linearization,
+            # so its record holds no Jacobian record.
+            jacobian_record: DerivativeResult | None = None
             if linearized_jacobian is None:
-                linearized_jacobian, _ = evaluator.jacobian(current, residuals)
+                linearized_jacobian, jacobian_record = evaluator.jacobian(
+                    current, residuals, retain_record=options.retain_derivative_records
+                )
                 with np.errstate(over="ignore", invalid="ignore"):
                     gradient = linearized_jacobian.T @ residuals
                 if not np.all(np.isfinite(gradient)):
@@ -379,6 +389,7 @@ def levenberg_marquardt(
                     actual_reduction=actual_reduction,
                     agreement_ratio=float(agreement),
                     step_accepted=accepted,
+                    jacobian_record=jacobian_record,
                 )
             )
             _retain_history(history, options.history_stride, options.history_limit)

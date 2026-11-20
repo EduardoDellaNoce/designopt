@@ -299,6 +299,17 @@ class LocalOptions(ImmutableArrayRecord):
     retain_derivatives : bool
         Whether to retain gradients, directions, and method curvature matrices. False
         stores empty arrays and disables corresponding trace visualizations.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in each iteration record
+        the :class:`~designoptpy.core.numdiff.DerivativeResult` of each derivative that the
+        iteration computed by finite differences: ``gradient_record``, and ``hessian_record`` of
+        modified Newton. A record holds the evaluated probe designs, their objective values,
+        the stencil offsets, the requested steps, and the row count ``evaluations``. It is None
+        for a derivative from a callback or from ``hessian_from_gradient``. The switch is
+        independent of ``retain_derivatives`` and of history thinning: every iteration record
+        passed to ``stop_callback`` carries its records. Tradeoff: a gradient record holds about
+        ``2 n`` rows and a Hessian record about ``2 n**2`` rows of ``n`` coordinates per
+        iteration; iterates, counts, and statuses do not change.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     objective_tolerance : float
@@ -457,6 +468,7 @@ class LocalOptions(ImmutableArrayRecord):
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     normalize_direction: bool = False
     adaptive_initial_step: bool = False
     line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
@@ -520,6 +532,7 @@ class LocalOptions(ImmutableArrayRecord):
             "retain_evaluations",
             "retain_line_search",
             "retain_derivatives",
+            "retain_derivative_records",
             "use_relative_step_size",
             "two_probe_mixed_derivatives",
             "adaptive_initial_step",

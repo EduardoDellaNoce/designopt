@@ -306,6 +306,16 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     rejected Levenberg-Marquardt trial no longer copies the Jacobian again. Results, counts,
     and statuses do not change.
 
+    ``retain_derivative_records`` (default False) keeps no finite-difference record. True stores
+    in each iteration record the :class:`~designoptpy.core.numdiff.DerivativeResult` of the
+    finite-difference Jacobian that the iteration computed (``jacobian_record``): the evaluated
+    probe designs, their residual vectors, the stencil offsets, the requested steps, and the row
+    count. It is None for an analytic Jacobian and for a rejected Levenberg-Marquardt trial,
+    which reuses the Jacobian of its unchanged design. The switch is independent of
+    ``retain_derivatives`` and of history thinning. Tradeoff: a record holds about ``2 n`` rows
+    of ``n`` coordinates and ``2 n`` residual rows per Jacobian; iterates, counts, and statuses
+    do not change.
+
     ``max_iterations`` counts attempted steps (including rejected ones). After the last permitted
     step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the stop rule
     requested the stationarity test. ``history_stride`` retains first, latest, and stride-aligned
@@ -335,6 +345,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     use_relative_step_size: bool = True
     evaluation_batch_size: int | None = 1
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     stop_callback: StopCallback | None = None
@@ -377,7 +388,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not np.isfinite(self.jacobian_step) or self.jacobian_step <= 0.0:
             raise ValueError("jacobian_step must be finite and positive.")
-        for name in ("use_relative_step_size", "retain_derivatives"):
+        for name in ("use_relative_step_size", "retain_derivatives", "retain_derivative_records"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):

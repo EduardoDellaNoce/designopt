@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
@@ -205,6 +206,16 @@ class TrustRegionOptions(ImmutableArrayRecord):
         True. False stores empty arrays (shapes ``(0,)`` and ``(0, 0)``), so the history no
         longer grows with ``n_variables**2`` per trial and a rejected trial no longer copies the
         Hessian again. Results, counts, and statuses do not change.
+    retain_derivative_records : bool
+        False (default) keeps no finite-difference record. True stores in a trial record the
+        :class:`~designoptpy.core.numdiff.DerivativeResult` of the gradient and of the Hessian
+        that the iteration computed by finite differences (``gradient_record``,
+        ``hessian_record``): the evaluated probe designs, their objective values, the stencil
+        offsets, the requested steps, and the row count. A rejected trial reuses the derivatives
+        of its unchanged design, so the next record holds None. The switch is independent of
+        ``retain_derivatives`` and of history thinning. Tradeoff: a gradient record holds about
+        ``2 n`` rows and a Hessian record about ``2 n**2`` rows of ``n`` coordinates; iterates,
+        counts, and statuses do not change.
     history_stride : int
         The history retains the first, the latest, and each stride-th iteration. A positive
         integer.
@@ -236,6 +247,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     acceptance_threshold: float = 0.1
     cg_tolerance: float = 0.1
     retain_derivatives: bool = True
+    retain_derivative_records: bool = False
     history_stride: int = 1
     history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
@@ -292,6 +304,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
             "two_probe_mixed_derivatives",
             "hessian_from_gradient",
             "retain_derivatives",
+            "retain_derivative_records",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -332,6 +345,13 @@ class TrustRegionIteration(GradientIteration):
     arrival, or the dimension budget. used_cauchy_step reports whether bounded negative-gradient
     motion gave the larger model decrease. trial_point holds held and reached coordinates exactly
     on their bounds, and search_direction is the displacement to that design.
+
+    With ``TrustRegionOptions.retain_derivative_records=True``, ``gradient_record`` and
+    ``hessian_record`` keep the finite-difference records of the derivatives that this iteration
+    computed: both in the first iteration and in the first iteration after an accepted step.
+    A rejected trial reuses the derivatives of its unchanged design, so the next record holds
+    None for both. ``hessian_record`` is also None for a ``hessian_function`` or
+    ``hessian_from_gradient`` Hessian. Its ``values[0, 0]`` equals ``hessian``.
     """
 
     hessian: FloatArray
@@ -346,6 +366,7 @@ class TrustRegionIteration(GradientIteration):
     cg_iterations: int
     cg_stop_reason: str
     used_cauchy_step: bool
+    hessian_record: DerivativeResult | None = None
 
 
 @account_evaluations
@@ -430,6 +451,9 @@ def trust_region(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     gradient: FloatArray | None = None
+    # The record of the gradient that the next iteration record describes; a rejected trial
+    # reuses the gradient of its unchanged design, so its record holds None.
+    gradient_record: DerivativeResult | None = None
     stationarity_scale = 1.0
     # The Hessian belongs to the current design. A rejected trial keeps the design, so the
     # next trial reuses this matrix; an accepted step clears it.
@@ -443,7 +467,7 @@ def trust_region(
             # Differentiate at the initial design. Later trials use the gradient of the last
             # accepted design.
             if gradient is None:
-                gradient, _ = _gradient(
+                gradient, gradient_record = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -456,6 +480,7 @@ def trust_region(
                     relative_points=options.gradient_relative_points,
                     use_relative_step_size=options.use_relative_step_size,
                     evaluation_batch_size=options.evaluation_batch_size,
+                    retain_record=options.retain_derivative_records,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -469,6 +494,8 @@ def trust_region(
                     )
                     break
 
+            # Only a newly computed Hessian has a record in this iteration.
+            hessian_record: DerivativeResult | None = None
             if hessian is None and options.hessian_from_gradient:
                 assert gradient_function is not None
                 hessian, gradient_calls = _gradient_difference_hessian(
@@ -485,7 +512,7 @@ def trust_region(
                 hessian_count += 1
             if hessian is None:
                 if hessian_function is None:
-                    _, hessian, _ = _objective_hessian(
+                    _, hessian, hessian_record = _objective_hessian(
                         evaluator.scalar,
                         evaluator.values,
                         current,
@@ -498,7 +525,7 @@ def trust_region(
                         evaluation_batch_size=options.evaluation_batch_size,
                         two_probe_mixed=options.two_probe_mixed_derivatives,
                         with_gradient=False,
-                        retain_record=False,
+                        retain_record=options.retain_derivative_records,
                     )
                 else:
                     hessian = as_float_array(
@@ -641,7 +668,9 @@ def trust_region(
                 gradient=gradient if options.retain_derivatives else np.empty(0),
                 search_direction=displacement if options.retain_derivatives else np.empty(0),
                 step_size=1.0 if accepted else 0.0,
+                gradient_record=gradient_record,
                 hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
+                hessian_record=hessian_record,
                 trial_point=trial_point,
                 trial_objective_value=trial_value,
                 trust_radius=radius,
@@ -659,6 +688,7 @@ def trust_region(
             completed_iterations = iteration
             current, current_value, current_record = next_point, next_value, next_record
             radius = next_radius
+            gradient_record = None
             if options.stop_callback is not None and options.stop_callback(record):
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
@@ -666,7 +696,7 @@ def trust_region(
             if accepted:
                 # The design moved, so its gradient and Hessian must be computed again.
                 hessian = None
-                gradient, _ = _gradient(
+                gradient, gradient_record = _gradient(
                     evaluator.scalar,
                     current,
                     options.gradient_step,
@@ -679,6 +709,7 @@ def trust_region(
                     relative_points=options.gradient_relative_points,
                     use_relative_step_size=options.use_relative_step_size,
                     evaluation_batch_size=options.evaluation_batch_size,
+                    retain_record=options.retain_derivative_records,
                 )
                 gradient_count += 1
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)

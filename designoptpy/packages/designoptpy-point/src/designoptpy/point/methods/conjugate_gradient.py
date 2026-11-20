@@ -298,7 +298,7 @@ def conjugate_gradient(
         # After the stop rule fires, one more pass tests stationarity at the accepted design.
         while completed_iterations < options.max_iterations or stagnant:
             # Differentiate the scalar objective at the start of this step.
-            gradient, _ = _gradient(
+            gradient, gradient_record = _gradient(
                 evaluator.scalar,
                 current,
                 options.gradient_step,
@@ -311,6 +311,7 @@ def conjugate_gradient(
                 relative_points=options.gradient_relative_points,
                 use_relative_step_size=options.use_relative_step_size,
                 evaluation_batch_size=options.evaluation_batch_size,
+                retain_record=options.retain_derivative_records,
             )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -419,6 +420,7 @@ def conjugate_gradient(
                     step_size=step_size,
                     line_search=search if options.retain_line_search else None,
                     descent_fallback=descent_fallback,
+                    gradient_record=gradient_record,
                     conjugacy_coefficient=float(conjugacy_coefficient),
                     effective_coefficient=float(effective_coefficient),
                     restarted=restarted,
