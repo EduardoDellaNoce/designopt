@@ -63,6 +63,8 @@ from designoptpy.point.methods.augmented_lagrangian import (
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionOptimizerOutput,
     BayesianOptions,
+    GaussianBasisName,
+    GaussianKernelName,
     GaussianProcess,
     GaussianProcessPrediction,
     SurrogateModel,
@@ -244,6 +246,8 @@ __all__ = [
     "FeasibleStartOptions",
     "GaussNewtonIteration",
     "GaussNewtonOptions",
+    "GaussianBasisName",
+    "GaussianKernelName",
     "GaussianProcess",
     "GaussianProcessPrediction",
     "GeneticAlgorithmOptions",
