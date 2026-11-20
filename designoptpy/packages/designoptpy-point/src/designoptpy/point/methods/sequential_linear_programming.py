@@ -138,7 +138,6 @@ from designoptpy.point.methods._gradient import (
     _single_initial_point,
 )
 from designoptpy.point.methods.constrained import (
-    ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
     _constrained_has_converged,
@@ -159,6 +158,7 @@ from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     ConstraintLinearization,
+    ConvergenceFunction,
     EvaluationBudgetExceededError,
     OptimizationResult,
     OptimizationStatus,
@@ -398,7 +398,7 @@ def sequential_linear_programming(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
-    convergence_function: ConstraintConvergence | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> SlpResult:
     """Minimize a constrained objective with steered l1 exact-penalty SLP.
 
@@ -448,12 +448,13 @@ def sequential_linear_programming(
         this order in ``point``. An unsuccessful result stops the run with NUMERICAL_ERROR;
         ``subproblem_failure`` retains its original status and message. If omitted, use
         :func:`simplex` with ``options.simplex_options``.
-    convergence_function : ConstraintConvergence | None
-        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
-        callback. previous and next are consecutive scalar objective values;
-        constraints contains the next design's actual residuals in one row.
-        Iteration starts at one. A true decision at a feasible design triggers final
-        verification.
+    convergence_function : ConvergenceFunction | None
+        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
+        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
+        one), the accepted design ``point`` and the design ``starting_point`` before the
+        iteration (equal after a zero step), their evaluator scalars, ``tolerance`` of the
+        options, and the one-row residuals at ``point`` in ``constraints``. A true decision at a
+        feasible design triggers final verification.
 
     Returns
     -------
@@ -721,6 +722,8 @@ def sequential_linear_programming(
 
             # 8. Apply the stopping rule; convergence also requires original feasibility.
             criterion_passed = _constrained_has_converged(
+                current,
+                next_point,
                 current_objective_value,
                 next_objective_value,
                 next_constraints,

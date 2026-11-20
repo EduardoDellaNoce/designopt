@@ -19,7 +19,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -441,6 +441,77 @@ class IterationRecord(ImmutableArrayRecord):
     point: FloatArray
     objective_value: float
     evaluation: ObjectiveEvaluation | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ConvergenceState(ImmutableArrayRecord):
+    """Read-only state of one completed iteration that a custom stop rule receives.
+
+    The local gradient methods (steepest descent, conjugate gradient, quasi-Newton, modified
+    Newton) and the constrained methods SLP, SQP, and MMA call their ``convergence_function``
+    after each completed iteration with one state. The state holds both designs and both
+    objectives, so a rule can test the objective change, the displacement, or single
+    coordinates. A true return value requests a stop. A constrained method stops only when the
+    design is also feasible, and a stop then runs the final stationarity check. A gradient method
+    then runs its projected-gradient test. A small change detects stagnation; it does not prove
+    stationarity.
+
+    The arrays are read-only copies, so a rule cannot change the state of the solver.
+
+    Attributes
+    ----------
+    iteration : int
+        One-based completed iteration.
+    point : FloatArray
+        Accepted design after the iteration, shape (n_variables,).
+    starting_point : FloatArray
+        Design before the iteration, shape (n_variables,); equal to ``point`` after a zero step.
+    objective_value : float
+        Evaluator scalar at ``point``.
+    starting_objective_value : float
+        Evaluator scalar at ``starting_point``.
+    tolerance : float
+        The absolute objective-change tolerance of the method: ``LocalOptions.objective_tolerance``
+        for the gradient methods, and ``tolerance`` of ``SlpOptions``, ``SqpOptions``, and
+        ``MmaOptions``.
+    constraints : ConstraintValues | None
+        One-row residuals at ``point``; None for the unconstrained gradient methods.
+
+    Examples
+    --------
+    A displacement rule stops when no coordinate moved by more than ``1e-6``:
+
+    >>> import numpy as np
+    >>> def small_displacement(state: ConvergenceState) -> bool:
+    ...     return bool(np.max(np.abs(state.point - state.starting_point)) <= 1e-6)
+    >>> state = ConvergenceState(
+    ...     iteration=3,
+    ...     point=np.array([1.0, 2.0]),
+    ...     starting_point=np.array([1.0, 2.0 - 1e-7]),
+    ...     objective_value=0.5,
+    ...     starting_objective_value=0.5,
+    ...     tolerance=1e-6,
+    ...     constraints=None,
+    ... )
+    >>> small_displacement(state)
+    True
+    """
+
+    iteration: int
+    point: FloatArray
+    starting_point: FloatArray
+    objective_value: float
+    starting_objective_value: float
+    tolerance: float
+    constraints: ConstraintValues | None
+
+
+ConvergenceFunction = Callable[[ConvergenceState], bool]
+"""Custom stop rule ``(state) -> bool`` of the local gradient and constrained methods.
+
+The rule receives one :class:`ConvergenceState` after each completed iteration; True requests a
+stop.
+"""
 
 
 class StopCallback(Protocol):

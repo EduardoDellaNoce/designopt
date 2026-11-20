@@ -1198,6 +1198,7 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Local `gradient_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, MMA, penalty) | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. A callback that needs a finite-difference step captures it from its own scope. |
 | Local `line_search` (steepest descent, conjugate gradient, quasi-Newton, modified Newton) and SQP `line_search_function` | `line_search(scalar, point, direction, maximum_step, *, starting_value, directional_derivative)` returns a `LineSearchResult`. The solver passes the value at `point` and the slope along `direction` that it already holds (`gradient @ direction`, or the L1 merit slope in SQP). `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly and evaluates only its trials. |
 | SLP, SQP, or MMA `jacobian_function` | `jacobian_function(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
+| Local `convergence_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, SLP, SQP, MMA) | `convergence_function(state)` returns a Boolean stop request. `state` is a `ConvergenceState`: `iteration`, the accepted `point` and the `starting_point` before the iteration, `objective_value` and `starting_objective_value`, the method's absolute `tolerance`, and the one-row `constraints` at `point` (`None` for the gradient methods). A displacement rule is `lambda state: np.max(np.abs(state.point - state.starting_point)) <= 1e-6`. A constrained method stops only at a feasible design and then runs the final stationarity check. |
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
 | Bayesian `sampling_function` | `sampling_function(bounds, count, rng, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
@@ -1567,7 +1568,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 
 `STALLED` has these uses:
 
-- Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
+- Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`, which receives a `ConvergenceState`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
 - `gauss_newton` and `levenberg_marquardt` report it when a step met `step_tolerance` but the residual gradient failed the stationarity test.
 - SLP, SQP, MMA, and `penalty_barrier` report it when the stop rule fired at a feasible design, but the final first-order check found a linearized feasible descent direction.
   Their result keeps the evidence of that check in `stationarity_evidence` (a `StationarityEvidence`; `None` when the check did not run or the budget denied it).

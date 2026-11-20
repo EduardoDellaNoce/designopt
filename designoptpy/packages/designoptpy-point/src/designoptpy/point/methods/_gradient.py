@@ -48,6 +48,8 @@ from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import GoldenSectionOptions
 from designoptpy.point.problem import Bounds, OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
+    ConvergenceFunction,
+    ConvergenceState,
     EvaluationBudgetExceededError,
     LineSearchResult,
     ObjectiveEvaluation,
@@ -120,9 +122,6 @@ design vector. Return one finite derivative per design variable. A callback that
 difference step can capture it from the enclosing scope; the solver option sets the step of the
 built-in finite differences only.
 """
-
-
-ConvergenceFunction = Callable[[float, float, int], bool]
 
 
 def _validated_line_search(result: LineSearchResult, maximum_step: float) -> LineSearchResult:
@@ -429,6 +428,8 @@ def _gradient(
 
 
 def _has_converged(
+    previous_point: FloatArray,
+    next_point: FloatArray,
     previous_value: float,
     next_value: float,
     iteration: int,
@@ -437,23 +438,27 @@ def _has_converged(
 ) -> bool:
     """Apply a caller-supplied stop policy or the objective-delta default.
 
-    If a callback is supplied, the function returns its Boolean decision for the previous value,
-    next value, and iteration. Otherwise it compares absolute objective change with the
-    tolerance. This default measures
-    progress without testing whether any bound-feasible first-order descent remains.
-    A True result requests a stop. The calling solver then evaluates the gradient at the accepted
-    design in one more pass and reports CONVERGED or STALLED from the stationarity test.
+    If a callback is supplied, the function returns its Boolean decision for one
+    :class:`ConvergenceState` with both designs, both objective values, the iteration, the
+    tolerance, and no residuals. Otherwise it compares absolute objective change with the
+    tolerance. This default measures progress without testing whether any bound-feasible
+    first-order descent remains. A True result requests a stop. The calling solver then
+    evaluates the gradient at the accepted design in one more pass and reports CONVERGED or
+    STALLED from the stationarity test.
 
     Parameters
     ----------
+    previous_point, next_point : FloatArray
+        Designs before and after the iteration, shape (n_variables,).
     previous_value, next_value : float
         Evaluator scalars at the previous and the accepted design.
     iteration : int
         One-based completed iteration.
     tolerance : float
-        Finite nonnegative bound on ``abs(next_value - previous_value)`` for the default rule.
+        Finite nonnegative bound on ``abs(next_value - previous_value)`` for the default rule;
+        also the ``tolerance`` of the state.
     convergence_function : ConvergenceFunction | None
-        Optional replacement rule with the call ``(previous_value, next_value, iteration)``.
+        Optional replacement rule ``(state) -> bool``.
 
     Returns
     -------
@@ -463,7 +468,16 @@ def _has_converged(
 
     if convergence_function is None:
         return abs(next_value - previous_value) <= tolerance
-    return bool(convergence_function(previous_value, next_value, iteration))
+    state = ConvergenceState(
+        iteration=iteration,
+        point=next_point,
+        starting_point=previous_point,
+        objective_value=next_value,
+        starting_objective_value=previous_value,
+        tolerance=tolerance,
+        constraints=None,
+    )
+    return bool(convergence_function(state))
 
 
 def _project_direction(

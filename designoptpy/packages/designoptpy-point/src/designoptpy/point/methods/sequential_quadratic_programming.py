@@ -140,7 +140,6 @@ from designoptpy.point.methods.active_set import (
     solve_quadratic_program,
 )
 from designoptpy.point.methods.constrained import (
-    ConstraintConvergence,
     ConstraintEvaluator,
     JacobianFunction,
     StationarityOptions,
@@ -162,6 +161,7 @@ from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     ConstraintLinearization,
+    ConvergenceFunction,
     EvaluationBudgetExceededError,
     LineSearchResult,
     ObjectiveEvaluation,
@@ -470,7 +470,7 @@ def sequential_quadratic_programming(
     jacobian_function: JacobianFunction | None = None,
     quadratic_solver: QuadraticSubproblemSolver | None = None,
     line_search_function: LineSearch | None = None,
-    convergence_function: ConstraintConvergence | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> SqpResult:
     """Solve a constrained objective with sequential quadratic programming (SQP) and merit search.
 
@@ -534,12 +534,13 @@ def sequential_quadratic_programming(
         step. ``converged=False`` rejects it: the method keeps the current design whatever
         ``step_size`` holds and stops with NO_FEASIBLE_STEP, unless the last rejected trial has
         step zero and the stopping rule passes at the unchanged feasible design.
-    convergence_function : ConstraintConvergence | None
-        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
-        callback. previous and next are consecutive scalar objective values;
-        constraints contains the next design's actual residuals in one row.
-        Iteration starts at one. A true decision at a feasible design triggers final
-        verification.
+    convergence_function : ConvergenceFunction | None
+        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
+        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
+        one), the accepted design ``point`` and the design ``starting_point`` before the
+        iteration (equal after a zero step), their evaluator scalars, ``tolerance`` of the
+        options, and the one-row residuals at ``point`` in ``constraints``. A true decision at a
+        feasible design triggers final verification.
 
     Returns
     -------
@@ -925,6 +926,8 @@ def sequential_quadratic_programming(
                 else:
                     next_objective_value, next_constraints, next_evaluation = known
             criterion_passed = _constrained_has_converged(
+                current,
+                candidate,
                 current_objective_value,
                 next_objective_value,
                 next_constraints,

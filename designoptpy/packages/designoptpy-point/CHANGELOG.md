@@ -224,6 +224,11 @@ This distribution provides point optimization: the search for one best design. I
 - Add `AugmentedLagrangianResult`, the result of `augmented_lagrangian` on every path. It keeps the final `inequality_multipliers` and
   `equality_multipliers`, and the `stationarity`, `stationarity_threshold`, and `complementarity` of the last completed outer iteration,
   independent of `history_limit`, `history_stride`, and `retain_inner_results`. Before, these values existed only in the last retained record.
+- **Breaking:** `convergence_function` of the local gradient methods (steepest descent, conjugate gradient, quasi-Newton, modified Newton)
+  and of SLP, SQP, and MMA receives one `ConvergenceState` (iteration, both designs, both objectives, tolerance, residuals).
+  Before, it received only scalars: `(previous, next, iteration)` or `(previous, next, constraints, iteration, tolerance)`.
+  Update a criterion `f(previous, next, ...)` to `f(state)`. `ConvergenceFunction` in `designoptpy.point.results` is the one rule type; the
+  private aliases of both old forms are removed. The default rule and every status do not change.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
 

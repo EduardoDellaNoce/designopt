@@ -79,7 +79,6 @@ from designoptpy.point.differentiation import (
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import golden_section_search
 from designoptpy.point.methods._gradient import (
-    ConvergenceFunction,
     GradientFunction,
     LineSearch,
     _bounded_step_point,
@@ -98,6 +97,7 @@ from designoptpy.point.methods._gradient import (
 from designoptpy.point.options import LocalOptions
 from designoptpy.point.problem import OptimizationProblem
 from designoptpy.point.results import (
+    ConvergenceFunction,
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,
@@ -215,11 +215,13 @@ def quasi_newton(
         per design variable; the method flattens the result to shape ``(n_variables,)``.
         If omitted, the method uses bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
-        Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
-        the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. A true return value requests a stop. The stationarity test of the next pass then
-        decides between CONVERGED and STALLED. The final feasibility check can override that
-        decision.
+        Optional ``(state) -> bool`` stop rule that replaces the objective-change rule.
+        ``state`` is a :class:`~designoptpy.point.ConvergenceState` with the iteration (from
+        one), the accepted design ``point`` and the design ``starting_point`` before the
+        iteration, their evaluator scalars, ``tolerance=options.objective_tolerance``, and
+        ``constraints=None``. The rule runs only after a changed endpoint. A true return value
+        requests a stop. The stationarity test of the next pass then decides between CONVERGED
+        and STALLED. The final feasibility check can override that decision.
 
     Returns
     -------
@@ -346,6 +348,8 @@ def quasi_newton(
                 next_value, next_record = trials.value_at(next_point)
                 # The criterion detects small progress; stationarity decides convergence.
                 stagnant = _has_converged(
+                    current,
+                    next_point,
                     current_value,
                     next_value,
                     iteration,

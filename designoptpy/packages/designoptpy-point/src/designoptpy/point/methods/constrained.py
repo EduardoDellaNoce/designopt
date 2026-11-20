@@ -90,6 +90,8 @@ from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     ConstraintLinearization,
+    ConvergenceFunction,
+    ConvergenceState,
     EvaluationBudgetExceededError,
     EvaluationCounts,
     ObjectiveEvaluation,
@@ -98,9 +100,6 @@ from designoptpy.point.results import (
 )
 
 JacobianFunction = Callable[[OptimizationProblem, FloatArray], tuple[FloatArray, FloatArray]]
-
-
-ConstraintConvergence = Callable[[float, float, ConstraintValues, int, float], bool]
 
 
 ConstraintEvaluator = Callable[[ArrayLike], ConstraintValues]
@@ -383,26 +382,31 @@ def _jacobians(
 
 
 def _constrained_has_converged(
+    previous_point: FloatArray,
+    next_point: FloatArray,
     previous_fun: float,
     next_objective_value: float,
     constraints: ConstraintValues,
     iteration: int,
     tolerance: float,
-    convergence_function: ConstraintConvergence | None,
+    convergence_function: ConvergenceFunction | None,
     *,
     require_feasible: bool,
 ) -> bool:
     """Compare successive objective values and optionally require constraint feasibility.
 
-    If convergence_function is supplied, the function returns its boolean decision without
-    applying the default checks. Otherwise, it requires absolute objective change no larger than
-    tolerance. If require_feasible is true, it also uses the constraint values' own feasibility
-    tolerances. Objective
-    stagnation alone does not rule out feasible first-order descent. Final result verification
-    supplies that separate stationarity check.
+    If convergence_function is supplied, the function returns its boolean decision for one
+    :class:`ConvergenceState` with both designs, both objective values, the iteration, the
+    tolerance, and the residuals at the new design, without applying the default checks.
+    Otherwise, it requires absolute objective change no larger than tolerance. If
+    require_feasible is true, it also uses the constraint values' own feasibility tolerances.
+    Objective stagnation alone does not rule out feasible first-order descent. Final result
+    verification supplies that separate stationarity check.
 
     Parameters
     ----------
+    previous_point, next_point : FloatArray
+        Designs before and after the iteration, shape (n_variables,); equal after a zero step.
     previous_fun, next_objective_value : float
         Evaluator scalars before and after the iteration.
     constraints : ConstraintValues
@@ -411,9 +415,8 @@ def _constrained_has_converged(
         Completed iteration number, passed to a custom criterion.
     tolerance : float
         Nonnegative absolute objective-change tolerance.
-    convergence_function : ConstraintConvergence | None
-        Custom criterion ``(previous, next, constraints, iteration, tolerance) -> bool``, or
-        None for the default rule.
+    convergence_function : ConvergenceFunction | None
+        Custom criterion ``(state) -> bool``, or None for the default rule.
     require_feasible : bool
         True also requires feasible residuals in the default rule.
 
@@ -424,11 +427,16 @@ def _constrained_has_converged(
         certificate.
     """
     if convergence_function is not None:
-        return bool(
-            convergence_function(
-                previous_fun, next_objective_value, constraints, iteration, tolerance
-            )
+        state = ConvergenceState(
+            iteration=iteration,
+            point=next_point,
+            starting_point=previous_point,
+            objective_value=next_objective_value,
+            starting_objective_value=previous_fun,
+            tolerance=tolerance,
+            constraints=constraints,
         )
+        return bool(convergence_function(state))
     objective_converged = abs(next_objective_value - previous_fun) <= tolerance
     return objective_converged and (not require_feasible or bool(constraints.feasible()[0]))
 
