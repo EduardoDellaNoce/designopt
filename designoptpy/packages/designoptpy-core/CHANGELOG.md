@@ -74,6 +74,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   tick labels, axis labels, titles, and legend texts get only their category size. Before, the general text size was
   applied first, so under `use_minimum_font_size=True` a larger general size won over the category size.
   On three-dimensional axes, `style_axes` also sets the z-label size and only switches the 3-D grid on or off.
+- `set_figure_size` accepts `size=None`, which keeps the current size, and points (`"pt"`, `"points"`; 72 per inch), also
+  through `save_print_figure` and its `position`. Before, `size` was required and points raised `ValueError`. The units
+  `"normalized"` and `"characters"` still raise, now with a message that names the reason. `set_figure_size` checks the units,
+  the size, and the position before it changes anything; before, an invalid `position` raised after the size had changed.
 - `colormap_cmocean` hides the `MatplotlibDeprecationWarning` "Passing 'N' to ListedColormap is deprecated" that cmocean
   emits while it is imported under Matplotlib 3.11. Only that warning of that module is hidden.
 - The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar.

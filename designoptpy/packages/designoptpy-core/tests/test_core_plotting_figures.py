@@ -409,6 +409,88 @@ def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
     assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 
 
+def test_figure_size_in_points_converts_at_72_points_per_inch(figure: Figure) -> None:
+    """Check that a figure size in points converts at 72 points per inch.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A point is 1/72 inch, so 144 by 72 points is 2 by 1 inches. The same case is in the
+    reference vector ``G197-figure-size-units.json`` (288 by 216 points at 100 DPI).
+
+    Regression: Points rejected or converted with the pixel or centimeter factor.
+    """
+    assert set_figure_size(figure, [144, 72], units="pt") is figure
+    assert_allclose(figure.get_size_inches(), [2.0, 1.0], rtol=1e-12)
+
+
+def test_figure_size_none_keeps_the_current_size(figure: Figure) -> None:
+    """Check that ``size=None`` keeps the current figure size.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The Agg canvas has no window, so a position alone changes nothing that the test can see.
+    Both calls must return the same figure and keep its 3 by 2 inch size.
+
+    Regression: A required size forced callers to restate the size to keep it or to move the
+    window only.
+    """
+    figure.set_size_inches(3, 2)
+    assert set_figure_size(figure) is figure
+    assert set_figure_size(figure, None, units="cm", position=[1, 1]) is figure
+    assert_allclose(figure.get_size_inches(), [3.0, 2.0], rtol=1e-12)
+
+
+@pytest.mark.parametrize("units", ["normalized", "characters", "furlongs"])
+def test_screen_relative_figure_units_are_rejected(figure: Figure, units: str) -> None:
+    """Check that screen-relative and unknown figure-size units raise without a change.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    units : str
+        Unsupported unit: relative to the screen, relative to the system font, or unknown.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The units are checked before any change, also when no size is given, so the 3 by 2 inch
+    size stays.
+
+    Regression: A misspelled or screen-relative unit passing silently.
+    """
+    figure.set_size_inches(3, 2)
+    with pytest.raises(ValueError, match="units"):
+        set_figure_size(figure, [1, 1], units=units)
+    with pytest.raises(ValueError, match="units"):
+        set_figure_size(figure, units=units)
+    assert_allclose(figure.get_size_inches(), [3.0, 2.0], rtol=1e-12)
+
+
 def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Path) -> None:
     """Check print export creates each requested format.
 

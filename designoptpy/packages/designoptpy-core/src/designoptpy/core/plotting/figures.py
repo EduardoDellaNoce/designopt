@@ -13,7 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import numpy as np
 from matplotlib import rcParams
@@ -25,6 +26,7 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import figure_style
 
@@ -297,113 +299,168 @@ def legend_valid(
     return axes.legend([pair[0] for pair in pairs], [pair[1] for pair in pairs], **options)
 
 
+# Physical length units of a figure size or a window position: each accepted spelling (in
+# lowercase) maps to the number of units in one inch. 1 in = 2.54 cm = 25.4 mm = 72 pt.
+# Pixels have no fixed physical length. Their count per inch is the figure resolution
+# (``figure.dpi``), so they are handled separately.
+_LENGTH_UNITS_PER_INCH: Final[Mapping[str, float]] = MappingProxyType(
+    {
+        **dict.fromkeys(("inch", "inches", "in"), 1.0),
+        **dict.fromkeys(("centimeter", "centimeters", "centimetre", "centimetres", "cm"), 2.54),
+        **dict.fromkeys(("millimeter", "millimeters", "millimetre", "millimetres", "mm"), 25.4),
+        **dict.fromkeys(("point", "points", "pt"), 72.0),
+    }
+)
+_PIXEL_UNIT_NAMES: Final[frozenset[str]] = frozenset({"pixel", "pixels", "px"})
+# Units that are relative to the screen or to the system font, with the reason for rejection.
+_SCREEN_RELATIVE_UNITS: Final[Mapping[str, str]] = MappingProxyType(
+    {"normalized": "the screen", "characters": "the system font"}
+)
+_SUPPORTED_LENGTH_UNITS_TEXT: Final = "use inches, centimeters, millimeters, points, or pixels"
+
+
+def _units_per_inch(figure: Figure, units: str) -> float:
+    """Return how many of the requested length units make one inch on this figure.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure whose resolution (``figure.dpi``, pixels per inch) defines a pixel.
+    units : str
+        One accepted spelling of inches, centimeters, millimeters, points, or pixels, in any
+        letter case.
+
+    Returns
+    -------
+    float
+        Positive units per inch: 1 for inches, 2.54 for centimeters, 25.4 for millimeters,
+        72 for points, and ``figure.dpi`` for pixels.
+
+    Raises
+    ------
+    ValueError
+        If ``units`` is screen-relative (``"normalized"``, ``"characters"``) or unknown. Every
+        message contains the word "units".
+    """
+    unit = units.casefold()
+    if unit in _PIXEL_UNIT_NAMES:
+        return float(figure.dpi)
+    if unit in _LENGTH_UNITS_PER_INCH:
+        return _LENGTH_UNITS_PER_INCH[unit]
+    if unit in _SCREEN_RELATIVE_UNITS:
+        raise ValueError(
+            f"figure-size units {unit!r} are relative to {_SCREEN_RELATIVE_UNITS[unit]} "
+            f"and are not supported; {_SUPPORTED_LENGTH_UNITS_TEXT}"
+        )
+    raise ValueError(f"unsupported figure-size units {units!r}; {_SUPPORTED_LENGTH_UNITS_TEXT}")
+
+
 def set_figure_size(
     figure: Figure,
-    size: Sequence[float],
+    size: Sequence[float] | None = None,
     *,
     units: str = "inches",
     position: Sequence[float] | None = None,
 ) -> Figure:
     """Set a figure's physical size and, when supported, its window position.
 
-    Pixel sizes use the figure's dots-per-inch (DPI) setting to convert to physical dimensions.
+    ``size=None`` keeps the current size, and ``position=None`` keeps the window where it is.
+    With both ``None``, the function changes nothing and returns the figure. The function
+    checks ``units``, ``size``, and ``position`` before it changes anything, so an invalid
+    call leaves the figure unchanged.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure to resize.
-    size : sequence of float
-        Two positive finite values: width and height.
+    size : sequence of float, optional
+        Two positive finite values: width and height in ``units``. ``None`` keeps the
+        current size.
     units : str, default="inches"
-        Inches, centimetres, millimetres, or pixels. Accepted spellings include ``"in"``,
-        ``"cm"``, ``"mm"``, ``"px"``, and the full singular and plural names, in any letter
-        case.
+        Length unit of ``size`` and ``position``, in any letter case:
+
+        - inches: ``"inch"``, ``"inches"``, ``"in"``;
+        - centimeters: ``"centimeter(s)"``, ``"centimetre(s)"``, ``"cm"`` (2.54 per inch);
+        - millimeters: ``"millimeter(s)"``, ``"millimetre(s)"``, ``"mm"`` (25.4 per inch);
+        - points: ``"point"``, ``"points"``, ``"pt"`` (72 per inch);
+        - pixels: ``"pixel"``, ``"pixels"``, ``"px"`` (``figure.dpi`` per inch).
+
+        The function checks the units also when ``size`` and ``position`` are ``None``.
     position : sequence of float, optional
-        Two finite x/y coordinates of the window in the same units. The window belongs to
-        the graphical user interface (GUI) of the Matplotlib display implementation.
+        Two finite coordinates in ``units``: the top-left corner of the figure window,
+        measured from the top-left corner of the screen. The window belongs to the graphical
+        user interface (GUI) of the Matplotlib display backend. ``None`` keeps the window
+        where it is.
 
     Returns
     -------
     matplotlib.figure.Figure
-        The same modified figure.
+        The same figure, so the caller can pass it to another operation.
 
     Raises
     ------
     ValueError
-        If size or position has an invalid shape or finite range, or units is unsupported.
+        If ``units`` is unsupported or screen-relative (the message names the unit and the
+        reason), if ``size`` does not hold two positive finite values, or if ``position`` does
+        not hold two finite values.
 
     Notes
     -----
-    The position is applied only when the selected Matplotlib display implementation supports
-    window movement. A noninteractive canvas keeps its size change and ignores the position.
+    Physical units convert to inches with 1 in = 2.54 cm = 25.4 mm = 72 pt. A pixel is a
+    device pixel of the figure: ``inches = pixels / figure.dpi``. A point (1/72 inch) is the
+    unit of Matplotlib text sizes, so a size in points relates the figure to its text.
+
+    The position is applied only when the display backend has a movable window (the Qt
+    ``move`` method or the Tk ``wm_geometry`` method). A noninteractive canvas, such as the
+    canvas of a saved figure, keeps the size change and ignores the position.
+
+    Screen-relative units (``"normalized"``, a fraction of the screen, and ``"characters"``,
+    a multiple of the system font size) are not supported. A saved figure has no screen, and
+    Matplotlib exposes no portable screen or system-font metrics.
     """
 
-    values = np.asarray(size, dtype=float).reshape(-1)
-    if values.size != 2 or np.any(~np.isfinite(values)) or np.any(values <= 0):
-        raise ValueError("size must contain two positive finite values")
-    unit = units.casefold()
-    if unit in {"inch", "inches", "in"}:
-        inches = values
-    elif unit in {"centimeter", "centimeters", "centimetre", "centimetres", "cm"}:
-        inches = values / 2.54
-    elif unit in {"millimeter", "millimeters", "millimetre", "millimetres", "mm"}:
-        inches = values / 25.4
-    elif unit in {"pixel", "pixels", "px"}:
-        inches = values / figure.dpi
-    else:
-        raise ValueError("unsupported figure-size units")
-    figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
+    units_per_inch = _units_per_inch(figure, units)
+    inches: FloatArray | None = None
+    if size is not None:
+        values = np.asarray(size, dtype=float).reshape(-1)
+        if values.size != 2 or np.any(~np.isfinite(values)) or np.any(values <= 0):
+            raise ValueError("size must contain two positive finite values")
+        inches = values / units_per_inch
+    pixels: FloatArray | None = None
     if position is not None:
-        _set_figure_position(figure, position, units)
+        location = np.asarray(position, dtype=float).reshape(-1)
+        if location.size != 2 or np.any(~np.isfinite(location)):
+            raise ValueError("position must contain two finite values")
+        pixels = location * (float(figure.dpi) / units_per_inch)
+    if inches is not None:
+        figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
+    if pixels is not None:
+        _move_figure_window(figure, pixels)
     return figure
 
 
-def _set_figure_position(
-    figure: Figure,
-    position: Sequence[float],
-    units: str,
-) -> None:
+def _move_figure_window(figure: Figure, pixels: FloatArray) -> None:
     """Move the graphical user interface (GUI) window when the display backend supports it.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure whose canvas manager may expose a GUI window.
-    position : sequence of float
-        Two finite window coordinates in the requested units.
-    units : str
-        Inches, centimetres, millimetres, or pixels.
+    pixels : numpy.ndarray
+        Two finite screen coordinates in pixels: the top-left window corner, measured from
+        the top-left screen corner. Each coordinate is rounded to a whole pixel.
 
     Returns
     -------
     None
         Move a supported GUI window in place. A noninteractive canvas remains unchanged.
 
-    Raises
-    ------
-    ValueError
-        If coordinates or units are invalid.
-
     Notes
     -----
-    Convert physical lengths using the figure's dots per inch (DPI), then use the available
-    window movement method. Noninteractive canvases have no movable window and remain unchanged.
+    The Qt ``move`` method and the Tk ``wm_geometry`` method both place the top-left window
+    corner. Noninteractive canvases have no movable window and remain unchanged.
     """
 
-    location = np.asarray(position, dtype=float).reshape(-1)
-    if location.size != 2 or np.any(~np.isfinite(location)):
-        raise ValueError("position must contain two finite values")
-    unit = units.casefold()
-    if unit in {"inch", "inches", "in"}:
-        pixels = location * figure.dpi
-    elif unit in {"centimeter", "centimeters", "centimetre", "centimetres", "cm"}:
-        pixels = location / 2.54 * figure.dpi
-    elif unit in {"millimeter", "millimeters", "millimetre", "millimetres", "mm"}:
-        pixels = location / 25.4 * figure.dpi
-    elif unit in {"pixel", "pixels", "px"}:
-        pixels = location
-    else:
-        raise ValueError("unsupported figure-position units")
     window = getattr(figure.canvas.manager, "window", None)
     if window is not None:
         if hasattr(window, "move"):
@@ -517,11 +574,15 @@ def save_print_figure(
     filename : path_like
         Base destination filename; each requested format replaces its suffix.
     units : str, default="centimeters"
-        Physical unit used when applying ``size`` or ``position``.
+        Length unit of ``size`` and ``position``: inches, centimeters, millimeters, points
+        (72 per inch), or pixels (``figure.dpi`` per inch), with the spellings of
+        :func:`set_figure_size`. It is used only when ``size`` or ``position`` is given.
     size : sequence of float, optional
-        Two positive physical figure dimensions.
+        Two positive figure dimensions in ``units``. ``None`` keeps the current size.
     position : sequence of float, optional
-        Two-value physical graphical user interface (GUI)-window origin.
+        Two coordinates in ``units`` of the top-left corner of the graphical user interface
+        (GUI) window, measured from the top-left screen corner. ``None`` keeps the window
+        where it is.
     color : color-like, default="white"
         Figure background color applied before export.
     paper_type : str, default="A4"
@@ -650,10 +711,8 @@ def save_print_figure(
         render_plans.append((output, save_options))
     created = tuple(output for output, _ in render_plans)
     try:
-        if size is not None:
+        if size is not None or position is not None:
             set_figure_size(figure, size, units=units, position=position)
-        elif position is not None:
-            _set_figure_position(figure, position, units)
         figure.set_facecolor(cast(Any, color))
         if figure_options:
             figure.set(**cast(dict[str, Any], dict(figure_options)))

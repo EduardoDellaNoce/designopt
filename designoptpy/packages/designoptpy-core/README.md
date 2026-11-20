@@ -825,6 +825,8 @@ A context manager controls setup and cleanup for a Python `with` block.
 - The export functions write portable formats and change no global graphics defaults.
 - `save_print_figure` offers the controls that Matplotlib implements: format, DPI, bounding box, and EPS paper type and orientation.
   Matplotlib has no control for the renderer, the EPS language level, an EPS preview, the EPS color space, or black-and-white EPS output.
+- `set_figure_size` takes inches, centimeters, millimeters, points, or pixels. `size=None` keeps the size.
+  Units relative to the screen are not supported.
 - `save_gif_video_3d_azimuth_rotation` takes `gif_options` with the exact Pillow GIF keywords, such as `loop` and `duration` in milliseconds.
 
 ### Run archives
