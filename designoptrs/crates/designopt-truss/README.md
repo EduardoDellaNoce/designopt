@@ -164,7 +164,14 @@ The material callback receives modulus and density for every row, including nonp
 `MaterialFeasibilityEstimator::estimate_batch` receives all rows in one sample-by-element call.
 Its default calls `estimate` once per row. A vectorized model can override it and evaluate the batch at once.
 A material-only deficit does not suppress otherwise valid physical response predictions.
-It returns one finite physical deficit per element. Nonpositive deficits satisfy the material conditions.
+It returns one physical deficit per element. Nonpositive deficits satisfy the material conditions.
+`TrussEvaluationOptions::nonfinite_material_policy` (default `NonfiniteMaterialPolicy::Raise`) decides how a nonfinite deficit counts.
+`Raise` returns an input error. `Reject` turns NaN and positive infinity into a positive-infinite deficit, so only that design is physically infeasible.
+Negative infinity stays a satisfied condition without margin. The other designs of the batch continue either way.
+A NaN deficit usually means a broken model, so the default raises to find it.
+Use `Reject` when the model marks an undefined material with NaN or positive infinity, for example a lookup outside its table.
+The default `estimate_batch` checks only the row length. The evaluator applies the policy to the whole batch result.
+The policy never applies to design rows or fixed material values. A nonfinite value there is always an input error.
 
 `TrussMappingResult` contains `performance`, `physical_feasibility`, and aligned `performance_names`.
 The first measure is total work divided by total load magnitude. Zero load gives zero displacement in load direction.

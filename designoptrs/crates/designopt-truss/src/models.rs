@@ -10,6 +10,7 @@ use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use ndarray::{
     Array, Array1, Array2, ArrayView, ArrayView1, ArrayView2, Axis, Dimension, Slice, Zip, array,
 };
+use serde::Serialize;
 
 use crate::analysis::{SupportLoads, solve_prepared, validate_boundary_data, validate_source};
 use crate::{
@@ -163,28 +164,40 @@ impl SampleElementValues {
     }
 }
 
-/// A mutable material model returning one finite physical feasibility deficit per element.
+/// A mutable material model returning one physical feasibility deficit per element.
 /// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
 ///
 /// The tube evaluators make one `estimate_batch` call per nonempty batch, after the structural solves.
 /// The default `estimate_batch` calls `estimate` once per design row, in row order.
 /// Override `estimate_batch` to evaluate all rows in one call, for example in a vectorized model.
+///
+/// Deficits must be finite under the default `NonfiniteMaterialPolicy::Raise`; a nonfinite deficit
+/// is then an input error. Under `NonfiniteMaterialPolicy::Reject`, NaN and positive infinity mark a
+/// violated material condition and negative infinity a satisfied one (see
+/// `TrussEvaluationOptions::nonfinite_material_policy`). The tube evaluators apply the policy to the
+/// whole batch result, so the estimator itself does not need to know it.
 pub trait MaterialFeasibilityEstimator {
-    /// Evaluate finite modulus and density vectors of equal element length.
-    /// Nonpositive design values reject their design row but still reach this callback.
-    /// Return one finite deficit per element or a typed callback failure.
+    /// Evaluate the modulus and density vectors of one design, of equal element length.
+    ///
+    /// The modulus values are finite design values. The density values are finite design or fixed
+    /// values, except in `evaluate_truss_bar_properties_movable_nodes*` with a density function:
+    /// there they can be nonfinite or nonpositive in rows that the evaluator rejects anyway.
+    /// Nonpositive values reject their design row but still reach this callback.
+    /// Return one deficit per element or a typed callback failure.
     fn estimate(
         &mut self,
         modulus: ArrayView1<'_, f64>,
         density: ArrayView1<'_, f64>,
     ) -> TrussAnalysisResult<Array1<f64>>;
 
-    /// Evaluate finite sample-by-element modulus and density matrices of equal shape.
+    /// Evaluate sample-by-element modulus and density matrices of equal shape.
     ///
     /// Each row is one design, including rows that nonpositive values or thick walls reject.
-    /// Return a sample-by-element matrix of finite deficits or a typed callback failure.
+    /// The value domains are those of `estimate`.
+    /// Return a sample-by-element matrix of deficits or a typed callback failure.
     /// The default calls `estimate` for each row in order and stops at the first failure.
-    /// It rejects a row with a wrong length or a nonfinite deficit before it calls the next row.
+    /// It returns an input error for a row with a wrong length before it calls the next row.
+    /// It does not judge finiteness, because the policy belongs to the evaluator options.
     fn estimate_batch(
         &mut self,
         modulus: ArrayView2<'_, f64>,
@@ -193,9 +206,9 @@ pub trait MaterialFeasibilityEstimator {
         let mut deficits = Array2::zeros(modulus.dim());
         for (sample, mut deficit_row) in deficits.rows_mut().into_iter().enumerate() {
             let scores = self.estimate(modulus.row(sample), density.row(sample))?;
-            if scores.len() != modulus.ncols() || scores.iter().any(|value| !value.is_finite()) {
+            if scores.len() != modulus.ncols() {
                 return Err(TrussError::InvalidInput(
-                    "material estimator must return one finite deficit per element".into(),
+                    "material estimator must return one deficit per element".into(),
                 ));
             }
             deficit_row.assign(&scores);
@@ -221,6 +234,52 @@ where
     }
 }
 
+/// How the tube evaluators treat a nonfinite value from a material callback.
+///
+/// Behavior: a material estimator can return NaN or an infinity, and a density or yield-strength
+/// function of `evaluate_truss_bar_properties_movable_nodes*` can return NaN or an infinity.
+/// `Raise` returns an input error for such a value. `Reject` reads NaN and positive infinity as a
+/// violated material condition: the deficit becomes positive infinity, so the design is physically
+/// infeasible, and the other designs of the batch continue. Negative infinity stays a satisfied
+/// condition without margin. The policy never applies to design rows or to fixed material values;
+/// a nonfinite value there is always an input error.
+///
+/// Theory: a deficit must not be NaN, because NaN compares false with every limit, so neither a
+/// satisfied nor a violated condition can be read from it. A NaN from a callback usually means a
+/// broken model, so the default raises to find it. Use `Reject` when the callback marks an undefined
+/// material with NaN or positive infinity, for example a lookup outside its table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NonfiniteMaterialPolicy {
+    /// Return an input error (default).
+    #[default]
+    Raise,
+    /// NaN and positive infinity mark the design physically infeasible; negative infinity stays satisfied.
+    Reject,
+}
+
+impl NonfiniteMaterialPolicy {
+    /// Return the stable name: `raise` or `reject`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raise => "raise",
+            Self::Reject => "reject",
+        }
+    }
+
+    /// Read a stable name (see `name`). Return an input error for any other text.
+    pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
+        [Self::Raise, Self::Reject]
+            .into_iter()
+            .find(|policy| policy.name() == name)
+            .ok_or_else(|| {
+                TrussError::InvalidInput(format!(
+                    "unknown nonfinite material policy {name:?}; use raise or reject"
+                ))
+            })
+    }
+}
+
 /// Controls optional per-design responses, rejection explanations, and threads of a parametric evaluation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TrussEvaluationOptions {
@@ -240,6 +299,13 @@ pub struct TrussEvaluationOptions {
     /// Default `ConditionMethod::Exact`. The estimate saves solves per row. It is a lower bound, so a row
     /// near the rank threshold can be accepted where the exact method rejects it.
     pub condition_method: ConditionMethod,
+    /// Treatment of a nonfinite material-callback value in the tube evaluators
+    /// (`evaluate_truss_bar_properties*`, `evaluate_truss_bar_properties_fixed_material*`, and
+    /// `evaluate_truss_bar_properties_movable_nodes*`). Default `NonfiniteMaterialPolicy::Raise`,
+    /// an input error. `Reject` turns NaN and positive infinity into a positive-infinite deficit, so
+    /// only that design is physically infeasible. `evaluate_movable_node_truss*` has no material
+    /// callback and ignores this field.
+    pub nonfinite_material_policy: NonfiniteMaterialPolicy,
 }
 
 /// Smallest batch size, in design rows times elements, that splits the row solves over threads.
@@ -509,6 +575,8 @@ pub fn tube_section_properties<D: Dimension>(
 /// NaN, infinity, and invalid fixed geometry fail the whole call.
 /// Every valid section needs positive finite area and inertia, even when another value rejects its row.
 /// A positive material deficit retains structural predictions; it does not gate the solve.
+/// A nonfinite material deficit is an input error (`NonfiniteMaterialPolicy::Raise`). The
+/// `_with_options` variant can select `NonfiniteMaterialPolicy::Reject` instead.
 pub fn evaluate_truss_bar_properties(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -525,6 +593,8 @@ pub fn evaluate_truss_bar_properties(
 /// Evaluate five-property tube blocks and optionally retain per-design responses and rejection reasons.
 /// See `evaluate_truss_bar_properties` for finite domains, column layout, and physical rejection behavior.
 /// `options.workers` solves the design rows on several threads; the result does not depend on it.
+/// `options.nonfinite_material_policy` decides whether a nonfinite material deficit is an input
+/// error (default) or a violated material condition of that design only.
 pub fn evaluate_truss_bar_properties_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -578,6 +648,8 @@ pub fn evaluate_truss_bar_properties_fixed_material(
 /// Evaluate three-property tube blocks with optional batch evidence.
 /// All inputs and outputs follow `evaluate_truss_bar_properties_fixed_material`; `options` controls retained diagnostics.
 /// `options.workers` solves the design rows on several threads; the result does not depend on it.
+/// `options.nonfinite_material_policy` decides whether a nonfinite material deficit is an input
+/// error (default) or a violated material condition of that design only.
 pub fn evaluate_truss_bar_properties_fixed_material_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -875,15 +947,12 @@ fn evaluate_tubes(
     if let Some(estimator) = &mut material_estimator
         && samples > 0
     {
-        let deficits =
-            estimator.estimate_batch(properties.modulus.view(), properties.density.view())?;
-        if deficits.dim() != (samples, elements) || deficits.iter().any(|value| !value.is_finite())
-        {
-            return Err(TrussError::InvalidInput(
-                "material estimator batch must return one finite deficit per sample and element"
-                    .into(),
-            ));
-        }
+        let deficits = material_scores(
+            &mut **estimator,
+            properties.modulus.view(),
+            properties.density.view(),
+            options.nonfinite_material_policy,
+        )?;
         result
             .physical_feasibility
             .slice_axis_mut(Axis(1), Slice::from(elements..2 * elements))
@@ -893,6 +962,46 @@ fn evaluate_tubes(
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
     }
     Ok(result)
+}
+
+/// Call the material estimator once for a nonempty batch and apply the nonfinite material policy.
+///
+/// Inputs: the estimator, the sample-by-element modulus and density matrices, and the policy.
+/// Output: one deficit per sample and element; a value at or below zero satisfies the material
+/// condition. Under `Raise` every deficit is finite. Under `Reject` NaN becomes positive infinity
+/// (violated), both infinities stay, and no deficit is NaN.
+/// Errors: an estimator error; `TrussError::InvalidInput` for a result of another shape, and under
+/// `Raise` also for a nonfinite deficit.
+/// The scores depend only on the materials, so the caller never uses them to gate a structural solve.
+fn material_scores(
+    estimator: &mut dyn MaterialFeasibilityEstimator,
+    modulus: ArrayView2<'_, f64>,
+    density: ArrayView2<'_, f64>,
+    policy: NonfiniteMaterialPolicy,
+) -> TrussAnalysisResult<Array2<f64>> {
+    let deficits = estimator.estimate_batch(modulus, density)?;
+    let shaped = deficits.dim() == modulus.dim();
+    match policy {
+        NonfiniteMaterialPolicy::Raise => {
+            if !shaped || deficits.iter().any(|value| !value.is_finite()) {
+                return Err(TrussError::InvalidInput(
+                    "material estimator batch must return one finite deficit per sample and element"
+                        .into(),
+                ));
+            }
+            Ok(deficits)
+        }
+        NonfiniteMaterialPolicy::Reject => {
+            if !shaped {
+                return Err(TrussError::InvalidInput(
+                    "material estimator batch must return one deficit per sample and element"
+                        .into(),
+                ));
+            }
+            // An undefined material condition counts as violated.
+            Ok(deficits.mapv_into(|value| if value.is_nan() { f64::INFINITY } else { value }))
+        }
+    }
 }
 
 /// Create sample-major rejection-initialized measures and optional empty diagnostic slots.

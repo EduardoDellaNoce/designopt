@@ -276,6 +276,7 @@ fn evaluation_options(
         workers: WorkerCount::new(workers)
             .ok_or_else(|| PyValueError::new_err("workers must be at least one"))?,
         condition_method: condition_method(method)?,
+        ..Default::default()
     })
 }
 
