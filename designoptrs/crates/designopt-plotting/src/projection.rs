@@ -363,13 +363,8 @@ pub fn projection_svg(
             .filter(|&&r| finite[r])
             .map(|&r| [data.points[[r, 0]], data.points[[r, 1]]])
             .collect();
-        let paint = if layer.shape.is_stroke() {
-            GlyphPaint {
-                fill: None,
-                edge: Some((layer.color, layer.width.max(0.6))),
-                opacity: 1.0,
-            }
-        } else if layer.open {
+        // Strokes (cross, plus) and open shapes draw their outline in the layer color.
+        let paint = if layer.shape.is_stroke() || layer.open {
             GlyphPaint {
                 fill: None,
                 edge: Some((layer.color, layer.width.max(0.6))),

@@ -464,6 +464,16 @@ pub(crate) enum Mark {
         radius: f64,
         color: [u8; 3],
     },
+    /// Triangles filled as one shape, so shared edges do not add opacity.
+    Triangles {
+        triangles: Vec<[[f64; 2]; 3]>,
+        fill: Fill,
+    },
+    /// Separate straight segments in one stroke.
+    Segments {
+        segments: Vec<[[f64; 2]; 2]>,
+        stroke: Stroke,
+    },
 }
 
 /// Top axis with its own tick labels at horizontal data positions, such as a cost axis.
@@ -1008,6 +1018,7 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
             for mark in &panel.marks {
                 match mark {
                     Mark::Polygon { fill, .. }
+                    | Mark::Triangles { fill, .. }
                     | Mark::Rect { fill, .. }
                     | Mark::Span { fill, .. } => note_pattern(fill),
                     _ => {}
@@ -1307,6 +1318,39 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
                         outside,
                         "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
                         hex(*color)
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Triangles { triangles, fill } => {
+                let mut d = String::new();
+                for triangle in triangles {
+                    let corners: Vec<(f64, f64)> =
+                        triangle.iter().filter_map(|p| point(*p)).collect();
+                    if corners.len() == 3 {
+                        for (index, (x, y)) in corners.iter().enumerate() {
+                            write!(d, "{}{x:.2},{y:.2}", if index == 0 { 'M' } else { 'L' })
+                                .unwrap();
+                        }
+                        d.push('Z');
+                    }
+                }
+                if !d.is_empty() {
+                    fill_path(svg, &d, fill);
+                }
+            }
+            Mark::Segments { segments, stroke } => {
+                let mut d = String::new();
+                for [a, b] in segments {
+                    if let (Some((x0, y0)), Some((x1, y1))) = (point(*a), point(*b)) {
+                        write!(d, "M{x0:.2},{y0:.2}L{x1:.2},{y1:.2}").unwrap();
+                    }
+                }
+                if !d.is_empty() {
+                    write!(
+                        svg,
+                        "<path d=\"{d}\" fill=\"none\" stroke-linecap=\"round\"{}/>",
+                        stroke.attributes()
                     )
                     .unwrap();
                 }

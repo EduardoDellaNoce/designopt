@@ -34,6 +34,9 @@ ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
 
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
 [[bin]]
 name = "application_uav_seed_search"
 path = "src/bin/application_uav_seed_search.rs"

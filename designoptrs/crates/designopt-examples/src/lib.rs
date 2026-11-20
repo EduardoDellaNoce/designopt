@@ -36,6 +36,8 @@ pub mod crash_xray;
 pub mod global_compensation;
 pub mod progress_blocks;
 mod run_log;
+// Conversion of SSO results to plot inputs and the component-evolution figures (P20).
+pub mod sso_figures;
 pub mod uav_product_family;
 pub mod uav_seed_search;
 

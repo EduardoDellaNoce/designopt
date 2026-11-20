@@ -15,6 +15,8 @@ mod candidate;
 mod chart;
 mod diagnostic;
 mod engineering;
+// Region-state evolution figures of component SSO runs (G017).
+mod evolution;
 mod field;
 mod frame;
 mod geometry;
@@ -51,6 +53,10 @@ pub use diagnostic::{
 };
 pub use engineering::{
     population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg, truss_svg,
+};
+pub use evolution::{
+    EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, RegionState,
+    RegionStyle, component_evolution_scene, component_evolution_svg,
 };
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
