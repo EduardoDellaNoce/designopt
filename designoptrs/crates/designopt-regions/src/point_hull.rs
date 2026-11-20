@@ -974,6 +974,7 @@ pub fn is_in_convex_hull_linear_programming(
         feasibility_tolerance: tolerance,
         optimality_tolerance: tolerance,
         retain_history: false,
+        ..SimplexOptions::default()
     };
     for (row, query) in query_points.rows().into_iter().enumerate() {
         for j in 0..dimension {

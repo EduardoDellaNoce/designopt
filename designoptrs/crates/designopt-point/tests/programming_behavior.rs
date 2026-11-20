@@ -408,6 +408,7 @@ fn simplex_pivot_tolerance_solves_a_degenerate_distance_program() {
         feasibility_tolerance: 1e-9,
         optimality_tolerance: 1e-9,
         retain_history: false,
+        ..SimplexOptions::default()
     };
     let result = solve_linear_program(&program, &options).unwrap();
     assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
@@ -1652,4 +1653,92 @@ fn ray_check_refuses_an_overflowing_row_sum() {
     .unwrap();
     let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
     assert_ne!(result.status, OptimizationStatus::Unbounded, "{result:?}");
+}
+
+/// The three simplex retention controls keep the pivots, the pivot count, and the result, and the cap keeps the newest records.
+///
+/// The fixture is `min -x2` with `-x1 = 0`, `x1` in `[0, inf)` or `(-inf, inf)`, and `x2` in `[0, 1]`. A full budget
+/// takes two pivots: an artificial-cleanup pivot of Phase I and one Phase II pivot. Budgets 1, 2, and 100 stop in
+/// cleanup or reach the optimum. Each control is compared with the default run of the same budget:
+/// `retain_tableau: false` keeps one record per pivot without tableaus, `history_limit: Some(0)` keeps no record,
+/// and `history_limit: Some(1)` keeps only the newest record, whose iteration equals `n_iterations`.
+/// The default records hold tableaus with one row more than their basis.
+///
+/// Regression: a retention control changes the pivots, the pivot count, or the result, or the cap keeps the wrong records.
+#[test]
+fn simplex_retention_controls_keep_the_result_and_the_pivot_count() {
+    for lower in [array![0.0, 0.0], array![f64::NEG_INFINITY, 0.0]] {
+        let mut program = LinearProgram::new(
+            array![0.0, -1.0],
+            ProgramBounds::new(lower.clone(), array![f64::INFINITY, 1.0]).unwrap(),
+        )
+        .unwrap();
+        program.constraints = LinearConstraints::new(
+            ndarray::Array2::zeros((0, 2)),
+            array![],
+            array![[-1.0, 0.0]],
+            array![0.0],
+        )
+        .unwrap();
+        for max_iterations in [1, 2, 100] {
+            let defaults = SimplexOptions {
+                max_iterations,
+                ..SimplexOptions::default()
+            };
+            let reference = solve_linear_program(&program, &defaults).unwrap();
+            assert_eq!(reference.history.len(), reference.n_iterations, "{lower}");
+            for record in &reference.history {
+                let tableau = record
+                    .tableau
+                    .as_ref()
+                    .expect("default records keep tableaus");
+                assert_eq!(tableau.nrows(), record.basis.len() + 1, "{lower}");
+            }
+            for (control, options) in [
+                (
+                    "retain_tableau=false",
+                    SimplexOptions {
+                        retain_tableau: false,
+                        ..defaults.clone()
+                    },
+                ),
+                (
+                    "history_limit=0",
+                    SimplexOptions {
+                        history_limit: Some(0),
+                        ..defaults.clone()
+                    },
+                ),
+                (
+                    "history_limit=1",
+                    SimplexOptions {
+                        history_limit: Some(1),
+                        ..defaults.clone()
+                    },
+                ),
+            ] {
+                let result = solve_linear_program(&program, &options).unwrap();
+                let case = format!("{lower} budget {max_iterations} {control}");
+                assert_eq!(result.status, reference.status, "{case}");
+                assert_eq!(result.point, reference.point, "{case}");
+                assert_eq!(result.objective_value, reference.objective_value, "{case}");
+                assert_eq!(result.n_iterations, reference.n_iterations, "{case}");
+                assert_eq!(
+                    result.phase_one_iterations, reference.phase_one_iterations,
+                    "{case}"
+                );
+                match options.history_limit {
+                    Some(0) => assert!(result.history.is_empty(), "{case}"),
+                    Some(_) => {
+                        assert_eq!(result.history.len(), 1, "{case}");
+                        assert_eq!(result.history[0].iteration, result.n_iterations, "{case}");
+                    }
+                    None => {
+                        assert_eq!(result.history.len(), result.n_iterations, "{case}");
+                        assert!(result.history.iter().all(|r| r.tableau.is_none()), "{case}");
+                    }
+                }
+            }
+        }
+    }
 }

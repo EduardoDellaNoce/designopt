@@ -59,15 +59,23 @@ value_record!(ProgramIteration {
     basis,
     step_size
 });
-read_record!(ProgramIteration {
-    iteration,
-    phase,
-    point,
-    objective_value,
-    active_inequalities,
-    basis,
-    step_size
-});
+impl FromValue for ProgramIteration {
+    /// Read the listed keys of a host pivot record exactly as `read_record!` does.
+    ///
+    /// A host record carries no native tableau, so `tableau` is `None` and no `tableau` key is required.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        Ok(Self {
+            iteration: FromValue::read(field(value, "iteration")?)?,
+            phase: FromValue::read(field(value, "phase")?)?,
+            point: FromValue::read(field(value, "point")?)?,
+            objective_value: FromValue::read(field(value, "objective_value")?)?,
+            active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
+            basis: FromValue::read(field(value, "basis")?)?,
+            step_size: FromValue::read(field(value, "step_size")?)?,
+            tableau: None,
+        })
+    }
+}
 value_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,

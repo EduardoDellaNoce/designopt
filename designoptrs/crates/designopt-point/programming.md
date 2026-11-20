@@ -288,6 +288,25 @@ Otherwise, it returns `MaxIterations` when another pivot is required.
 `phase_one_iterations` includes artificial-basis cleanup.
 `phase_one_objective` stores the final artificial-variable sum when Phase I was required.
 
+Three independent controls decide which pivot records `history` keeps. None of them changes the pivots,
+`n_iterations`, the shared pivot budget, the phase results, or the result, because the records only read the tableau.
+
+| Control | Default | Effect |
+| --- | --- | --- |
+| `retain_history` | `true` | `false` keeps no pivot record. |
+| `retain_tableau` | `true` | `false` keeps each record with `tableau: None`. |
+| `history_limit` | `None` | `Some(k)` keeps only the newest `k` records with their absolute iteration numbers; `Some(0)` keeps none. |
+
+A record holds the absolute pivot count, the phase (cleanup pivots are phase 1), the candidate in caller coordinates,
+its caller objective, the basis, the ratio-test step, and the post-pivot tableau when `retain_tableau` keeps it.
+The tableau holds the remaining constraint rows and the reduced-cost row, with the right-hand side as the last column,
+so it has `basis.len() + 1` rows. Its layout is the native tableau of the run (scaled, shifted, and split coordinates,
+guarded or plain rules), so its values are comparable only within DesignOptRs.
+Memory: one tableau holds `(rows + 1) * (columns + 1)` numbers, so the default records grow with the model size.
+The cap applies while the solve runs, so the run never holds more than `history_limit` records, and `Some(0)` builds no snapshot.
+After the plain fallback, the history is the history of the plain run.
+DesignOptPy `SimplexOptions` has `retain_tableau` and `history_limit` with the same meanings; it spells "no record" as `history_limit=0`.
+
 Final finite-point feasibility includes a coordinate scale `s[j]` for each variable.
 Use the positive finite bound width. If finite endpoint subtraction overflows, use the maximum endpoint magnitude.
 Use one for fixed or unbounded coordinates.
@@ -547,7 +566,9 @@ An unavailable finite lower bound remains `None`; numerical KKT checks still app
 These floating-point checks provide numerical evidence, rather than exact arithmetic proofs.
 
 `retain_history` controls diagnostic storage independently from counts and certificates.
-Simplex records completed pivots. Quadratic history records completed working-set changes and accepted steps.
+Simplex records completed pivots. `SimplexOptions::retain_tableau` and `history_limit` also decide whether each pivot record
+keeps its tableau and how many of the newest records stay (see Native two-phase simplex).
+Quadratic history records completed working-set changes and accepted steps, without a tableau.
 Both results include elapsed wall-clock time.
 
 ## Residual-based least squares

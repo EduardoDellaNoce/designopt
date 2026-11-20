@@ -791,6 +791,8 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
         )?)?,
         basis: super::scalars::checked_extract(&required(dictionary, "basis")?)?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
+        // A host record carries no native tableau.
+        tableau: None,
     })
 }
 

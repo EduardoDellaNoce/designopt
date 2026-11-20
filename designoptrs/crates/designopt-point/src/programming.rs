@@ -8,7 +8,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{cmp::Ordering, time::Instant};
+use std::{cmp::Ordering, collections::VecDeque, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use nalgebra::{DMatrix, DVector, Dyn, QR, SVD, SymmetricEigen};
@@ -244,13 +244,27 @@ pub struct SimplexOptions {
     /// It also sets the threshold for a material reduced cost.
     pub optimality_tolerance: f64,
     /// Keep completed pivots. Counts and certificates do not require history.
+    /// False keeps no pivot record, whatever `history_limit` holds.
     pub retain_history: bool,
+    /// Keep the post-pivot tableau in each retained [`ProgramIteration`], default true.
+    ///
+    /// One tableau holds `(rows + 1) * (columns + 1)` numbers: the constraint rows and the reduced-cost row,
+    /// with the right-hand side as the last column. False keeps the records with `tableau: None`,
+    /// which keeps the memory of the records small.
+    pub retain_tableau: bool,
+    /// Keep only the newest retained pivot records. `None` (default) keeps every record.
+    ///
+    /// `Some(k)` keeps at most `k` records, with their absolute iteration numbers, at any time of the solve.
+    /// `Some(0)` keeps no record, as `retain_history: false` does, and builds no snapshot.
+    pub history_limit: Option<usize>,
 }
 
 impl Default for SimplexOptions {
-    /// Return 100 pivots, 1e-10 endpoint tolerances, and retained history.
+    /// Return 100 pivots, 1e-10 endpoint tolerances, and every pivot record with its tableau.
     ///
-    /// DesignOptPy `simplex` uses the same pivot limit and tolerance.
+    /// DesignOptPy `simplex` uses the same pivot limit, tolerance, and retention defaults.
+    /// The three retention controls (`retain_history`, `retain_tableau`, and `history_limit`) never change
+    /// the pivots, `n_iterations`, the shared pivot budget, the phase results, or the result.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -258,6 +272,8 @@ impl Default for SimplexOptions {
             feasibility_tolerance: 1e-10,
             optimality_tolerance: 1e-10,
             retain_history: true,
+            retain_tableau: true,
+            history_limit: None,
         }
     }
 }
@@ -407,6 +423,14 @@ pub struct ProgramIteration {
     pub basis: Vec<usize>,
     /// Accepted direction multiplier, including zero for a working-set release.
     pub step_size: f64,
+    /// Native simplex tableau after this pivot, when [`SimplexOptions::retain_tableau`] keeps it.
+    ///
+    /// Rows are the remaining constraint rows in the order of `basis`, then the reduced-cost row of the phase.
+    /// Columns are the tableau columns of `basis` (Phase I includes the artificial columns), then the right-hand side.
+    /// So the row count is `basis.len() + 1`. The layout is the one of the native tableau model: scaled, shifted, and
+    /// split coordinates, with the guarded or plain row rules of the run. Its values are therefore comparable only
+    /// within DesignOptRs, not with a DesignOptPy tableau. `None` for quadratic records and when the tableau is not retained.
+    pub tableau: Option<Array2<f64>>,
 }
 
 /// Describe a numerical separating certificate for an infeasible affine model.
@@ -591,7 +615,8 @@ struct SimplexRun<'a> {
     options: &'a SimplexOptions,
     rules: TableauRules,
     pivots: usize,
-    history: Vec<ProgramIteration>,
+    /// Retained pivot records, at most `options.history_limit` of them, oldest first.
+    history: VecDeque<ProgramIteration>,
 }
 
 /// Describe a simplex phase endpoint without assigning mathematical success prematurely.
@@ -607,6 +632,8 @@ enum PhaseEnd {
 /// # Inputs and outputs
 /// Supply finite coefficients, affine rows, ordered bounds, and validated options.
 /// Bounds can be finite or outward infinite. Return a candidate, caller-unit multipliers, phase counts, certificates, and optional pivots.
+/// `retain_history`, `retain_tableau`, and `history_limit` of the options decide which pivot records `history` keeps,
+/// with or without their tableaus. They never change the pivots, the counts, or the result.
 /// No starting point is needed. `initial_point` is the tableau origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
 /// Invalid models and coefficients that coordinate scaling moves outside the floating-point range return `Err`.
 /// Budget or numerical termination returns a non-successful result.
@@ -729,7 +756,7 @@ fn simplex_run(
         options,
         rules,
         pivots: 0,
-        history: Vec::new(),
+        history: VecDeque::new(),
     };
     let mut endpoint = PhaseEnd::Stationary;
     if model.rhs.iter().any(|value| !value.is_finite()) {
@@ -791,7 +818,7 @@ fn simplex_run(
     let SimplexRun {
         pivots, history, ..
     } = run;
-    result.history = history;
+    result.history = history.into();
     result.n_iterations = pivots;
     result.point = simplex_point(&model, &tableau);
     restore_bound_roundoff(
@@ -1012,6 +1039,8 @@ pub fn solve_quadratic_program(
                 optimality_tolerance: options.optimality_tolerance,
                 retain_history: false,
                 pivot_rule: PivotRule::Dantzig,
+                retain_tableau: false,
+                history_limit: None,
             },
         )?;
         result.preparation_program = Some(Box::new(repair));
@@ -2255,21 +2284,38 @@ fn simplex_direction(model: &SimplexModel, ray: &DVector<f64>) -> Array1<f64> {
     direction
 }
 
-/// Retain one completed simplex pivot only when history storage is enabled.
+/// Retain one completed simplex pivot under the three retention controls of [`SimplexOptions`].
+///
+/// Inputs are the tableau after the pivot, the run, the phase (one for feasibility and cleanup, two for
+/// optimization), and the ratio-test step. The record holds the absolute pivot count `run.pivots`.
+/// No snapshot is built when `retain_history` is false or `history_limit` is `Some(0)`. The tableau is copied
+/// only when `retain_tableau` is true. A record beyond `history_limit` removes the oldest record, so the run never
+/// holds more than the cap. Retention reads the tableau only, so it cannot change a pivot or a count.
 fn record_pivot(tableau: &Tableau, run: &mut SimplexRun<'_>, phase: u8, step: f64) {
-    if run.options.retain_history {
-        let point = simplex_point(run.model, tableau);
-        let objective_value =
-            objective_value(&point, &run.program.linear, run.program.constant, None);
-        run.history.push(ProgramIteration {
-            iteration: run.pivots,
-            phase,
-            point,
-            objective_value,
-            active_inequalities: Vec::new(),
-            basis: tableau.basis.clone(),
-            step_size: step,
-        });
+    let options = run.options;
+    if !options.retain_history || options.history_limit == Some(0) {
+        return;
+    }
+    let point = simplex_point(run.model, tableau);
+    let objective_value = objective_value(&point, &run.program.linear, run.program.constant, None);
+    let rows = &tableau.rows;
+    run.history.push_back(ProgramIteration {
+        iteration: run.pivots,
+        phase,
+        point,
+        objective_value,
+        active_inequalities: Vec::new(),
+        basis: tableau.basis.clone(),
+        step_size: step,
+        tableau: options
+            .retain_tableau
+            .then(|| Array2::from_shape_fn(rows.shape(), |(i, j)| rows[(i, j)])),
+    });
+    if options
+        .history_limit
+        .is_some_and(|limit| run.history.len() > limit)
+    {
+        run.history.pop_front();
     }
 }
 
@@ -3948,6 +3994,7 @@ fn retain_program_iteration(
             active_inequalities: active.to_vec(),
             basis: basis.to_vec(),
             step_size,
+            tableau: None,
         });
     }
 }
