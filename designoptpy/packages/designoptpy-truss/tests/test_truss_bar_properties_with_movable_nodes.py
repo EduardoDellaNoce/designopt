@@ -194,10 +194,11 @@ def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
     times the steel ratios. The modulus 30e9 lies below the table, so its density is NaN:
     ``"raise"`` raises because the design values of that row are valid, and ``"reject"``
     rejects the row through the ``+inf`` deficit of bar 0. A zero modulus rejects its row by
-    itself, so its NaN material values raise nothing under ``"raise"``.
+    itself, so its NaN material values raise nothing under ``"raise"``. An empty batch has
+    the output widths of the layout and calls no function.
 
-    Regression: per-row calls, an undefined material that passes silently, or a zero modulus
-    bound that aborts the batch.
+    Regression: per-row calls, calls for an empty batch, an undefined material that passes
+    silently, or a zero modulus bound that aborts the batch.
     """
     row_116 = [0.03, 0.003, 116e9] * 4 + [1.0, 0.5]
     row_30 = [0.03, 0.003, 30e9] + [0.03, 0.003, 116e9] * 3 + [1.0, 0.5]
@@ -232,6 +233,13 @@ def test_material_functions_of_modulus_follow_the_interpolated_table() -> None:
         evaluate_truss_bar_properties_movable_nodes(
             [row_116, row_30], _four_bar(), **_table_materials([])
         )
+    calls.clear()
+    empty = evaluate_truss_bar_properties_movable_nodes(
+        np.empty((0, 14)), _four_bar(), **_table_materials(calls)
+    )
+    assert calls == []
+    assert empty.performance.shape == (0, 14)
+    assert empty.physical_feasibility.shape == (0, 5)
 
 
 def test_fixed_geometry_without_poisson_equals_the_fixed_material_evaluator() -> None:

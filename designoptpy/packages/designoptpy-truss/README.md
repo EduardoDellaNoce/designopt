@@ -212,6 +212,71 @@ The compressed bar uses 0.185 of its Euler buckling load; the bar in tension has
 The physical feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
 Its last column is the structural-rejection value `-inf` of an evaluated design.
 
+### Tube bars with movable nodes
+
+`evaluate_truss_bar_properties_movable_nodes` evaluates tube bars and movable nodes together.
+Each design row holds `radius, thickness, modulus` for every bar in connectivity order, then the movable coordinates in the order of `evaluate_movable_node_truss`.
+For two bars and one movable node in a plane, a row is `[r0, t0, E0, r1, t1, E1, x, y]`.
+Without movable coordinates, a row holds only the bar triples, and all rows share one geometry.
+
+The keywords `density`, `yield_strength`, and the optional `poisson_ratio` take a fixed value or a material relation.
+A fixed value is a scalar, one value per bar, or one value per design and bar.
+A material relation is a `ModulusFunction`: it maps the `(n_samples, n_elements)` modulus matrix of the batch to one value per design and bar.
+The evaluator calls each relation once per nonempty batch.
+A relation must be elementwise: each row must get the values that it would get alone.
+
+The performance and physical feasibility groups have the layout of the tube models.
+With `poisson_ratio`, one `local_buckling_ratio[index]` column per bar follows the buckling columns.
+`truss_performance_names(definition, normalized_stress=True, local_buckling=True)` names this layout; the default `local_buckling=False` keeps the former names.
+Without movable coordinates, with fixed density and yield strength, and without a Poisson ratio, the result equals that of `evaluate_truss_bar_properties_fixed_material`.
+
+The local buckling ratio checks thin-shell buckling of the tube wall.
+Under axial compression, a thin wall can buckle locally, as short wrinkles, before the whole bar bends (Euler buckling).
+The ratio is `max(-stress, 0) / sigma_local`, where `stress = N / A` is positive in tension, so tension has zero demand.
+The critical stress is `sigma_local = E / sqrt(3*(1 - nu**2)) * (t / r)`, with the Poisson ratio `nu`, in the units of the modulus.
+Linear shell theory gives this classical value for a perfect thin cylinder with the mid-surface radius `r - t/2`.
+The formula uses the outer radius `r` instead, which lowers the critical stress by the factor `(r - t/2) / r`, so the ratio is slightly conservative.
+It has no knock-down factor for imperfections. Real tubes often buckle at 0.2 to 0.6 times the classical stress, so for imperfect tubes the ratio is optimistic.
+The formula assumes a thin wall. For a thick wall or a solid bar, it is an extrapolation, and the Euler ratio governs.
+`1 - nu**2` must be positive, so `nu` must lie in (-1, 1); isotropic materials have values in (-1, 0.5].
+
+This example uses the four-bar library truss with its movable node 1, in metres, newtons, kilograms, and pascals.
+The material relation interpolates four illustrative metals (magnesium, aluminium, titanium, steel) and is undefined (NaN) outside the table.
+Interpolation between the points does not prove that an intermediate alloy exists.
+
+```python
+import numpy as np
+
+from designoptpy.truss import (
+    ModulusFunction,
+    evaluate_truss_bar_properties_movable_nodes,
+    truss_topology,
+)
+
+moduli = [45e9, 70e9, 116e9, 200e9]
+
+
+def relation(values: list[float]) -> ModulusFunction:
+    """Return a linear table relation of Young's modulus; NaN outside the table."""
+    return lambda modulus: np.interp(modulus, moduli, values, left=np.nan, right=np.nan)
+
+
+tube = [0.03, 0.003, 116e9]  # radius, wall thickness, and modulus of one bar
+result = evaluate_truss_bar_properties_movable_nodes(
+    [tube * 4 + [1.0, 0.5]],  # four bars, then the coordinates of node 1
+    truss_topology("4-bar-planar").definition,
+    density=relation([1740.0, 2700.0, 4500.0, 7850.0]),
+    yield_strength=relation([200e6, 110e6, 1200e6, 250e6]),
+    poisson_ratio=relation([0.35, 0.33, 0.32, 0.30]),
+)
+print(np.round(result.performance[0, 1:6], 4))  # [9.0318 0.1041 0.0931 0.     0.1041]
+print(result.metadata[-1])  # local_buckling_ratio[3]
+```
+
+At 116 GPa the relation gives titanium: density 4500 kg/m**3 and yield strength 1200 MPa.
+The mass is therefore 4500/7850 of the steel mass, and each stress ratio is 250/1200 of the steel ratio.
+A modulus of 30 GPa lies outside the table, so its density is NaN (see [Response signals](#response-signals)).
+
 ## Response signals
 
 Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
@@ -239,8 +304,15 @@ This value is a model rejection signal. The other rows of the batch remain usabl
   The score still does not gate the solve, and the other rows continue.
   Use `"reject"` when an estimator marks an undefined material with NaN or `+inf`, for example a lookup outside its table.
   The default raises, because a NaN score usually means a broken estimator, and raising finds it.
+- In `evaluate_truss_bar_properties_movable_nodes`, a density or yield strength from a material relation that is not positive and finite rejects its bar like a nonpositive design value: `+inf` deficit, no solve.
+  The policy also covers these values. Under `"raise"`, a NaN or infinite value raises `ValueError`, unless the design values of its row already reject the row.
+  So a design-space bound at zero modulus, where a relation is undefined, cannot abort a batch.
+  Under `"reject"`, such a value never raises.
+- A Poisson ratio must be finite with magnitude below one, so that `1 - nu**2` is positive.
+  An invalid fixed `poisson_ratio` is a model parameter error: it raises `ValueError` for the whole call, also for an empty batch.
+  A Poisson ratio from a material relation is checked only in rows that pass the geometry deficits; an invalid value there raises under both policies.
 - A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
-  In movable-node models, a collapsed node or a mechanism is such a failure.
+  In movable-node models and in `evaluate_truss_bar_properties_movable_nodes` with movable coordinates, a collapsed node or a mechanism is such a failure.
 - Every rejected design has `+inf` in the structural-rejection column, the last physical feasibility column.
   Evaluated designs have `-inf` in this column.
   This value is the neutral satisfied deficit: the check has no margin to report.
@@ -251,6 +323,7 @@ A physical feasibility deficit of `+inf` rejects the design for every performanc
 
 Malformed inputs and numeric range failures remain `ValueError` diagnostics.
 A tube evaluator raises `TrussDesignRejectedError` for the whole call when its fixed geometry is a mechanism, because every design shares that geometry.
+`evaluate_truss_bar_properties_movable_nodes` does the same without movable coordinates.
 
 For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.
 This parameterization avoids invalid independent radius and thickness draws.
@@ -335,6 +408,7 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
   The stiffness itself is still assembled from its element triplets in every solve.
   A reuse of its sparsity pattern would have to repeat the duplicate-summation order of SciPy exactly to keep the results bit-identical, so the solver does not do it.
 - The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
+  `evaluate_truss_bar_properties_movable_nodes` does so only without movable coordinates; with them, it prepares the geometry of each design.
   All application evaluators validate the loads, supports, and batch-wide bar properties once per call, not once per design.
 
 ### Factorization choice
@@ -358,7 +432,7 @@ The default `False` solves one design at a time.
   Warnings and errors appear in row order, as without the stack.
   A design that the stack cannot decide, such as one whose Cholesky factorization fails or whose values leave the finite range, is solved alone, so its error or rejection is that of the per-design solve.
 - The option requires `condition_method="exact"`; the estimate raises `ValueError`.
-- The movable-node evaluator has no such option, because each of its designs has its own geometry.
+- The movable-node evaluator and `evaluate_truss_bar_properties_movable_nodes` have no such option, because each of their designs can have its own geometry.
 
 The designs of a tube batch share geometry, supports, and loads; only the bar stiffness changes.
 For a truss with few free coordinates, one solve per design spends most of its time in the fixed cost of Python calls and sparse-matrix objects, not in arithmetic.
@@ -375,7 +449,7 @@ A design with the conditioning warning can differ in its fourth digit, and a des
 
 The condition number of a matrix `M` is `norm(M) * norm(inverse(M))`; the one-norm of a matrix is its largest absolute column sum.
 The solver computes it before equilibration (the reported diagnostic) and after equilibration (the rank test).
-The option `condition_method` of `analyze_truss` and of the three application evaluators selects how.
+The option `condition_method` of `analyze_truss` and of the application evaluators selects how.
 `TrussResult.condition_method` records the selected method.
 
 - `"exact"` (default): the solver solves every unit column in blocks of at most 64 columns, using the existing factorization.
@@ -408,7 +482,7 @@ They do not rescale products that leave the double-precision range.
 A response that is not finite raises `ValueError` that names the quantity, such as stiffness, displacement, mass, or stress.
 This error is not a `TrussDesignRejectedError`, so a range failure never appears as a structural rejection.
 The tube section area and the second moment of area of every bar with a valid section (positive radius and thickness, wall no thicker than the radius) must also be positive and finite.
-The same holds for the Euler load of an evaluated design.
+The same holds for the Euler load of an evaluated design and, with a Poisson ratio, for its local buckling critical stress `E / sqrt(3*(1 - nu**2)) * (t / r)`.
 Otherwise the evaluator raises `ValueError` that names the quantity.
 The section check also applies in a row that another value rejects.
 For example, radius `1e155` and thickness `1e-155` overflow the second moment of area.

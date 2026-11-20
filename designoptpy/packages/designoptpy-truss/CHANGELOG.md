@@ -56,6 +56,22 @@ This distribution provides truss analysis, plotting, and parametric design model
   its start. Before, only `two_bar_definition` existed; `truss_topology("2-bar-planar").definition` equals it.
   Limit: `trimming_passes` is text with the SSO `TrimmingPasses` spelling, because the truss package does not import
   the SSO package.
+- New evaluator `evaluate_truss_bar_properties_movable_nodes`: each design row holds the radius, wall thickness, and
+  Young's modulus of every bar, then the movable node coordinates, so one design chooses both. Before, an evaluator
+  took either tube properties on a fixed geometry or fixed bar properties with movable nodes. `density`,
+  `yield_strength`, and the optional `poisson_ratio` are fixed values or material relations of the modulus
+  (`ModulusFunction`), called once per nonempty batch with the modulus matrix. With `poisson_ratio`, the performance
+  gains one local (thin-shell) buckling ratio per bar, `max(-stress, 0) / (E / sqrt(3*(1 - nu**2)) * t / r)`, named
+  `local_buckling_ratio[index]`; the new keyword `truss_performance_names(..., local_buckling=True)` names this layout,
+  and its default keeps the former names. The evaluator takes `material_feasibility_estimator`,
+  `material_feasibility_estimator_batch`, `nonfinite_material_policy`, and `condition_method` as the other tube
+  evaluators. A collapsed node or a mechanism rejects only its row, as in `evaluate_movable_node_truss`. A density or
+  yield strength from a relation that is not positive and finite rejects its bar; under the default `"raise"`, a NaN or
+  infinite relation value raises unless the design values already reject its row. Fixed material values and a fixed
+  Poisson ratio outside (-1, 1) raise for the whole call. Without movable coordinates, with fixed density and yield
+  strength, and without a Poisson ratio, the result equals `evaluate_truss_bar_properties_fixed_material`. No existing
+  evaluator, default, or column layout changes. Limit: the local critical stress uses the outer radius (conservative by
+  the factor `(r - t/2)/r`) and no knock-down factor for imperfections, so for imperfect tubes the ratio is optimistic.
 - Plotting on caller axes: `plot_truss_deformation`, `plot_truss_element_response`, and `plot_truss_supports_and_loads` in
   `designoptpy.truss.plotting`.
 - Visible change: the truss plots use the color roles of `designoptpy.core.plotting.style`.

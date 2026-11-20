@@ -5,6 +5,8 @@
 
 The analysis solver computes linear axial equilibrium. Application models convert design rows
 into solver inputs and return performance and physical feasibility measures as a mapping result.
+One tube model takes bar properties and movable node coordinates together, with materials as
+functions of Young's modulus and an optional local (thin-shell) buckling ratio.
 The topology catalogues of :mod:`designoptpy.truss.topologies` provide named truss geometries
 with the start, design spaces, and settings of the truss teaching studies.
 """

@@ -7,9 +7,14 @@ The evaluators return displacement, mass, stress, buckling, and physical feasibi
 as a :class:`~designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a
 mapping. The models take the geometry as data, so no solver script needs duplication. Each
 design uses the direct-stiffness solver with its material or geometry values. The tube
-evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
+evaluators prepare a fixed geometry once per call; each design rebuilds material stiffness.
+With movable coordinates, each design prepares its own geometry.
 :func:`tube_section_properties` exposes the hollow circular section formulas that the tube
 evaluators use: area, second moment of area, and wall deficit.
+:func:`evaluate_truss_bar_properties_movable_nodes` takes the tube properties of every bar and
+the movable node coordinates in one design row. Its density, yield strength, and Poisson ratio
+can be functions of Young's modulus (:data:`ModulusFunction`). With a Poisson ratio, it adds the
+local (thin-shell) buckling ratio of each tube wall.
 
 A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
 structural-rejection physical feasibility column. The other designs in the batch keep their
