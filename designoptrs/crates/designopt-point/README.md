@@ -225,6 +225,37 @@ Its history reports direction fallback, curvature acceptance, searched trials, a
 History thinning does not change work counts or solver decisions.
 Progress callbacks see attempted searches independently of retained history.
 
+## Trajectories for result figures
+
+The figures of `designopt-plotting` take plain arrays, not solver results.
+The module `designopt_point::trajectory` converts a result into those arrays.
+`RetainedTrajectory::trajectory()` returns a `PointTrajectory`: the initial design, then every retained record.
+It copies the values and makes no model call, so counts and results do not change.
+
+| Field | Content |
+| --- | --- |
+| `iterations` | 0 for the initial design, then the one-based iteration number of each record. Numbers keep their gaps. |
+| `points` | One design per row, shape (rows, n). Row 0 is `initial_point`. |
+| `objective_values` | The recorded scalar of each row. `None` marks an unavailable value, for example a missing initial evaluation. |
+| `gradients` | The retained gradient of each record with its `origin`, the record's `starting_point`. `None` for row 0 and for records without a gradient. |
+| `feasible` | The recorded feasibility verdict of each record, when the result keeps one. Row 0 is `None`. |
+
+Sparse retention (`history_stride` above 1) keeps record numbers such as 1, 2, 4, 6.
+The trajectory keeps these numbers, because renumbered rows would compress the solver work between records.
+
+The trait is implemented for `GradientOptimizationResult`, `OptimizationResult` (projected limited-memory BFGS),
+`TrustRegionResult`, `LeastSquaresResult`, `NelderMeadResult`, `PatternSearchResult`, and `ConstrainedPatternSearchResult`.
+Gradient methods and the trust-region method keep a gradient only with `retain_derivatives: true`.
+Limited-memory BFGS and the least-squares methods keep one in every record; a least-squares gradient is `J^T r`.
+Only `ConstrainedPatternSearchResult` records a feasibility verdict.
+A caller of another result type, such as a population, constrained, or programming result, builds a `PointTrajectory` from its public fields.
+
+To draw the result dashboard `designopt_plotting::point_optimization_results_svg`, pass `iterations`, `points.view()`,
+and the objective values converted to `f64`, with NaN for an unavailable value:
+`trajectory.objective_values.iter().map(|v| v.unwrap_or(f64::NAN)).collect::<Vec<f64>>()`.
+The caller evaluates the objective landscape and any gradient arrow, because the plotting crate calls no model.
+Lesson `tutorial_06_point_optimization` in `designopt-examples` shows the complete conversion.
+
 ## Other local and programming methods
 
 Golden-section and Armijo line searches start with absolute step one by default.

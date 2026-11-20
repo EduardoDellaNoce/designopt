@@ -30,6 +30,8 @@ pub mod line_search;
 pub mod nelder_mead;
 mod pattern_search;
 mod results;
+// Plain trajectories and retained gradients for result figures.
+pub mod trajectory;
 pub mod trust_region;
 
 pub mod benchmarks;
