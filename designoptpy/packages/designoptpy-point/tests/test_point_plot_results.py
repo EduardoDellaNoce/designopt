@@ -1622,6 +1622,69 @@ def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.75, 0.25], atol=1e-12)
 
 
+def test_pareto_design_axis_limits_need_finite_displayed_bounds() -> None:
+    """Reject an infinite bound of a displayed design coordinate before any figure exists.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The archive of the Pareto fixture gets two design columns and the bounds ``[0, inf]`` and
+    ``[0, 1]``. The design panel shows both columns, so the infinite upper bound of the first
+    cannot be an axis limit. With three columns and the bounds ``[0, 1]``, ``[0, 1]``, and
+    ``[0, inf]``, the infinite bound belongs to an undisplayed coordinate, so the panel draws
+    with the limits ``(0, 1)`` on both axes. The plot makes no objective call.
+
+    Regression: a late library error for an infinite displayed bound, or a rejected
+    undisplayed infinite bound.
+    """
+    two_columns = replace(
+        _pareto_result(),
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], 1.0 - points[:, 0])),
+            [0.5, 0.5],
+            [0.0, 0.0],
+            [np.inf, 1.0],
+        ),
+        pareto_designs=np.array([[0.75, 0.1], [0.25, 0.2]]),
+        final_population=np.array([[0.5, 0.5]]),
+        final_population_objectives=np.array([[0.5, 0.5]]),
+        final_population_constraints=ConstraintValues.empty(1),
+    )
+    figures = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="finite bounds of the displayed design coordinates"):
+        plot_point_multiobjective_optimization_results(
+            two_columns, use_design_space_as_axis_limits=True
+        )
+    assert set(plt.get_fignums()) == figures
+    fitted = plot_point_multiobjective_optimization_results(
+        two_columns, use_design_space_as_axis_limits=False
+    )
+    assert len(fitted.axes) == 2
+
+    three_columns = replace(
+        two_columns,
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], 1.0 - points[:, 0])),
+            [0.5, 0.5, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, np.inf],
+        ),
+        pareto_designs=np.array([[0.75, 0.1, 2.0], [0.25, 0.2, 3.0]]),
+        final_population=np.array([[0.5, 0.5, 1.0]]),
+    )
+    bounded = plot_point_multiobjective_optimization_results(
+        three_columns, use_design_space_as_axis_limits=True
+    )
+    assert_allclose(bounded.axes[1].get_xlim(), (0.0, 1.0), atol=1e-12)
+    assert_allclose(bounded.axes[1].get_ylim(), (0.0, 1.0), atol=1e-12)
+
+
 def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
     """Return the two inequality lines and one equality diagonal without replacing axes content.
 

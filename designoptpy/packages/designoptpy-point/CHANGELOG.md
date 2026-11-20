@@ -43,6 +43,9 @@ This distribution provides point optimization: the search for one best design. I
   the value history, the final minus current values (one y range with the values), and the normalized history. It returns one
   `PlotResult` per variable. Before, only the single dashboard showed per-variable panels.
 - Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
+- Plots: `plot_point_multiobjective_optimization_results` with `use_design_space_as_axis_limits=True` raises `ValueError` before drawing
+  when a displayed design coordinate has an infinite bound. Before, Matplotlib raised "Axis limits cannot be NaN or Inf" after the
+  figure was created. Valid calls draw the same figure.
 - Plots: new `plot_point_scalarized_objective_results` draws the raw objective columns of a scalarized run (one scalar built from
   several objectives): a matrix with each column's history on the diagonal and pairwise objective projections colored by the recorded
   scalar, the final-minus-current difference of each column, and the normalized columns and their differences. It evaluates the

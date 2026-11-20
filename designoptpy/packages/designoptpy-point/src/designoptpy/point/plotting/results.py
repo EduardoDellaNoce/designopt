@@ -1402,7 +1402,10 @@ def plot_point_multiobjective_optimization_results(
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        True sets the design-panel axis limits to the problem bounds of the displayed design
+        coordinates: the first, and also the second when the problem has two or more variables.
+        These bounds must be finite. False (default) fits the axes to the Pareto designs; for
+        two or more variables, the panel title says so.
     show_grid : bool | str
         Whether to display axes grid lines.
     style_options : ProgressStyleOptions | None
@@ -1415,6 +1418,14 @@ def plot_point_multiobjective_optimization_results(
     -------
     PlotResult
         Figure with objective-space Pareto front and first design-space projection.
+
+    Raises
+    ------
+    ValueError
+        If the archive has fewer than two objective columns, ``objective_value_names`` or
+        ``design_variable_names`` has another length, ``line_type`` is not a listed renderer,
+        or ``use_design_space_as_axis_limits`` is True and a displayed design coordinate has
+        an infinite bound. Each check runs before the figure exists.
 
     Notes
     -----
@@ -1430,6 +1441,9 @@ def plot_point_multiobjective_optimization_results(
     to dark blue scale, explained by the colorbar. The colors therefore link a point of the
     front to its design. Final population members that are not Pareto designs are drawn as open
     grey circles, so they do not cover the colors of the front.
+
+    An infinite bound has no position on an axis. The function rejects it instead of drawing a
+    different range under the name of the design space.
     """
 
     objective_count = result.pareto_objectives.shape[1]
@@ -1445,6 +1459,17 @@ def plot_point_multiobjective_optimization_results(
     dimension = result.problem.bounds.dimension
     if design_variable_names is not None and len(design_variable_names) != dimension:
         raise ValueError("design_variable_names must match the design dimension.")
+    # An axis limit must be a finite number. The design panel shows the first coordinate, and
+    # the second one too when the problem has two or more.
+    bounds = result.problem.bounds
+    if use_design_space_as_axis_limits and not all(
+        np.isfinite(bounds.lower[coordinate]) and np.isfinite(bounds.upper[coordinate])
+        for coordinate in range(1 if dimension == 1 else 2)
+    ):
+        raise ValueError(
+            "use_design_space_as_axis_limits needs finite bounds of the displayed design "
+            "coordinates."
+        )
     design_names = _variable_names(dimension, design_variable_names)
     order = np.argsort(result.pareto_objectives[:, 0], kind="stable")
     front = result.pareto_objectives[order]
