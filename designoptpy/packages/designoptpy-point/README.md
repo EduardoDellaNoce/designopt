@@ -815,7 +815,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | --- | --- |
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives with `tolerance` (`1e-6`) and `relative_tolerance` (`0`) |
-| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
+| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=..., retain_history=True)`, `BacktrackingOptions(initial_step=1.0, retain_history=True)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
 | Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
@@ -1470,7 +1470,13 @@ Bounds:
 Rejected steps:
 
 - If a search rejects its step, it returns step zero with `converged=False`.
-- `last_rejected_trial` separately keeps the last evaluated rejected design and value.
+- `last_rejected_trial` separately keeps the last evaluated rejected design and value. `accepted_trial` keeps the accepted trial of an accepted search.
+- `n_evaluations` counts the objective calls of a built-in search: the start when `starting_value` is not supplied, every trial, and the finite-difference probes of backtracking.
+- `GoldenSectionOptions(retain_history=False)` and `BacktrackingOptions(retain_history=False)` (default True) return `iterations == ()`.
+  The steps, decisions, calls, `accepted_trial`, `last_rejected_trial`, and `n_evaluations` stay the same.
+  Passed to a solver through `LocalOptions.line_search` or `SqpOptions.line_search_options`, the switch keeps the solver path and counts and only empties the retained traces.
+  `plot_line_search` then shows only the selected step, and `plot_point_line_search_progress` raises `ValueError` for such an iteration.
+- Both searches also accept an `ObjectiveEvaluator` in place of the scalar callback. An accepted search then returns the decomposition record of its accepted design in `accepted_evaluation`, with the raw objective and the constraint values observed with it.
 - On a zero-length golden-section line (`maximum_step=0` after the bound reduction, or a zero direction), the start is the only admissible point.
   The search evaluates no trial, and `last_rejected_trial` is the start record at step zero, so a solver reports no descent.
 - The unchanged design is a no-motion fallback. It does not satisfy the failed search criterion. Plots label that point as a fallback without changing the zero step.

@@ -28,8 +28,9 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.problem import Bounds, _as_real_scalar, _normalize_real_fields
-from designoptpy.point.results import LineSearchIteration, LineSearchResult
+from designoptpy.point.results import LineSearchIteration, LineSearchResult, ObjectiveEvaluation
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,16 @@ class GoldenSectionOptions:
         Tradeoff: the sampled steps change, so the selected step, the iterates, and the counts
         of every golden-section solver change; the interval reductions are not exactly 0.618
         until the spacing is golden.
+    retain_history : bool
+        True (default) keeps every evaluation record in ``LineSearchResult.iterations``. False
+        returns ``iterations == ()``; the steps, the decision, the objective calls,
+        ``accepted_trial``, ``last_rejected_trial``, and ``n_evaluations`` do not change. A solver
+        that receives these options through ``LocalOptions.line_search`` or
+        ``SqpOptions.line_search_options`` then keeps line-search results with empty traces: its
+        steps, statuses, and counts do not change, because it reads only ``step_size``,
+        ``converged``, and ``last_rejected_trial``. ``plot_line_search`` then shows only the
+        selected step, and ``plot_point_line_search_progress`` raises ``ValueError`` for such an
+        iteration.
     """
 
     max_iterations: int = 20
@@ -83,6 +94,7 @@ class GoldenSectionOptions:
     initial_step_relative_factor: float = 1e-2
     bracketing_update_factor: float = 2.0
     reuse_bracket_point: bool = False
+    retain_history: bool = True
 
     def __post_init__(self) -> None:
         """Validate bracketing, sectioning, first-trial, and iteration controls.
@@ -125,6 +137,8 @@ class GoldenSectionOptions:
             raise ValueError("bracketing_update_factor must be finite and greater than one.")
         if not isinstance(self.reuse_bracket_point, bool):
             raise TypeError("reuse_bracket_point must be a boolean.")
+        if not isinstance(self.retain_history, bool):
+            raise TypeError("retain_history must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,12 +163,21 @@ class BacktrackingOptions:
         Positive finite first trial step; default ``1``. The first trial is
         ``min(initial_step, maximum_step)``. Backtracking can only shorten its first trial, so
         a unit step keeps the Newton step available.
+    retain_history : bool
+        True (default) keeps every trial record in ``LineSearchResult.iterations``. False
+        returns ``iterations == ()``; the steps, the decision, the objective calls,
+        ``accepted_trial``, ``last_rejected_trial``, and ``n_evaluations`` do not change. A solver
+        that receives these options through ``SqpOptions.line_search_options`` then keeps
+        line-search results with empty traces, with unchanged steps, statuses, and counts.
+        Gauss-Newton and limited-memory BFGS build their own options with the default True, so
+        their records keep full traces.
     """
 
     sufficient_decrease_fraction: float = 0.3
     step_contraction_factor: float = 0.707
     max_iterations: int = 30
     initial_step: float = 1.0
+    retain_history: bool = True
 
     def __post_init__(self) -> None:
         """Validate decrease fractions, step contraction, the first trial, and the trial limit.
@@ -185,10 +208,91 @@ class BacktrackingOptions:
             raise ValueError("max_iterations must be positive.")
         if self.initial_step <= 0.0 or not np.isfinite(self.initial_step):
             raise ValueError("initial_step must be finite and positive.")
+        if not isinstance(self.retain_history, bool):
+            raise TypeError("retain_history must be a boolean.")
+
+
+class _SearchObjective:
+    """Count the objective calls of one search and keep the record of its latest evaluation.
+
+    A search calls this wrapper in place of its objective. The wrapper counts each call, which
+    gives ``LineSearchResult.n_evaluations``. With an :class:`ObjectiveEvaluator` it evaluates
+    each design with :meth:`ObjectiveEvaluator.evaluate_deferred` and keeps only the record
+    builder of the latest call. Both searches evaluate their accepted trial last, so the kept
+    builder gives the decomposition record of the accepted design without building the records
+    of the rejected trials. A record builder is a function that builds the record of one row on
+    request.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Scalar callback of one design vector, or a problem evaluator.
+    """
+
+    __slots__ = ("_evaluator", "_function", "_latest", "calls")
+
+    def __init__(self, objective: Callable[[FloatArray], float] | ObjectiveEvaluator) -> None:
+        """Wrap one search objective with a zero call count.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+            Scalar callback of one design vector, or a problem evaluator.
+
+        Returns
+        -------
+        None
+            The constructor stores the objective. It evaluates nothing.
+        """
+        self._evaluator = objective if isinstance(objective, ObjectiveEvaluator) else None
+        self._function = None if isinstance(objective, ObjectiveEvaluator) else objective
+        self._latest: tuple[FloatArray, Callable[[int], ObjectiveEvaluation]] | None = None
+        self.calls = 0
+
+    def __call__(self, point: FloatArray) -> float:
+        """Evaluate one design, count the call, and return its scalar.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        float
+            Objective value, unchanged, or the evaluator merit at ``point``. The search
+            validates the value as before.
+        """
+        self.calls += 1
+        if self._function is not None:
+            return self._function(point)
+        assert self._evaluator is not None
+        design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
+        values, record = self._evaluator.evaluate_deferred(design)
+        self._latest = (design, record)
+        return float(values[0])
+
+    def evaluation_at(self, point: FloatArray) -> ObjectiveEvaluation | None:
+        """Return the record of the latest evaluation when it was made at exactly ``point``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Accepted design vector.
+
+        Returns
+        -------
+        ObjectiveEvaluation | None
+            Decomposition record of ``point``, or None without an evaluator or for another
+            design.
+        """
+        if self._latest is None or not np.array_equal(self._latest[0], point):
+            return None
+        return self._latest[1](0)
 
 
 def golden_section_search(
-    objective: Callable[[FloatArray], float],
+    objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
     starting_point: ArrayLike,
     direction: object,
     maximum_step: float,
@@ -231,9 +335,12 @@ def golden_section_search(
 
     Parameters
     ----------
-    objective : Callable[[FloatArray], float]
-        Callback taking one design vector of shape (n_variables,) and returning one scalar.
-        Use ObjectiveEvaluator.scalar to adapt a problem objective that takes batches.
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Callback taking one design vector of shape (n_variables,) and returning one scalar, or
+        an :class:`ObjectiveEvaluator` of a problem. The search then minimizes the evaluator
+        merit, and an accepted search returns the decomposition record of its accepted design in
+        ``accepted_evaluation``. Each evaluator call runs the full decomposition, penalty and
+        barrier policies included; the callback rows are those of ``ObjectiveEvaluator.scalar``.
     starting_point : object
         Point from which the line search begins.
     direction : object
@@ -267,6 +374,10 @@ def golden_section_search(
         the start only when ``starting_value`` is None, because further evaluations at the start
         add no evidence and spend budget rows.
         Acceptance is evidence of decrease, not an optimality certificate.
+        ``accepted_trial`` is the ``"quadratic_interpolation"`` record of an accepted search,
+        ``last_rejected_trial`` the selected record of a rejected search (the start record of a
+        zero-length line), and ``n_evaluations`` the objective calls. With
+        ``options.retain_history=False``, ``iterations`` is empty and these fields stay.
 
     Raises
     ------
@@ -275,6 +386,7 @@ def golden_section_search(
     """
 
     options = GoldenSectionOptions() if options is None else options
+    search_objective = _SearchObjective(objective)
     start = as_float_array(starting_point, name="starting_point").reshape(-1)
     search_direction = as_float_array(direction, name="direction").reshape(-1)
     if start.size != search_direction.size:
@@ -329,11 +441,11 @@ def golden_section_search(
         """
         design = trial_point(step)
         recorded = design.copy()
-        return recorded, _as_real_scalar(objective(design), name="objective")
+        return recorded, _as_real_scalar(search_objective(design), name="objective")
 
     if maximum == 0.0 or not np.any(search_direction):
         value = (
-            _as_real_scalar(objective(start), name="objective")
+            _as_real_scalar(search_objective(start), name="objective")
             if starting_value is None
             else starting_value
         )
@@ -347,7 +459,13 @@ def golden_section_search(
         )
         # No positive step exists, so the search selects the start itself and rejects it.
         # The start record is then the last rejected trial, at step zero.
-        return LineSearchResult(step_size=0.0, iterations=(record,), converged=False)
+        return LineSearchResult(
+            step_size=0.0,
+            iterations=(record,) if options.retain_history else (),
+            converged=False,
+            last_rejected_trial=record,
+            n_evaluations=search_objective.calls,
+        )
 
     sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0
     left = 0.0
@@ -358,7 +476,7 @@ def golden_section_search(
         else options.initial_step_relative_factor * maximum
     )
     f_left = (
-        _as_real_scalar(objective(start), name="objective")
+        _as_real_scalar(search_objective(start), name="objective")
         if starting_value is None
         else starting_value
     )
@@ -569,10 +687,16 @@ def golden_section_search(
     )
     # Accept only the returned step, and only when it lowers the objective below its start value.
     accepted = final_value < start_value
+    selected = records[-1]
     return LineSearchResult(
         step_size=step if accepted else 0.0,
-        iterations=tuple(records),
+        iterations=tuple(records) if options.retain_history else (),
         converged=accepted,
+        accepted_trial=selected if accepted else None,
+        last_rejected_trial=None if accepted else selected,
+        # The selected step was evaluated last, so the kept record belongs to it.
+        accepted_evaluation=search_objective.evaluation_at(final_point) if accepted else None,
+        n_evaluations=search_objective.calls,
     )
 
 
@@ -685,7 +809,7 @@ def _quadratic_interpolation_step(
 
 
 def backtracking_search(
-    objective: Callable[[FloatArray], float],
+    objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
     starting_point: ArrayLike,
     direction: object,
     maximum_step: float,
@@ -712,9 +836,12 @@ def backtracking_search(
 
     Parameters
     ----------
-    objective : Callable[[FloatArray], float]
-        Callback taking one design vector of shape (n_variables,) and returning one scalar.
-        Use ObjectiveEvaluator.scalar to adapt a problem objective that takes batches.
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Callback taking one design vector of shape (n_variables,) and returning one scalar, or
+        an :class:`ObjectiveEvaluator` of a problem. The search then uses the evaluator merit,
+        and an accepted search returns the decomposition record of its accepted design in
+        ``accepted_evaluation``. Each evaluator call, also a finite-difference probe, runs the
+        full decomposition; the callback rows are those of ``ObjectiveEvaluator.scalar``.
     starting_point : object
         Point from which the line search begins, inside ``bounds`` when they are supplied.
     direction : object
@@ -742,7 +869,10 @@ def backtracking_search(
     LineSearchResult
         Accepted scalar step, acceptance flag ``converged``, and every rejected or accepted
         trial evaluation in order. A non-descent direction (``directional_derivative >= 0``)
-        or a zero admissible step returns step zero with ``converged=False``.
+        or a zero admissible step returns step zero with ``converged=False`` and no rejected
+        trial. ``accepted_trial`` is the accepted trial, ``last_rejected_trial`` the last trial
+        of a rejected search, and ``n_evaluations`` the objective calls, probes included. With
+        ``options.retain_history=False``, ``iterations`` is empty and these fields stay.
 
     Raises
     ------
@@ -773,14 +903,15 @@ def backtracking_search(
         )
         if not np.isfinite(directional_derivative):
             raise ValueError("directional_derivative must be finite.")
+    search_objective = _SearchObjective(objective)
     initial = (
-        _as_real_scalar(objective(start), name="objective")
+        _as_real_scalar(search_objective(start), name="objective")
         if starting_value is None
         else _as_real_scalar(starting_value, name="starting_value")
     )
     if directional_derivative is None:
         gradient = finite_difference_gradient(
-            objective, start, bounds=bounds, value_at_point=initial
+            search_objective, start, bounds=bounds, value_at_point=initial
         )
         directional_derivative = float(gradient @ search_direction)
     initial_record = LineSearchIteration(
@@ -792,7 +923,13 @@ def backtracking_search(
         working_interval=(0.0, maximum_step),
     )
     if maximum_step == 0.0 or directional_derivative >= 0.0:
-        return LineSearchResult(step_size=0.0, iterations=(initial_record,), converged=False)
+        # No trial was evaluated, so the search has no rejected trial.
+        return LineSearchResult(
+            step_size=0.0,
+            iterations=(initial_record,) if options.retain_history else (),
+            converged=False,
+            n_evaluations=search_objective.calls,
+        )
     records = [initial_record]
     # Start at the natural step, limited by the maximum step and the design bounds.
     step = min(options.initial_step, maximum_step)
@@ -802,7 +939,7 @@ def backtracking_search(
         if bounds is not None:
             # Clipping removes a last-bit rounding of x + t * d past a bound.
             point = bounds.clip(point)[0]
-        value = _as_real_scalar(objective(point), name="objective")
+        value = _as_real_scalar(search_objective(point), name="objective")
         records.append(
             LineSearchIteration(
                 iteration=iteration,
@@ -817,6 +954,15 @@ def backtracking_search(
             converged = True
             break
         step *= options.step_contraction_factor
+    # The loop evaluated at least one trial; the last one decided the search.
+    last_trial = records[-1]
     return LineSearchResult(
-        step_size=step if converged else 0.0, iterations=tuple(records), converged=converged
+        step_size=step if converged else 0.0,
+        iterations=tuple(records) if options.retain_history else (),
+        converged=converged,
+        accepted_trial=last_trial if converged else None,
+        last_rejected_trial=None if converged else last_trial,
+        # The accepted trial was evaluated last, so the kept record belongs to it.
+        accepted_evaluation=search_objective.evaluation_at(last_trial.point) if converged else None,
+        n_evaluations=search_objective.calls,
     )

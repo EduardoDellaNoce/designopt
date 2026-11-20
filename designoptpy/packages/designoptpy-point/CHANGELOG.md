@@ -267,6 +267,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, the damping existed only in retained `LevenbergMarquardtIteration` records.
   `final_damping` is the damping of the next trial: `initial_damping` without a completed trial, else `next_damping` of the last completed trial.
   A stop request reports the `next_damping` of the stopped trial. No other control flow changes.
+- New option `retain_history` (default True) in `GoldenSectionOptions` and `BacktrackingOptions`, and new `LineSearchResult` fields
+  `accepted_trial`, `accepted_evaluation`, and `n_evaluations`; `last_rejected_trial` is now a stored field.
+  Before, the acceptance evidence existed only in the trace: `last_rejected_trial` was a property of `iterations`, and no record named the accepted trial or the call count.
+  The built-in searches now fill these fields also with `retain_history=False`, which returns `iterations == ()` with unchanged steps, decisions, and calls.
+  `golden_section_search` and `backtracking_search` also accept an `ObjectiveEvaluator`; an accepted search then returns the `ObjectiveEvaluation` of its accepted design.
+  A custom search that returns only a trace keeps its `last_rejected_trial`, which the record derives from `iterations` as before.
 - New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.
