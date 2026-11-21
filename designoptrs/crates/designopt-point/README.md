@@ -244,7 +244,9 @@ from the same evidence as `feasible`: positive inequality and absolute equality 
 requirement exactly, and `+inf` for a rejected residual. With one shared tolerance `t`, a feasible design has a value at most `t`.
 `ConstrainedOptimizationResult`, `ConstrainedPatternSearchResult` (whose `violation` stays the tolerance-adjusted excess),
 `NelderMeadResult`, `FeasiblePopulationResult`, `FeasibleParetoResult` (the largest value of its archive), `FeasibleStartResult`,
-and `workflow::SolveResult` carry it. Box-only results get no field, because their verdict reads no residual.
+the gradient-method results `GradientOptimizationResult`, `OptimizationResult`, and `TrustRegionResult` (`Some(0.0)` for a
+feasible plain run), `BayesianOptimizationResult`, and `workflow::SolveResult` carry it. `SolveResult` copies the value of the
+native record of its `PointSolver` variant. Other box-only results get no field, because their verdict reads no residual.
 
 `EvaluationBudget { total: None }` is unlimited; `Some(0)` admits no callback rows.
 Cloned `EvaluationLedger` handles share state.

@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, Result};
+use designopt_point::bayesian::BayesianOptions;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, FeasibleStartOptions, NonlinearConstraints,
     SequentialOptions, feasible_start, sequential_quadratic_programming,
@@ -15,8 +16,8 @@ use designopt_point::population::{
     differential_evolution_with_domain, pareto_search_with_domain,
 };
 use designopt_point::workflow::{
-    PointProblem, PointSolver, SamplingSolver, SolveResult, SolverDetails, SolverSelection,
-    WorkflowOptions, solve,
+    BayesianSolver, PointProblem, PointSolver, SamplingSolver, SolveResult, SolverDetails,
+    SolverSelection, WorkflowOptions, solve,
 };
 use designopt_point::{
     ConstrainedPatternSearchOptions, EvaluationBudget, OptimizationStatus, PointBounds,
@@ -296,4 +297,63 @@ fn solve_result_reports_the_evidence_of_its_verdict() {
     assert_eq!(result.status, OptimizationStatus::Infeasible);
     assert_eq!(result.constraint_violation, Some(0.5));
     assert_eq!(calls, 0);
+}
+
+/// The envelope copies the native value of the gradient methods and of Bayesian optimization.
+///
+/// `solve` runs steepest descent, limited-memory BFGS, and trust region with their default options,
+/// and a short Bayesian optimization (three initial designs, no iteration), on `x` subject to
+/// `0.5 - x <= 0` on `[0, 2]` from `1.0`. The default merit policy adds no constraint term, so the
+/// gradient methods end infeasible at the lower bound. Each envelope keeps the verdict of its
+/// native record, reports the `constraint_violation` of that record, and has a value exactly when
+/// it has a verdict. Regression: the envelope of a variant whose record gained the field after the
+/// envelope (the gradient variants and `PointSolver::Bayesian`) drops the native value.
+#[test]
+fn gradient_and_bayesian_envelopes_copy_the_native_violation() {
+    let solvers = [
+        PointSolver::from_name("steepest-descent").unwrap(),
+        PointSolver::from_name("limited-memory-bfgs").unwrap(),
+        PointSolver::from_name("trust-region").unwrap(),
+        PointSolver::Bayesian(BayesianSolver {
+            options: BayesianOptions {
+                initial_evaluations: 3,
+                max_iterations: 0,
+                retain_surrogates: false,
+                ..Default::default()
+            },
+            seed: 7,
+        }),
+    ];
+    for solver in &solvers {
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+        let mut residuals = lower_limit;
+        let mut constraints = limit_source(&mut residuals);
+        let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+        problem.constraints = Some(&mut constraints);
+        let result = solve(
+            &mut problem,
+            SolverSelection::Native(solver),
+            &WorkflowOptions::default(),
+        )
+        .unwrap();
+        let (feasible, violation) = match &result.details {
+            SolverDetails::Gradient(native) => (native.feasible, native.constraint_violation),
+            SolverDetails::LimitedMemoryBfgs(native) => {
+                (native.feasible, native.constraint_violation)
+            }
+            SolverDetails::TrustRegion(native) => (native.feasible, native.constraint_violation),
+            SolverDetails::Bayesian(native) => (native.feasible, native.constraint_violation),
+            other => panic!("{}: unexpected record {other:?}", solver.as_str()),
+        };
+        let name = solver.as_str();
+        assert!(feasible.is_some(), "{name}: the native run has a verdict");
+        assert_eq!(result.feasible, feasible, "{name}");
+        assert_eq!(result.constraint_violation, violation, "{name}");
+        assert_eq!(
+            result.constraint_violation.is_some(),
+            result.feasible.is_some(),
+            "{name}"
+        );
+    }
 }

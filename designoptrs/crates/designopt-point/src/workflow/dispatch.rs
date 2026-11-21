@@ -1784,6 +1784,7 @@ fn run_native(
             );
             envelope.initial_point = result.initial_point.clone();
             envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
             envelope.details = SolverDetails::LimitedMemoryBfgs(Box::new(result));
             envelope
         }
@@ -1826,6 +1827,7 @@ fn run_native(
             );
             envelope.initial_point = result.initial_point.clone();
             envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
             envelope.details = SolverDetails::TrustRegion(Box::new(result));
             envelope
         }
@@ -1910,6 +1912,7 @@ fn run_gradient(
     );
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::Gradient(Box::new(result));
     Ok(envelope)
 }
@@ -2226,6 +2229,7 @@ fn from_bayesian(result: BayesianOptimizationResult, constrained: bool) -> Solve
         .filter(|_| constrained && result.feasible.is_some())
         .and_then(|index| result.evaluated_constraints.get(index))
         .cloned();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.objective_threshold =
         (result.objective_threshold > f64::NEG_INFINITY).then_some(result.objective_threshold);
     envelope.details = SolverDetails::Bayesian(Box::new(result));
