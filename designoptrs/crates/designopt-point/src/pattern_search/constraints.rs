@@ -119,6 +119,11 @@ pub struct ConstrainedPatternSearchResult {
     pub final_constraints: Option<ConstraintResiduals>,
     /// Actual violation beyond physical tolerances, or None without a complete observation.
     pub violation: Option<f64>,
+    /// Largest raw residual excess (tolerance zero) of the retained residuals:
+    /// `final_constraints.violation()`, or None without a complete observation. Unlike
+    /// `violation`, it applies no tolerance, so a feasible design can report a small positive value
+    /// up to its tolerance. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Geometric convergence, callback stop, work limit, or unsupported mesh arithmetic.
     pub status: OptimizationStatus,
     /// Algorithm termination before accepted-witness, rejection, and shared-budget qualification.
@@ -689,6 +694,7 @@ pub fn pattern_search_with_constraints(
         initial_constraints: initial.map(|v| v.constraints),
         final_constraints: observation.as_ref().map(|v| v.constraints.clone()),
         violation: observation.as_ref().map(|v| v.violation),
+        constraint_violation: observation.as_ref().map(|v| v.constraints.violation()),
         status: qualified.status,
         solver_status: qualified.solver_status,
         success: qualified.success,

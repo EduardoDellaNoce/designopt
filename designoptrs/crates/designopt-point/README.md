@@ -193,6 +193,14 @@ A known infeasible endpoint cannot retain nominal successful convergence.
 Box feasibility concerns supplied bounds. Penalty terms alone do not verify original physical constraints.
 The result keeps an accepted improved point when its next derivative cannot be completed.
 
+`constraint_violation: Option<f64>` is the largest raw excess (tolerance zero) of the returned design, in residual units,
+from the same evidence as `feasible`: positive inequality and absolute equality residuals, and in a workflow check also the
+bound excess and the integer excess. It is `None` exactly when the verdict is unavailable, `0.0` for a design that meets every
+requirement exactly, and `+inf` for a rejected residual. With one shared tolerance `t`, a feasible design has a value at most `t`.
+`ConstrainedOptimizationResult`, `ConstrainedPatternSearchResult` (whose `violation` stays the tolerance-adjusted excess),
+`NelderMeadResult`, `FeasiblePopulationResult`, `FeasibleParetoResult` (the largest value of its archive), `FeasibleStartResult`,
+and `workflow::SolveResult` carry it. Box-only results get no field, because their verdict reads no residual.
+
 `EvaluationBudget { total: None }` is unlimited; `Some(0)` admits no callback rows.
 Cloned `EvaluationLedger` handles share state.
 Reservations admit the complete declared callback operation before it starts.

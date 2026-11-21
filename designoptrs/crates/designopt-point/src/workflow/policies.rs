@@ -44,6 +44,27 @@ pub(super) fn in_domain(
     bounds.contains(point) && integers.iter().all(|&index| point[index].fract() == 0.0)
 }
 
+/// Return the largest raw bound and integer excess of a design, in design units.
+///
+/// The bound excess of a coordinate is `max(lower - x, x - upper, 0)`; an infinite bound gives
+/// zero. A declared integer coordinate adds `|x - round(x)|`. A design inside the domain gives
+/// exactly zero, so the value agrees with `in_domain`.
+pub(super) fn domain_excess(
+    point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    integers: &[usize],
+) -> f64 {
+    let bound = point
+        .iter()
+        .zip(bounds.lower().iter().zip(bounds.upper()))
+        .map(|(&x, (&lower, &upper))| (lower - x).max(x - upper).max(0.0))
+        .fold(0.0, f64::max);
+    integers
+        .iter()
+        .map(|&index| (point[index] - point[index].round()).abs())
+        .fold(bound, f64::max)
+}
+
 /// Evaluate the residuals of design rows after reserving their constraint rows on the ledger.
 ///
 /// Output: one record per row, or `None` when the ledger denied the rows; then no callback ran.
@@ -254,16 +275,17 @@ pub(super) fn select_best_feasible(
 }
 
 /// Name the evidence that decides the residual verdict of a returned design without a new query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Witness {
     /// No evidence: one counted constraint query decides. This is the rule of an unlimited budget.
     Query,
     /// The residual record that the result keeps with its design (`final_constraints`) decides
     /// when it has the row widths of the constraint source; otherwise one counted query decides.
     Recorded,
-    /// A verdict that the caller took from other evidence of the design, for example the agreeing
-    /// verified observations of a two-phase solve (`Observations::verdict`).
-    Known(bool),
+    /// A verdict that the caller took from other evidence of the design, with the raw residual
+    /// excess of that evidence when it is known: for example the agreeing verified observations of
+    /// a two-phase solve (`Observations::verdict`).
+    Known(bool, Option<f64>),
 }
 
 /// Qualify the returned design of a custom solver, a best-feasible replacement, or two phases.
@@ -275,6 +297,11 @@ pub(super) enum Witness {
 /// infeasible design becomes `Infeasible`, and a denied query gives `MaxEvaluations`. With
 /// `sticky`, the ledger's denial flag also gives `MaxEvaluations`, so a custom solver that
 /// swallowed a denial cannot claim success.
+///
+/// `constraint_violation` gets the largest of the domain excess and the raw residual excess of
+/// the evidence that decided the verdict, and `None` with an unavailable verdict. Outside the
+/// domain the witness still adds its excess when the budget rule selects one, but no query runs,
+/// so the value is then a lower bound, as in DesignOptPy.
 pub(super) fn qualify_returned_design(
     problem: &mut PointProblem<'_, '_>,
     mut result: SolveResult,
@@ -284,43 +311,48 @@ pub(super) fn qualify_returned_design(
 ) -> Result<SolveResult> {
     if result.objective_value.is_none() {
         result.feasible = None;
+        result.constraint_violation = None;
         result.success = false;
         if sticky && ledger.exhausted() {
             result.status = OptimizationStatus::MaxEvaluations;
         }
         return Ok(result);
     }
-    let evidence = if !in_domain(
-        result.point.view(),
-        &problem.bounds,
-        &problem.integer_variables,
-    ) {
-        QualificationEvidence::Known(false)
-    } else if let Some(constraints) = problem.constraints.as_deref_mut() {
+    let point = result.point.view();
+    let inside = in_domain(point, &problem.bounds, &problem.integer_variables);
+    let domain = domain_excess(point, &problem.bounds, &problem.integer_variables);
+    let (evidence, excess) = if let Some(constraints) = problem.constraints.as_deref_mut() {
+        // The evidence that the budget rule selects, without a new query.
         let decided = match witness {
             Witness::Query => None,
             Witness::Recorded => match result.final_constraints.as_ref().filter(|stored| {
                 constraints.rows_known() && same_layout(stored, &constraints.tolerances)
             }) {
-                Some(stored) => Some(stored.feasible(&constraints.tolerances)?),
+                Some(stored) => Some((
+                    stored.feasible(&constraints.tolerances)?,
+                    Some(stored.violation()),
+                )),
                 None => None,
             },
-            Witness::Known(verdict) => Some(verdict),
+            Witness::Known(verdict, excess) => Some((verdict, excess)),
         };
         match decided {
-            Some(verdict) => QualificationEvidence::Known(verdict),
+            Some((verdict, excess)) => (QualificationEvidence::Known(inside && verdict), excess),
+            // Outside the domain no query runs: the design is infeasible already.
+            None if !inside => (QualificationEvidence::Known(false), None),
             None => {
-                let point = result.point.view().insert_axis(Axis(0));
-                match counted_residuals(constraints, point, ledger)? {
-                    Some(records) => {
-                        QualificationEvidence::Known(records[0].feasible(&constraints.tolerances)?)
-                    }
-                    None => QualificationEvidence::BudgetDenied,
+                let rows = point.insert_axis(Axis(0));
+                match counted_residuals(constraints, rows, ledger)? {
+                    Some(records) => (
+                        QualificationEvidence::Known(records[0].feasible(&constraints.tolerances)?),
+                        Some(records[0].violation()),
+                    ),
+                    None => (QualificationEvidence::BudgetDenied, None),
                 }
             }
         }
     } else {
-        QualificationEvidence::Known(true)
+        (QualificationEvidence::Known(inside), None)
     };
     let nominal = result.status;
     let qualified = qualify_result(
@@ -343,6 +375,9 @@ pub(super) fn qualify_returned_design(
     result.status = qualified.status;
     result.success = qualified.success;
     result.feasible = qualified.feasible;
+    result.constraint_violation = qualified
+        .feasible
+        .map(|_| excess.map_or(domain, |value| domain.max(value)));
     Ok(result)
 }
 
@@ -478,28 +513,32 @@ impl Observations {
 
     /// Return the residual verdict of `point` when every verified observation of it agrees.
     ///
-    /// Inputs: the returned design and the constraint source of the solve. Output: `Some(verdict)`
-    /// when at least one verified observation has the coordinates of `point` and all of them give
-    /// the same verdict under the source tolerances; `None` when there is no such observation, the
-    /// verdicts disagree, or the source has no constraints. A record that the source would reject
-    /// (other widths or a NaN) is no evidence. The domain test of the design stays with the caller.
+    /// Inputs: the returned design and the constraint source of the solve. Output:
+    /// `Some((verdict, violation))` when at least one verified observation has the coordinates of
+    /// `point` and all of them give the same verdict under the source tolerances; `violation` is
+    /// the largest raw residual excess of these observations, as DesignOptPy takes the largest
+    /// matching excess. `None` when there is no such observation, the verdicts disagree, or the
+    /// source has no constraints. A record that the source would reject (other widths or a NaN) is
+    /// no evidence. The domain test of the design stays with the caller.
     pub(super) fn verdict(
         &self,
         point: ArrayView1<'_, f64>,
         constraints: Option<&NonlinearConstraints<'_>>,
-    ) -> Option<bool> {
+    ) -> Option<(bool, f64)> {
         let constraints = constraints.filter(|source| source.rows_known())?;
         let mut seen = [false; 2];
+        let mut violation = 0.0_f64;
         for (design, record) in &self.verified {
             if design.view() == point
                 && let Ok(feasible) = record.feasible(&constraints.tolerances)
             {
                 seen[usize::from(feasible)] = true;
+                violation = violation.max(record.violation());
             }
         }
         match seen {
-            [false, true] => Some(true),
-            [true, false] => Some(false),
+            [false, true] => Some((true, violation)),
+            [true, false] => Some((false, violation)),
             _ => None,
         }
     }

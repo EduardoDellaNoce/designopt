@@ -85,12 +85,21 @@ fn main() -> Result<()> {
 ## Result envelope
 
 `SolveResult` holds the returned `point`, `objective_value` (`None` when no design was evaluated),
-`status`, `solver_status`, `success`, `feasible`, `message`, `n_iterations`, `counts`, the start
+`status`, `solver_status`, `success`, `feasible`, `constraint_violation`, `message`, `n_iterations`,
+`counts`, the start
 (`initial_point`, `initial_objective_value`), the witness `final_constraints` (the residuals
 observed together with the objective at `point`, when the native record keeps them), the active
 `objective_threshold`, `elapsed_seconds`, the logs, the phase results, the feasible-start recovery
 record `feasibility_result` (`None` when no recovery ran), and `details`, the native record. `Ok` means that the solver returned an outcome, not that it converged. `success` is true
 only for a converged or threshold stop at a verified feasible design.
+
+`constraint_violation` is the largest raw excess (tolerance zero) of `point`, from the evidence of
+`feasible`, and `None` exactly when `feasible` is `None`. A native verdict copies the value of the
+native record (`Some(0.0)` for an evaluated box-only pattern search). A check of the workflow takes
+the largest of the bound excess, the integer excess `|x - round(x)|`, and the raw residual excess of
+its evidence: the witness, the largest of the agreeing verified observations, or the query. A
+design outside the domain is judged without a query, so its value is then a lower bound, as in
+DesignOptPy.
 
 A population or sampling result gives `status = public_status()`, `solver_status` from its stop
 reason, `feasible` only when its qualification was available, and the witness of the candidate at

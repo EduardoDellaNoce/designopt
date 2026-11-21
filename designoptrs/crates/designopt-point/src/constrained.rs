@@ -1548,6 +1548,14 @@ pub struct ConstrainedOptimizationResult {
     pub success: bool,
     /// Physical feasibility from retained evidence and any required fresh verdict, or None if unavailable.
     pub feasible: Option<bool>,
+    /// Largest raw residual excess (tolerance zero) of `point`: the larger of the accepted witness
+    /// violation and, at an unlimited budget, the fresh final residual violation. Positive
+    /// inequality residuals and absolute equality residuals count, in residual units; the design
+    /// lies inside the bounds, so the bound excess is zero. `0.0` for a design that meets every
+    /// constraint exactly, `+inf` for a rejected residual, and `None` when `feasible` is `None`.
+    /// With one shared tolerance `t`, a feasible design has `constraint_violation <= t`.
+    /// DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// True when final physical residual evidence is available.
     pub final_checked: bool,
     /// True when the configured convergence checks pass at a physically feasible design.
@@ -2958,6 +2966,10 @@ fn finish(
         QualificationEvidence::BudgetDenied,
         QualificationEvidence::Known,
     );
+    // The raw excess of the evidence that decides the verdict: the witness, and the fresh query.
+    let mut violation = final_value
+        .as_ref()
+        .map(|value| value.residuals.violation());
     // Publication requires both retained and fresh feasibility. The accepted residual witness stays intact.
     if calls.ledger.remaining().is_none() && final_value.is_some() {
         let fresh = calls.constraint_values(point.view(), bounds)?;
@@ -2966,6 +2978,7 @@ fn finish(
                 && residuals.feasible(&calls.constraints.tolerances)?;
             let feasible = retained_feasible == Some(true) && fresh_feasible;
             evidence = QualificationEvidence::Known(feasible);
+            violation = violation.map(|witness| witness.max(residuals.violation()));
             if !feasible {
                 norm = None;
                 comp = None;
@@ -3042,6 +3055,8 @@ fn finish(
         observation_witness: witness,
         success: converged,
         feasible: qualified.feasible,
+        // The value describes the evidence of the verdict, so it is unavailable with the verdict.
+        constraint_violation: violation.filter(|_| qualified.feasible.is_some()),
         final_checked: checked,
         converged,
         message: message.into(),
@@ -3715,6 +3730,10 @@ pub struct FeasibleStartResult {
     pub success: bool,
     /// Observed physical feasibility, unavailable when the required final observation was denied.
     pub feasible: Option<bool>,
+    /// Largest raw residual excess (tolerance zero) of the independent final residuals:
+    /// `constraints.violation()`, or `None` when `constraints` is `None`. It measures the original
+    /// residuals in their units, not the recovery objective.
+    pub constraint_violation: Option<f64>,
     /// True when the independent final residual callback was invoked.
     pub final_checked: bool,
     /// Actual recovery termination. Exhausted recovery never proves physical infeasibility.
@@ -4019,6 +4038,7 @@ pub fn feasible_start_with_callbacks(
     Ok(FeasibleStartResult {
         point: best,
         final_checked: final_residuals.is_some(),
+        constraint_violation: final_residuals.as_ref().map(ConstraintResiduals::violation),
         constraints: final_residuals,
         success: qualified.success,
         feasible: qualified.feasible,

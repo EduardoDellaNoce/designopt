@@ -2615,6 +2615,12 @@ pub struct FeasiblePopulationResult {
     /// True when point satisfies the declared domain policy and original residual tolerances.
     /// Read outside_points and candidate domain_feasible to distinguish an explicit continuous sweep.
     pub feasible: bool,
+    /// Largest raw residual excess (tolerance zero) of the candidate at `point`, its
+    /// `raw_violation`, in residual units: `0.0` without constraints, `+inf` for a rejecting
+    /// residual. `None` when `point` has no evaluated candidate or qualification is unavailable.
+    /// It reads no bound excess, as `physically_feasible` exempts an explicit continuous sweep row
+    /// outside the box from box membership. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// True only after a qualified stop, with a physically feasible returned point and a finite
     /// original objective at it.
     ///
@@ -3695,6 +3701,10 @@ impl<'options> PhysicalPopulationRun<'options> {
         });
         let objective_value = selected.and_then(|x| x.objective_value);
         let feasible = selected.is_some_and(|x| x.physically_feasible);
+        let qualification_available = !initial.is_empty() || !state.is_empty();
+        let constraint_violation = selected
+            .filter(|_| qualification_available)
+            .map(|x| x.raw_violation);
         let (spread, physical) =
             physical_population_checks(&state, self.options.population_tolerance, selection);
         // Under scalar-merit no member condition gates a convergence stop.
@@ -3718,7 +3728,8 @@ impl<'options> PhysicalPopulationRun<'options> {
         };
         FeasiblePopulationResult {
             solver_status,
-            qualification_available: !initial.is_empty() || !state.is_empty(),
+            qualification_available,
+            constraint_violation,
             planned_initial_population: self
                 .options
                 .retain_populations
@@ -6405,6 +6416,11 @@ pub struct FeasibleParetoResult {
     pub verification_rejections: Vec<FeasibleParetoCandidate>,
     /// True when independently qualified archive rows remain.
     pub feasible: bool,
+    /// Largest raw residual excess (tolerance zero) over the returned `archive` rows: the maximum
+    /// of their `raw_violation`, in residual units. The archive holds only verified feasible rows,
+    /// so with one shared tolerance `t` the value is at most `t`. `None` for an empty archive or
+    /// unavailable qualification. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Archive-stall or fixed-domain stop, or a hypervolume target that the checked archive still
     /// reaches, with a nonempty independently qualified finite archive. Without the final check
     /// (`verify_final_archive` false), the search observations alone qualify the archive.
@@ -6815,10 +6831,18 @@ pub fn pareto_search_with_callbacks(
     };
     let target_holds = status != FeasiblePopulationStop::ObjectiveThreshold
         || reaches_target(target, final_hypervolume);
+    let qualification_available = verified && !state.is_empty();
+    // The archive holds only the rows that passed the final check, as the DesignOptPy archive does.
+    let constraint_violation = archive
+        .iter()
+        .map(|row| row.raw_violation)
+        .reduce(f64::max)
+        .filter(|_| qualification_available);
     Ok(FeasibleParetoResult {
-        qualification_available: verified && !state.is_empty(),
+        qualification_available,
         planned_initial_population: options.retain_populations.then_some(initial_plan),
         feasible,
+        constraint_violation,
         success: feasible
             && verified
             && target_holds

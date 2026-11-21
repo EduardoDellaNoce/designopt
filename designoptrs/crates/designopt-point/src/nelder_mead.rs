@@ -222,6 +222,11 @@ pub struct NelderMeadResult {
     pub success: bool,
     /// Observed bound and optional nonlinear feasibility, unavailable without a complete observation.
     pub feasible: Option<bool>,
+    /// Largest raw residual excess (tolerance zero) of `final_constraints`: its `violation()`, or
+    /// `Some(0.0)` for a run without constraints and an evaluated design. `None` when `feasible` is
+    /// `None`, for example after a denied deferred final callback. The vertex lies inside the box,
+    /// so the bound excess is zero. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Human-readable convergence evidence and limitations.
     pub message: String,
     /// Recorded simplex updates, including a budget-limited partial shrink.
@@ -662,6 +667,11 @@ pub fn nelder_mead(
         message = "The simplex converged geometrically, but the retained observation violates nonlinear tolerances.";
     }
     calls.refresh_counts();
+    let constraint_violation = qualification.feasible.map(|_| {
+        final_constraints
+            .as_ref()
+            .map_or(0.0, ConstraintResiduals::violation)
+    });
     Ok(NelderMeadResult {
         point,
         objective_value,
@@ -672,6 +682,7 @@ pub fn nelder_mead(
         solver_status: qualification.solver_status,
         success: qualification.success,
         feasible: qualification.feasible,
+        constraint_violation,
         message: message.into(),
         n_iterations,
         counts: calls.counts,

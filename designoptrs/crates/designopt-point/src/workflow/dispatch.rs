@@ -455,6 +455,20 @@ pub struct SolveResult {
     pub success: bool,
     /// Domain and constraint verdict at `point`, or `None` when it is unavailable.
     pub feasible: Option<bool>,
+    /// Largest raw excess (tolerance zero) of `point` over the requirements that its verdict
+    /// reads, from the same evidence as `feasible`; `None` exactly when `feasible` is `None`.
+    ///
+    /// A native verdict copies the `constraint_violation` of the native record (`Some(0.0)` for an
+    /// evaluated box-only pattern search). A check of the workflow (a custom solver, a
+    /// best-feasible replacement, the final check of a two-phase solve, a re-check with
+    /// `return_constraint_tolerance`, or the original-constraint query of a tightened phase) takes
+    /// the largest of the bound excess `max(lower - x, x - upper, 0)`, the integer excess
+    /// `|x - round(x)|` of the integer coordinates, and the raw residual excess of its evidence
+    /// (the witness, the largest of the matching verified observations, or the query). A design
+    /// outside the domain is judged without a query, so its value is then a lower bound of the full
+    /// violation. `+inf` marks a rejected residual. With one shared tolerance `t`, a feasible design
+    /// has `constraint_violation <= t`. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Iterations, generations, polls, or simplex updates of all phases.
@@ -507,6 +521,7 @@ impl SolveResult {
             solver_status: OptimizationStatus::MaxEvaluations,
             success: false,
             feasible: None,
+            constraint_violation: None,
             message: String::new(),
             n_iterations: 0,
             counts: EvaluationCounts::default(),
@@ -793,6 +808,7 @@ fn run_two_phase(
         success: returned.success,
         // The final check below decides the verdict of the returned design.
         feasible: None,
+        constraint_violation: None,
         message: returned.message.clone(),
         n_iterations: search.n_iterations + refined.n_iterations,
         counts: phase_counts,
@@ -826,7 +842,9 @@ fn run_two_phase(
     let observed = observations
         .borrow()
         .verdict(combined.point.view(), problem.constraints.as_deref());
-    let witness = observed.map_or(Witness::Query, Witness::Known);
+    let witness = observed.map_or(Witness::Query, |(verdict, violation)| {
+        Witness::Known(verdict, Some(violation))
+    });
     let mut combined =
         policies::qualify_returned_design(problem, combined, ledger, witness, false)?;
     let rows = ledger.counts();
@@ -1429,6 +1447,7 @@ fn from_constrained(result: ConstrainedOptimizationResult, start: Array1<f64>) -
     envelope.initial_point = start;
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::Constrained(Box::new(result));
     envelope
 }
@@ -1449,6 +1468,7 @@ fn from_pattern(result: ConstrainedPatternSearchResult) -> SolveResult {
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::PatternSearch(Box::new(result));
     envelope
 }
@@ -1468,6 +1488,8 @@ fn from_box_pattern(result: PatternSearchResult) -> SolveResult {
     );
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
+    // A box-only search reads no residual: an evaluated design has zero residual excess.
+    envelope.constraint_violation = result.feasible.map(|_| 0.0);
     envelope.details = SolverDetails::UnconstrainedPatternSearch(Box::new(result));
     envelope
 }
@@ -1488,6 +1510,7 @@ fn from_nelder_mead(result: NelderMeadResult) -> SolveResult {
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::NelderMead(Box::new(result));
     envelope
 }
@@ -1581,6 +1604,7 @@ fn run_population(
     envelope.solver_status = result.solver_status.status();
     envelope.success = result.success;
     envelope.feasible = result.qualification_available.then_some(result.feasible);
+    envelope.constraint_violation = result.constraint_violation;
     envelope.message = format!(
         "The {name} run stopped with {}.",
         result.solver_status.as_str()
