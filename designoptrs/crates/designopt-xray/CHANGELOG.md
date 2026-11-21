@@ -8,13 +8,19 @@
   drawn by `designopt_plotting::projection_svg` with the violation colors and texts of the performance quantities, the
   pair's variable labels, and the physical feasibility layout of the configuration, as the DesignOptPy X-Ray app draws
   it. `projection_svg`, `export_svg`, and the bundle export keep their output. Result signal: none.
-- `projection_style(config)` also carries the display options of `XRayConfig::display` that the SVG figure can draw:
-  the marker shape and the fill or outline color of the valid, bad, and physically infeasible layers, and the color,
-  width, and dash pattern of the interval guides and the solution box (`linestyle` `none` or a zero width hides
-  them). The default display options keep the style. With `marker_criterion` `None`, the style has one class "Bad
-  design" in `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row in that
-  class, as the window does. Marker areas, edge widths, opacities, and text keys style the window only.
-  Result signal: none.
+- `projection_style(config)` returns `Result<ProjectionStyle>` and carries the display options of
+  `XRayConfig::display` into the style: the marker shape, area `s`, outline width `linewidths`, opacity `alpha`, and
+  fill or outline color of the valid, bad, and physically infeasible layers, and the color, width, dash pattern, and
+  opacity of the interval guides and the solution box (`linestyle` `none` or a zero width hides them). Widths in
+  points become pixels with the factor 100/72 of the figure, as the window converts points to its own unit. The
+  default display options keep the style. With `marker_criterion` `None`, the style has one class "Bad design" in
+  `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row in that class, as
+  the window does. An open mark or a `+` or `x` mark with `linewidths` zero draws nothing, in the plot and in the
+  legend key, as in Matplotlib; the row counts stay.
+- A set display key that the figure cannot draw is an `InvalidInput` error that names it: an `edgecolors` without
+  `facecolors` or with another color than `facecolors`, `axis_labels_options`, `legend_options`,
+  `draggable_lines_color`, `draggable_line_options`, `patch_relative_width`, `patch_alpha`, and `patch_options`.
+  Result signal: the new error; no status or flag changes.
 
 ### Custom strategies for the trim of stored observations
 

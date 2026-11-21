@@ -79,7 +79,7 @@ fn styled_projection_export_uses_the_quantity_colors() {
     let mut session = XRaySession::new(domain);
     session.commit_projections(result).unwrap();
     let config = session.domain.config().clone();
-    let style = designopt_xray::projection_style(&config);
+    let style = designopt_xray::projection_style(&config).unwrap();
     assert_eq!(style.requirement_colors.len(), 2);
     let styled = session
         .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
@@ -154,14 +154,14 @@ fn styled_projection_export_applies_the_display_options() {
             .collect(),
         ..designopt_plotting::ProjectionStyle::default()
     };
-    assert_eq!(designopt_xray::projection_style(config), expected);
+    assert_eq!(designopt_xray::projection_style(config).unwrap(), expected);
 
     let session = styled_session(|config| {
         config.display.plot_options_bad.marker = Some(MarkerCode::Square);
         config.display.plot_options_bad.facecolors = Some(PaintColor::Rgb([0x12, 0x34, 0x56]));
         config.display.plot_options_intervals.linestyle = Some(LineStyleCode::None);
     });
-    let style = designopt_xray::projection_style(session.domain.config());
+    let style = designopt_xray::projection_style(session.domain.config()).unwrap();
     assert_eq!(
         style.bad_options.shape,
         Some(designopt_plotting::style::MarkerShape::Square)
@@ -191,7 +191,7 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
         config.quantities[1].violation_text = "sum outside its range".into();
     });
     let config = session.domain.config();
-    let style = designopt_xray::projection_style(config);
+    let style = designopt_xray::projection_style(config).unwrap();
     assert_eq!(
         style.requirement_colors,
         vec![designopt_plotting::style::BAD_COLOR]
@@ -218,6 +218,90 @@ fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
     for quantity in &config.quantities {
         assert!(!svg.svg.contains(&quantity.violation_text));
     }
+}
+
+/// The marker area `s`, the edge width `linewidths`, and the opacity `alpha` of the marks and the
+/// lines reach the styled export, in the units of the window. Fixture: the demo configuration
+/// with `plot_options_bad` set to `s` 400, `linewidths` 10.8 points (15 pixels), and `alpha`
+/// 0.35, and `plot_options_intervals` set to `alpha` 0.4. The first projection violates the
+/// first quantity, so it draws crosses.
+///
+/// Regression: the conversion drops these keys, and the export draws the default marks and lines.
+#[test]
+fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {
+    let session = styled_session(|config| {
+        let bad = &mut config.display.plot_options_bad;
+        bad.s = Some(400.0);
+        bad.linewidths = Some(10.8);
+        bad.alpha = Some(0.35);
+        config.display.plot_options_intervals.alpha = Some(0.4);
+    });
+    let style = designopt_xray::projection_style(session.domain.config()).unwrap();
+    assert_eq!(style.bad_options.area, Some(400.0));
+    assert_eq!(style.bad_options.edge_width, Some(10.8));
+    assert_eq!(style.bad_options.opacity, Some(0.35));
+    assert_eq!(style.interval_options.opacity, Some(0.4));
+    let svg = session
+        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .unwrap();
+    assert!(svg.svg.contains("stroke-width=\"15.00\""), "cross strokes");
+    assert!(svg.svg.contains("opacity=\"0.35\""), "mark opacity");
+    assert!(svg.svg.contains("stroke-opacity=\"0.40\""), "guide opacity");
+}
+
+/// A set display key that the projection figure cannot draw is an input error that names it,
+/// not a silent omission. Fixture: the demo configuration with one such key each: the legend
+/// font size, the color of the current box, and an edge color without a face color.
+///
+/// Regression: the styled export ignores a window-only key or an edge color, so the figure
+/// differs from the requested style without a signal.
+#[test]
+fn styled_projection_rejects_display_keys_without_a_figure_control() {
+    use designopt_xray::PaintColor;
+    let rejection = |edit: &dyn Fn(&mut designopt_xray::XRayConfig), name: &str| {
+        let mut config = demo::configuration().unwrap();
+        edit(&mut config);
+        let error = designopt_xray::projection_style(&config).unwrap_err();
+        assert!(
+            matches!(&error, XRayError::InvalidInput(message) if message.contains(name)),
+            "{name}: {error}"
+        );
+    };
+    rejection(
+        &|config| config.display.legend_options.fontsize = Some(12.0),
+        "legend_options",
+    );
+    rejection(
+        &|config| config.display.draggable_lines_color = Some([0, 0, 255]),
+        "draggable_lines_color",
+    );
+    rejection(
+        &|config| config.display.plot_options_valid.edgecolors = Some(PaintColor::Rgb([0; 3])),
+        "plot_options_valid key 'edgecolors'",
+    );
+}
+
+/// Line widths in points become pixels with the factor 100/72 of the projection figure, as the
+/// window converts points to its own unit. Fixture: the demo configuration with
+/// `plot_options_intervals` and `plot_options_box` set to `linewidth` 7.2 points.
+///
+/// Regression: the conversion copies the width in points into the pixel field, so 7.2 points
+/// draw 7.2 pixels instead of 10.
+#[test]
+fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
+    let session = styled_session(|config| {
+        config.display.plot_options_intervals.linewidth = Some(7.2);
+        config.display.plot_options_box.linewidth = Some(7.2);
+    });
+    let style = designopt_xray::projection_style(session.domain.config()).unwrap();
+    for width in [style.interval_options.width, style.box_options.width] {
+        assert!((width.unwrap() - 10.0).abs() < 1e-12, "{width:?}");
+    }
+    let svg = session
+        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .unwrap();
+    assert!(svg.svg.contains("stroke-width=\"10.00\""));
+    assert!(!svg.svg.contains("stroke-width=\"7.20\""));
 }
 
 /// Native workbook values retain all computational inputs while overriding evaluator identity explicitly.

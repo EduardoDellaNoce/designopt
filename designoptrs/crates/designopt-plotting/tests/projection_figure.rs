@@ -127,6 +127,90 @@ fn interval_guides_follow_plot_intervals() {
     assert!(!without.svg.contains("stroke=\"#888888\""));
 }
 
+/// A marker area, an edge width, and an opacity replace the layer defaults, and a line opacity
+/// fades the guides. Fixture: [`fixture`] with infeasible rings of area 144 square points (radius
+/// 8.33 pixels), edge width 2.16 points (3 pixels), and opacity 0.35; valid circles with an edge
+/// width of 1.8 points (2.5 pixels); guides at opacity 0.4.
+///
+/// Regression: the figure ignores these overrides, or a filled mark draws no outline for an
+/// explicit edge width.
+#[test]
+fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
+    use designopt_plotting::style::MarkerShape;
+    use designopt_plotting::{LineOptions, MarkerOptions};
+    let style = ProjectionStyle {
+        infeasible_options: MarkerOptions {
+            area: Some(144.0),
+            edge_width: Some(2.16),
+            opacity: Some(0.35),
+            ..MarkerOptions::default()
+        },
+        valid_options: MarkerOptions {
+            shape: Some(MarkerShape::Circle),
+            edge_width: Some(1.8),
+            ..MarkerOptions::default()
+        },
+        interval_options: LineOptions {
+            opacity: Some(0.4),
+            ..LineOptions::default()
+        },
+        ..two_colors()
+    };
+    let plot = draw(&fixture(), &style).unwrap();
+    let ring = format!(
+        "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
+        hex(darker_color(BAD_COLOR, 0.75))
+    );
+    assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
+    let dot = format!(
+        "fill=\"{0}\" stroke=\"{0}\" stroke-width=\"2.50\"/>",
+        hex(GOOD_COLOR)
+    );
+    assert!(plot.svg.contains(&dot), "outlined valid circle");
+    assert_eq!(
+        plot.svg.matches("stroke-opacity=\"0.40\"").count(),
+        5,
+        "four guides and one key"
+    );
+}
+
+/// An open shape or a stroke shape of zero edge width draws nothing, in the plot and in the legend
+/// key, as Matplotlib draws a mark without face color and line width. The legend text and the
+/// counts stay. Fixture: [`fixture`] with `edge_width` 0 for the open infeasible rings and for
+/// every bad layer (a cross, an open triangle, an open square, and a plus sign).
+///
+/// Regression: a zero-width open mark draws an opaque white shape that covers the marks below it,
+/// or a legend key of at least one pixel shows a mark that the plot does not draw.
+#[test]
+fn zero_width_open_and_stroke_marks_draw_nothing() {
+    use designopt_plotting::MarkerOptions;
+    let zero_width = MarkerOptions {
+        edge_width: Some(0.0),
+        ..MarkerOptions::default()
+    };
+    let style = ProjectionStyle {
+        infeasible_options: zero_width.clone(),
+        bad_options: zero_width,
+        ..two_colors()
+    };
+    let plot = draw(&fixture(), &style).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (6, 0));
+    for label in [
+        "physically infeasible (2)",
+        "violates requirement 1 (1)",
+        "violates requirement 2 (1)",
+        "violates requirement 3 (1)",
+        "model rejected (1)",
+        "valid design (1)",
+    ] {
+        assert!(plot.svg.contains(label), "no {label}");
+    }
+    for color in [darker_color(BAD_COLOR, 0.75), BAD_COLOR, PURPLE] {
+        assert!(!plot.svg.contains(&hex(color)), "a mark in {}", hex(color));
+    }
+    assert!(plot.svg.contains(&hex(GOOD_COLOR)), "the valid dot stays");
+}
+
 /// An empty requirement palette is an input error.
 ///
 /// Regression: a violated row drawn without a color.

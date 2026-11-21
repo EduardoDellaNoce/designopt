@@ -654,8 +654,8 @@ else `facecolors`, else the class color. A shape keeps the native fill and edge 
 The legend and the class tables draw each class with the look of the plots. A dot with a style key is a polygon, not
 the prerasterized disc of a native dot, and the white outline of the Display menu applies only to native dots.
 The bundle and `export_svg` keep their fixed SVG style. `projection_style(config)` carries the keys that the SVG
-projection figure can draw into the styled export (see "Native exports and workbooks"); the other keys apply to the
-window only.
+projection figure can draw into the styled export, and it rejects the other set keys (see "Native exports and
+workbooks").
 
 Editing rules:
 
@@ -712,20 +712,29 @@ draws them. `projection_style(config)` gives the style of the configuration: the
 `violation_text` of each performance quantity in configuration order. With `marker_criterion` `None`, it gives one
 class "Bad design" in `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row
 in that class, as the DesignOptPy X-Ray app merges the classes. The display options of `XRayConfig::display` then
-replace the layer defaults, key by key:
+replace the layer defaults, key by key. Sizes use the Matplotlib point (1/72 inch), as in the window. The figure
+draws 100 pixels per inch, so a width of `w` points draws `w * 100/72` pixels.
 
 - `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the valid, the
-  requirement and model-rejected, and the physically infeasible layers: `marker` sets the shape; `facecolors` with a
-  color draws a filled mark of that color; `facecolors` `none` draws an open mark, in the color of `edgecolors` when
-  that key has one.
+  requirement and model-rejected, and the physically infeasible layers: `marker` sets the shape; `s` sets the marker
+  area in square points, which then does not shrink with the row count; `linewidths` sets the outline width in
+  points; `alpha` sets the opacity of the marks.
+- `facecolors` with a color draws a filled mark of that color; `edgecolors` can then be `none` (no outline, also
+  with `linewidths`) or the same color. `facecolors` `none` draws an open mark, in the color of `edgecolors` when
+  that key has one; with `edgecolors` `none` too, the class draws no visible mark. An open mark or a `+` or `x`
+  mark with `linewidths` zero draws nothing, in the plot and in the legend key, as in Matplotlib.
 - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution box: `color`,
-  `linewidth`, and `linestyle` (solid, or the Matplotlib dash patterns of `--`, `-.`, and `:`). A `linestyle` of
-  `none` or a zero `linewidth` hides those lines.
+  `linewidth` in points, `linestyle` (solid, or the Matplotlib dash patterns of `--`, `-.`, and `:`), and `alpha`. A
+  `linestyle` of `none` or a zero `linewidth` hides those lines.
 
-The default display options keep the style of the classes alone. The SVG figure has no control for the marker area
-`s`, the edge width `linewidths`, the opacity `alpha`, an `edgecolors` color without `facecolors` `none` (an SVG mark
-has one color), the text keys, and the keys of the current box and the selection patches; these keys style the
-window only. The default export of `projection_svg`, `export_svg`, and the bundle keeps its output.
+The default display options keep the style of the classes alone. A set key that the figure cannot draw is an
+`InvalidInput` error that names the key, so the styled export never differs from the requested style without a
+signal. These keys are an `edgecolors` without `facecolors` and an `edgecolors` color that differs from the
+`facecolors` color (the figure draws each mark in one color), the text keys `axis_labels_options` and
+`legend_options` (the figure has fixed text sizes and colors), and the keys of the current box
+(`draggable_lines_color`, `draggable_line_options`) and of the selection patches (`patch_relative_width`,
+`patch_alpha`, `patch_options`). Reset such a key to its default to draw a styled projection of the configuration.
+The default export of `projection_svg`, `export_svg`, and the bundle keeps its output.
 `export_session` writes versioned JSON configuration and current evidence.
 The current portable session schema is version `5`. Other schemas are rejected.
 A stored session writes its observations once, in the session configuration; the projection record omits them

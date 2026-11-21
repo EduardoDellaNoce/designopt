@@ -1162,6 +1162,13 @@ triangle), model-rejected rows (plus signs), and valid rows (green dots). Marker
 guides extend the solution-box bounds, and the solution box is drawn on top. The legend names each drawn layer with
 its count of rows, then the guides and the box. `ProjectionStyle` sets `axes_labels`, `requirement_colors`,
 `requirement_labels`, `rejected_color`, `plot_intervals`, `plot_solution_box`, and the overrides `valid_options`,
-`bad_options`, `infeasible_options` (`MarkerOptions { color, shape, filled, size, label }`) and
-`interval_options`, `box_options` (`LineOptions { color, width, dash }`). `designopt_xray::projection_style` and
-`XRaySession::projection_svg_with_style` draw X-Ray projections with the colors and texts of the configuration.
+`bad_options`, `infeasible_options` (`MarkerOptions { color, shape, filled, size, area, edge_width, opacity,
+label }`) and `interval_options`, `box_options` (`LineOptions { color, width, dash, opacity }`). The marker records
+use the Matplotlib units of the layer defaults: `area` is the scatter size `s` in square points and replaces the
+density-scaled area, and `edge_width` is the outline width in points (a filled shape then draws an outline in its
+own color). An open shape or a stroke shape (plus, cross) with an `edge_width` of zero draws nothing, in the plot and
+in the legend key, as Matplotlib draws a mark without face color and line width; the legend text and the counts stay.
+The figure draws 100 pixels per inch, so one point is 100/72 pixels. `LineOptions::width` is in pixels.
+`opacity` lies in `[0, 1]` and also fades the legend key. `designopt_xray::projection_style` and
+`XRaySession::projection_svg_with_style` draw X-Ray projections with the colors, texts, and display options of the
+configuration.
