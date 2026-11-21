@@ -662,12 +662,14 @@ pub fn describe_geometry(
             "dynamic regions have no native geometry description".into(),
         ));
     }
-    let kind = match region {
-        Region::CornerRemoval(_) => GeometryDescriptionKind::Corner,
-        _ if box_description(region).is_some() => GeometryDescriptionKind::Box,
-        _ => GeometryDescriptionKind::Convex,
+    let endpoints = box_description(region);
+    let kind = match (endpoints, region) {
+        (Some(_), _) => GeometryDescriptionKind::Box,
+        (None, Region::CornerRemoval(_)) => GeometryDescriptionKind::Corner,
+        (None, _) => GeometryDescriptionKind::Convex,
     };
-    let boundary = match (box_description(region), region) {
+    // The steps and their order are those of `change_impl`, with the region in both roles.
+    let boundary = match (endpoints, region) {
         (Some(bounds), _) => rounded_box(region.bounds(), bounds, policy.precision_digits),
         (None, Region::CornerRemoval(corner)) => reject_membership_tolerance(region)
             .and_then(|()| corner_faces(corner, policy, &mut ComparisonWork::default())),
