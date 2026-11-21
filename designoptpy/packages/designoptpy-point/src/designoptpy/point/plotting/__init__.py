@@ -9,7 +9,7 @@ Each submodule holds one kind of view:
 - ``results``: result dashboards, a standalone objective contour, and Pareto fronts.
 - ``progress``: objective and constraint histories beside the recorded design path.
 - ``gradient``: gradient norms and vectors, search directions, and line searches.
-- ``bayesian``: surrogate predictions, uncertainty, and acquisition curves.
+- ``bayesian``: surrogate predictions, uncertainty, acquisition curves, and run histories.
 - ``population``: population movement and, through ``stages``, the decisions of each population
   algorithm.
 - ``animation``: frame sliders, image and animation export, and their options.
@@ -29,7 +29,7 @@ from .animation import (
     plot_create_gif_video_slider,
 )
 from .base import PlotOptions, PlotResult, ProgressStyleOptions, plot_constraint_boundaries_2d
-from .bayesian import plot_bayesian, plot_bayesian_progress_1d
+from .bayesian import plot_bayesian, plot_bayesian_history, plot_bayesian_progress_1d
 from .gradient import (
     plot_gradients,
     plot_line_search,
@@ -54,6 +54,7 @@ __all__ = [
     "SliderOptions",
     "animate_population",
     "plot_bayesian",
+    "plot_bayesian_history",
     "plot_bayesian_progress_1d",
     "plot_constraint_boundaries_2d",
     "plot_constraint_optimization_progress",

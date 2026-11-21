@@ -1,11 +1,13 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Draw Bayesian surrogate predictions, uncertainty, and acquisition curves.
+"""Draw Bayesian surrogate predictions, uncertainty, acquisition curves, and run histories.
 
-The functions require one design variable and saved predictive models.
+The surrogate and progress views require one design variable and saved predictive models.
 Prediction standard deviations set the displayed uncertainty intervals.
 Progress figures use the previous model for acquisition and the updated model for prediction.
+The history view draws only the retained scalar records of a run: it accepts any number of
+design variables, needs no model, and calls no objective.
 
 A surrogate is a model fitted to recorded observations.
 Acquisition is the score used to select the next evaluation.
@@ -14,22 +16,27 @@ Acquisition is the score used to select the next evaluation.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
+from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import as_float_array
+from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
+from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
+    AcquisitionFunction,
     BayesianIteration,
     SurrogateModel,
     expected_improvement,
+    probability_of_improvement,
 )
 from designoptpy.point.results import BayesianOptimizationResult
 
@@ -40,10 +47,20 @@ from .base import (
     _figure_context,
     _finalize_plot,
     _finish_owned_figure,
+    _iteration_axis,
     _legend_above,
+    _log_if_wide,
     _number,
     _target_axes,
 )
+
+type ObjectiveCurve = Literal["evaluate", "omit"] | ArrayLike
+"""Source of the objective curve of the Bayesian progress frames.
+
+``"evaluate"`` evaluates the problem objective once on the prediction grid. ``"omit"`` draws
+no objective curve. A finite real array of shape ``(n, 2)``, ``n >= 2``, supplies the curve:
+column 0 holds the designs and column 1 the objective values.
+"""
 
 _BAND_ALPHA = 0.2
 """Opacity of a prediction uncertainty band."""
@@ -217,13 +234,71 @@ def _saved_model(model: object) -> SurrogateModel:
     return cast(SurrogateModel, model)
 
 
+@dataclass(frozen=True, slots=True)
+class _AcquisitionText:
+    """Name, abbreviation, and numerically-zero test of the acquisition that a frame draws.
+
+    Attributes
+    ----------
+    name : str
+        Lowercase name, for example ``"expected improvement"``. The y label, the notes, the
+        panel title, and the line label of a frame are built from it.
+    abbreviation : str | None
+        Short name in the panel title, for example ``"EI"``; None for a supplied function.
+    zero_test : tuple[float, str] | None
+        Scale and scale name of the numerically-zero test: values at most
+        ``NUMERICALLY_ZERO_EI * scale`` count as zero. None: no test, because the scale of a
+        supplied function is not known.
+    """
+
+    name: str
+    abbreviation: str | None
+    zero_test: tuple[float, str] | None
+
+
+def _acquisition_text(
+    acquisition_function: AcquisitionFunction | None, objective_scale: float
+) -> _AcquisitionText:
+    """Return the texts and the zero test of the acquisition of a progress frame.
+
+    Parameters
+    ----------
+    acquisition_function : AcquisitionFunction | None
+        Acquisition of the run. None means :func:`expected_improvement`, the solver default.
+    objective_scale : float
+        Finite positive objective range of the zero test of expected improvement.
+
+    Returns
+    -------
+    _AcquisitionText
+        ``expected improvement`` (``EI``, zero test against the objective range) for None or
+        :func:`expected_improvement`; ``probability of improvement`` (``PI``, zero test against
+        1) for :func:`probability_of_improvement`; ``acquisition`` without an abbreviation and
+        without a zero test for any other callable.
+
+    Notes
+    -----
+    The function compares the callable with ``is``, as the solver does when it decides which
+    acquisitions are built in. A wrapper around a built-in function is therefore a supplied
+    function. Expected improvement is in objective units, so rounding noise is small compared
+    with the objective range. Probability of improvement lies in ``[0, 1]``, so its scale is 1.
+    """
+    if acquisition_function is None or acquisition_function is expected_improvement:
+        return _AcquisitionText("expected improvement", "EI", (objective_scale, "objective range"))
+    if acquisition_function is probability_of_improvement:
+        return _AcquisitionText("probability of improvement", "PI", (1.0, "scale"))
+    return _AcquisitionText("acquisition", None, None)
+
+
 def _bayesian_progress_frame(
-    grid: np.ndarray,
-    objective_values: np.ndarray,
+    grid: FloatArray,
+    objective_curve: tuple[FloatArray, str] | None,
     model: object,
     title: str,
+    acquisition: _AcquisitionText,
     *,
     with_acquisition: bool,
+    figure_options: Mapping[str, Any] | None,
 ) -> tuple[Figure, Axes, Axes]:
     """Draw the objective, surrogate mean, and uncertainty band of one frame.
 
@@ -232,20 +307,35 @@ def _bayesian_progress_frame(
     band ``mean +/- 1.96 * standard_deviation``, the central 95-percent interval of a Gaussian
     prediction, as in :func:`plot_bayesian`.
     It rejects a frame whose model does not retain prediction support.
+    It also rejects a frame with an infinite band edge, so no band disappears without an error.
+
+    Domain: the means and deviations are finite, so the band edges are finite when
+    ``|mean| + 1.96 * standard_deviation`` stays below the largest float64 (about 1.8e308).
+    Near that limit, 1.96 times a finite deviation overflows to an infinity. Matplotlib would
+    silently drop such an edge from the band. A finite band can still be too wide to draw:
+    the tick computation of Matplotlib overflows for a vertical axis span near the float64
+    limit. Matplotlib then raises its own ValueError when the figure is drawn.
 
     Parameters
     ----------
-    grid : np.ndarray
+    grid : FloatArray
         One-variable design grid, shape (n_points, 1).
-    objective_values : np.ndarray
-        Objective at the grid, shape (n_points,).
+    objective_curve : tuple[FloatArray, str] | None
+        Objective curve as design and objective columns, shape (n_curve, 2), drawn in row
+        order, and its legend label. None draws no objective curve.
     model : object
         Retained Gaussian-process model with a ``predict`` method.
     title : str
         Figure title.
+    acquisition : _AcquisitionText
+        Texts of the acquisition panel: its y label is the name with the last space replaced
+        by a line break.
     with_acquisition : bool
         True leaves the lower panel, on the same design axis, for the acquisition curve; False
         writes there that the initial designs have no acquisition.
+    figure_options : Mapping[str, Any] | None
+        Matplotlib figure properties applied with ``Figure.set`` right after the figure is
+        created, or None.
 
     Returns
     -------
@@ -256,21 +346,33 @@ def _bayesian_progress_frame(
     Raises
     ------
     ValueError
-        The result did not retain a model for this frame.
+        The result did not retain a model for this frame, or a band edge
+        ``mean +/- 1.96 * standard_deviation`` overflows to an infinity at a grid point.
     """
     prediction = _saved_model(model).predict(grid)
+    # The overflow is reported by the ValueError below, so NumPy does not warn about it.
+    with np.errstate(over="ignore"):
+        band_lower = prediction.mean - 1.96 * prediction.standard_deviation
+        band_upper = prediction.mean + 1.96 * prediction.standard_deviation
+    if not (np.all(np.isfinite(band_lower)) and np.all(np.isfinite(band_upper))):
+        raise ValueError(
+            "the 95 % band needs finite edges: mean +/- 1.96 standard deviations overflows at a "
+            "grid point; |mean| + 1.96 * standard_deviation must stay below about 1.8e308."
+        )
     # An iteration frame predicts with the model updated by that iteration's evaluation, while
-    # its expected improvement comes from the model before it.
+    # its acquisition comes from the model before it.
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
     # Every frame has the acquisition panel, so the layout stays the same from frame to frame.
     figure, (axis, acquisition_axis) = plt.subplots(
         2, 1, sharex=True, figsize=(6.4, 6.0), height_ratios=(3.0, 1.6)
     )
+    if figure_options is not None:
+        figure.set(**dict(figure_options))
     if not with_acquisition:
         acquisition_axis.text(
             0.5,
             0.5,
-            "expected improvement is not evaluated during initialization",
+            f"{acquisition.name} is not evaluated during initialization",
             transform=acquisition_axis.transAxes,
             ha="center",
             va="center",
@@ -281,21 +383,23 @@ def _bayesian_progress_frame(
         acquisition_axis.grid(False)
     axis.fill_between(
         grid[:, 0],
-        prediction.mean - 1.96 * prediction.standard_deviation,
-        prediction.mean + 1.96 * prediction.standard_deviation,
+        band_lower,
+        band_upper,
         color=item_color(0),
         alpha=_BAND_ALPHA,
         linewidth=0.0,
         label=r"95 % interval, mean $\pm 1.96\,\sigma$",
     )
-    axis.plot(
-        grid[:, 0],
-        objective_values,
-        "--",
-        color=NEUTRAL_COLOR,
-        linewidth=1.3,
-        label="objective (true)",
-    )
+    if objective_curve is not None:
+        curve, curve_label = objective_curve
+        axis.plot(
+            curve[:, 0],
+            curve[:, 1],
+            "--",
+            color=NEUTRAL_COLOR,
+            linewidth=1.3,
+            label=curve_label,
+        )
     axis.plot(
         grid[:, 0],
         prediction.mean,
@@ -307,15 +411,22 @@ def _bayesian_progress_frame(
     axis.set_xlim(float(np.min(grid)), float(np.max(grid)))
     axis.set_ylabel("objective")
     figure.suptitle(title)
-    acquisition_axis.set_ylabel("expected\nimprovement")
+    # "expected improvement" reads "expected" above "improvement".
+    acquisition_axis.set_ylabel("\n".join(acquisition.name.rsplit(" ", 1)))
     # Both y labels sit at one fixed distance from the spine, so they line up and do not move
     # between frames with and without tick labels.
     for labeled in (axis, acquisition_axis):
         labeled.yaxis.set_label_coords(-0.14, 0.5)
+    if not with_acquisition:
+        panel_title = "acquisition"
+    elif acquisition.abbreviation is None:
+        panel_title = "acquisition: supplied function of the previous model"
+    else:
+        panel_title = (
+            f"acquisition: {acquisition.name} ({acquisition.abbreviation}) of the previous model"
+        )
     acquisition_axis.set_title(
-        "acquisition: expected improvement (EI) of the previous model\ndotted line: selected design"
-        if with_acquisition
-        else "acquisition",
+        f"{panel_title}\ndotted line: selected design" if with_acquisition else panel_title,
         loc="left",
         fontsize=plt.rcParams["legend.fontsize"],
     )
@@ -323,11 +434,96 @@ def _bayesian_progress_frame(
     return figure, axis, acquisition_axis
 
 
+def _supplied_objective_curve(objective_curve: ObjectiveCurve) -> FloatArray | None:
+    """Validate the ``objective_curve`` choice and return a supplied curve.
+
+    Parameters
+    ----------
+    objective_curve : ObjectiveCurve
+        ``"evaluate"``, ``"omit"``, or an array-like curve.
+
+    Returns
+    -------
+    FloatArray | None
+        None for ``"evaluate"`` and ``"omit"``. For a supplied curve, a new float64 array of
+        shape ``(n, 2)``, ``n >= 2``, with finite entries: column 0 holds designs and column 1
+        objective values, in the row order of the input.
+
+    Raises
+    ------
+    ValueError
+        Another text, or an array that is not real numeric, not two columns wide, shorter
+        than two rows, or not finite. Boolean, complex, text, and object data are rejected.
+    """
+    message = (
+        "objective_curve must be 'evaluate', 'omit', or a finite array with two columns and "
+        "at least two rows."
+    )
+    if isinstance(objective_curve, str):
+        if objective_curve in ("evaluate", "omit"):
+            return None
+        raise ValueError(message)
+    try:
+        array = np.asarray(objective_curve)
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    # Kinds "i", "u", and "f": signed and unsigned integers and real floats.
+    if (
+        array.dtype.kind not in "iuf"
+        or array.ndim != 2
+        or array.shape[1] != 2
+        or array.shape[0] < 2
+    ):
+        raise ValueError(message)
+    curve = np.array(array, dtype=np.float64)
+    if not np.all(np.isfinite(curve)):
+        raise ValueError(message)
+    return curve
+
+
+def _acquisition_scores(values: object, count: int) -> FloatArray:
+    """Check the acquisition scores of a frame on the design grid.
+
+    Parameters
+    ----------
+    values : object
+        Return value of the acquisition function on the grid.
+    count : int
+        Number of grid points.
+
+    Returns
+    -------
+    FloatArray
+        The scores as a float64 vector of shape ``(count,)``, finite and nonnegative.
+
+    Raises
+    ------
+    ValueError
+        The values are not real numbers, not one per grid point, not finite, or negative.
+
+    Notes
+    -----
+    The solver requires the same of every acquisition: one finite nonnegative score per
+    design, so a larger score means a higher priority.
+    """
+    message = "acquisition_function must return one finite nonnegative value per grid point."
+    try:
+        scores = as_float_array(values, name="acquisition_function").reshape(-1)
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    if scores.size != count or not np.all(np.isfinite(scores)) or np.any(scores < 0.0):
+        raise ValueError(message)
+    return scores
+
+
 FRAME_LEFT = 0.18
 """Left edge of the panels of every progress frame, as a fraction of the figure width."""
 
 NUMERICALLY_ZERO_EI = 1e-12
-"""Expected improvement at most this fraction of the objective range counts as zero."""
+"""Acquisition at most this fraction of its zero-test scale counts as zero.
+
+The scale is the objective range for expected improvement and 1 for probability of improvement.
+"""
 
 
 @_close_new_figures_on_error
@@ -335,6 +531,10 @@ def plot_bayesian_progress_1d(
     result: BayesianOptimizationResult,
     *,
     number_evaluation_points: int = 1000,
+    max_evaluation_points: int = 1_000_000,
+    objective_curve: ObjectiveCurve = "evaluate",
+    acquisition_function: AcquisitionFunction | None = None,
+    figure_options: Mapping[str, Any] | None = None,
     save_folder: str | Path | None = None,
     close_figure_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
@@ -344,10 +544,12 @@ def plot_bayesian_progress_1d(
 ) -> tuple[PlotResult, ...]:
     """Plot saved one-variable Bayesian models before and after selected iterations.
 
-    The function draws objective values, prediction means, and one-standard-deviation limits.
+    The function draws objective values, prediction means, and the 95-percent band
+    ``mean +/- 1.96 * standard_deviation``.
     It shows previous and newly evaluated points separately. The record of an iteration that found
     no new candidate has no newly evaluated point, so its frame omits that series.
-    Each iteration also shows the previous model's expected improvement.
+    Each iteration also shows the acquisition of the previous model, by default its expected
+    improvement.
     The initial figure shows the initial data and its model.
 
     A surrogate is a model fitted to observations.
@@ -361,8 +563,33 @@ def plot_bayesian_progress_1d(
         surrogates and whose ``initial_surrogate`` is available.
     number_evaluation_points : int
         Number of grid samples used to draw every curve, at least two.
+    max_evaluation_points : int
+        Largest accepted ``number_evaluation_points``, a positive integer, default 1000000.
+        A larger grid raises ``ValueError`` before the grid exists and before any objective
+        or model call, so a mistyped size cannot start a long computation.
+    objective_curve : ObjectiveCurve
+        Source of the objective curve, default ``"evaluate"``. ``"evaluate"`` calls the
+        problem objective once with all grid rows and draws the result as
+        ``objective (true)``. ``"omit"`` draws no objective curve and calls nothing. A finite
+        real array of shape ``(n, 2)``, ``n >= 2``, is drawn in row order as
+        ``objective (supplied)`` (column 0 designs, column 1 objective values), and nothing is
+        called.
+    acquisition_function : AcquisitionFunction | None
+        Acquisition of the run, default None (:func:`expected_improvement`, the solver
+        default). Each iteration frame calls it once as
+        ``acquisition_function(grid, previous_surrogate, previous_best_value, exploration)``.
+        It must return one finite nonnegative value per grid point. The choice also sets the
+        texts of the acquisition panel: :func:`expected_improvement` is ``expected
+        improvement (EI)``, :func:`probability_of_improvement` is ``probability of improvement
+        (PI)``, and any other callable is ``acquisition`` of a ``supplied function``.
+    figure_options : Mapping[str, Any] | None
+        Matplotlib figure properties, applied with ``Figure.set(**figure_options)`` to every
+        created figure right after its creation, for example ``{"facecolor": "#eeeeee"}``.
+        None, the default, changes nothing.
     save_folder : str | Path | None
-        Folder receiving ``InitialData`` and ``Iteration-<n>`` images. An existing image with
+        Folder receiving ``InitialData`` and ``Iteration-<n>`` images. ``<n>`` is the iteration
+        number padded with zeros to the digits of the largest retained iteration number, so
+        the names sort in iteration order. An existing image with
         the same name is replaced. Each image renders into a temporary file first, so a failed
         image keeps its previous bytes; images written earlier in the call keep their new bytes.
     close_figure_after_saving : bool
@@ -381,22 +608,54 @@ def plot_bayesian_progress_1d(
     -------
     tuple[PlotResult, ...]
         Initial-data figure followed by selected iteration figures. Empty in
-        save-only mode (retain_figures=False). Expected improvement uses its
+        save-only mode (retain_figures=False). The acquisition uses its
         own labeled y-axis. frame_stride selects fewer iterations before plotting.
+
+    Raises
+    ------
+    TypeError
+        ``number_evaluation_points`` or ``max_evaluation_points`` is not an integer (a Boolean
+        is not), ``save_options`` or ``figure_options`` is not a mapping, or
+        ``acquisition_function`` is neither callable nor None.
+    ValueError
+        ``frame_stride`` is not a positive integer, ``retain_figures`` is False without
+        ``save_folder``, the problem has more than one design variable,
+        ``number_evaluation_points`` is below two or above ``max_evaluation_points``,
+        ``max_evaluation_points`` is below one, ``objective_curve`` is invalid, the objective
+        or the acquisition returns other than one finite value per grid point (the
+        acquisition also no negative value), a band edge ``mean +/- 1.96 *
+        standard_deviation`` overflows to an infinity (``|mean| + 1.96 * standard_deviation``
+        above about 1.8e308), or the result lacks the initial design, a model, or the
+        chronology evidence of a frame.
 
     Notes
     -----
-    Each frame shows the true objective (dark dashed line), the surrogate mean (blue line), its
-    one-standard-deviation band (light blue), earlier evaluated designs (dark circles), and the
+    Each frame shows the objective curve (dark dashed line), the surrogate mean (blue line), its
+    95-percent band (light blue), earlier evaluated designs (dark circles), and the
     newly evaluated design (yellow diamond). A lower panel on the same design axis shows the
-    expected improvement of the previous model, with a dotted line at the new design; the
+    acquisition of the previous model, with a dotted line at the new design; the
     initial frame keeps that panel empty with a note, so every frame has the same layout.
+    The band is the central 95-percent interval of a Gaussian prediction; it shows the
+    predictive spread of the model, not a calibrated probability. A band with an infinite edge
+    raises ``ValueError`` instead of disappearing from the frame. A finite band whose vertical
+    span nears the float64 limit fails in Matplotlib's tick computation with its own
+    ``ValueError``.
 
-    The function evaluates the objective once on the shared grid. The initial figure uses the
+    With ``objective_curve="evaluate"``, the function evaluates the objective once on the
+    shared grid. The initial figure uses the
     initial design of experiments and its saved model. Each selected iteration uses its updated
-    model for prediction. Expected improvement uses the previous model, previous best value, and
-    that iteration's exploration setting. A separate y-axis prevents acquisition values from being
-    interpreted as objective values. Frame stride reduces rendered iteration figures and always
+    model for prediction. The acquisition uses the previous model, previous best value, and
+    that iteration's exploration setting, because the previous model chose the new design.
+    The acquisition curve is truthful only when ``acquisition_function`` is the acquisition of
+    the run; the result does not record which function the run used.
+    A separate y-axis prevents acquisition values from being
+    interpreted as objective values. An acquisition whose largest value is at most
+    ``NUMERICALLY_ZERO_EI`` of its scale (expected improvement: the range of the drawn
+    objective curve, without a curve the range of the finite evaluated objectives, 1 when the
+    range is zero; probability of improvement: 1) is rounding noise; the panel then states
+    this instead of drawing the noise as a curve. A supplied acquisition has no such test.
+    Plot objective and acquisition evaluations are outside the solver counts.
+    Frame stride reduces rendered iteration figures and always
     includes the final retained iteration. Enable BayesianOptions.retain_surrogates to retain the
     prediction models required by these views. Keep iteration history when per-iteration views are
     needed; its stride and cap limit the available chronology. Retaining figures here controls
@@ -421,27 +680,52 @@ def plot_bayesian_progress_1d(
         raise ValueError("number_evaluation_points must be at least two.")
     if save_options is not None and not isinstance(save_options, Mapping):
         raise TypeError("save_options must be a mapping when supplied.")
+    grid_cap = validate_integer(max_evaluation_points, "max_evaluation_points", minimum=1)
+    supplied_curve = _supplied_objective_curve(objective_curve)
+    if acquisition_function is not None and not callable(acquisition_function):
+        raise TypeError("acquisition_function must be callable when supplied.")
+    if figure_options is not None and not isinstance(figure_options, Mapping):
+        raise TypeError("figure_options must be a mapping when supplied.")
+    # The cap is checked before the grid exists, so no allocation or call precedes it.
+    if number_evaluation_points > grid_cap:
+        raise ValueError("number_evaluation_points exceeds max_evaluation_points.")
     iterations = tuple(item for item in result.history if isinstance(item, BayesianIteration))
     grid = np.linspace(
         float(result.problem.bounds.lower[0]),
         float(result.problem.bounds.upper[0]),
         int(number_evaluation_points),
     ).reshape(-1, 1)
-    objective_values = as_float_array(result.problem.objective(grid), name="objective").reshape(-1)
-    if objective_values.size != grid.shape[0] or not np.all(np.isfinite(objective_values)):
-        raise ValueError("objective must return one finite scalar per evaluation point.")
+    evaluated = np.asarray(result.evaluated_points, dtype=np.float64)
+    objectives = np.asarray(result.evaluated_objectives, dtype=np.float64).reshape(-1)
+    curve: tuple[FloatArray, str] | None = None
+    if supplied_curve is not None:
+        curve = (supplied_curve, "objective (supplied)")
+    elif isinstance(objective_curve, str) and objective_curve == "evaluate":
+        objective_values = as_float_array(result.problem.objective(grid), name="objective").reshape(
+            -1
+        )
+        if objective_values.size != grid.shape[0] or not np.all(np.isfinite(objective_values)):
+            raise ValueError("objective must return one finite scalar per evaluation point.")
+        curve = (np.column_stack((grid[:, 0], objective_values)), "objective (true)")
     folder = None if save_folder is None else Path(save_folder)
     if folder is not None:
         folder.mkdir(parents=True, exist_ok=True)
     keyword_save_options = {} if save_options is None else dict(save_options)
-    digits = max(1, len(str(len(iterations))))
-    evaluated = np.asarray(result.evaluated_points, dtype=np.float64)
-    objectives = np.asarray(result.evaluated_objectives, dtype=np.float64).reshape(-1)
+    # The digits of the largest retained iteration number, so Iteration-005 sorts before
+    # Iteration-100 also in a sparse history.
+    digits = max(1, len(str(max((item.iteration for item in iterations), default=0))))
     if result.initial_points is None:
         raise ValueError("initial DOE evidence is unavailable.")
     offset = result.initial_points.shape[0]
     if offset < 1:
         raise ValueError("the result does not retain its initial design of experiments.")
+    # The zero test of expected improvement compares with the range of the drawn objective;
+    # without a curve, with the range of the observed objectives.
+    scale_source = objectives if curve is None else curve[0][:, 1]
+    finite_objective = scale_source[np.isfinite(scale_source)]
+    objective_scale = (float(np.ptp(finite_objective)) if finite_objective.size else 0.0) or 1.0
+    text = _acquisition_text(acquisition_function, objective_scale)
+    acquisition = expected_improvement if acquisition_function is None else acquisition_function
     plots: list[PlotResult] = []
 
     def finish(figure: Figure, axis: Axes, filename: str) -> None:
@@ -488,10 +772,12 @@ def plot_bayesian_progress_1d(
     with _figure_context(True):
         figure, axis, _ = _bayesian_progress_frame(
             grid,
-            objective_values,
+            curve,
             result.initial_surrogate,
             f"Bayesian optimization, initial data ({offset} designs)",
+            text,
             with_acquisition=False,
+            figure_options=figure_options,
         )
         axis.plot(
             evaluated[:offset, 0],
@@ -500,8 +786,6 @@ def plot_bayesian_progress_1d(
             **cast(dict[str, Any], _OLD_POINT),
         )
         finish(figure, axis, "InitialData.png")
-        finite_objective = objective_values[np.isfinite(objective_values)]
-        objective_scale = (float(np.ptp(finite_objective)) if finite_objective.size else 0.0) or 1.0
         for index, record in enumerate(iterations):
             if index % frame_stride and index != len(iterations) - 1:
                 continue
@@ -509,18 +793,23 @@ def plot_bayesian_progress_1d(
             if record.evaluation_offset is None or previous_best is None:
                 raise ValueError("acquisition chronology evidence is unavailable.")
             offset = record.evaluation_offset
-            improvement = expected_improvement(
-                grid,
-                _saved_model(record.previous_surrogate),
-                float(previous_best),
-                record.exploration,
+            scores = _acquisition_scores(
+                acquisition(
+                    grid,
+                    _saved_model(record.previous_surrogate),
+                    float(previous_best),
+                    record.exploration,
+                ),
+                grid.shape[0],
             )
             figure, axis, acquisition_axis = _bayesian_progress_frame(
                 grid,
-                objective_values,
+                curve,
                 record.surrogate,
                 f"Bayesian optimization, iteration {record.iteration}",
+                text,
                 with_acquisition=True,
+                figure_options=figure_options,
             )
             axis.plot(
                 evaluated[:offset, 0],
@@ -540,15 +829,17 @@ def plot_bayesian_progress_1d(
                     acquisition_axis.axvline(
                         float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0
                     )
-            top = float(np.max(improvement)) if improvement.size else 0.0
-            # An expected improvement far below the objective scale is rounding noise of the
-            # normal distribution tail; drawn to its own scale it would look like structure.
-            if top <= NUMERICALLY_ZERO_EI * objective_scale:
+            top = float(np.max(scores))
+            zero_test = text.zero_test
+            # An acquisition far below its scale is rounding noise of the normal distribution
+            # tail; drawn to its own scale it would look like structure.
+            if zero_test is not None and top <= NUMERICALLY_ZERO_EI * zero_test[0]:
+                scale, scale_label = zero_test
                 acquisition_axis.text(
                     0.5,
                     0.5,
-                    "expected improvement numerically zero on the whole grid\n"
-                    f"(largest {_number(top)}, objective range {_number(objective_scale)});\n"
+                    f"{text.name} numerically zero on the whole grid\n"
+                    f"(largest {_number(top)}, {scale_label} {_number(scale)});\n"
                     "the search still returns its candidate with the largest value",
                     transform=acquisition_axis.transAxes,
                     ha="center",
@@ -563,17 +854,18 @@ def plot_bayesian_progress_1d(
                 acquisition_axis.tick_params(left=False, labelleft=False)
             else:
                 acquisition_axis.fill_between(
-                    grid[:, 0], 0.0, improvement, color=item_color(3), alpha=0.18, linewidth=0.0
+                    grid[:, 0], 0.0, scores, color=item_color(3), alpha=0.18, linewidth=0.0
                 )
                 acquisition_axis.plot(
                     grid[:, 0],
-                    improvement,
+                    scores,
                     "-",
                     color=item_color(3),
                     linewidth=1.5,
-                    label="expected improvement (previous model)",
+                    label=f"{text.name} (previous model)",
                 )
-                acquisition_axis.set_ylim(0.0, 1.05 * top)
+                # A supplied acquisition without a zero test can be zero everywhere.
+                acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
                 # Tick labels in the number form of the figure, without an offset text.
                 acquisition_axis.yaxis.set_major_locator(MaxNLocator(3))
                 acquisition_axis.yaxis.set_major_formatter(
@@ -581,3 +873,159 @@ def plot_bayesian_progress_1d(
                 )
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
+
+
+def _with_gaps(iterations: FloatArray, values: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Insert a NaN point between neighbors that a history line must not join.
+
+    Parameters
+    ----------
+    iterations : FloatArray
+        Iteration numbers of the points, shape (n,), in record order.
+    values : FloatArray
+        Values of the points, shape (n,); NaN marks an unavailable value.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Line data with a ``(NaN, NaN)`` point between two neighbors whose iteration numbers
+        differ by other than one or of which one value is not finite. Every input point is
+        kept, in order.
+
+    Notes
+    -----
+    Matplotlib draws no line segment to or from a NaN point. A step line also draws its
+    horizontal part from a point to the x position of the next point, so the separator needs a
+    NaN x as well as a NaN y: then neither part is drawn. A point between two separators shows
+    as a marker without a line.
+    """
+    joined = (np.diff(iterations) == 1.0) & np.isfinite(values[:-1]) & np.isfinite(values[1:])
+    x: list[float] = []
+    y: list[float] = []
+    for index, (iteration, value) in enumerate(zip(iterations, values, strict=True)):
+        if index and not joined[index - 1]:
+            x.append(np.nan)
+            y.append(np.nan)
+        x.append(float(iteration))
+        y.append(float(value))
+    return np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+
+
+@_close_new_figures_on_error
+def plot_bayesian_history(
+    result: BayesianOptimizationResult,
+    *,
+    include_legend: bool = True,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Plot the best objective and the largest acquisition value of each retained iteration.
+
+    The function reads the ``BayesianIteration`` records of ``result.history`` in order. It
+    accepts any number of design variables, needs no retained model, and calls no objective.
+    The upper panel draws the best objective after each iteration as a blue step line with
+    circle markers: the initial value at iteration 0, then ``record.objective_value`` at
+    ``record.iteration``. It uses a logarithmic axis when the positive values span more than
+    two decades. The lower panel draws the largest acquisition value of each iteration,
+    ``max(record.predicted_improvement)``, as a purple line with circle markers, from 0
+    upward. A line joins two neighboring points only when their iteration numbers differ by
+    one and both values are finite. A record without candidates has no largest value (NaN),
+    and nothing is drawn for it. Without records, the lower panel states that no acquisition
+    iteration is retained.
+
+    Parameters
+    ----------
+    result : BayesianOptimizationResult
+        Bayesian result of any dimension. Only ``initial_objective_value``,
+        ``n_iterations``, and the scalar fields of the retained records are read.
+    include_legend : bool
+        Whether to add one legend above the panels, default True.
+    plot_options : PlotOptions | None
+        Grid, title, figure-size, save, and close controls. A folder ``save_path`` receives
+        ``bayesian_history.png``.
+
+    Returns
+    -------
+    PlotResult
+        Figure titled ``Bayesian optimization history, <k> of <n> iterations retained`` and
+        its two axes, best objective first. Both share the iteration axis.
+
+    Notes
+    -----
+    The best objective is the incumbent of the run after each iteration: the best observation,
+    feasible designs first. The largest acquisition value is the largest score of the round's
+    candidates under the run's acquisition, computed with the model before the round's
+    evaluations; scores are nonnegative by the solver contract. The solver can retain a sparse
+    history (``history_stride`` and ``history_limit``). A gap in the iteration numbers then
+    breaks the lines, so the plot does not claim values between retained records. The title
+    states how many of the completed iterations the result retains.
+    """
+    records = tuple(item for item in result.history if isinstance(item, BayesianIteration))
+    iterations = np.asarray([0, *(record.iteration for record in records)], dtype=np.float64)
+    best_objective = np.asarray(
+        [result.initial_objective_value, *(record.objective_value for record in records)],
+        dtype=np.float64,
+    )
+    largest_score = np.asarray(
+        [
+            float(np.max(record.predicted_improvement))
+            if np.size(record.predicted_improvement)
+            else np.nan
+            for record in records
+        ],
+        dtype=np.float64,
+    )
+    with _figure_context(True):
+        figure, (objective_axis, acquisition_axis) = plt.subplots(
+            2, 1, sharex=True, figsize=(6.4, 5.2)
+        )
+        (objective_line,) = objective_axis.plot(
+            *_with_gaps(iterations, best_objective),
+            "-o",
+            drawstyle="steps-post",
+            color=item_color(0),
+            linewidth=1.5,
+            markersize=4.0,
+            label="best objective",
+        )
+        _log_if_wide(objective_axis, best_objective)
+        objective_axis.set_ylabel("best objective")
+        (acquisition_line,) = acquisition_axis.plot(
+            *_with_gaps(iterations[1:], largest_score),
+            "-o",
+            color=item_color(3),
+            linewidth=1.5,
+            markersize=4.0,
+            label="largest acquisition value",
+        )
+        if not records:
+            acquisition_axis.text(
+                0.5,
+                0.5,
+                "no retained acquisition iteration",
+                transform=acquisition_axis.transAxes,
+                ha="center",
+                va="center",
+                color=NEUTRAL_COLOR,
+                fontsize=0.9 * plt.rcParams["font.size"],
+            )
+        acquisition_axis.set_ylim(bottom=0.0)
+        acquisition_axis.set_ylabel("largest\nacquisition")
+        acquisition_axis.set_title(
+            "largest acquisition value among the candidates of each iteration",
+            loc="left",
+            fontsize=plt.rcParams["legend.fontsize"],
+        )
+        _iteration_axis(acquisition_axis)
+        figure.align_ylabels((objective_axis, acquisition_axis))
+        figure.suptitle(
+            f"Bayesian optimization history, {len(records)} of {result.n_iterations} "
+            "iterations retained"
+        )
+        if include_legend:
+            _legend_above(objective_axis, [objective_line, acquisition_line])
+    _finish_owned_figure(figure)
+    return _finalize_plot(
+        PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),
+        plot_options,
+        "bayesian_history.png",
+    )

@@ -398,10 +398,13 @@ def plot_population_progress(
         columns (also one that ``number_of_rows`` implies) raises ``ValueError``.
     selected_pairs : Sequence[tuple[int, int]] | None
         Zero-based coordinate pairs ``(across, up)`` that an algorithm-stage figure shows, in
-        this order, instead of the first pairs. One pair gives the differential-evolution and
-        genetic-algorithm stages a two-by-two grid of large panels (stage order: left to right,
-        then top to bottom), a layout for reports and teaching. The generic view
-        (``stage="none"``) rejects it.
+        this order, instead of the first pairs. The sequence must be nonempty, and each pair
+        must hold two different coordinates in ``[0, dimension)``. Each coordinate must be an
+        ``int`` or a NumPy integer; a float such as ``0.7`` or a Boolean such as ``True``
+        raises ``ValueError``, so no other pair is drawn silently. Repeated pairs are kept.
+        One pair gives the differential-evolution and genetic-algorithm stages a two-by-two
+        grid of large panels (stage order: left to right, then top to bottom), a layout for
+        reports and teaching. The generic view (``stage="none"``) rejects it.
     column : {"full", "single"}
         Print width of an algorithm-stage figure. ``"full"`` (the default) sizes the figure
         for its panel grid, with 12-point text. ``"single"`` draws it 3.4 inches wide, the
