@@ -161,6 +161,21 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   (`int64`) that skip the header row. A row is invalid when a value is NaN or infinite, and complete when every design and
   measure value is finite. Before, a reader had to search the matrices for NaN to find the rows that complete-case fitting
   drops and the cells that caused it. The properties compute the lists from the matrices, which do not change.
+- OpenDocument spreadsheets (`.ods`): new `preflight_opendocument_worksheets`, `load_opendocument_workbook`,
+  `OpenDocumentWorkbook`, `OpenDocumentWorksheet`, and `OpenDocumentCell` in `designoptpy.core.io`, and
+  `read_workbook_model_data` reads an `.ods` path (the suffix in any letter case). The preflight reads the file once, checks
+  the ZIP members, the exact `mimetype`, the manifest (an encrypted package fails), and streams `content.xml` with
+  `defusedxml`: it counts every repeated row and cell position, applies the row, column, and cell limits per sheet and to
+  the sum of all sheet rectangles, bounds the cell and total text, and rejects a value beyond row 1,048,576 or column
+  16,384, which the parser would drop without an error. Only then does python-calamine parse the same bytes. Error results
+  read as error cells (type `"e"`), dates as date cells, and cell styles give background fills. Before, every workbook
+  reader accepted Office Open XML only. Limit: formulas are not recalculated; `.ots`, `.fods`, `.xls`, and `.xlsb` are not read.
+- The `io` and `all` extras install python-calamine 0.9.1 or later (below 1), the reader of OpenDocument spreadsheets. It
+  bundles calamine 0.37.0, the parser of DesignOptRs, so both implementations parse a file with the same code.
+- `WorksheetXMLInfo` has the field `error_coordinates` (default empty): the cells that hold an error result, from the XLSX
+  cell type `e` or the OpenDocument `calcext:value-type="error"`. The XLSX preflight fills it too.
+- `read_workbook_model_data` names a wrong sheet count with `workbooks must contain one or two sheets` (before: `Excel
+  workbooks ...`), because the reader also reads `.ods` files.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
@@ -187,7 +202,8 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   The functions format only the supplied figure or axes.
   A failed print export restores changed, readable, settable figure properties, including layout state.
   Tol palette tables keep each qualitative name beside its hexadecimal color value.
-- Optional extras: `io` (OpenPyXL and defusedxml for Excel workbooks), `colors` (cmocean palettes), and `all`.
+- Optional extras: `io` (OpenPyXL, python-calamine, and defusedxml for Excel and OpenDocument workbooks), `colors`
+  (cmocean palettes), and `all`.
 - Requirements: Python 3.12 to 3.14, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and Pillow.
 - Limits: the supported numeric domain is ordinary engineering magnitudes in double precision.
   Runge-Kutta integration uses the supplied time intervals without adaptive error control.

@@ -590,12 +590,14 @@ import numpy as np
 from designoptpy.core import measure_to_deficit
 from designoptpy.core.io import read_workbook_model_data
 from designoptpy.core.plotting import colormap_cmocean
-for dependency in ('openpyxl', 'defusedxml', 'cmocean'):
+for dependency in ('openpyxl', 'defusedxml', 'python_calamine', 'cmocean'):
     if importlib.util.find_spec(dependency) is not None:
         raise RuntimeError('base-install lane unexpectedly contains ' + dependency)
 deficit, _ = measure_to_deficit([[0.5]], [0.0], [1.0])
 assert np.all(deficit <= 0)
 callbacks = ((lambda: read_workbook_model_data('unused.xlsx', has_header=True),
+              'designoptpy-core[io]'),
+             (lambda: read_workbook_model_data('unused.ods', has_header=True),
               'designoptpy-core[io]'),
              (lambda: colormap_cmocean('thermal'), 'designoptpy-core[colors]'))
 for callback, token in callbacks:

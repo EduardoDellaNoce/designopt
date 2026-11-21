@@ -1293,8 +1293,25 @@ Two warnings report the effect of the limits. Both are `CaseLimitsWarning`, a `U
 
 A reduced study is cheaper and can give lower-quality regions than the declared settings.
 
-`read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
+`read_batch_cases(path, limits=..., delimiter=None)` reads cases from a delimited-text table or a workbook. The file suffix, compared without letter case, selects the reader:
+
+| Suffix | Reader | Delimiter when `delimiter` is `None` |
+| --- | --- | --- |
+| `.csv` | delimited text | comma |
+| `.tsv` | delimited text | tab |
+| `.txt`, `.dat` | delimited text | detected from the header line |
+| `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Office Open XML workbook, first worksheet | not applicable |
+| `.ods` | OpenDocument spreadsheet, first sheet in document order | not applicable |
+
+Any other suffix fails with a message that names the conversion of a `.xls` or `.xlsb` workbook to `.xlsx`.
+`.xltx` and `.xltm` are Excel templates in the archive format of `.xlsx` and `.xlsm`. Reading `.xlsm` and `.xltm` runs no macros.
 Workbook formats require the `io` extra.
+An explicit `delimiter`, one ASCII character other than a double quote, a line break, or NUL, replaces the suffix rule for every delimited-text suffix; with a workbook suffix it fails.
+Detection reads the header line, the text before the first line break, after a UTF-8 byte order mark. It counts tab, semicolon, comma, and vertical bar outside double-quoted text and takes the most frequent one; a tie selects the earlier one in that order.
+A header without any of them fails. A space is never a delimiter, because a matrix literal such as `[1 2]` holds spaces; use a tab instead.
+The header holds names only, so a comma inside a matrix literal of a data row cannot change the choice. DesignOptRs applies the same rule.
+Delimited text then follows the CSV rules: a double quote quotes a field, a doubled quote is one quote, and rows are rectangular.
+`batch_sso_stochastic_analysis` and `iter_batch_sso_stochastic_analysis` read a table path with the suffix rule. Call `read_batch_cases` first to pass an explicit `delimiter`.
 The table needs the exact headers `id` and `reference_id`; other columns name options.
 Headers must be unique and nonblank, and a workbook header must be a text cell. The `id` and `reference_id` cells are trimmed.
 A numeric identifier cell of a workbook gives the shortest decimal text that reads back to the same number, without an exponent: 12 gives `12` and 1e-7 gives `0.0000001`.
@@ -1853,12 +1870,20 @@ Their keys include `markersize`, the marker diameter in points, `markerfacecolor
 `axis_labels_options` takes `Text` keys, such as `fontsize`, `fontweight`, `fontfamily`, and `fontstyle`.
 `legend_options` takes `Axes.legend` keys, and `patch_options` takes `Patch` keys, such as `facecolor`, `edgecolor`, and `linewidth`.
 Matplotlib checks the keys when it draws, so an unknown key raises then. It also accepts its own short aliases, such as `lw`.
+DesignOptRs honors a portable subset of these keys; see its X-Ray README.
 `marker_colors_criterion` selects the violated requirement that colors each bad sample:
 
 - `"worst"` (default) selects the largest deficit.
 - `"random"` draws the requirement from a marker stream derived from the sampling generator; the samples do not depend on the criterion.
   The stream starts from a seed that is drawn from a copy of the generator before its first draw, so the generator does not advance, and the recorded `initial_rng_state` repeats the markers.
 - `None` computes with `"worst"`, and the application draws every bad sample in one color.
+
+`maximum_evaluation_batch_size` (default 10,000) bounds the rows of one evaluator call of a model projection.
+The keyword of the same name of `evaluate_projections` and `compute_projections` replaces it for one call; `None`, the default, uses the domain value.
+It is a positive integer: a Boolean raises `TypeError`, `2.0` becomes 2, and `2.5` or 0 raises `ValueError`.
+It is a work setting, not a computation input. The deficits of a row-independent evaluator do not depend on it, so a change keeps every retained result current.
+The result records the effective value in `evaluation_options`, so a change makes the next computation draw every pair again also with `reuse_unchanged_projections`.
+Tradeoff: fewer, larger calls need more memory per call.
 
 Each accepted change of a computation input increments the domain revision.
 A display-only quantity edit, such as a color or a violation text, keeps the revision.
@@ -1873,9 +1898,13 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 
 ### Workbook schema
 
-`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
-It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
+`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook, an `.xlsx` workbook or an `.ods` OpenDocument spreadsheet, and returns `(XRayDomain, XRaySession)`.
+The suffix decides the format, in any letter case; a path without a suffix gets `.xlsx`, and another suffix fails.
+It needs the `io` extra and no office program. Put column headers in the first row of each sheet.
 `input_limits` is the `designoptpy.core.InputLimits` object that every DesignOptPy reader uses; `None` selects its defaults.
+After the size and archive checks, and before it parses any sheet, the reader records the file identity in `XRayDomain.source_workbook`, a `SourceWorkbook` with the resolved `path`, `size_bytes`, `modified_utc` (UTC with nine fraction digits, such as `2000-02-29T12:34:56.123456700Z`, or `None` outside 1970 to 9999), and the `sha256` digest of the file bytes.
+This record is provenance: the recorded origin of the imported values. A path, a size, and a time do not identify content, so the digest identifies the bytes that the reader read.
+It is not a computation input, so it never makes a result stale. A domain that no workbook created has `None`.
 
 | Worksheet | Required columns |
 | --- | --- |
@@ -1901,8 +1930,8 @@ DesignOptRs writes this column, so an inactive quantity of a DesignOptRs workboo
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Each `Description` cell of Other Options holds the exact name of one option. The names are:
 
-- `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`;
-- `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler;
+- `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, `reuse_transposed_pair_samples`, and `maximum_evaluation_batch_size`;
+- `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler. Nonempty sampler options need `sampling_method`; a model projection without one raises `ValueError`;
 - the plot option groups above, `draggable_lines_color`, `patch_relative_width`, `patch_alpha`, `physical_lower`, and `physical_upper`;
 - `physical_feasibility_columns`, described below.
 
@@ -1911,8 +1940,9 @@ A repeated name raises `ValueError`. A row whose name is empty or holds only whi
 `evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
 Values use bounded literal parsing, which executes nothing. A blank value or `[]` sets nothing: the option keeps the value of the supplied `domain_configuration`, or the field default for a new domain.
 The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers. An Excel error cell in `Value` fails.
-The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
+The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `maximum_evaluation_batch_size`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
 A comma is always a decimal separator, so `1,000` is 1. Text that starts with `[` stays a literal matrix, in which a comma separates entries.
+`physical_lower` and `physical_upper` also accept a one-row or one-column matrix, such as `[-1 -2]`, one entry per physical measure column.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
 `optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
 Unset names keep the source defaults: the `BoxSsoOptions` defaults for a model, and reduced trimming passes with a 200-pass cap for stored samples. A cell value replaces these defaults, for example `[]` or `Inf` for no pass cap.
@@ -1927,9 +1957,9 @@ Passing `sample_data=` replaces the sheet and ignores the sheet's physical-colum
 
 Quantity colors use this precedence:
 
-1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored.
+1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored. The text `none` raises `ValueError`, because it would draw nothing. DesignOptRs rejects it with the same message.
 2. A packed Excel color in the optional `Color of points where violated background` column.
-3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
+3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order. An OpenDocument cell gives its background color: the `fo:background-color` of its cell style or of the nearest parent style that sets one. It has no theme or tint.
 4. Red when no usable color is available.
 
 The source checkout includes `designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx` as a complete example.
@@ -1976,6 +2006,7 @@ The domain option `batch_across_pairs` (default `False`) evaluates the samples o
 It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
+Its key `source_workbook` holds the four fields of the imported workbook identity, or `{"state": "unavailable"}`.
 
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
@@ -1988,6 +2019,18 @@ Each stored panel then writes only `projection_<index>_dimensions` and its zero-
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.
+
+`export_results_workbook` writes the same rows as an Excel workbook (`.xlsx`) and needs the `io` extra.
+Its sheet `Results` adds three leading columns: `projection` (the zero-based panel index), `x_variable`, and `y_variable` (the names of the panel axes).
+The other columns are those of the CSV table, and the uniqueness suffix of repeated headings covers the three leading columns too.
+After 1,048,575 data rows, the rows continue on `Results 2`, `Results 3`, and so on, each with the header row; no row limit rejects the export.
+The last sheet `Columns` describes every `Results` column: `column` (the written heading), `kind` (`projection`, `axis`, `design`, `measure`, `deficit`, or `label`), `source` (the name before the suffix), `index` (the zero-based variable or quantity index), and `unit`.
+A finite number is a numeric cell. An infinity or NaN is the text `inf`, `-inf`, or `nan`, because an XLSX numeric cell cannot hold it; an unavailable value is a blank cell.
+Names and units get the apostrophe rule of the CSV table, which OpenPyXL also needs: it would write a text that starts with `=` as a formula.
+Every name and unit is an explicit text cell, so a name such as `#N/A` that equals an Excel error value stays text.
+A name or unit with a control character other than tab, line feed, or carriage return fails before anything is written, and so does a table wider than 16,384 columns.
+So does a name or unit with more than 32,767 characters after the apostrophe rule, the length limit of an XLSX text cell; OpenPyXL would cut it silently.
+Writing takes about 0.2 ms per row with OpenPyXL, about 20 times the CSV table. The X-Ray window keeps writing `results.csv`.
 
 ### Resource limits and trust
 
@@ -2017,8 +2060,10 @@ The plan of a computed result also records the numeric array layout of the evalu
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
 The in-process worker cannot stop a running evaluator.
 
-The workbook reader opens files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
-It parses theme XML with `defusedxml`. These checks bound what the parser reads; they do not sandbox code.
+The workbook reader opens `.xlsx` files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
+It parses theme XML with `defusedxml`. An `.ods` file passes the OpenDocument preflight of `designoptpy.core.io` before python-calamine parses it.
+That preflight checks every sheet, also a `Stored Samples` sheet that `sample_data` replaces, because the parser builds every sheet when it opens the file.
+These checks bound what the parser reads; they do not sandbox code.
 An evaluator is ordinary Python code that runs with the permissions of the current process. Use trusted workbooks and evaluator modules.
 
 ## Supported numeric domain

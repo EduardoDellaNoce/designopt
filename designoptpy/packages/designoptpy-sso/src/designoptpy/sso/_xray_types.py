@@ -9,7 +9,8 @@ request before any array is allocated. The admission rule of model projection wo
 total sample count, pairs times samples per pair, at most 2,000,000. Stored observations
 need no sampling or evaluator work and bypass this cap. The projection
 request applies it. ``XRayResourceLimits`` bounds the background-job time and the
-structure of an untrusted workbook.
+structure of an untrusted workbook. ``SourceWorkbook`` records the path, size, modification
+time, and digest of an imported workbook file.
 
 Notes
 -----
@@ -21,6 +22,7 @@ available memory raises ``MemoryError``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from numbers import Real
@@ -576,7 +578,7 @@ class XRayResourceLimits:
         Deadline of one application background job. The job stops at its next
         cooperative check after the deadline.
     maximum_sheets : int, default=16
-        Worksheets of one .xlsx workbook.
+        Worksheets of one .xlsx or .ods workbook.
     maximum_theme_bytes : int, default=1_048_576
         Workbook theme bytes passed to the defensive Extensible Markup Language (XML)
         parser (1 MiB).
@@ -634,3 +636,96 @@ class XRayResourceLimits:
                     raise TypeError(f"{item.name} must be a positive integer")
                 if int(value) <= 0:
                     raise ValueError(f"{item.name} must be a positive integer")
+
+
+# UTC modification time with exact nanoseconds, as ``SourceWorkbook.modified_utc`` writes it.
+_MODIFIED_UTC_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z", re.ASCII)
+# A SHA-256 digest as 64 lowercase hexadecimal digits.
+_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceWorkbook:
+    """Record the identity of the workbook file that a domain was read from.
+
+    The workbook reader creates this record after the file-size check and before it parses
+    any sheet. The record names the file, its size, its modification time, and a digest of
+    its bytes. The domain keeps it as provenance: the recorded origin of the imported values.
+
+    Attributes
+    ----------
+    path : str
+        Absolute path of the workbook as read, from ``Path.resolve()``. Nonempty text.
+    size_bytes : int
+        File size in bytes from the file metadata. A nonnegative integer.
+    modified_utc : str | None
+        Modification time in Coordinated Universal Time (UTC) as
+        ``YYYY-MM-DDTHH:MM:SS.fffffffffZ``, with nine fraction digits (exact nanoseconds).
+        ``None`` when the time lies before 1970-01-01, after 9999-12-31T23:59:59.999999999Z,
+        or is unavailable.
+    sha256 : str
+        SHA-256 digest of the file bytes as 64 lowercase hexadecimal digits.
+
+    Raises
+    ------
+    TypeError
+        If a field has the wrong kind: ``path`` or ``sha256`` is not text, ``size_bytes`` is
+        a Boolean or not an integer, or ``modified_utc`` is neither text nor ``None``.
+    ValueError
+        If ``path`` is empty, ``size_bytes`` is negative, ``modified_utc`` does not follow
+        the time format, or ``sha256`` is not 64 lowercase hexadecimal digits.
+
+    Notes
+    -----
+    A path, a size, and a time do not identify content: a copy, a rename, or an edit with a
+    preserved time changes them independently of the values. The digest identifies the bytes
+    that the reader read. The record describes the file when the reader opened it; a file
+    that changes during the read is not detected. The time uses the proleptic Gregorian
+    calendar without leap seconds. Its upper bound is the last instant that Python
+    ``datetime`` can represent, so DesignOptRs gives ``None`` for the same files.
+
+    The record is not a computation input. It never makes a result stale, and a later edit of
+    the domain records keeps it, because it describes the import, not the current state.
+    """
+
+    path: str
+    size_bytes: int
+    modified_utc: str | None
+    sha256: str
+
+    def __post_init__(self) -> None:
+        """Check the kind and the value of every field.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        TypeError
+            If a field has the wrong kind.
+        ValueError
+            If a field value lies outside its documented domain.
+        """
+        if not isinstance(self.path, str):
+            raise TypeError("source workbook path must be text")
+        if not self.path:
+            raise ValueError("source workbook path must not be empty")
+        if isinstance(self.size_bytes, bool) or not isinstance(self.size_bytes, int):
+            raise TypeError("source workbook size_bytes must be an integer")
+        if self.size_bytes < 0:
+            raise ValueError("source workbook size_bytes must be nonnegative")
+        if self.modified_utc is not None:
+            if not isinstance(self.modified_utc, str):
+                raise TypeError("source workbook modified_utc must be text or None")
+            if _MODIFIED_UTC_PATTERN.fullmatch(self.modified_utc) is None:
+                raise ValueError(
+                    "source workbook modified_utc must have the form YYYY-MM-DDTHH:MM:SS.fffffffffZ"
+                )
+        if not isinstance(self.sha256, str):
+            raise TypeError("source workbook sha256 must be text")
+        if _SHA256_PATTERN.fullmatch(self.sha256) is None:
+            raise ValueError("source workbook sha256 must be 64 lowercase hexadecimal digits")

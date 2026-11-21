@@ -379,6 +379,58 @@
 - `XRaySession.evaluate_projections`, `XRaySession.compute_projections`, and `XRayDomain.plan_workload` accept an explicit `pairs` list, such as every ordered pair of a matrix view. The list leaves `desired_pairs` and the freshness of results unchanged. New `XRaySession.restore_projection_result` shows an earlier projection result again, current or not, and `XRaySession.rearranged_result` arranges a result for other pairs without new samples; a missing pair takes the transposed projection of its pair when the option above is on.
 - Box X-Ray result freshness compares input values only. `XRayDomain.configuration_snapshot` no longer holds the revision counter, and `XRaySession.is_current` no longer compares it. Before, an edit followed by its reverse, such as a bound changed and set back, left the projections and the optimization result stale although every input matched again, so the X-Ray window still reported changed inputs and a save refused. Every assignment that increments the revision also changes a value of the snapshot, so a real change is still detected. A background result whose domain changed while it ran is still discarded by its recorded revision.
 - New `XRaySession.projection_rows_current()` reports whether each retained projection row still holds its current values. It compares every declared input except the design-space and solution-box bounds, because a bound decides only where samples are drawn. The X-Ray window uses it to keep sample selection available after a bound edit.
+- New Box X-Ray domain option `maximum_evaluation_batch_size` (default 10,000; the workbook Other Options row uses the same
+  name and reads a decimal comma). It bounds the rows of one evaluator call of a model projection.
+  `XRaySession.evaluate_projections` and `compute_projections` now default the keyword of the same name to `None`, which uses
+  the domain value; an integer still replaces it for one call. Before, only the keyword set the size, so the X-Ray window and
+  a workbook always used 10,000. The option is a work setting, not a computation input, so a change keeps every retained
+  result current. `evaluation_options` records the effective value, so `reuse_unchanged_projections` copies no pair after a
+  change. Tradeoff: fewer, larger calls need more memory per call.
+- New `SourceWorkbook` record (in `designoptpy.sso.xray`) and `XRayDomain.source_workbook`. `parse_xray_workbook` records
+  the resolved path, the size in bytes, the modification time in UTC with nine fraction digits, and the SHA-256 digest of
+  the file bytes, after the size check and before any sheet is parsed. `session_record()` writes it as the key
+  `source_workbook` (schema `designoptpy.xray.session.v3`, an added key), so NPZ archives carry it too. The record is
+  provenance, not a computation input, so it never makes a result stale. Before, a session did not record which file
+  its values came from.
+- Result-signal change: an X-Ray workbook whose `Color of points where violated` cell holds the text `none`, in any ASCII
+  letter case, now raises `ValueError("the color 'none' draws nothing; choose a visible color")` when it is read. Before, the
+  Matplotlib conversion turned `none` into black, so the request for no color drew black violation markers. DesignOptRs
+  rejects the text with the same message. The plot option keys, such as `facecolors`, keep `none` as "no paint".
+- Result-signal change: a projection that draws samples with nonempty `sampling_options` and no `sampling_method` now raises
+  `ValueError("sampling_options requires sampling_method")` before the first draw and before any evaluator call. The rule
+  holds in `projection_samples`, so X-Ray model projections, cross-pair batching, `evaluate_selective_projection`, and
+  `plot_selective_projection` all apply it. Before, the uniform default draw ignored the options without a report.
+  `XRayDomain.configure(sampling_options=...)` and a workbook `sampling_options` row still read without a sampler, so the
+  two fields can be set in any order; stored-observation projections and supplied `design_samples` draw nothing and do
+  not check. DesignOptRs rejects such options at configuration validation.
+- The X-Ray workbook rows `physical_lower` and `physical_upper` accept a one-row or one-column matrix, such as `[-1 -2]` or
+  `[0;0]`, one limit per physical measure column. Before, the literal parser gave a `(1, 2)` matrix, and the domain rejected
+  it with `physical_lower must be a real scalar or vector without NaN`, so the documented vector form could not be read
+  from a workbook. `XRayDomain.configure` keeps its rule: a two-dimensional value still raises there.
+- `parse_xray_workbook` and `read_batch_cases` read OpenDocument spreadsheets (`.ods`, the suffix in any letter case)
+  without an office program, through the OpenDocument reader of `designoptpy.core.io`. Its preflight checks every sheet
+  before python-calamine parses the file, because the parser builds every sheet at once; so a `Stored Samples` sheet that
+  `sample_data` replaces, or a second sheet of a batch table, is checked too. An OpenDocument color cell gives its
+  background fill (the cell style or its nearest parent style that sets `fo:background-color`), and an error result
+  (`calcext:value-type="error"`) fails as an Excel error cell does. A suffix other than `.xlsx` or `.ods` now raises
+  `Box X-Ray input must be an .xlsx or .ods workbook`. `XRayResourceLimits.maximum_sheets` applies to `.ods` workbooks too.
+- `read_batch_cases` reads tab-separated `.tsv` tables, `.txt` and `.dat` tables with a delimiter detected from the header
+  line (tab, semicolon, comma, or vertical bar, counted outside double quotes; a tie selects the earlier one), and the
+  Excel templates `.xltx` and `.xltm`, beside `.csv`, `.xlsx`, `.xlsm`, and `.ods`. The new keyword `delimiter` (one
+  ASCII character, default `None`) replaces the suffix rule of every delimited-text suffix, for example `";"` for a
+  semicolon `.csv` file; with a workbook suffix it raises `ValueError`. A `.csv` file keeps the comma. Another suffix now
+  raises `batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks (.xlsx, .xlsm, .xltx, .xltm, .ods);
+  save a .xls or .xlsb workbook as .xlsx`; before, the message was `batch tables must be CSV, XLSX, or XLSM files`, and a
+  `.tsv`, `.txt`, or `.dat` table was rejected. Limit: a space is never a delimiter, and `.xls` and `.xlsb` stay rejected.
+- New `XRaySession.export_results_workbook(filename, *, current=None)` writes the rows of the current projections as an
+  Excel workbook: sheet `Results` with the leading columns `projection`, `x_variable`, and `y_variable` and then the
+  columns of the CSV table, continuation sheets `Results 2`, ... after 1,048,575 data rows, and a last sheet `Columns`
+  with the kind, source name, index, and unit of every column. Nonfinite numbers are the texts `inf`, `-inf`, and `nan`.
+  Names and units are explicit text cells, also a name such as `#N/A`. A name or unit with more than 32,767 characters
+  after the apostrophe rule raises `ValueError` before anything is written, because an XLSX text cell cannot hold it.
+  It has the freshness, destination, and staging rules of `export_results_table`, and it needs the `io` extra. Before,
+  sessions exported their rows as CSV only. Tradeoff: writing takes about 20 times as long as the CSV table (about
+  0.2 ms per row with OpenPyXL).
 - Component trimming and leanness reject a rank-deficient hull trial instead of recording unavailable geometry. A trial is rank-deficient when the rows that its hull fit needs (the new inside rows of a mixed-label update, or the merged inside evidence) have at most `d` rows or a numerical affine rank below `d`, with the existing rank test of `ConvexHullRegion.apply_trimming`. Such a trial region is lower-dimensional, with zero measure: the geometry is well defined, but a hull region cannot represent it, so it can never be the best proposal. Before, the trial was dropped and recorded as `arithmetic-unavailable`, which made the search incomplete and the run end `geometry-unavailable`; that label was false. Now the search skips the proposal and counts it, and it stays complete when every other trial is available. The new counts are `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, and `ComponentIterationRecord.leanness_rank_deficient_trials`; the last record also counts the final leanness. A repeated trial in an anchored pass counts again, as `shortcut_trials` does. `apply_trimming` raises the new `RankDeficientEvidenceError` (in `designoptpy.sso.regions.base`), a subclass of `TrimmingGeometryUnavailableError`, so other callers keep their behavior: evidence refresh, the update of a selected proposal, and a direct `apply_trimming` call still raise or record unavailable geometry. Real fit failures on full-rank evidence (Qhull, `hull-consistency`, facet coefficients outside the floating-point range, an unavailable measure) stay unavailable. `component_trimming_leanness` no longer raises for a rank-deficient proposal. With `fast_trial_membership=True`, the single-fit shortcut now also applies the rank test of the full trial to the new inside rows with their repeats; before, it could give a membership to a trial that the full trial rejects, because repeated rows raise the rank tolerance. With exact trials (the default), a trial that the old rank test rejected is still not ranked, so the regions of ordinary runs do not change; the seeded benchmark runs below gave identical regions. Near the floating-point range the rank test now decides differently: rows that the old test called rank-deficient only because its arithmetic overflowed, such as `0` and `8e307` on `[0, 1e308]`, are now fitted and can be selected, or they report unavailable geometry. With `fast_trial_membership=True`, the single-fit shortcut now leaves such a trial to the full trial, which rejects it, so another proposal can be selected and regions can change. The rank test reports unavailable geometry (`arithmetic-unavailable`), not rank deficiency, when a scaled offset or a singular value overflows, for example for ten rows at `1e308`; for one variable it compares the smallest and the largest value, which cannot overflow, as the DesignOptRs hull does. Seeded runs that ended `geometry-unavailable` only through such trials now continue; with fixed iterations they report the same regions and measures. Runs with convergence checks can now converge where the incomplete search blocked convergence. On a reconstruction of `component_hull_4d` (seeds 0-4), the `arithmetic-unavailable` evidence of seeds 0, 3, and 4 is gone, with 8, 3, and 1 rejected trials and identical final measures.
 - `PlanarRegion.sampling_box` no longer raises `ValueError: unit_samples must have box width and lie in [0, 1]` after
   plane-direction growth. Growth moves each stored coordinate optimum to the grown envelope face only up to rounding, so a

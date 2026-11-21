@@ -1,32 +1,45 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check input limits, bounded Excel Open XML (XLSX) workbook reading, and model data records.
+"""Check input limits, bounded workbook reading, and model data records.
 
-A workbook is a ZIP archive of Extensible Markup Language (XML) members. The reader checks
-the archive and the worksheet XML against ``InputLimits`` before it loads cells. Tiny real
-workbooks and rewritten XML members supply the controlled inputs.
+A workbook is a ZIP archive of Extensible Markup Language (XML) members: an Excel Open XML
+workbook (XLSX) or an OpenDocument spreadsheet (``.ods``). The readers check the archive and
+the worksheet XML against ``InputLimits`` before they load cells. Tiny real workbooks,
+hand-written OpenDocument archives, and rewritten XML members supply the controlled inputs.
 """
 
 from __future__ import annotations
 
 import warnings
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import openpyxl
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from opendocument_fixtures import (
+    DEFAULT_MANIFEST,
+    MEDIA_TYPE,
+    NAMESPACES,
+    content_text,
+    manifest_text,
+    write_opendocument,
+)
 
 from designoptpy.core import InputLimits
 from designoptpy.core.io import (
+    OpenDocumentCell,
     WorkbookModelData,
     iter_bounded_worksheet_rows,
+    load_opendocument_workbook,
+    preflight_opendocument_worksheets,
     preflight_workbook_worksheets,
     read_workbook_model_data,
     validate_workbook_archive,
@@ -1484,3 +1497,668 @@ def test_noncallable_loader_is_rejected_before_workbook_access(tmp_path: Path) -
     """
     with pytest.raises(TypeError, match="workbook_loader"):
         read_workbook_model_data(tmp_path / "absent.xlsx", has_header=True, workbook_loader=3)  # type: ignore[arg-type]
+
+
+# --- OpenDocument spreadsheets (.ods) -------------------------------------------------------
+#
+# Each case holds the member texts of one archive. A cell expectation is ("empty",),
+# ("number", value), ("text", value), ("bool", value), ("date-time",), or ("error", value),
+# the cell kinds of the reference vector G332-opendocument-cells.json.
+
+type _ExpectedCell = tuple[str] | tuple[str, object]
+
+_STRING = 'office:value-type="string"'
+
+
+def _text_cell(text: str, attributes: str = "") -> str:
+    """Return a text cell element with one paragraph.
+
+    Parameters
+    ----------
+    text : str
+        Paragraph text without markup.
+    attributes : str, default=""
+        Further cell attributes, such as a style name.
+
+    Returns
+    -------
+    str
+        ``table:table-cell`` element text.
+    """
+    return f"<table:table-cell {_STRING} {attributes}><text:p>{text}</text:p></table:table-cell>"
+
+
+def _number_cell(value: str, attributes: str = "") -> str:
+    """Return a float cell element.
+
+    Parameters
+    ----------
+    value : str
+        Decimal text of ``office:value``.
+    attributes : str, default=""
+        Further cell attributes, such as a repeat count.
+
+    Returns
+    -------
+    str
+        ``table:table-cell`` element text.
+    """
+    return f'<table:table-cell office:value-type="float" office:value="{value}" {attributes}/>'
+
+
+def _row(*cells: str, attributes: str = "") -> str:
+    """Return a row element of cell elements without white space between them.
+
+    Parameters
+    ----------
+    *cells : str
+        Cell element texts.
+    attributes : str, default=""
+        Row attributes, such as a repeat count.
+
+    Returns
+    -------
+    str
+        ``table:table-row`` element text.
+    """
+    return f"<table:table-row {attributes}>{''.join(cells)}</table:table-row>"
+
+
+def _sheet(name: str, *rows: str) -> str:
+    """Return a named ``table:table`` element.
+
+    Parameters
+    ----------
+    name : str
+        Sheet name.
+    *rows : str
+        Row element texts.
+
+    Returns
+    -------
+    str
+        ``table:table`` element text.
+    """
+    return f'<table:table table:name="{name}">{"".join(rows)}</table:table>'
+
+
+_BLANK = "<table:table-cell/>"
+_VALUES_CONTENT = content_text(
+    _sheet(
+        "Values",
+        _row(_BLANK),
+        _row(
+            _BLANK,
+            *(
+                _text_cell(name)
+                for name in ("name", "number", "check", "saved", "pending", "noted")
+            ),
+        ),
+        _row(
+            _BLANK,
+            f'<table:table-cell {_STRING}><text:p>a<text:s text:c="3"/>b</text:p>'
+            "<text:p>c</text:p></table:table-cell>",
+            _number_cell("1.5"),
+            f'<table:table-cell {_STRING} office:string-value="#DIV/0!" '
+            'calcext:value-type="error"><text:p>#DIV/0!</text:p></table:table-cell>',
+            '<table:table-cell table:formula="of:=1+1" office:value-type="float" '
+            'office:value="2"/>',
+            '<table:table-cell table:formula="of:=[.C3]*2"/>',
+            '<table:table-cell office:value-type="float" office:value="7"><office:annotation>'
+            "<text:p>note</text:p></office:annotation><text:p>7</text:p></table:table-cell>",
+        ),
+        _row(
+            _BLANK,
+            '<table:table-cell office:value-type="percentage" office:value="0.25"/>',
+            '<table:table-cell office:value-type="currency" office:value="3.5"/>',
+            _number_cell("100"),
+            '<table:table-cell office:value-type="boolean" office:boolean-value="true"/>',
+            '<table:table-cell office:value-type="date" office:date-value="2020-01-02"/>',
+            '<table:table-cell office:value-type="time" office:time-value="PT01H02M03S"/>',
+        ),
+        _row(
+            _BLANK,
+            f"<table:table-cell {_STRING}/>",
+            "<table:covered-table-cell/>",
+            _number_cell("9"),
+        ),
+        _row(
+            _BLANK,
+            _number_cell("4", 'table:number-columns-repeated="2"'),
+            attributes='table:number-rows-repeated="2"',
+        ),
+        _row('<table:table-cell table:style-name="ce1" table:number-columns-repeated="1000"/>'),
+        _row(
+            '<table:table-cell table:style-name="ce1"/>',
+            attributes='table:number-rows-repeated="1000000"',
+        ),
+    )
+)
+_E: _ExpectedCell = ("empty",)
+_VALUES_ROWS: tuple[tuple[_ExpectedCell, ...], ...] = (
+    (_E,) * 7,
+    (_E, *(("text", name) for name in ("name", "number", "check", "saved", "pending", "noted"))),
+    (
+        _E,
+        ("text", "a   b\nc"),
+        ("number", 1.5),
+        ("error", "#DIV/0!"),
+        ("number", 2.0),
+        _E,
+        ("number", 7.0),
+    ),
+    (
+        _E,
+        ("number", 0.25),
+        ("number", 3.5),
+        ("number", 100.0),
+        ("bool", True),
+        ("date-time",),
+        ("date-time",),
+    ),
+    (_E, _E, _E, ("number", 9.0), _E, _E, _E),
+    (_E, ("number", 4.0), ("number", 4.0), _E, _E, _E, _E),
+    (_E, ("number", 4.0), ("number", 4.0), _E, _E, _E, _E),
+)
+_STYLES_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?><office:document-styles '
+    f"{NAMESPACES}><office:styles>"
+    '<style:style style:name="Bad" style:family="table-cell">'
+    '<style:table-cell-properties fo:background-color="#EE6677"/></style:style>'
+    "</office:styles></office:document-styles>"
+)
+_FILL_STYLES = (
+    '<style:style style:name="ce1" style:family="table-cell">'
+    '<style:table-cell-properties fo:background-color="#4477aa"/></style:style>'
+    '<style:style style:name="ce2" style:family="table-cell" style:parent-style-name="Bad"/>'
+    '<style:style style:name="ce3" style:family="table-cell">'
+    '<style:table-cell-properties fo:background-color="transparent"/></style:style>'
+    '<style:style style:name="ce4" style:family="table-cell" style:parent-style-name="ce5"/>'
+    '<style:style style:name="ce5" style:family="table-cell" style:parent-style-name="ce4"/>'
+    '<style:style style:name="ce6" style:family="table-cell" style:parent-style-name="Missing"/>'
+)
+_FILLS_CONTENT = content_text(
+    _sheet(
+        "Colors",
+        _row(
+            *(
+                _text_cell(text, f'table:style-name="{style}"')
+                for text, style in (
+                    ("a", "ce1"),
+                    ("b", "ce2"),
+                    ("c", "ce3"),
+                    ("d", "ce4"),
+                    ("e", "ce6"),
+                )
+            ),
+            '<table:table-cell table:style-name="ce2"/>',
+        ),
+        _row(
+            '<table:table-cell table:number-columns-repeated="5"/>',
+            _text_cell("f"),
+            '<table:table-cell table:style-name="ce1"/>',
+        ),
+    ),
+    automatic_styles=_FILL_STYLES,
+)
+
+
+@dataclass(frozen=True)
+class _SheetCells:
+    """Expected preflight record and parser grid of one OpenDocument sheet.
+
+    Attributes
+    ----------
+    name : str
+        Sheet name.
+    maximum_row, maximum_column : int
+        Preflight extent.
+    formula_coordinates, uncached_formula_coordinates, error_coordinates : tuple[str, ...]
+        A1 coordinates of the formula, uncached formula, and error cells.
+    rows : tuple[tuple[_ExpectedCell, ...], ...]
+        Parser grid from cell A1.
+    fills : Mapping[str, str]
+        ``#rrggbb`` fill of each filled cell of the grid, keyed by its A1 coordinate.
+    """
+
+    name: str
+    maximum_row: int
+    maximum_column: int
+    formula_coordinates: tuple[str, ...]
+    uncached_formula_coordinates: tuple[str, ...]
+    error_coordinates: tuple[str, ...]
+    rows: tuple[tuple[_ExpectedCell, ...], ...]
+    fills: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _OpenDocumentCase:
+    """One archive of the OpenDocument cell vector and its expected outcome.
+
+    Attributes
+    ----------
+    name : str
+        Case name of the reference vector.
+    content_xml : str
+        Text of ``content.xml``.
+    styles_xml : str | None
+        Text of ``styles.xml``, or ``None`` for no member.
+    mimetype : str
+        Text of ``mimetype``.
+    manifest_xml : str | None
+        Text of ``META-INF/manifest.xml``, or ``None`` for no member.
+    fill_worksheets : tuple[str, ...]
+        Sheets whose fills are resolved.
+    sheets : tuple[_SheetCells, ...]
+        Expected sheets of a valid case.
+    message : str | None
+        Shared error message of a rejected case.
+    parse_error : bool
+        True when the parser, not the preflight, rejects the archive.
+    """
+
+    name: str
+    content_xml: str
+    styles_xml: str | None = None
+    mimetype: str = MEDIA_TYPE
+    manifest_xml: str | None = DEFAULT_MANIFEST
+    fill_worksheets: tuple[str, ...] = ()
+    sheets: tuple[_SheetCells, ...] = ()
+    message: str | None = None
+    parse_error: bool = False
+
+
+_SIMPLE_CONTENT = content_text(_sheet("Data", _row(_number_cell("1"))))
+_OPENDOCUMENT_CELL_CASES = (
+    _OpenDocumentCase(
+        "values",
+        _VALUES_CONTENT,
+        fill_worksheets=("Values",),
+        sheets=(_SheetCells("Values", 7, 7, ("E3", "F3"), ("F3",), ("D3",), _VALUES_ROWS),),
+    ),
+    _OpenDocumentCase(
+        "two-sheets",
+        content_text(
+            _sheet("Zeta", _row(_number_cell("1"))) + _sheet("Alpha", _row(_number_cell("2")))
+        ),
+        sheets=(
+            _SheetCells("Zeta", 1, 1, (), (), (), ((("number", 1.0),),)),
+            _SheetCells("Alpha", 1, 1, (), (), (), ((("number", 2.0),),)),
+        ),
+    ),
+    _OpenDocumentCase(
+        "fills",
+        _FILLS_CONTENT,
+        styles_xml=_STYLES_XML,
+        fill_worksheets=("Colors", "Absent"),
+        sheets=(
+            _SheetCells(
+                "Colors",
+                2,
+                6,
+                (),
+                (),
+                (),
+                (
+                    (("text", "a"), ("text", "b"), ("text", "c"), ("text", "d"), ("text", "e"), _E),
+                    (_E, _E, _E, _E, _E, ("text", "f")),
+                ),
+                {"A1": "#4477aa", "B1": "#ee6677", "F1": "#ee6677"},
+            ),
+        ),
+    ),
+    _OpenDocumentCase(
+        "template-mimetype",
+        _SIMPLE_CONTENT,
+        mimetype="application/vnd.oasis.opendocument.spreadsheet-template",
+        message="an .ods workbook must declare the media type "
+        "application/vnd.oasis.opendocument.spreadsheet in its mimetype member",
+    ),
+    _OpenDocumentCase(
+        "missing-manifest",
+        _SIMPLE_CONTENT,
+        manifest_xml=None,
+        message="the .ods workbook has no META-INF/manifest.xml member",
+    ),
+    _OpenDocumentCase(
+        "encrypted",
+        _SIMPLE_CONTENT,
+        manifest_xml=manifest_text(encrypted=True),
+        message="the .ods workbook is encrypted; save it without a password",
+    ),
+    _OpenDocumentCase("no-sheet", content_text(""), message="the .ods workbook has no sheet"),
+    _OpenDocumentCase(
+        "unnamed-sheet",
+        content_text(f"<table:table>{_row(_number_cell('1'))}</table:table>"),
+        message="the .ods workbook has a sheet without a name",
+    ),
+    _OpenDocumentCase(
+        "duplicate-sheet",
+        content_text(
+            _sheet("Data", _row(_number_cell("1"))) + _sheet("Data", _row(_number_cell("2")))
+        ),
+        message="the .ods workbook has two sheets named 'Data'",
+    ),
+    _OpenDocumentCase(
+        "nested-table",
+        content_text(_sheet("Outer", _sheet("Inner", _row(_number_cell("1"))))),
+        message="the .ods workbook has a table inside a table; "
+        "the reader supports plain sheets only",
+    ),
+    _OpenDocumentCase(
+        "invalid-repeat",
+        content_text(_sheet("Data", _row(_number_cell("1", 'table:number-columns-repeated="0"')))),
+        message="the .ods workbook has an invalid table:number-columns-repeated value '0'",
+    ),
+    _OpenDocumentCase(
+        "grid-columns",
+        content_text(
+            _sheet("Wide", _row(_number_cell("1", 'table:number-columns-repeated="20000"')))
+        ),
+        message="the .ods sheet 'Wide' has a value beyond row 1,048,576 or column 16,384",
+    ),
+    _OpenDocumentCase(
+        "whitespace-in-row",
+        content_text(_sheet("Data", f"<table:table-row> {_number_cell('1')}</table:table-row>")),
+        parse_error=True,
+    ),
+)
+
+
+def _cell_kind(cell: OpenDocumentCell) -> _ExpectedCell:
+    """Return the vector cell kind of one loaded cell.
+
+    Parameters
+    ----------
+    cell : OpenDocumentCell
+        Loaded cell.
+
+    Returns
+    -------
+    _ExpectedCell
+        ``("empty",)``, ``("number", value)``, ``("text", value)``, ``("bool", value)``,
+        ``("date-time",)``, or ``("error", value)``.
+    """
+    if cell.data_type == "e":
+        return ("error", cell.value)
+    if cell.data_type == "d":
+        return ("date-time",)
+    if cell.value is None:
+        return ("empty",)
+    kinds = {"n": "number", "s": "text", "b": "bool"}
+    return (kinds[cell.data_type], cell.value)
+
+
+@pytest.mark.parametrize("case", _OPENDOCUMENT_CELL_CASES, ids=lambda case: case.name)
+def test_opendocument_cells_follow_the_reference_vector(
+    tmp_path: Path, case: _OpenDocumentCase
+) -> None:
+    """An ``.ods`` archive gives the contract values, records, and fills, or its shared error.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the archive.
+    case : _OpenDocumentCase
+        One case of ``G332-opendocument-cells.json``; the reference vector is written from
+        these cases.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``values`` keeps the blank first row and column, reads a whole number as ``100.0``, joins
+    two paragraphs with a line feed and expands ``text:s text:c="3"`` to three spaces, ignores
+    the annotation of a number, marks the error cell ``D3``, and records the formula cells
+    ``E3`` and ``F3``, of which ``F3`` has no saved result. Its styled blank area after the
+    values adds nothing to the extent of 7 rows and 7 columns. ``two-sheets`` keeps the
+    document order. ``fills`` resolves ``ce1`` directly, ``ce2`` through its common parent
+    ``Bad`` of ``styles.xml``, the blank ``F1`` inside the extent, and no fill for
+    ``transparent``, the cycle ``ce4``/``ce5``, the missing parent of ``ce6``, and the styled
+    blank ``G2`` beyond the extent. The other cases fail with the shared messages; white space
+    between the cells of a row fails in the parser.
+
+    Regression: an ``.ods`` value, error cell, uncached formula, fill, or format check differs
+    from the contract or from DesignOptRs.
+    """
+    path = write_opendocument(
+        tmp_path / "case.ods",
+        case.content_xml,
+        styles_xml=case.styles_xml,
+        mimetype=case.mimetype,
+        manifest_xml=case.manifest_xml,
+    )
+    if case.message is not None:
+        with pytest.raises(ValueError) as raised:
+            load_opendocument_workbook(path, InputLimits(), fill_worksheets=case.fill_worksheets)
+        assert str(raised.value) == case.message
+        return
+    if case.parse_error:
+        with pytest.raises(ValueError, match=r"^the \.ods workbook cannot be parsed: "):
+            load_opendocument_workbook(path, InputLimits())
+        return
+    workbook = load_opendocument_workbook(path, InputLimits(), fill_worksheets=case.fill_worksheets)
+    try:
+        assert workbook.sheetnames == [sheet.name for sheet in case.sheets]
+        for info, worksheet, expected in zip(
+            workbook.worksheet_info, workbook.worksheets, case.sheets, strict=True
+        ):
+            assert info.title == worksheet.title == expected.name
+            assert info.archive_member == "content.xml"
+            assert (info.maximum_row, info.maximum_column) == (
+                expected.maximum_row,
+                expected.maximum_column,
+            )
+            assert info.formula_coordinates == frozenset(expected.formula_coordinates)
+            assert info.uncached_formula_coordinates == frozenset(
+                expected.uncached_formula_coordinates
+            )
+            assert info.error_coordinates == frozenset(expected.error_coordinates)
+            rows = [
+                cast(tuple[OpenDocumentCell, ...], row)
+                for row in worksheet.iter_rows(values_only=False)
+            ]
+            assert [tuple(_cell_kind(cell) for cell in row) for row in rows] == list(expected.rows)
+            fills = {
+                cell.coordinate: cell.fill_color for row in rows for cell in row if cell.fill_color
+            }
+            assert fills == dict(expected.fills)
+    finally:
+        workbook.close()
+
+
+def _ods_limit_case(tables: str) -> str:
+    """Return a ``content.xml`` text for one preflight-limit archive.
+
+    Parameters
+    ----------
+    tables : str
+        ``table:table`` elements.
+
+    Returns
+    -------
+    str
+        Complete document text.
+    """
+    return content_text(tables)
+
+
+_SMALL_LIMITS = InputLimits(maximum_columns=8, maximum_cells=40, maximum_string_length=16)
+_LONG_TEXT = "x" * 1_000
+
+
+@pytest.mark.parametrize(
+    ("content", "limits", "message"),
+    [
+        (
+            _ods_limit_case(
+                _sheet("Wide", _row(_number_cell("1", 'table:number-columns-repeated="9"')))
+            ),
+            _SMALL_LIMITS,
+            "worksheet exceeds maximum_columns",
+        ),
+        (
+            _ods_limit_case(
+                _sheet(
+                    "Tall",
+                    _row(*[_number_cell("1")] * 6, attributes='table:number-rows-repeated="7"'),
+                )
+            ),
+            _SMALL_LIMITS,
+            "worksheet exceeds maximum_cells",
+        ),
+        (
+            _ods_limit_case(
+                "".join(
+                    _sheet(
+                        name,
+                        _row(*[_number_cell("1")] * 6, attributes='table:number-rows-repeated="5"'),
+                    )
+                    for name in ("First", "Second")
+                )
+            ),
+            _SMALL_LIMITS,
+            "workbook sheets exceed maximum_cells together",
+        ),
+        (
+            _ods_limit_case(
+                _sheet(
+                    "Spaces",
+                    _row(
+                        f'<table:table-cell {_STRING}><text:p>a<text:s text:c="20"/></text:p>'
+                        "</table:table-cell>"
+                    ),
+                )
+            ),
+            _SMALL_LIMITS,
+            "workbook cell exceeds maximum_string_length",
+        ),
+        (
+            _ods_limit_case(
+                _sheet(
+                    "Text",
+                    _row(
+                        _text_cell(_LONG_TEXT, 'table:number-columns-repeated="10"'),
+                        attributes='table:number-rows-repeated="10"',
+                    ),
+                )
+            ),
+            InputLimits(maximum_string_length=1_000, maximum_archive_expanded_bytes=50_000),
+            "workbook text exceeds maximum_archive_expanded_bytes",
+        ),
+        (
+            _ods_limit_case(
+                _sheet("Grid", _row(_number_cell("1", 'table:number-columns-repeated="20000"')))
+            ),
+            InputLimits(maximum_columns=20_000, maximum_cells=50_000),
+            "the .ods sheet 'Grid' has a value beyond row 1,048,576 or column 16,384",
+        ),
+    ],
+    ids=["columns", "cells", "sheets-together", "spaces", "total-text", "grid"],
+)
+def test_opendocument_preflight_bounds_repeats_and_text_before_parsing(
+    tmp_path: Path, content: str, limits: InputLimits, message: str
+) -> None:
+    """The preflight rejects repeats and texts that expand beyond the limits, before parsing.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the archive.
+    content : str
+        Text of ``content.xml``.
+    limits : InputLimits
+        Limits of the case.
+    message : str
+        Expected error message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each archive is a few hundred bytes. With 8 columns, 40 cells, and 16 characters: one value
+    repeated over 9 columns; a row of 6 values repeated 7 times (42 cells); two sheets of 5 by
+    6 values, each inside the per-sheet bound of 40 cells but 60 together, which matters because
+    the parser builds every sheet at once; and ``text:c="20"`` spaces in one cell. A
+    1,000-character text repeated over 10 columns and 10 rows holds 100,000 characters, above
+    the 50,000 total. One value repeated over 20,000 columns lies beyond the grid of 16,384
+    columns, which the parser would truncate without an error, so the grid rule raises even
+    with limits that admit the extent. ``preflight_opendocument_worksheets`` never parses, so
+    each rejection happens before the parser runs.
+
+    Regression: a short file expands beyond the limits, or the parser truncates a sheet
+    without an error.
+    """
+    path = write_opendocument(tmp_path / "limits.ods", content)
+    with pytest.raises(ValueError) as raised:
+        preflight_opendocument_worksheets(path, limits)
+    assert str(raised.value) == message
+
+
+_MODEL_DATA_CONTENT = content_text(
+    _sheet(
+        "Samples",
+        _row(_text_cell("x1"), _text_cell("q"), _text_cell("x2")),
+        _row(_number_cell("1"), _number_cell("10"), _number_cell("0.5")),
+        _row(_number_cell("2"), _number_cell("20"), _text_cell("abc")),
+        _row(_number_cell("3"), _BLANK, _number_cell("1.5")),
+        _row(_number_cell("4"), _number_cell("40"), _number_cell("2.5")),
+    )
+)
+# The same table as _MODEL_DATA_CONTENT, written with OpenPyXL.
+_MODEL_DATA_ROWS: tuple[tuple[_CellValue, ...], ...] = (
+    ("x1", "q", "x2"),
+    (1, 10, 0.5),
+    (2, 20, "abc"),
+    (3, None, 1.5),
+    (4, 40, 2.5),
+)
+
+
+def test_opendocument_model_workbook_reads_like_the_xlsx_reader(tmp_path: Path) -> None:
+    """An ``.ods`` model-data workbook gives the matrices and names of the same ``.xlsx`` table.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns both workbooks.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The ``model-data`` case of ``G332-opendocument-readers.json``. Column 1, ``q``, holds the
+    measures, so ``x1`` and ``x2`` are the designs. The text ``abc`` and the blank ``q`` cell
+    give NaN in both formats.
+
+    Regression: the two formats give different training data.
+    """
+    opendocument = read_workbook_model_data(
+        write_opendocument(tmp_path / "model.ods", _MODEL_DATA_CONTENT),
+        quantity_columns=(1,),
+        has_header=True,
+    )
+    excel = read_workbook_model_data(
+        _write_workbook(tmp_path / "model.xlsx", [_MODEL_DATA_ROWS]),
+        quantity_columns=(1,),
+        has_header=True,
+    )
+    assert_array_equal(
+        opendocument.design_samples, [[1.0, 0.5], [2.0, np.nan], [3.0, 1.5], [4.0, 2.5]]
+    )
+    assert_array_equal(opendocument.measure_samples, [[10.0], [20.0], [np.nan], [40.0]])
+    assert opendocument.design_variable_names == ("x1", "x2")
+    assert opendocument.measure_names == ("q",)
+    assert_array_equal(opendocument.design_samples, excel.design_samples)
+    assert_array_equal(opendocument.measure_samples, excel.measure_samples)
+    assert opendocument.design_variable_names == excel.design_variable_names
+    assert opendocument.measure_names == excel.measure_names

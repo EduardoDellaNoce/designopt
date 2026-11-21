@@ -31,6 +31,7 @@ from designoptpy.sso.xray import (
     XRayDomain,
     XRayResourceLimits,
     XRaySampleData,
+    XRaySession,
 )
 
 
@@ -1120,3 +1121,39 @@ def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() 
     updated = domain.effective_evaluator().evaluate(np.zeros((1, 2)))
     np.testing.assert_allclose(updated.performance_deficit, [[0.3]], atol=1e-12)
     np.testing.assert_allclose(updated.physical_feasibility_deficit, [[-0.25]], atol=1e-12)
+
+
+def test_batch_size_field_checks_its_domain_and_keeps_results_current() -> None:
+    """The batch size takes positive whole numbers, and a change keeps a projection current.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``maximum_evaluation_batch_size`` follows the count rule of ``monitor``: a Boolean is not a
+    count (``TypeError``), ``2.5`` and ``0`` are counts of the wrong value (``ValueError``), and
+    the whole-number real ``2.0`` becomes ``2``. The option is a work setting, not a declared
+    computation input, so a change after a committed projection keeps that projection current.
+
+    Regression: a work setting makes evidence stale, or a bad value is stored.
+    """
+    domain = _constant_measure_domain(desired_pairs=((0, 1),))
+    assert domain.maximum_evaluation_batch_size == 10_000
+    with pytest.raises(TypeError):
+        domain.configure(maximum_evaluation_batch_size=True)
+    for value in (2.5, 0):
+        with pytest.raises(ValueError, match="maximum_evaluation_batch_size"):
+            domain.configure(maximum_evaluation_batch_size=value)
+    assert domain.maximum_evaluation_batch_size == 10_000
+    domain.configure(maximum_evaluation_batch_size=2.0)
+    assert domain.maximum_evaluation_batch_size == 2
+    assert type(domain.maximum_evaluation_batch_size) is int
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=0)
+    domain.maximum_evaluation_batch_size = 1
+    assert session.is_current("projection")

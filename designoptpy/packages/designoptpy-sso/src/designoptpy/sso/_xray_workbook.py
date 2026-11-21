@@ -3,7 +3,8 @@
 
 """Read and validate Box X-Ray workbooks and their color themes.
 
-The module parses the five required worksheets into domain records and a runtime session.
+The module parses the five required worksheets of an ``.xlsx`` workbook or an ``.ods``
+OpenDocument spreadsheet into domain records and a runtime session.
 
 Notes
 -----
@@ -15,10 +16,12 @@ each option with its exact ``XRayDomain`` field name, such as ``number_samples_p
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass, fields
+from datetime import UTC, datetime, timedelta
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
@@ -35,8 +38,10 @@ from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
+    OpenDocumentCell,
     WorksheetXMLInfo,
     iter_bounded_worksheet_rows,
+    load_opendocument_workbook,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
     validate_archive_members,
@@ -55,6 +60,7 @@ from ._xray_types import (
     DesignVariable,
     Evaluator,
     QuantityOfInterest,
+    SourceWorkbook,
     XRayResourceLimits,
     _validated_evaluator,
 )
@@ -64,6 +70,13 @@ from .batch import _number_text, _table_value
 # not an XRayDomain field.
 _PHYSICAL_FEASIBILITY_COLUMNS = "physical_feasibility_columns"
 
+# The Unix epoch and the last whole second of Python ``datetime`` (9999-12-31T23:59:59Z) as
+# seconds after it. Source workbook times outside this range are unavailable.
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_LAST_UTC_SECOND = int(
+    (datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC) - _UNIX_EPOCH).total_seconds()
+)
+
 # Other Options that hold one real number. A text value of these options reads a decimal
 # comma, as the numeric sheets do, so "2,0" is 2 here and in DesignOptRs. The physical limits
 # can also be vectors; their text that starts with "[" stays a literal matrix.
@@ -72,6 +85,7 @@ _REAL_SCALAR_OPTIONS = frozenset(
         "number_samples_per_plot",
         "monitor",
         "maximum_number_of_plots_per_row",
+        "maximum_evaluation_batch_size",
         "patch_relative_width",
         "patch_alpha",
         "physical_lower",
@@ -89,6 +103,7 @@ _FILE_OPTIONS = frozenset(
         "marker_colors_criterion",
         "initial_view",
         "reuse_transposed_pair_samples",
+        "maximum_evaluation_batch_size",
         "optimization_options",
         "sampling_options",
         "plot_options_valid",
@@ -149,19 +164,21 @@ def parse_xray_workbook(
     sample_data: XRaySampleData | None = None,
     input_limits: InputLimits | None = None,
 ) -> tuple[XRayDomain, XRaySession]:
-    """Read a Box X-Ray five-sheet .xlsx workbook.
+    """Read a Box X-Ray five-sheet ``.xlsx`` or ``.ods`` workbook.
 
     The function returns the validated domain and runtime session. It updates supplied
     objects only after the complete workbook validates.
     It supports explicit color text, packed Excel colors, and cell fills. The optional
-    ``io`` dependencies provide the reader. Excel automation is unnecessary.
+    ``io`` dependencies provide the reader. No office program is needed.
 
     Parameters
     ----------
     filename : str | Path
-        Path to the workbook described in Notes. The function appends ``.xlsx`` when the
-        path has no suffix.
-        Numeric formula cells require usable results cached when the workbook was saved.
+        Path to the workbook described in Notes: an Office Open XML workbook (``.xlsx``) or
+        an OpenDocument spreadsheet (``.ods``), with the suffix in any letter case. The
+        function appends ``.xlsx`` when the path has no suffix; another suffix raises
+        ``ValueError``. Numeric formula cells require usable results cached when the
+        workbook was saved.
     domain_configuration : XRayDomain | None
         Existing domain to update after the complete workbook validates.
     gui_runtime_state : XRaySession | None
@@ -189,13 +206,14 @@ def parse_xray_workbook(
         If ``domain_configuration``, ``gui_runtime_state``, ``input_limits``, ``evaluator``,
         or ``sample_data`` has the wrong type.
     ValueError
-        If the workbook is above a limit or does not follow the schema in Notes. A workbook
-        value of the wrong type for its option, such as the number ``1`` for
-        ``optimization_options``, also raises ``ValueError``.
+        If the suffix is neither ``.xlsx`` nor ``.ods``, the workbook is above a limit, or it
+        does not follow the schema in Notes. A workbook value of the wrong type for its
+        option, such as the number ``1`` for ``optimization_options``, also raises
+        ``ValueError``.
     FileNotFoundError
         If the workbook does not exist.
     ImportError
-        If the optional OpenPyXL or defusedxml reader is not installed.
+        If the optional OpenPyXL, python-calamine, or defusedxml reader is not installed.
 
     Notes
     -----
@@ -209,7 +227,18 @@ def parse_xray_workbook(
     Two limit objects apply before any worksheet data is created. ``input_limits`` bounds
     the file, the archive, and every worksheet, cell text, and literal. The X-Ray
     ``resource_limits`` of the supplied domain, or the defaults without one, bound the
-    sheet count and the theme size, which only an Excel workbook has.
+    sheet count and the theme size, which only an Excel workbook has. The OpenDocument
+    preflight (:func:`designoptpy.core.io.preflight_opendocument_worksheets`) checks every
+    sheet of an ``.ods`` workbook, also a ``Stored Samples`` sheet that ``sample_data``
+    replaces, because its parser builds every sheet when it opens the file.
+
+    Provenance
+        After the file-size and archive checks, and before any sheet is parsed, the reader
+        records the file identity in ``XRayDomain.source_workbook``: the resolved path, the
+        size in bytes, the modification time in UTC with nine fraction digits, and the SHA-256
+        digest of the file bytes (:class:`~designoptpy.sso.xray.SourceWorkbook`). The record
+        describes the file as the reader opened it; a file that changes during the read is not
+        detected. It is not a computation input, so it never makes a result stale.
 
     Workbook schema
         A workbook must have these five sheet names exactly. The first row contains column
@@ -290,8 +319,8 @@ def parse_xray_workbook(
         ``physical_feasibility_columns`` or one of the ``XRayDomain`` fields
         ``number_samples_per_plot``, ``monitor``, ``maximum_number_of_plots_per_row``,
         ``marker_colors_criterion``, ``initial_view``, ``reuse_transposed_pair_samples``,
-        ``optimization_options``, ``sampling_options``, ``plot_options_valid``,
-        ``plot_options_bad``, ``plot_options_physically_infeasible``,
+        ``maximum_evaluation_batch_size``, ``optimization_options``, ``sampling_options``,
+        ``plot_options_valid``, ``plot_options_bad``, ``plot_options_physically_infeasible``,
         ``plot_options_intervals``, ``plot_options_box``, ``axis_labels_options``,
         ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
         ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
@@ -305,11 +334,14 @@ def parse_xray_workbook(
         An Excel error cell in ``Value`` raises ``ValueError``.
 
         The text value of a real-scalar option (``number_samples_per_plot``, ``monitor``,
-        ``maximum_number_of_plots_per_row``, ``patch_relative_width``, ``patch_alpha``, and a
-        scalar ``physical_lower`` or ``physical_upper``) reads a decimal comma, as the
-        numeric sheets do: ``2,0`` is 2 and ``0,5`` is 0.5. A comma is always a decimal
+        ``maximum_number_of_plots_per_row``, ``maximum_evaluation_batch_size``,
+        ``patch_relative_width``, ``patch_alpha``, and a scalar ``physical_lower`` or
+        ``physical_upper``) reads a decimal comma, as the numeric sheets do: ``2,0`` is 2
+        and ``0,5`` is 0.5. A comma is always a decimal
         separator, so ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in
-        which a comma separates entries.
+        which a comma separates entries. ``physical_lower`` and ``physical_upper`` also accept
+        a one-row or one-column matrix, such as ``[-1 -2]``, one entry per physical measure
+        column.
 
         ``optimization_options`` is a name-value cell: one row of alternating names and
         values, such as ``{'trimming_slack',0.25,'maximum_trimming_passes',Inf}``, or rows of
@@ -323,9 +355,14 @@ def parse_xray_workbook(
         labels samples acceptable and useful during the box optimization, ``Omega0`` to
         ``Omega3``. The plots do not use it: their categories come from the performance and
         physical feasibility labels alone.
-        ``Color of points where violated background`` packed Excel color column.
-        Otherwise, it resolves the color cell's fill, including its theme and tint. The color
-        is red when none is available. RGB components must lie in [0, 1].
+
+        The violation color of a quantity comes from an explicit color name, hexadecimal
+        color, or three-entry matrix such as ``[1 0 0]`` in ``Color of points where
+        violated``, else from the optional ``Color of points where violated background``
+        packed Excel color column. Otherwise, it resolves the color cell's fill, including its
+        theme and tint. An OpenDocument cell gives its background color, which has no theme
+        or tint. The color is red when none is available. RGB components must lie in
+        [0, 1]. The text ``none`` raises ``ValueError``, because it would draw nothing.
 
     Examples
     --------
@@ -349,7 +386,9 @@ def parse_xray_workbook(
         if domain_configuration is None
         else domain_configuration.resource_limits
     )
-    path = _xlsx_path(filename, limits, resource_limits)
+    path = _workbook_path(filename, limits, resource_limits)
+    # The identity describes the admitted file before any sheet is parsed.
+    source = _source_workbook(path)
     sheets = _read_workbook(path, limits, resource_limits, read_stored_samples=sample_data is None)
     variables = _variables_from_rows(sheets["Design Variables"])
     parameters = _parameters_from_rows(sheets["Constant Parameters"])
@@ -379,6 +418,7 @@ def parse_xray_workbook(
         parameters=parameters,
         desired_pairs=raw_pairs,
         resource_limits=resource_limits,
+        source_workbook=source,
     )
     if evaluator is not None or domain_configuration is None:
         values["evaluator"] = evaluator
@@ -418,6 +458,72 @@ def parse_xray_workbook(
     return domain, runtime
 
 
+def _source_workbook(path: Path) -> SourceWorkbook:
+    """Return the path, size, modification time, and SHA-256 digest of one workbook file.
+
+    Parameters
+    ----------
+    path : Path
+        Resolved path of an admitted workbook.
+
+    Returns
+    -------
+    SourceWorkbook
+        ``path`` as text, the size and the modification time from one ``stat`` call, and
+        the SHA-256 digest of the file bytes, read in chunks of 1 MiB.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be read.
+
+    Notes
+    -----
+    ``modified_utc`` comes from ``st_mtime_ns``, so it keeps the exact nanoseconds that the
+    file system reports. The calendar conversion is the proleptic Gregorian calendar without
+    leap seconds. A time before 1970-01-01 or after 9999-12-31T23:59:59.999999999Z, the last
+    instant of Python ``datetime``, gives ``None``; DesignOptRs applies the same bounds, so
+    both write the same text for the same file.
+    """
+    status = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return SourceWorkbook(
+        path=str(path),
+        size_bytes=status.st_size,
+        modified_utc=_utc_text(status.st_mtime_ns),
+        sha256=digest.hexdigest(),
+    )
+
+
+def _utc_text(nanoseconds: int) -> str | None:
+    """Return a time after the Unix epoch as UTC text with nine fraction digits.
+
+    Parameters
+    ----------
+    nanoseconds : int
+        Nanoseconds after 1970-01-01T00:00:00Z, such as ``os.stat_result.st_mtime_ns``.
+
+    Returns
+    -------
+    str | None
+        ``YYYY-MM-DDTHH:MM:SS.fffffffffZ``, or ``None`` for a negative time or a time after
+        9999-12-31T23:59:59.999999999Z.
+
+    Notes
+    -----
+    The whole seconds go through ``datetime``; the fraction stays an integer, so no float
+    rounding can change a digit.
+    """
+    seconds, fraction = divmod(nanoseconds, 1_000_000_000)
+    if nanoseconds < 0 or seconds > _LAST_UTC_SECOND:
+        return None
+    moment = _UNIX_EPOCH + timedelta(seconds=seconds)
+    return f"{moment:%Y-%m-%dT%H:%M:%S}.{fraction:09d}Z"
+
+
 def _check_workbook_optimization_options(configured: object, *, stored: bool) -> None:
     """Build the options of the ``optimization_options`` cell once, and discard them.
 
@@ -453,19 +559,21 @@ def _check_workbook_optimization_options(configured: object, *, stored: bool) ->
         raise ValueError(f"Other Options optimization_options: {error}") from error
 
 
-def _xlsx_path(
+def _workbook_path(
     filename: str | Path, limits: InputLimits, resource_limits: XRayResourceLimits
 ) -> Path:
-    """Return the resolved path of an admitted .xlsx workbook.
+    """Return the resolved path of an admitted ``.xlsx`` or ``.ods`` workbook.
 
-    The function appends ``.xlsx`` when no suffix is supplied. It rejects another suffix, a
-    missing file, a file above ``limits.maximum_file_bytes``, and an archive that fails the
-    archive checks. These checks run before the workbook reader allocates worksheet data.
+    The function appends ``.xlsx`` when no suffix is supplied. It accepts the suffixes
+    ``.xlsx`` and ``.ods`` in any letter case and rejects another suffix, a missing file, and
+    a file above ``limits.maximum_file_bytes``. An ``.xlsx`` archive must also pass the
+    archive checks here. The OpenDocument preflight checks an ``.ods`` archive when the
+    workbook is read. These checks run before the workbook reader allocates worksheet data.
 
     Parameters
     ----------
     filename : str | Path
-        Workbook path, with or without the ``.xlsx`` suffix.
+        Workbook path, with the ``.xlsx`` or ``.ods`` suffix, or without a suffix.
     limits : InputLimits
         File-size and archive limits.
     resource_limits : XRayResourceLimits
@@ -483,15 +591,15 @@ def _xlsx_path(
     FileNotFoundError
         If the file does not exist.
     ValueError
-        If the suffix is not ``.xlsx`` or a limit or archive check fails.
+        If the suffix is neither ``.xlsx`` nor ``.ods``, or a limit or archive check fails.
     """
     if not isinstance(filename, (str, Path)):
         raise TypeError("filename must be a path or string")
     path = Path(filename)
     if path.suffix == "":
         path = path.with_suffix(".xlsx")
-    elif path.suffix.casefold() != ".xlsx":
-        raise ValueError("Box X-Ray input must be an .xlsx workbook")
+    elif path.suffix.casefold() not in {".xlsx", ".ods"}:
+        raise ValueError("Box X-Ray input must be an .xlsx or .ods workbook")
     if not path.is_file():
         raise FileNotFoundError(path)
     resolved = path.resolve()
@@ -501,7 +609,8 @@ def _xlsx_path(
             f"Box X-Ray workbook is {size:,} bytes; the configured limit is "
             f"{limits.maximum_file_bytes:,} bytes"
         )
-    _validate_xlsx_archive(resolved, limits, resource_limits)
+    if resolved.suffix.casefold() == ".xlsx":
+        _validate_xlsx_archive(resolved, limits, resource_limits)
     return resolved
 
 
@@ -743,16 +852,24 @@ def _read_workbook(
     Raises
     ------
     ImportError
-        If the optional OpenPyXL reader is not installed.
+        If the optional OpenPyXL, python-calamine, or defusedxml reader is not installed.
     ValueError
-        If a required worksheet is missing or its content exceeds the limits.
+        If a required worksheet is missing, the workbook holds more sheets than
+        ``resource_limits.maximum_sheets``, or its content exceeds the limits.
 
     Notes
     -----
     Worksheet dimensions are checked from the XML before the reader loads any data. The
-    reader opens the workbook read-only and uses the formula results that Excel saved
-    (the formula cache); it does not recalculate formulas. It is always closed.
+    reader opens the workbook read-only and uses the formula results that the spreadsheet
+    program saved (the formula cache); it does not recalculate formulas. It is always closed.
+    An ``.ods`` workbook is read with :func:`designoptpy.core.io.load_opendocument_workbook`,
+    which checks every sheet before it parses them, and resolves the cell fills of
+    ``Quantities of Interest``. It has no theme colors.
     """
+    if path.suffix.casefold() == ".ods":
+        return _read_opendocument_workbook(
+            path, limits, resource_limits, read_stored_samples=read_stored_samples
+        )
     try:
         from openpyxl import load_workbook
     except ImportError as error:
@@ -784,6 +901,68 @@ def _read_workbook(
                     else ()
                 ),
             )
+        }
+    finally:
+        workbook.close()
+
+
+def _read_opendocument_workbook(
+    path: Path,
+    limits: InputLimits,
+    resource_limits: XRayResourceLimits,
+    *,
+    read_stored_samples: bool,
+) -> dict[str, _WorksheetData]:
+    """Read the required worksheets of an admitted OpenDocument spreadsheet.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        ``.ods`` workbook below the file-size limit.
+    limits : InputLimits
+        File, archive, worksheet, cell text, and literal limits.
+    resource_limits : XRayResourceLimits
+        Source of the sheet limit.
+    read_stored_samples : bool
+        True also reads an optional ``Stored Samples`` sheet.
+
+    Returns
+    -------
+    dict[str, _WorksheetData]
+        Normalized values and cells of each required worksheet, keyed by its name.
+
+    Raises
+    ------
+    ImportError
+        If python-calamine or defusedxml is not installed.
+    ValueError
+        If the preflight fails, the workbook holds more than
+        ``resource_limits.maximum_sheets`` sheets, or a required sheet is missing.
+
+    Notes
+    -----
+    The preflight has already bounded the parse of every sheet, so the sheet limit here is
+    the same structure rule as for an ``.xlsx`` workbook, not a parse bound. A
+    ``Stored Samples`` sheet that ``sample_data`` replaces is still checked, because the
+    parser builds every sheet.
+    """
+    workbook = load_opendocument_workbook(path, limits, fill_worksheets=("Quantities of Interest",))
+    try:
+        info = {item.title: item for item in workbook.worksheet_info}
+        if len(info) > resource_limits.maximum_sheets:
+            raise ValueError(
+                f"Box X-Ray workbook contains {len(info):,} worksheets; "
+                f"the configured limit is {resource_limits.maximum_sheets:,}"
+            )
+        missing = [name for name in _SHEET_NAMES if name not in info]
+        if missing:
+            raise ValueError(f"Box X-Ray workbook is missing sheets: {', '.join(missing)}")
+        names = (
+            *_SHEET_NAMES,
+            *(("Stored Samples",) if read_stored_samples and "Stored Samples" in info else ()),
+        )
+        return {
+            name: _worksheet_rows(workbook[name], (), limits, info=info[name]) for name in names
         }
     finally:
         workbook.close()
@@ -1320,6 +1499,10 @@ def _options_from_rows(
     rejects it. Text that starts with ``[`` stays a literal matrix. The numeric sheets apply
     the same comma rule, and DesignOptRs applies it to these options too.
 
+    ``physical_lower`` and ``physical_upper`` also accept a one-row or one-column numeric
+    matrix, such as ``[-1 -2]`` or ``[0;0]``. The function stores it as a one-dimensional
+    float vector, one entry per physical measure column, the vector form of the domain field.
+
     The literal parser reads every number as a float. The values inside ``sampling_options``
     therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the
     sampler as the integer ``5``. Plot-option values stay unchanged, because Matplotlib
@@ -1366,6 +1549,14 @@ def _options_from_rows(
             continue
         if name == "sampling_options":
             value = _table_value(value)
+        if (
+            name in {"physical_lower", "physical_upper"}
+            and isinstance(value, np.ndarray)
+            and value.ndim == 2
+            and 1 in value.shape
+        ):
+            # A one-row or one-column literal holds one limit per physical measure column.
+            value = value.astype(float).reshape(-1)
         output[name] = value
     return output
 
@@ -1590,8 +1781,16 @@ def _workbook_color(
     -----
     Explicit text loses its surrounding white space first. It then uses bounded literal
     parsing for a three-entry matrix, such as ``[1 0 0]``, or named and hexadecimal color
-    conversion through Matplotlib. Fill conversion resolves indexed and theme colors when
-    possible.
+    conversion through Matplotlib. The text ``none`` in any ASCII letter case raises
+    ``ValueError``, because it would draw nothing: Matplotlib converts it to black, so a request
+    for no color would draw black markers. Fill conversion resolves indexed and theme colors
+    when possible.
+
+    Raises
+    ------
+    ValueError
+        If the explicit text is a malformed literal, ``none``, or no color that Matplotlib
+        accepts.
     """
     # The color helpers import Matplotlib, so the import waits until a workbook needs them.
     from designoptpy.core.plotting.colors import (
@@ -1607,6 +1806,9 @@ def _workbook_color(
 
             if isinstance(parsed, np.ndarray) and parsed.size == 3:
                 color = np.asarray(parsed, dtype=float).reshape(3)
+            elif text.lower() == "none":
+                # Matplotlib reads "none" as black; a violation color must draw something.
+                raise ValueError("the color 'none' draws nothing; choose a visible color")
             else:
                 color = convert_color_name_or_hexcode_to_rgb(text)[0]
         else:
@@ -1634,13 +1836,15 @@ def _cell_fill_rgb(
 ) -> tuple[float, float, float] | None:
     """Return a cell fill as a red-green-blue (RGB) tuple when available.
 
-    The function supports direct RGB, indexed palette, and theme fills. It returns ``None``
-    when the fill is absent or cannot be resolved.
+    The function supports direct RGB, indexed palette, and theme fills of an OpenPyXL cell,
+    and the background color of an OpenDocument cell. It returns ``None`` when the fill is
+    absent or cannot be resolved.
 
     Parameters
     ----------
     cell : object or None
-        Worksheet cell with an openpyxl ``fill``, or None.
+        Worksheet cell with an openpyxl ``fill``, an
+        :class:`designoptpy.core.io.OpenDocumentCell`, or None.
     theme_colors : tuple[str | None, ...]
         Six-digit hexadecimal colors in theme scheme order, with None for an entry that
         has no valid color.
@@ -1665,6 +1869,12 @@ def _cell_fill_rgb(
     # The color helper imports Matplotlib, so the import waits until a workbook needs it.
     from designoptpy.core.plotting.colors import convert_color_name_or_hexcode_to_rgb
 
+    if isinstance(cell, OpenDocumentCell):
+        # The same conversion as an RGB fill of an OpenPyXL cell.
+        if cell.fill_color is None:
+            return None
+        rgb = convert_color_name_or_hexcode_to_rgb(cell.fill_color)[0]
+        return cast(tuple[float, float, float], tuple(float(item) for item in rgb))
     source = cast(Any, cell)
     fill = source.fill
     if fill is None or fill.fill_type is None:

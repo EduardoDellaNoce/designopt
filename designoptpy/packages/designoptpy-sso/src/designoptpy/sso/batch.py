@@ -52,6 +52,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import (
     iter_bounded_worksheet_rows,
+    load_opendocument_workbook,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
     validate_workbook_archive,
@@ -464,18 +465,22 @@ def _parse_value(value: object, *, limits: InputLimits) -> object:
 def _csv_rows(
     path: Path,
     limits: InputLimits,
+    delimiter: str,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read a comma-separated values (CSV) batch table into headers and row mappings.
+    """Read a delimited-text batch table into headers and row mappings.
 
     The file is decoded as UTF-8. A leading byte order mark (BOM), which some spreadsheet
-    programs write, is removed.
+    programs write, is removed. The comma-separated values (CSV) rules apply with the given
+    delimiter: a double quote quotes a field, and a doubled quote inside it is one quote.
 
     Parameters
     ----------
     path : Path
-        Existing CSV file.
+        Existing delimited-text file.
     limits : InputLimits
         Column, row, cell, and text-length limits. The row and cell counts include the header.
+    delimiter : str
+        One field separator character, such as a comma or a tab.
 
     Returns
     -------
@@ -488,7 +493,7 @@ def _csv_rows(
         If a limit is exceeded or a row width differs from the header width.
     """
     with path.open(newline="", encoding="utf-8-sig") as stream:
-        reader = csv.DictReader(stream)
+        reader = csv.DictReader(stream, delimiter=delimiter)
         headers = list(reader.fieldnames or [])
         if len(headers) > limits.maximum_columns:
             raise ValueError(
@@ -523,6 +528,102 @@ def _csv_rows(
         return headers, rows
 
 
+# The delimiter of each text suffix whose delimiter is fixed. ``.txt`` and ``.dat`` detect it.
+_TEXT_TABLE_DELIMITERS = {".csv": ",", ".tsv": "\t"}
+_DETECTED_TEXT_SUFFIXES = frozenset({".txt", ".dat"})
+_WORKBOOK_TABLE_SUFFIXES = frozenset({".xlsx", ".xlsm", ".xltx", ".xltm", ".ods"})
+# Delimiter candidates of the header detection, in tie order. A space is never a delimiter.
+_DELIMITER_CANDIDATES = ("\t", ";", ",", "|")
+_UNSUPPORTED_BATCH_FORMAT = (
+    "batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks "
+    "(.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx"
+)
+
+
+def _validate_delimiter(delimiter: object) -> str | None:
+    """Return an explicit batch-table delimiter after its kind and value checks.
+
+    Parameters
+    ----------
+    delimiter : object
+        ``None`` or one character.
+
+    Returns
+    -------
+    str | None
+        The unchanged delimiter.
+
+    Raises
+    ------
+    TypeError
+        If ``delimiter`` is neither text nor ``None``.
+    ValueError
+        If the text is not one ASCII character, or is a double quote, a carriage return, a line
+        feed, or NUL. These characters cannot separate fields, because the CSV rules give them
+        another meaning.
+    """
+    if delimiter is None:
+        return None
+    if not isinstance(delimiter, str):
+        raise TypeError("delimiter must be a one-character string or None")
+    if len(delimiter) != 1 or not delimiter.isascii() or delimiter in '"\r\n\0':
+        raise ValueError(
+            "delimiter must be one ASCII character other than a double quote, a line break, or NUL"
+        )
+    return delimiter
+
+
+def _detect_delimiter(path: Path) -> str:
+    """Return the delimiter of a ``.txt`` or ``.dat`` batch table from its header line.
+
+    Parameters
+    ----------
+    path : Path
+        Existing delimited-text file, decoded as UTF-8 with an optional byte order mark.
+
+    Returns
+    -------
+    str
+        The candidate character, tab, semicolon, comma, or vertical bar, that occurs most
+        often outside double quotes in the header line. A tie selects the earlier character in
+        that order.
+
+    Raises
+    ------
+    ValueError
+        If no candidate occurs outside double quotes in the header line, or the file is not
+        valid UTF-8.
+
+    Notes
+    -----
+    The header line is the text before the first carriage return or line feed. The scan reads
+    the whole line; the file-size limit of :func:`read_batch_cases` already bounds it. A double
+    quote toggles a quoted state, so a doubled quote inside quoted text changes nothing.
+
+    Theory: the header holds names only, so a comma or a semicolon inside a matrix literal of a
+    data row cannot affect the choice. Every valid table has the two headers ``id`` and
+    ``reference_id``, so its header holds at least one delimiter. DesignOptRs applies the same
+    rule to the same bytes.
+    """
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        header = stream.readline().rstrip("\r\n")
+    counts = dict.fromkeys(_DELIMITER_CANDIDATES, 0)
+    quoted = False
+    for character in header:
+        if character == '"':
+            quoted = not quoted
+        elif not quoted and character in counts:
+            counts[character] += 1
+    # max keeps the first of equal counts, which is the tie order of the candidates.
+    best = max(_DELIMITER_CANDIDATES, key=counts.__getitem__)
+    if counts[best] == 0:
+        raise ValueError(
+            "cannot detect the delimiter of the batch table header; separate the header names "
+            "with a tab, semicolon, comma, or vertical bar, or pass delimiter"
+        )
+    return best
+
+
 def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
     """Return the titles of the workbook sheets that the batch reader does not read.
 
@@ -536,7 +637,7 @@ def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
     Parameters
     ----------
     path : Path
-        Existing ``.xlsx`` or ``.xlsm`` file.
+        Existing ``.xlsx``, ``.xlsm``, ``.xltx``, or ``.xltm`` file.
     limits : InputLimits
         Archive member, expanded-byte, and compression-ratio limits.
 
@@ -585,21 +686,56 @@ def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
     return tuple(title for sheet in sheets if (title := sheet.attrib.get("name", "")) != kept)
 
 
+class _BatchWorkbook(Protocol):
+    """Define the workbook members that the batch reader uses.
+
+    An OpenPyXL workbook and a :class:`designoptpy.core.io.OpenDocumentWorkbook` both have
+    them, so one row loop reads both formats.
+    """
+
+    @property
+    def worksheets(self) -> Sequence[Any]:
+        """Return the sheets in workbook order; the reader reads the first.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        Sequence[Any]
+            OpenPyXL worksheets or OpenDocument worksheets.
+        """
+
+    def close(self) -> None:
+        """Release the workbook.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+
+
 def _workbook_rows(
     path: Path,
     limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read the first sheet of an Excel batch table and close the workbook.
+    """Read the first sheet of a workbook batch table and close the workbook.
 
     The reader uses the cached result of each formula and never evaluates a formula. It reads
-    cell objects, so that the cell type identifies Excel error cells. Before OpenPyXL loads the
-    workbook, the preflight checks the archive, the shared strings, and the XML of the first
-    worksheet. It does not check the other sheets, because the reader never loads them.
+    cell objects, so that the cell type identifies error cells. Before OpenPyXL loads an
+    Office Open XML workbook, the preflight checks the archive, the shared strings, and the XML
+    of the first worksheet. It does not check the other sheets, because the reader never loads
+    them. An OpenDocument spreadsheet (``.ods``) is read with
+    :func:`designoptpy.core.io.load_opendocument_workbook`, whose preflight checks every sheet,
+    because its parser builds every sheet when it opens the file. The reader then uses the
+    first sheet in document order.
 
     Parameters
     ----------
     path : Path
-        Existing ``.xlsx`` or ``.xlsm`` file.
+        Existing ``.xlsx``, ``.xlsm``, ``.xltx``, ``.xltm``, or ``.ods`` file.
     limits : InputLimits
         Worksheet, column, row, cell, and text-length limits.
 
@@ -612,23 +748,31 @@ def _workbook_rows(
     Raises
     ------
     ImportError
-        If the optional ``openpyxl`` dependency is absent.
+        If the optional ``openpyxl`` dependency is absent, or, for ``.ods``, python-calamine or
+        ``defusedxml``.
     ValueError
         If a limit of the archive or of the first worksheet is exceeded, a row width differs
-        from the header width, a header cell is not text, or a cell holds an Excel error value
-        or a date.
+        from the header width, a header cell is not text, or a cell holds an error value
+        or a date. An ``.ods`` workbook also raises when its preflight fails for any sheet.
     """
-    try:
-        from openpyxl import load_workbook
-    except ImportError as error:
-        raise ImportError(
-            "Excel batch input requires the optional dependency: pip install 'designoptpy-core[io]'"
-        ) from error
-    # Only the first worksheet is read, so the XML of the other sheets is not checked.
-    worksheet_info = preflight_workbook_worksheets(
-        path, limits, skip_worksheets=_unread_sheet_titles(path, limits)
-    )
-    workbook = load_workbook(path, read_only=True, data_only=True)
+    workbook: _BatchWorkbook
+    if path.suffix.casefold() == ".ods":
+        opendocument = load_opendocument_workbook(path, limits)
+        worksheet_info = opendocument.worksheet_info
+        workbook = opendocument
+    else:
+        try:
+            from openpyxl import load_workbook
+        except ImportError as error:
+            raise ImportError(
+                "Excel batch input requires the optional dependency: "
+                "pip install 'designoptpy-core[io]'"
+            ) from error
+        # Only the first worksheet is read, so the XML of the other sheets is not checked.
+        worksheet_info = preflight_workbook_worksheets(
+            path, limits, skip_worksheets=_unread_sheet_titles(path, limits)
+        )
+        workbook = cast(_BatchWorkbook, load_workbook(path, read_only=True, data_only=True))
     try:
         # A saved window state must not choose the study cases, so the first sheet is read.
         worksheet = workbook.worksheets[0]
@@ -674,17 +818,40 @@ def read_batch_cases(
     filename: str | Path,
     *,
     limits: InputLimits | None = None,
+    delimiter: str | None = None,
 ) -> tuple[BatchCase, ...]:
-    """Read cases from a comma-separated values (CSV) or Excel batch table.
+    """Read cases from a delimited-text or workbook batch table.
+
+    The file suffix, compared without letter case, selects the reader:
+
+    ======================================  ====================================================
+    Suffix                                  Reader and delimiter when ``delimiter`` is ``None``
+    ======================================  ====================================================
+    ``.csv``                                delimited text, comma
+    ``.tsv``                                delimited text, tab
+    ``.txt``, ``.dat``                      delimited text, detected from the header line
+    ``.xlsx``, ``.xlsm``, ``.xltx``,        Office Open XML workbook, first worksheet
+    ``.xltm``
+    ``.ods``                                OpenDocument spreadsheet, first sheet in document
+                                            order
+    ======================================  ====================================================
+
+    Every other suffix raises ``ValueError``; a legacy ``.xls`` or binary ``.xlsb`` workbook
+    must be saved as ``.xlsx``. ``.xltx`` and ``.xltm`` are Excel templates in the archive
+    format of ``.xlsx`` and ``.xlsm``. Reading ``.xlsm`` and ``.xltm`` runs no macros.
 
     Parameters
     ----------
     filename : str or pathlib.Path
-        ``.csv``, ``.xlsx``, or ``.xlsm`` file.  Excel support requires the
-        package's optional ``io`` dependency.
+        Batch table with a suffix of the table above. Workbook support requires the package's
+        optional ``io`` dependency.
     limits : InputLimits or None, optional
-        Limits for CSV or workbook bytes, rows, columns, cells, text, and option literals.
+        Limits for table or workbook bytes, rows, columns, cells, text, and option literals.
         ``None`` selects ``InputLimits()``.
+    delimiter : str or None, optional
+        One ASCII character other than a double quote, a carriage return, a line feed, or NUL.
+        It replaces the suffix rule for every delimited-text suffix. ``None``, the default,
+        uses the suffix rule. A workbook suffix with a delimiter raises ``ValueError``.
 
     Returns
     -------
@@ -699,15 +866,32 @@ def read_batch_cases(
 
     Raises
     ------
+    TypeError
+        If ``delimiter`` is neither a string nor ``None``, or ``limits`` is not
+        ``InputLimits``. Both are checked before any file access.
     ValueError
-        If the suffix is unsupported, a header is blank, repeated, or not a text cell, or the
-        exact ``id`` and ``reference_id`` headers are absent. If an identifier cell is a
-        Boolean or a nonfinite number. If a workbook cell holds an Excel error value or a date.
+        If the suffix is unsupported, ``delimiter`` is not a valid character or is given for a
+        workbook, the delimiter of a ``.txt`` or ``.dat`` header cannot be detected, a header
+        is blank, repeated, or not a text cell, or the exact ``id`` and ``reference_id``
+        headers are absent. If an identifier cell is a Boolean or a nonfinite number. If a
+        workbook cell holds an error value or a date.
     ImportError
-        If Excel input is requested without ``openpyxl``.
+        If workbook input is requested without the optional ``io`` dependencies.
 
     Notes
     -----
+    Delimiter detection (``.txt`` and ``.dat`` without ``delimiter``): the reader decodes the
+    file as UTF-8, removes a leading byte order mark, and takes the header line, the text
+    before the first carriage return or line feed. It counts tab, semicolon, comma, and
+    vertical bar outside double-quoted text, where a double quote toggles the quoted state.
+    The character with the largest count wins; a tie selects the earlier one in that order. A
+    header without any of them raises ``ValueError``. A space is never a delimiter, because a
+    matrix literal such as ``[1 2]`` holds spaces and a space-separated table cannot hold a
+    blank cell. The rule reads only the header, which holds names, so a comma inside a matrix
+    literal of a data row cannot change the choice. After the delimiter is known, every
+    delimited table follows the CSV rules: a double quote quotes a field, a doubled quote is
+    one quote, rows are rectangular, and the same limits apply.
+
     The headers ``id`` and ``reference_id`` are compared exactly, so ``ID`` is an option
     column, not the identifier. Every other header is an option name. The batch runner checks
     those names later: :func:`batch_sso_stochastic_analysis` rejects a name that the selected
@@ -719,17 +903,28 @@ def read_batch_cases(
     resource_limits = InputLimits() if limits is None else limits
     if not isinstance(resource_limits, InputLimits):
         raise TypeError("limits must be InputLimits or None")
+    explicit = _validate_delimiter(delimiter)
     if path.is_file() and path.stat().st_size > resource_limits.maximum_file_bytes:
         raise ValueError(
             f"batch input is {path.stat().st_size:,} bytes; the configured limit is "
             f"{resource_limits.maximum_file_bytes:,} bytes"
         )
-    if path.suffix.casefold() == ".csv":
-        headers, rows = _csv_rows(path, resource_limits)
-    elif path.suffix.casefold() in {".xlsx", ".xlsm"}:
+    suffix = path.suffix.casefold()
+    if suffix in _TEXT_TABLE_DELIMITERS or suffix in _DETECTED_TEXT_SUFFIXES:
+        resolved = (
+            explicit
+            if explicit is not None
+            else _TEXT_TABLE_DELIMITERS.get(suffix) or _detect_delimiter(path)
+        )
+        headers, rows = _csv_rows(path, resource_limits, resolved)
+    elif suffix in _WORKBOOK_TABLE_SUFFIXES:
+        if explicit is not None:
+            raise ValueError(
+                "delimiter applies only to delimited text tables (.csv, .tsv, .txt, .dat)"
+            )
         headers, rows = _workbook_rows(path, resource_limits)
     else:
-        raise ValueError("batch tables must be CSV, XLSX, or XLSM files")
+        raise ValueError(_UNSUPPORTED_BATCH_FORMAT)
     if any(not header.strip() for header in headers):
         raise ValueError("batch table headers must not be blank")
     if len(set(headers)) != len(headers):
@@ -1019,7 +1214,9 @@ def batch_sso_stochastic_analysis(
     cases : sequence of BatchCase or path-like
         Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table,
         constructed cases, and ``fixed_options`` use the option field names of the selected SSO
-        workflow, and an unknown name raises ``ValueError`` before any model work.
+        workflow, and an unknown name raises ``ValueError`` before any model work. A table path
+        uses the suffix rule of :func:`read_batch_cases`. Call ``read_batch_cases`` first to
+        pass an explicit ``delimiter``.
     evaluator : DesignEvaluator
         Shared evaluator; ``evaluator_factory`` can create isolated instances.
     initial_design : object
@@ -2200,7 +2397,9 @@ def iter_batch_sso_stochastic_analysis(
     cases : sequence of BatchCase or path-like
         Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table,
         constructed cases, and ``fixed_options`` use the option field names of the selected SSO
-        workflow, and an unknown name raises ``ValueError`` before any model work.
+        workflow, and an unknown name raises ``ValueError`` before any model work. A table path
+        uses the suffix rule of :func:`read_batch_cases`. Call ``read_batch_cases`` first to
+        pass an explicit ``delimiter``.
     evaluator : DesignEvaluator
         Shared evaluator; ``evaluator_factory`` can create isolated instances.
     initial_design : object

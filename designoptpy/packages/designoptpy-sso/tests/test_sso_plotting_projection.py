@@ -528,6 +528,45 @@ def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> No
         )
 
 
+def test_selective_projection_rejects_sampling_options_without_a_sampler() -> None:
+    """Sampler options without a sampler raise before any sample reaches the evaluator.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The uniform default draw takes no keywords, so the option ``value`` would change nothing.
+    The public selective-projection route draws through the same sampling step as the X-Ray
+    session, so it raises the same ``ValueError`` before the evaluator runs.
+
+    Regression: the public selective-projection route ignores the options.
+    """
+
+    def evaluate(samples: np.ndarray) -> Never:
+        """Fail if a sample reaches the model.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite real design matrix with one design per row. Unused by this callback.
+
+        Returns
+        -------
+        Never
+            No return value. This controlled callback always raises the stated exception.
+        """
+        raise AssertionError("evaluator should not run")
+
+    box = Box([0, 0], [1, 1])
+    with pytest.raises(ValueError, match="sampling_options requires sampling_method"):
+        evaluate_selective_projection(evaluate, box, box, sampling_options={"value": 0.2}, rng=0)
+
+
 def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_data() -> None:
     """The public sampler boundary preserves the real design input and result rules before
     evaluation.

@@ -2893,3 +2893,112 @@ def test_transposed_pair_reuses_the_samples_of_its_pair() -> None:
     separate = session.compute_projections(rng=np.random.default_rng(3), pairs=pairs)
     assert sum(rows) == separate.work_plan.evaluation_count == 4
     assert separate.work_plan.reused_pair_count == 0
+
+
+def test_domain_batch_size_bounds_evaluator_calls_unless_the_call_overrides_it() -> None:
+    """The domain batch size splits one pair of 10 samples into 3 calls; the keyword overrides it.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``maximum_evaluation_batch_size=4`` on the domain, 10 rows need ``ceil(10 / 4) = 3``
+    evaluator calls of 4, 4, and 2 rows. The keyword ``maximum_evaluation_batch_size=10`` of the
+    call replaces the domain value, so the same 10 rows need one call. ``evaluation_options``
+    records the effective value of each call.
+
+    Regression: the domain setting is ignored, and every projection uses 10,000 rows per call.
+    """
+    calls: list[int] = []
+
+    def measure(samples: FloatArray) -> FloatArray:
+        """Record the rows of one call and return a satisfied measure.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Design rows of one evaluator call, shape ``(n, 2)``.
+
+        Returns
+        -------
+        ndarray of float
+            Zero measure of shape ``(n, 1)``.
+        """
+        calls.append(len(samples))
+        return np.zeros((len(samples), 1))
+
+    domain = XRayDomain(
+        measure,
+        _unit_variables(),
+        (QuantityOfInterest("q", upper=1.0),),
+        desired_pairs=((0, 1),),
+        number_samples_per_plot=10,
+        maximum_evaluation_batch_size=4,
+    )
+    session = XRaySession(domain)
+    result = session.compute_projections(rng=0)
+    assert calls == [4, 4, 2]
+    assert result.evaluation_options["maximum_evaluation_batch_size"] == 4
+    calls.clear()
+    result = session.compute_projections(rng=0, maximum_evaluation_batch_size=10)
+    assert calls == [10]
+    assert result.evaluation_options["maximum_evaluation_batch_size"] == 10
+
+
+def test_sampling_options_without_a_sampler_fail_before_any_sample() -> None:
+    """Nonempty sampler options without a sampler raise before the evaluator runs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The uniform default draw takes no keywords, so ``fraction`` would change nothing. The
+    domain accepts the option, because a caller may set the sampler later, and the projection
+    raises before its first draw, so the evaluator count stays 0. With empty options the same
+    call returns one projection per desired pair.
+
+    Regression: sampler options are silently ignored.
+    """
+    calls: list[int] = []
+
+    def measure(samples: FloatArray) -> FloatArray:
+        """Record the rows of one call and return a satisfied measure.
+
+        Parameters
+        ----------
+        samples : ndarray of float
+            Design rows of one evaluator call, shape ``(n, 2)``.
+
+        Returns
+        -------
+        ndarray of float
+            Zero measure of shape ``(n, 1)``.
+        """
+        calls.append(len(samples))
+        return np.zeros((len(samples), 1))
+
+    domain = XRayDomain(
+        measure,
+        _unit_variables(),
+        (QuantityOfInterest("q", upper=1.0),),
+        desired_pairs=((0, 1),),
+        number_samples_per_plot=4,
+        sampling_options={"fraction": 0.2},
+    )
+    session = XRaySession(domain)
+    with pytest.raises(ValueError, match="sampling_options requires sampling_method"):
+        session.evaluate_projections(rng=0)
+    assert calls == []
+    domain.configure(sampling_options={})
+    projections = session.evaluate_projections(rng=0)
+    assert [item.dimensions for item in projections] == [(0, 1)]

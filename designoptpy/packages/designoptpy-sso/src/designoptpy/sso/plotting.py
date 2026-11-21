@@ -1622,7 +1622,8 @@ def evaluate_selective_projection(
         It must return a finite real ``(number_samples, n_variables)`` array inside
         ``projection_box``. ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
-        Keyword options forwarded only to the configured sampler.
+        Keyword options forwarded only to the configured sampler. Nonempty options without
+        ``sampling_method`` raise ``ValueError`` when samples are drawn.
     design_samples : array-like, shape (n_rows, n_variables), optional
         Finite input designs to evaluate once instead of sampling each panel. Each panel
         selects rows whose displayed coordinates lie inside the design space and whose other
@@ -2373,7 +2374,8 @@ def plot_selective_projection(
         Optional projection sampler with the call form of
         :func:`evaluate_selective_projection`; ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
-        Keyword options forwarded only to the configured sampler.
+        Keyword options forwarded only to the configured sampler. Nonempty options without
+        ``sampling_method`` raise ``ValueError`` when samples are drawn.
     marker_colors_criterion : Literal['worst', 'random']
         Selects whether each performance-bad row receives its worst active performance
         violation or a randomly selected active violation. Model-rejected rows receive
