@@ -620,7 +620,7 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
     ),
     (
         "maximum_sampler_evaluations",
-        TableColumn::Field("sampling.maximum_proposals"),
+        TableColumn::Field("sampling.maximum_evaluations"),
     ),
     (
         "candidate_sampler_options",
@@ -686,15 +686,15 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
 /// Option fields of a cap. `Inf` in the table means no limit, so the field becomes `None`.
 /// DesignOptPy reads `Inf` the same way for the three evaluation caps, `maximum_trimming_passes`,
 /// `maximum_sampler_evaluations`, and `maximum_refill_batch_size` inside `candidate_sampler_options`
-/// (the field `sampling.batch_size`). `maximum_batches` is not a cap of this kind: DesignOptPy has no
+/// (the field `sampling.maximum_refill_batch_size`). `maximum_batches` is not a cap of this kind: DesignOptPy has no
 /// unlimited batch count, so both readers require a finite positive integer there.
 const CAP_FIELDS: &[&str] = &[
     "maximum_function_evaluations",
     "maximum_exploration_evaluations",
     "maximum_consolidation_evaluations",
     "trimming.maximum_passes",
-    "sampling.maximum_proposals",
-    "sampling.batch_size",
+    "sampling.maximum_evaluations",
+    "sampling.maximum_refill_batch_size",
 ];
 
 /// The column set of one workflow, used for lookups and error messages.
@@ -936,7 +936,7 @@ fn apply_table_case<'a, O>(
             // An empty value clears the optional cap, so `Inf` removes the limit.
             let unavailable = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
             apply_field(options, field, &unavailable)
-        } else if field == "sampling.maximum_proposals" && number(0.0) {
+        } else if field == "sampling.maximum_evaluations" && number(0.0) {
             // A zero proposal cap can only stop the run at the first sampler call.
             // DesignOptPy rejects it before model work, so the table reader rejects it too.
             Err(DesignOptError::InvalidInput(
@@ -1015,7 +1015,7 @@ fn apply_table_case<'a, O>(
                                     "maximum_refill_batch_size must be a positive integer, Inf, or []".into(),
                                 ));
                             }
-                            set(options, "sampling.batch_size", item)
+                            set(options, "sampling.maximum_refill_batch_size", item)
                         }
                         _ => Err(DesignOptError::InvalidInput(format!(
                             "unknown option '{name}'; the keys are maximum_batches and maximum_refill_batch_size"
@@ -1220,9 +1220,9 @@ fn apply_component_batch_option(
         maximum_growth_rate,
         target_accepted_fraction,
         minimum_purity_reset,
-        sampling.maximum_proposals,
+        sampling.maximum_evaluations,
         sampling.maximum_batches,
-        sampling.batch_size,
+        sampling.maximum_refill_batch_size,
         trimming.passes,
         trimming.order,
         trimming.leanness_order,

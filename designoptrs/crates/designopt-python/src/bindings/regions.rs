@@ -65,6 +65,10 @@ pub(super) fn geometry_options(
                 "maximum_linear_program_iterations" => {
                     options.maximum_linear_program_iterations = checked_extract(&value)?
                 }
+                // Feasibility tolerance of the convex-comparison programs, a real in [1e-10, 1e-3]; `validate` checks it.
+                "linear_program_tolerance" => {
+                    options.linear_program_tolerance = checked_extract(&value)?
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown geometry option: {name}"
@@ -85,9 +89,11 @@ pub(super) fn sampling_options(
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
-                "maximum_proposals" => options.maximum_proposals = checked_extract(&value)?,
+                "maximum_evaluations" => options.maximum_evaluations = checked_extract(&value)?,
                 "maximum_batches" => options.maximum_batches = checked_extract(&value)?,
-                "batch_size" => options.batch_size = checked_extract(&value)?,
+                "maximum_refill_batch_size" => {
+                    options.maximum_refill_batch_size = checked_extract(&value)?
+                }
                 "adaptive_batch_size" => options.adaptive_batch_size = checked_extract(&value)?,
                 "maximum_padding" => options.maximum_padding = checked_extract(&value)?,
                 "retain_history" => options.retain_history = checked_extract(&value)?,
@@ -118,6 +124,8 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "maximum_membership_rows" => {
                     options.maximum_membership_rows = checked_extract(&value)?
                 }
+                // Positive row count of one membership call, or None for one batch; `Some(0)` is a native input error.
+                "evaluation_batch_size" => options.evaluation_batch_size = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown measure option: {name}"
@@ -238,6 +246,12 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
                         designopt_regions::PlanarRedundancyRule::parse(&value.extract::<String>()?)
                             .map_err(region_error)?
                 }
+                // Rows that the witness rule projects: "evidence" (default) or "anchors".
+                "witness_source" => {
+                    options.witness_source =
+                        designopt_regions::PlanarWitnessSource::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
+                }
                 "growth_direction_type" => {
                     options.growth_direction = match value.extract::<String>()?.as_str() {
                         "plane-direction" => PlanarGrowthDirection::PlaneDirection,
@@ -350,6 +364,8 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
                     options.scoring =
                         scoring_options(Some(value.cast::<PyDict>()?), options.scoring.enabled)?
                 }
+                // Relative widening of the proposal box toward the outside evidence, a real in [0, 1].
+                "sampling_box_slack" => options.sampling_box_slack = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown hull option: {name}"
@@ -363,7 +379,8 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
 }
 
 /// Parse box evidence options. `keep_defining_rows_only` (default false) keeps only the rows that define
-/// the box after each full update.
+/// the box after each full update. `sampling_box_slack` (default 0, a real in [0, 1]) widens the proposal box
+/// toward the outside evidence; the native constructor checks it. Membership does not change.
 fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOptions> {
     let mut options = BoxRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -372,6 +389,7 @@ fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOpti
                 "keep_defining_rows_only" => {
                     options.keep_defining_rows_only = checked_extract(&value)?
                 }
+                "sampling_box_slack" => options.sampling_box_slack = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!("unknown box option: {name}")));
                 }

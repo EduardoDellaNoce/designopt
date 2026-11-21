@@ -368,7 +368,7 @@ fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
         )?],
         &fixed,
     )?;
-    assert_eq!(refill[0].options.sampling.batch_size, None);
+    assert_eq!(refill[0].options.sampling.maximum_refill_batch_size, None);
     let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
     for value in [
         BatchOptionValue::Number(f64::INFINITY),
@@ -527,8 +527,8 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
         Some(ComponentShapeType::Simple)
     );
     assert_eq!(options.sampling.maximum_batches, Some(5));
-    assert_eq!(options.sampling.batch_size, Some(7));
-    assert_eq!(options.sampling.maximum_proposals, None);
+    assert_eq!(options.sampling.maximum_refill_batch_size, Some(7));
+    assert_eq!(options.sampling.maximum_evaluations, None);
     let options = component(&[
         ("use_shape_samples_exploration", flag(true)),
         ("use_shape_samples_consolidation", flag(false)),

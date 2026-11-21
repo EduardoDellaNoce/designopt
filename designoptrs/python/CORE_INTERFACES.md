@@ -13,7 +13,17 @@ An adapter receives the original Python model and an owned point matrix.
 No native callback reference escapes into a Python object.
 
 The default uses relative steps: `h*max(abs(x), typical_x)`, with `typical_x=1`.
-Set `relative_step=False` for absolute steps.
+Set `use_relative_step_size=False` for absolute steps.
+Three evaluation controls bound the model work. `max_evaluations` (None, no cap) is a hard cap on the rows of one
+evaluation; the plan compares its rows with the cap before any model call, so an excess raises `ValueError` and
+evaluates no row. `evaluation_batch_size` (None, one call) cuts the rows in plan order into calls of at most that
+many rows; for a model that treats its rows independently the derivative does not depend on it, but more calls cost
+more call overhead. `base_value` gives the known model rows at the single sample, one row per output group. It saves
+one row only when a fitted stencil weights offset zero, for example the forward stencil `[0, 1]`; `replaces_base_row`
+reports this, and `evaluation_points` then omits planned row 0. The value must come from the same model at the same
+sample; the plan cannot verify this. Results report `evaluations`, the rows sent to the model, and `batch_metadata`,
+one text map per call. A model or adapter that returns `FunctionEvaluation(values, metadata=...)` fills that map.
+`from_group_values(group, values)` reconstructs one group from stored rows and inserts its known base row.
 Independent lower and upper arrays accept outward infinite bounds. Equal finite bounds fix a coordinate.
 Each free coordinate shifts toward the side with more room, choosing the upper side on a tie.
 The plan then shrinks only when needed. Node, rounding-distortion, and polynomial-moment checks precede callbacks.
@@ -40,11 +50,14 @@ class StencilSampleLayout(TypedDict):
 class StencilOptions(TypedDict, total=False):
     relative_points: ArrayLike
     step_size: ArrayLike | Literal['default', 'automatic'] | None
-    relative_step: bool
+    use_relative_step_size: bool
     retain_evaluation_trace: bool
     typical_x: ArrayLike | None
     lower_bound: ArrayLike | None
     upper_bound: ArrayLike | None
+    max_evaluations: int | None
+    evaluation_batch_size: int | None
+    base_value: Sequence[ArrayLike] | None
 
 class StencilDerivativeResult(TypedDict):
     jacobian: FloatArray
@@ -55,6 +68,8 @@ class StencilDerivativeResult(TypedDict):
     step_sizes: FloatArray
     reciprocal_condition: float
     ill_conditioned: bool
+    evaluations: int
+    batch_metadata: list[dict[str, str]]
 
 class FiniteDifferenceCoefficientResult(TypedDict):
     coefficients: FloatArray
@@ -66,9 +81,9 @@ class SignalDerivativeResult(TypedDict):
     minimum_reciprocal_condition: float
     ill_conditioned: bool
 
-StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike]]
+StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike] | FunctionEvaluation]
 
-StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike]]
+StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike] | FunctionEvaluation]
 
 class StencilDifferentiationPlan:
 
@@ -95,7 +110,14 @@ class StencilDifferentiationPlan:
     def ill_conditioned(self) -> bool:
         ...
 
+    @property
+    def replaces_base_row(self) -> bool:
+        ...
+
     def from_function_values(self, values: ArrayLike) -> StencilDerivativeResult:
+        ...
+
+    def from_group_values(self, group: int, values: ArrayLike) -> StencilDerivativeResult:
         ...
 
     def evaluate(self, model: StencilModel, *, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]:

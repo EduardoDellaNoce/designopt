@@ -272,7 +272,7 @@ fn rejection_limits_report_their_work_and_seeded_measure_is_repeatable() {
         100,
         &mut rng,
         &RegionSamplingOptions {
-            maximum_proposals: Some(4),
+            maximum_evaluations: Some(4),
             ..RegionSamplingOptions::default()
         },
     );

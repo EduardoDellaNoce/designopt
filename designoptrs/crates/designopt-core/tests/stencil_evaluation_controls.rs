@@ -69,7 +69,7 @@ fn base_value_replaces_the_base_row_with_the_same_derivative() {
     let forward = StencilDifferentiationOptions {
         relative_points: array![0.0, 1.0],
         step_size: StencilStepSize::Fixed(array![1e-3]),
-        relative_step: false,
+        use_relative_step_size: false,
         ..Default::default()
     };
     let known = StencilDifferentiationOptions {
@@ -351,7 +351,7 @@ fn evaluation_batch_size_splits_calls_and_keeps_values() {
     };
     let unbatched = StencilDifferentiationOptions {
         step_size: StencilStepSize::Fixed(array![1e-4]),
-        relative_step: false,
+        use_relative_step_size: false,
         ..Default::default()
     };
     let batched = StencilDifferentiationOptions {
@@ -427,7 +427,7 @@ fn from_group_values_inserts_the_known_row_of_its_group() {
     let options = StencilDifferentiationOptions {
         relative_points: array![0.0, 1.0],
         step_size: StencilStepSize::Fixed(array![1e-3]),
-        relative_step: false,
+        use_relative_step_size: false,
         base_value: Some(vec![array![3.0], array![1.0]]),
         ..Default::default()
     };
@@ -506,7 +506,7 @@ fn adapter_metadata_is_kept_once_per_call() {
     };
     let options = StencilDifferentiationOptions {
         step_size: StencilStepSize::Fixed(array![1e-3]),
-        relative_step: false,
+        use_relative_step_size: false,
         evaluation_batch_size: Some(2),
         ..Default::default()
     };

@@ -20,8 +20,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 /// absent response families. Native recovery checks row counts, stable widths,
 /// and finite values at every callback boundary. Metadata does not affect math.
 #[pyclass(name = "FunctionEvaluation", frozen, module = "designoptrs")]
-struct PyFunctionEvaluation {
-    inner: FunctionEvaluation,
+pub(super) struct PyFunctionEvaluation {
+    pub(super) inner: FunctionEvaluation,
 }
 
 #[pymethods]

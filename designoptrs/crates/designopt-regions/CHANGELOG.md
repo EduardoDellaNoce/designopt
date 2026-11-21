@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Rejection sampler option names and batch rule agree with DesignOptPy (breaking; result signal)
+
+- **Breaking:** `RegionSamplingOptions::maximum_proposals` is now `maximum_evaluations`, and
+  `RegionSamplingOptions::batch_size` is now `maximum_refill_batch_size`, the DesignOptPy names. Meanings and defaults
+  do not change. The error for a zero refill cap names `maximum_refill_batch_size`. `HitAndRunOptions::maximum_proposals`
+  keeps its name. No alias.
+- **Result signal (opt-in option only):** `adaptive_batch_size = true` follows the new rule of
+  `designopt_core::need_sized_batch`: `ceil(missing * proposals / accepted)`, clipped to one and the default batch size,
+  without the former factor 1.25. `attempted_count`, `batches`, the history, and the generator state after the call
+  change, and `maximum_batches` can stop a request that the old rule completed. The returned samples and padding do not
+  change for a membership that labels each row by itself. The default (`false`) does not change.
+
 ### Point-matrix convex hulls and linear-programming membership
 
 - Add `compute_convex_hull(points, policy)`, which returns `ConvexHullFacets { facet_indices, measure }` for a plain point matrix without a design domain or labels. It tests the affine rank of the unique rows (`ArithmeticUnavailable` when unavailable, `Degenerate` below the coordinate count), uses the endpoints in one coordinate, and otherwise the native construction of `ConvexHullRegion`. The measure lies in `[0, +inf]`; `+inf` means only that it exceeds the float64 range.

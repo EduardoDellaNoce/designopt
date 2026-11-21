@@ -15,6 +15,20 @@
 
 ## Unreleased
 
+### Step-mode and need-sized batch rule agree with DesignOptPy (breaking; result signal)
+
+- **Breaking:** `StencilDifferentiationOptions::relative_step` and `DifferentiationOptions::relative_step` are now
+  `use_relative_step_size`, the DesignOptPy name. The meaning and the default (`true`) do not change. Serialized stencil
+  options carry the new key. No alias.
+- **Result signal (opt-in option only):** `need_sized_batch` uses the DesignOptPy rule. It returns `full_batch` before
+  the first accepted row, and otherwise `ceil(missing * proposals / accepted)` clipped to `[1, full_batch]`, in exact
+  integer arithmetic. Before, it returned `ceil(1.25 * missing * proposals / accepted)` in floating point, at least
+  `missing`. With `BoxRegionSamplingOptions::adaptive_batch_size = true`, the batch sizes, `proposals`, `batches`, the
+  history, and the generator state after the call change. The rule has no safety factor, so a batch falls short of the
+  need in about half of the cases, a request can need one more batch, and `max_iterations` can stop a request that the
+  old rule completed. For a criterion that labels each row by itself, the samples do not change. The default
+  (`adaptive_batch_size = false`) does not change.
+
 ### Evaluation controls and call metadata of general stencil derivatives
 
 - Add `StencilDifferentiationOptions::max_evaluations` (default `None`, no cap), a hard cap on the rows of one evaluation.

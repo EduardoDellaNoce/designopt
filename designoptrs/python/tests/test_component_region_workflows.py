@@ -95,7 +95,7 @@ class ComponentRegionBehavior(unittest.TestCase):
         """Protect the exhausted-cap signal: the sampler raises an error and returns no partial sample."""
         region = CandidateRegion.box_region(DesignBox([0.0], [1.0]))
         with self.assertRaises(RuntimeError):
-            sample_region(region, 3, options={"maximum_proposals": 0})
+            sample_region(region, 3, options={"maximum_evaluations": 0})
         with self.assertRaises(TypeError):
             sample_region(region, cast(int, True))
         with self.assertRaises(TypeError):
@@ -458,7 +458,7 @@ class DynamicRegionBehavior(unittest.TestCase):
         score.threshold = -99.0
         np.testing.assert_array_equal(region.contains([[-2.0], [0.4], [0.6]]), [True, True, False])
         self.assertIsNone(region.membership_box)
-        sampled = sample_region(region, 3, seed=7, options={"maximum_proposals": 100})
+        sampled = sample_region(region, 3, seed=7, options={"maximum_evaluations": 100})
         self.assertEqual(sampled["samples"].shape, (3, 1))
         self.assertTrue(np.all(sampled["samples"] >= 0.2))
         self.assertTrue(np.all(sampled["samples"] <= 0.5))
@@ -497,7 +497,7 @@ class DynamicRegionBehavior(unittest.TestCase):
     def test_direct_sampler_retains_actual_work_and_rejects_boolean_integer_reports(self) -> None:
         """Declared direct sampling counts provider membership and independent native validation separately."""
         region = dynamic_region(DetachedSamplingProvider(0.6))
-        result = sample_region(region, 3, method="native", seed=7, options={"maximum_proposals": 100})
+        result = sample_region(region, 3, method="native", seed=7, options={"maximum_evaluations": 100})
         self.assertEqual(result["termination"], "complete")
         self.assertEqual(result["attempted_count"], 6)
         self.assertIsNone(result["history"])

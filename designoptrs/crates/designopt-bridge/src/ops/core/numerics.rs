@@ -24,7 +24,7 @@ fn differentiation_options(value: Option<&Value>) -> BridgeResult<Differentiatio
         &[
             "step_size",
             "typical_x",
-            "relative_step",
+            "use_relative_step_size",
             "bounds",
             "max_evaluations",
             "evaluation_batch_size",
@@ -34,7 +34,7 @@ fn differentiation_options(value: Option<&Value>) -> BridgeResult<Differentiatio
         match key.as_str() {
             "step_size" => o.step_size = scalar_vector(Some(v), key)?,
             "typical_x" => o.typical_x = scalar_vector(Some(v), key)?,
-            "relative_step" => o.relative_step = v.as_bool()?,
+            "use_relative_step_size" => o.use_relative_step_size = v.as_bool()?,
             "bounds" => {
                 o.bounds = if matches!(v, Value::None) {
                     None

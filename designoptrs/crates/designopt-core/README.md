@@ -162,7 +162,8 @@ Overflow and nonzero product underflow return numerical errors. Solver tolerance
 `sample_box_region` selects uniform or Latin proposals with the source utility's complete-batch iteration controls.
 Each iteration proposes the original target row count, shortened by any remaining `max_proposals` allowance.
 `adaptive_batch_size`, default false, sizes each uniform batch after an accepted row by the rows still missing instead
-(`need_sized_batch`: `ceil(1.25 * missing * proposals / accepted)`, between the missing count and the target count).
+(`need_sized_batch`: `ceil(missing * proposals / accepted)` in exact integer arithmetic, between one and the target count).
+The rule has no safety factor, so a batch falls short of the need in about half of the cases and one more batch follows.
 For a criterion that labels each row by itself, the samples are those of the default, and the criterion labels fewer
 discarded rows. The counts, the history, and the generator state after the call differ. A Latin method rejects the option.
 The region sampler of designopt-regions uses the same rule for its option of the same name.
@@ -357,7 +358,7 @@ An empty map is a call without metadata. `FunctionEvaluation` is the same record
 `StencilStepSize::Default` infers Jacobian steps from the leading error moment and uses `1e-4` for Hessians.
 `Automatic` also infers Hessian steps. `Fixed` accepts a positive scalar or one positive step per coordinate.
 Relative steps scale by `max(abs(x), typical_x)`. The default `typical_x` is one.
-Set `relative_step=false` for absolute steps. Optional lower and upper bounds can be supplied independently.
+Set `use_relative_step_size=false` for absolute steps. Optional lower and upper bounds can be supplied independently.
 Relative steps remain representable at large coordinates, but larger physical steps can increase truncation error.
 Use `typical_x` and absolute steps when local curvature does not scale with coordinate magnitude.
 Bounds permit outward infinity. Equal finite bounds fix a coordinate and produce zero derivatives without probes.

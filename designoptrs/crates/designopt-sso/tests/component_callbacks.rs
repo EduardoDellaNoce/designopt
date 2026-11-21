@@ -58,7 +58,7 @@ fn good_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 #[test]
 fn candidate_preflight_prevents_hidden_work() {
     let (domain, layout, regions, mut options) = fixture();
-    options.sampling.maximum_proposals = Some(1);
+    options.sampling.maximum_evaluations = Some(1);
     let mut sampled = false;
     let mut evaluated = false;
     let mut sampler = |_: &[Region],
@@ -288,7 +288,7 @@ fn advanced_shapes_use_custom_complements_and_cumulative_limits() {
         Ok(rows(Array2::from_elem((count, 2), 0.5), 2 * count))
     };
     let controls = RegionSamplingOptions {
-        maximum_proposals: Some(4),
+        maximum_evaluations: Some(4),
         ..Default::default()
     };
     let result = sample_component_shapes_with_sampler(

@@ -15,7 +15,7 @@ fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions
         &[
             "relative_points",
             "step_size",
-            "relative_step",
+            "use_relative_step_size",
             "typical_x",
             "lower_bound",
             "upper_bound",
@@ -41,7 +41,7 @@ fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions
                     ),
                 }
             }
-            "relative_step" => o.relative_step = v.as_bool()?,
+            "use_relative_step_size" => o.use_relative_step_size = v.as_bool()?,
             "typical_x" => o.typical_x = scalar_vector(Some(v), key)?,
             "lower_bound" => o.lower_bound = scalar_vector(Some(v), key)?,
             "upper_bound" => o.upper_bound = scalar_vector(Some(v), key)?,

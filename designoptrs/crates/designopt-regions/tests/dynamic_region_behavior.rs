@@ -132,7 +132,7 @@ impl DynamicRegionProvider for DiskProvider {
         let mut history = options.retain_history.then(Vec::new);
         while rows.len() / 2 < count {
             if options
-                .maximum_proposals
+                .maximum_evaluations
                 .is_some_and(|maximum| attempts >= maximum)
             {
                 termination = RegionSamplingTermination::ProposalLimit;
@@ -495,7 +495,7 @@ fn native_nonlinear_providers_supply_real_sampling_measure_and_comparison() {
     assert!(estimate.exact);
     assert!((estimate.value.unwrap() - PI).abs() < 1e-12);
     let options = RegionSamplingOptions {
-        maximum_proposals: Some(1000),
+        maximum_evaluations: Some(1000),
         maximum_batches: Some(1000),
         maximum_padding: 3,
         retain_history: true,
@@ -755,7 +755,7 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
             .is_err()
     );
     let options = RegionSamplingOptions {
-        maximum_proposals: Some(1),
+        maximum_evaluations: Some(1),
         ..RegionSamplingOptions::default()
     };
     assert!(matches!(

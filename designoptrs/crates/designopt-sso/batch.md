@@ -304,7 +304,7 @@ Component tables also accept these columns:
 | `use_shape_samples_exploration`, `use_shape_samples_consolidation` | `shape_exploration`, `shape_consolidation` | True turns the shape rows of the phase on, and false turns them off. |
 | `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. Applies only while the rows are on. |
 | `shape_samples_useful_exploration`, `shape_samples_useful_consolidation`, `reuse_previous_samples` | same names | Booleans. |
-| `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
+| `maximum_sampler_evaluations` | `sampling.maximum_evaluations` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
 | `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
 | `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
 | `defer_leanness_updates` | `trimming.defer_leanness_updates` | Boolean. True combines the leanness cuts of exact-mask components in one update; the default false applies one update per exclusion. |
@@ -360,7 +360,7 @@ Inside `candidate_sampler_options`, both readers check the two keys when they pr
   `Inf`, `[]`, 0, a negative or fractional value, and `NaN` fail. DesignOptPy has no unlimited batch count,
   and a rejection sampler without a batch cap need not end when the region is empty.
 - `maximum_refill_batch_size` is a finite whole number of at least 1, or `Inf` or `[]` for no cap.
-  No cap is `sampling.batch_size` `None`: one batch holds the requested row count.
+  No cap is `sampling.maximum_refill_batch_size` `None`: one batch holds the requested row count.
   0, a negative or fractional value, `-Inf`, and `NaN` fail.
 
 DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.

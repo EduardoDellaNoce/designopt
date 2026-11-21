@@ -4523,3 +4523,33 @@ def test_linear_program_reports_the_minimax_point_of_empty_and_undecided_tests()
         assert test.minimax_point is not None and test.largest_normalized_residual is not None
         np.testing.assert_allclose(test.minimax_point, [0.4], rtol=0.0, atol=1e-9)
         np.testing.assert_allclose(test.largest_normalized_residual, residual, rtol=0.0, atol=1e-9)
+
+
+def test_linear_program_evidence_reports_the_status_name() -> None:
+    """The intersection evidence stores the status name of its LP solve, not a SciPy integer.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    On the unit square, ``x + y >= 0.8`` and ``x + y <= 1.2`` share a band, so the program
+    finds an interior Chebyshev center and reports ``"optimal"``. A bounding-box region alone
+    gives no row, so no program runs and ``solver_status`` is ``None``.
+
+    Regression: The SciPy ``linprog`` integer reaches the record again, or the DesignOptPy
+    status name differs from the DesignOptRs name.
+    """
+    planar = (_half_plane([0.4, 0.4], [1.0, 1.0]), _half_plane([0.6, 0.6], [-1.0, -1.0]))
+    interior = polyhedral_intersection(planar, np.zeros(2), np.ones(2))
+    assert interior.decision == "interior"
+    assert interior.solver_status == "optimal"
+    no_program = polyhedral_intersection(
+        [BoundingBoxRegion(_UNIT_SQUARE, _UNIT_SQUARE)], np.zeros(2), np.ones(2)
+    )
+    assert no_program.row_count == 0
+    assert no_program.solver_status is None

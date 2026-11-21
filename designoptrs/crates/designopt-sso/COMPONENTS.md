@@ -156,7 +156,7 @@ Two samplers draw designs from the product of the component regions. Both report
   joint uniform draws in the product, so the sampler serves as an independent validation sampler. Its acceptance rate
   is the product of the component rates, so it needs more proposals than the independent sampler.
   It refuses a dynamic component region without the `rejection_sampling` capability, because it uses uniform proposals.
-  `RegionSamplingOptions::batch_size` caps each refill. `sample_all_feasible_with` adds `JointSamplingOptions`
+  `RegionSamplingOptions::maximum_refill_batch_size` caps each refill. `sample_all_feasible_with` adds `JointSamplingOptions`
   (`sample_design_space`) and a `base_sampler`. A closure around it can replace the component SSO sampler through
   `ComponentSsoCallbacks::sampler`.
 
@@ -428,7 +428,7 @@ An interrupted model batch is never started when it exceeds the whole-batch row 
 The default sampler limit is 1000 batches per component and no proposal cap, as in DesignOptPy.
 Each component counts its own batches. One batch holds the requested row count, so the limit does not depend on the size of the region inside its box.
 An exhausted limit stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness, as Python does. This is the expected end for an empty region.
-An explicit `maximum_proposals` also applies. Each advanced shape-completion call uses the same limits and disables padding.
+An explicit `maximum_evaluations` also applies. Each advanced shape-completion call uses the same limits and disables padding.
 Configured minimum-padding supplements add their finite full-design row count separately.
 The measure policy and exact geometry policy carry their own explicit limits.
 The workflow never substitutes a cheaper search when a limit is reached.

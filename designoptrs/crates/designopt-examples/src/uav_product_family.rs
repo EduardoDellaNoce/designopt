@@ -1359,7 +1359,7 @@ fn commonality_options(
             maximum_evaluations,
             ..Default::default()
         },
-        physical_linear_rows: Some(rows),
+        physical_linear_inequalities: Some(rows),
         ..Default::default()
     }
 }

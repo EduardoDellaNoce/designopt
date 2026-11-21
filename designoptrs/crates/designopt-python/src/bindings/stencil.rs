@@ -5,14 +5,16 @@ use super::{
     RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error, scalar_or_vector,
 };
 use designopt_core::{
-    DerivativeOrder, StencilDifferentiationOptions, StencilDifferentiationPlan, StencilStepSize,
+    DerivativeOrder, FunctionEvaluation, StencilDifferentiationOptions, StencilDifferentiationPlan,
+    StencilFunction, StencilStepSize,
 };
-use ndarray::ArrayView2;
+use ndarray::{Array2, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 /// Parse a derivative order without guessing from the requested result shape.
 fn derivative_order(order: &str) -> PyResult<DerivativeOrder> {
@@ -51,7 +53,9 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
                         )
                     }
                 }
-                "relative_step" => settings.relative_step = checked_extract(&value)?,
+                "use_relative_step_size" => {
+                    settings.use_relative_step_size = checked_extract(&value)?
+                }
                 "typical_x" | "lower_bound" | "upper_bound" => {
                     let values = if value.is_none() {
                         None
@@ -67,6 +71,25 @@ fn stencil_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<StencilDiffe
                 }
                 "retain_evaluation_trace" => {
                     settings.retain_evaluation_trace = checked_extract(&value)?
+                }
+                // Hard cap on the rows of one evaluation, checked before any model call; None means no cap.
+                "max_evaluations" => settings.max_evaluations = checked_extract(&value)?,
+                // Largest row count of one model call; None sends all rows in one call. Zero is invalid.
+                "evaluation_batch_size" => {
+                    settings.evaluation_batch_size = checked_extract(&value)?
+                }
+                // Known finite model rows at the single sample, one row per output group, in group order.
+                "base_value" => {
+                    settings.base_value = if value.is_none() {
+                        None
+                    } else {
+                        Some(
+                            value
+                                .try_iter()?
+                                .map(|row| Ok(row?.extract::<RealArray1>()?.0))
+                                .collect::<PyResult<Vec<_>>>()?,
+                        )
+                    }
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(
@@ -85,6 +108,59 @@ fn result_to_python<'py>(
     result: designopt_core::StencilDerivativeResult,
 ) -> PyResult<Bound<'py, PyAny>> {
     super::regions::to_python(py, &result).map(|value| value.into_bound(py))
+}
+
+/// Read one model or adapter reply: a `FunctionEvaluation` keeps its metadata; a sequence of matrices has none.
+fn stencil_reply(output: &Bound<'_, PyAny>) -> PyResult<FunctionEvaluation> {
+    if let Ok(evaluation) = output.cast::<super::programming_callbacks::PyFunctionEvaluation>() {
+        return Ok(evaluation.get().inner.clone());
+    }
+    Ok(FunctionEvaluation {
+        values: output
+            .extract::<Vec<RealArray2>>()?
+            .into_iter()
+            .map(|group| group.0)
+            .collect(),
+        metadata: BTreeMap::new(),
+    })
+}
+
+/// Call a Python model, or an adapter with the original model, once per native stencil call.
+///
+/// Each call receives an owned copy of its rows. The reply is a sequence of finite matrices or a
+/// `FunctionEvaluation`, whose textual metadata the plan keeps once per call in `batch_metadata`.
+/// The first Python exception is kept in `errors` and raised after the native call returns.
+struct PythonStencilModel<'a, 'py> {
+    model: &'a Bound<'py, PyAny>,
+    adapter: Option<&'a Bound<'py, PyAny>>,
+    errors: &'a RefCell<Option<PyErr>>,
+}
+
+impl StencilFunction for PythonStencilModel<'_, '_> {
+    /// Return the response groups of one call without its metadata.
+    fn evaluate(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Vec<Array2<f64>>> {
+        Ok(self.evaluate_with_metadata(samples)?.values)
+    }
+
+    /// Return the response groups and the textual metadata of one call.
+    fn evaluate_with_metadata(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<FunctionEvaluation> {
+        let py = self.model.py();
+        let owned = samples.to_owned().into_pyarray(py);
+        let output = match self.adapter {
+            Some(adapter) => adapter.call1((self.model, owned)),
+            None => self.model.call1((owned,)),
+        };
+        match output.and_then(|output| stencil_reply(&output)) {
+            Ok(evaluation) => Ok(evaluation),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
 }
 
 /// A checked finite-difference plan for finite sample rows and distinct integer stencil offsets.
@@ -137,6 +213,11 @@ impl PyStencilPlan {
         super::regions::to_python(py, &self.inner.sample_layouts())
             .map(|value| value.into_bound(py))
     }
+    /// Return whether the known `base_value` replaced planned row 0, so `evaluation_points` omits it.
+    #[getter]
+    fn replaces_base_row(&self) -> bool {
+        self.inner.replaces_base_row()
+    }
     /// Return the smallest applied fitted-stencil reciprocal condition, or one when no stencil is applied.
     #[getter]
     fn reciprocal_condition(&self) -> f64 {
@@ -161,10 +242,28 @@ impl PyStencilPlan {
                 .map_err(native_error)?,
         )
     }
-    /// Evaluate owned point rows once and differentiate every returned finite matrix group.
+    /// Reconstruct the derivatives of output group `group` from finite row-aligned stored responses.
     ///
-    /// Model returns a nonempty sequence of matrices, including zero-column matrices.
-    /// Optional adapter receives the original Python model and copied point rows.
+    /// With a known `base_value`, the row `base_value[group]` fills planned row 0 when the plan replaced it.
+    /// Without `base_value` the group index is unused and the result equals `from_function_values`.
+    fn from_group_values<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = checked_extract)] group: usize,
+        values: RealArray2,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        result_to_python(
+            py,
+            self.inner
+                .from_group_values(group, values.as_array())
+                .map_err(native_error)?,
+        )
+    }
+    /// Evaluate owned point rows and differentiate every returned finite matrix group.
+    ///
+    /// Model returns a nonempty sequence of matrices, including zero-column matrices, or a
+    /// `FunctionEvaluation` whose metadata reaches `batch_metadata`. With `evaluation_batch_size` the
+    /// rows go to consecutive calls. Optional adapter receives the original Python model and copied rows.
     #[pyo3(signature = (model, *, adapter=None))]
     fn evaluate<'py>(
         &self,
@@ -173,16 +272,10 @@ impl PyStencilPlan {
         adapter: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyList>> {
         let errors = RefCell::new(None);
-        let mut callback = |points: ArrayView2<'_, f64>| {
-            let owned = points.to_owned().into_pyarray(py);
-            let output = match &adapter {
-                Some(adapter) => adapter.call1((&model, owned)),
-                None => model.call1((owned,)),
-            };
-            match output.and_then(|output| output.extract::<Vec<RealArray2>>()) {
-                Ok(groups) => Ok(groups.into_iter().map(|group| group.0).collect()),
-                Err(error) => callback_failure(&errors, error),
-            }
+        let mut callback = PythonStencilModel {
+            model: &model,
+            adapter: adapter.as_ref(),
+            errors: &errors,
         };
         let result = self.inner.evaluate(&mut callback, None);
         if let Some(error) = errors.borrow_mut().take() {

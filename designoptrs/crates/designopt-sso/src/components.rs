@@ -519,7 +519,7 @@ pub fn trim_components_with_ordering(
 
 /// Choices of the independent component sampler that are not shared work caps.
 ///
-/// The work caps (`maximum_proposals`, `maximum_batches`, `batch_size`, `adaptive_batch_size`, `maximum_padding`)
+/// The work caps (`maximum_evaluations`, `maximum_batches`, `maximum_refill_batch_size`, `adaptive_batch_size`, `maximum_padding`)
 /// stay in `RegionSamplingOptions`. A custom base sampler is the `base_sampler` argument of
 /// `sample_individual_feasible_with`. A closure carries its own settings, so no separate sampler-options field exists.
 #[derive(Debug, Clone, Serialize)]
@@ -528,7 +528,7 @@ pub struct IndividualSamplingOptions {
     /// Fresh padding fillers use the same box. Region membership still decides acceptance, so a larger box
     /// only lowers the acceptance rate; it also serves a region whose sampling box misses part of the region.
     pub sample_design_space: bool,
-    /// Additional cap on the membership rows of one component, in the unit of `maximum_proposals`
+    /// Additional cap on the membership rows of one component, in the unit of `maximum_evaluations`
     /// (one membership test of one local row; one fresh padding filler row also counts one). Default None, no cap.
     /// A component that reaches it stops the request with `RegionSamplingTermination::ProposalLimit`.
     /// Zero is an input error.
@@ -650,7 +650,7 @@ pub fn sample_individual_feasible_with(
         history: options.retain_history.then(Vec::new),
         elapsed_seconds: 0.0,
     };
-    if options.maximum_proposals.is_some_and(|cap| minimum > cap) {
+    if options.maximum_evaluations.is_some_and(|cap| minimum > cap) {
         result.termination = RegionSamplingTermination::ProposalLimit;
         return Ok(result);
     }
@@ -661,10 +661,10 @@ pub fn sample_individual_feasible_with(
     let mut local_work = Vec::new();
     for region in regions {
         let remaining = options
-            .maximum_proposals
+            .maximum_evaluations
             .map(|cap| cap.saturating_sub(result.attempted_count));
         let local_options = RegionSamplingOptions {
-            maximum_proposals: match (remaining, individual.maximum_evaluations_per_component) {
+            maximum_evaluations: match (remaining, individual.maximum_evaluations_per_component) {
                 (Some(total), Some(local)) => Some(total.min(local)),
                 (total, local) => total.or(local),
             },
@@ -733,7 +733,7 @@ pub fn sample_individual_feasible_with(
                 .try_fold(0usize, |sum, &value| sum.checked_add(value));
             let work_ok = total.is_some_and(|extra| {
                 options
-                    .maximum_proposals
+                    .maximum_evaluations
                     .is_none_or(|cap| extra <= cap.saturating_sub(result.attempted_count))
             });
             let component_work_ok =
@@ -804,7 +804,7 @@ pub fn sample_individual_feasible_with(
 ///
 /// Inputs: the region, its proposal box (its `bounds` or its `sampling_box`), the `count` of rows, the generator,
 /// the work caps `options` (with the local proposal cap of this component), and an optional base sampler.
-/// Behavior: the rules of `designopt_regions::sample_rejection`. Each batch holds `min(count, batch_size, remaining
+/// Behavior: the rules of `designopt_regions::sample_rejection`. Each batch holds `min(count, maximum_refill_batch_size, remaining
 /// proposals)` rows, or the `need_sized_batch` rows with `adaptive_batch_size` after an accepted row. Rows after the
 /// last needed accepted row are unused; rejected rows before it become padding up to `maximum_padding`.
 /// Output: `count` accepted rows on success. At `maximum_batches` or the proposal cap, the result holds no rows, the
@@ -829,9 +829,9 @@ fn sample_component_rejection(
                 .into(),
         }));
     }
-    if options.batch_size == Some(0) {
+    if options.maximum_refill_batch_size == Some(0) {
         return Err(DesignOptError::InvalidInput(
-            "sampling batch_size must be positive".into(),
+            "sampling maximum_refill_batch_size must be positive".into(),
         ));
     }
     let start = Instant::now();
@@ -849,16 +849,19 @@ fn sample_component_rejection(
             break;
         }
         if options
-            .maximum_proposals
+            .maximum_evaluations
             .is_some_and(|cap| proposals >= cap)
         {
             termination = RegionSamplingTermination::ProposalLimit;
             break;
         }
         let remaining = options
-            .maximum_proposals
+            .maximum_evaluations
             .map_or(usize::MAX, |cap| cap - proposals);
-        let full_batch = options.batch_size.unwrap_or(count).min(count);
+        let full_batch = options
+            .maximum_refill_batch_size
+            .unwrap_or(count)
+            .min(count);
         let batch_count = if options.adaptive_batch_size && accepted > 0 {
             designopt_core::need_sized_batch(count - accepted, proposals, accepted, full_batch)
         } else {
@@ -982,9 +985,9 @@ pub fn sample_all_feasible(
 /// Behavior: the proposal box places each component's `sampling_box` (its `bounds` with `sample_design_space`)
 /// at its layout columns. Each batch draws complete designs in this box, tests every component region on its
 /// columns, and accepts a design only when every region accepts it. A batch holds
-/// `min(missing, batch_size, remaining proposals / k)` designs, with `k` the component count; `batch_size` is the
+/// `min(missing, maximum_refill_batch_size, remaining proposals / k)` designs, with `k` the component count; `maximum_refill_batch_size` is the
 /// refill cap (default: no cap). With `adaptive_batch_size`, a batch after an accepted design holds
-/// `need_sized_batch(missing, proposed, accepted, min(count, batch_size))` designs, then the proposal cap applies.
+/// `need_sized_batch(missing, proposed, accepted, min(count, maximum_refill_batch_size))` designs, then the proposal cap applies.
 /// The kept rows end at the last needed accepted design; rejected designs before it become padding, in stream order,
 /// up to `maximum_padding`. A `base_sampler` draws the batches instead of the uniform sampler; its output must have
 /// the shape `(n, layout.dimension())`, finite values, and every row inside the proposal box (else `InvalidInput`).
@@ -1001,14 +1004,14 @@ pub fn sample_all_feasible(
 ///
 /// Limits: at `maximum_batches`, or when the proposal cap admits no further design, the result holds the limit in
 /// `termination` (`BatchLimit` or `ProposalLimit`), the attempted work and batches, and no sample or padding row.
-/// A partial sample is never `Complete`. A request with `count * k > maximum_proposals` can never fill, so it returns
+/// A partial sample is never `Complete`. A request with `count * k > maximum_evaluations` can never fill, so it returns
 /// `ProposalLimit` at once with zero work, as `sample_individual_feasible` does. DesignOptPy `sample_all_feasible`
 /// has no such precheck: it spends the allowance and raises a sampling-limit error; only its component SSO checks first.
 ///
 /// Errors: a region count or width that differs from the layout, a layout from `ComponentLayout::new_partial`
 /// (`InvalidInput("all-feasible sampling requires a complete component partition")`), a dynamic region without
 /// the `rejection_sampling` capability (a `Numerical` error that holds the unavailable-geometry status
-/// `CapabilityUnavailable`, before any proposal), `batch_size == Some(0)`, base sampler errors and invalid output,
+/// `CapabilityUnavailable`, before any proposal), `maximum_refill_batch_size == Some(0)`, base sampler errors and invalid output,
 /// and region membership errors.
 ///
 /// Component SSO can use this sampler through `ComponentSsoCallbacks::sampler` with a closure. Component SSO checks
@@ -1065,9 +1068,9 @@ pub fn sample_all_feasible_with(
                 .into(),
         }));
     }
-    if options.batch_size == Some(0) {
+    if options.maximum_refill_batch_size == Some(0) {
         return Err(DesignOptError::InvalidInput(
-            "sampling batch_size must be positive".into(),
+            "sampling maximum_refill_batch_size must be positive".into(),
         ));
     }
     let start = Instant::now();
@@ -1087,7 +1090,7 @@ pub fn sample_all_feasible_with(
     let minimum = count
         .checked_mul(components)
         .ok_or_else(|| DesignOptError::InvalidInput("minimum sampling work overflowed".into()))?;
-    if options.maximum_proposals.is_some_and(|cap| minimum > cap) {
+    if options.maximum_evaluations.is_some_and(|cap| minimum > cap) {
         result.termination = RegionSamplingTermination::ProposalLimit;
         result.elapsed_seconds = start.elapsed().as_secs_f64();
         return Ok(result);
@@ -1110,7 +1113,10 @@ pub fn sample_all_feasible_with(
     }
     let proposal = DesignBox::new(lower, upper)?;
     // The first batch and the largest batch of the adaptive rule: the refill cap, at most the count.
-    let full_batch = options.batch_size.unwrap_or(count).min(count);
+    let full_batch = options
+        .maximum_refill_batch_size
+        .unwrap_or(count)
+        .min(count);
     let mut samples = Vec::new();
     let mut padding = Vec::new();
     let mut accepted = 0;
@@ -1129,7 +1135,7 @@ pub fn sample_all_feasible_with(
         } else {
             missing.min(full_batch)
         };
-        if let Some(cap) = options.maximum_proposals {
+        if let Some(cap) = options.maximum_evaluations {
             // One design costs one membership test in each of the k component regions.
             batch_count = batch_count.min((cap - result.attempted_count) / components);
         }
@@ -1268,7 +1274,7 @@ pub fn sample_component_shapes_with_sampler(
                 group.iter().filter(|points| points.nrows() < count).count()
             })
             .sum();
-        if options.maximum_proposals.is_some_and(|cap| work > cap) {
+        if options.maximum_evaluations.is_some_and(|cap| work > cap) {
             result.termination = RegionSamplingTermination::ProposalLimit;
             return Ok(result);
         }
@@ -1292,7 +1298,7 @@ pub fn sample_component_shapes_with_sampler(
         result.attempted_count = work;
         result.batches = batches;
     } else if sampler.is_none()
-        && options.maximum_proposals.is_none()
+        && options.maximum_evaluations.is_none()
         && options.maximum_batches.is_none()
         && regions
             .iter()
@@ -1364,8 +1370,8 @@ pub fn sample_component_shapes_with_sampler(
             }
             let controls = RegionSamplingOptions {
                 maximum_padding: 0,
-                maximum_proposals: options
-                    .maximum_proposals
+                maximum_evaluations: options
+                    .maximum_evaluations
                     .map(|cap| cap.saturating_sub(result.attempted_count)),
                 ..options.clone()
             };
@@ -2663,7 +2669,7 @@ impl ComponentSsoOptions {
             ));
         }
         if self.number_samples == 0
-            || self.sampling.batch_size == Some(0)
+            || self.sampling.maximum_refill_batch_size == Some(0)
             || !self.growth_rate.is_finite()
             || self.growth_rate < 0.0
             || !self.minimum_growth_rate.is_finite()
@@ -3084,7 +3090,7 @@ fn validate_component_sample(
             && result.samples.nrows() != result.requested)
         || result.padding_samples.nrows() > controls.maximum_padding
         || controls
-            .maximum_proposals
+            .maximum_evaluations
             .is_some_and(|cap| result.attempted_count > cap)
     {
         return Err(DesignOptError::InvalidInput(
@@ -3106,7 +3112,10 @@ fn sample_components_checked(
     let minimum = count
         .checked_mul(regions.len())
         .ok_or_else(|| DesignOptError::InvalidInput("minimum sampling work overflowed".into()))?;
-    if controls.maximum_proposals.is_some_and(|cap| minimum > cap) {
+    if controls
+        .maximum_evaluations
+        .is_some_and(|cap| minimum > cap)
+    {
         return Ok(RegionSamplingResult {
             samples: Array2::zeros((0, layout.dimension)),
             padding_samples: Array2::zeros((0, layout.dimension)),
@@ -3594,7 +3603,7 @@ fn run_components(
             if options.use_padding && sampled.padding_samples.nrows() < minimum_padding {
                 let missing = minimum_padding - sampled.padding_samples.nrows();
                 if sampling_controls
-                    .maximum_proposals
+                    .maximum_evaluations
                     .is_some_and(|cap| missing > cap.saturating_sub(sampled.attempted_count))
                 {
                     termination = ComponentTerminationReason::WorkLimit;

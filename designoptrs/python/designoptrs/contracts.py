@@ -66,11 +66,14 @@ class BoxSsoOptions(TypedDict, total=False):
     fixed_exploration_iterations: bool
     fixed_consolidation_iterations: bool
     trimming_order: Literal['score-ascending', 'score-descending', 'score-ascending-then-descending', 'random']
+    leanness_order: Literal['score-ascending', 'score-descending', 'random']
+    minimum_growth_exponent: float
     trimming: TrimOptions
     apply_leanness: Literal['always', 'end-only', 'never']
     retain_history: bool
     save_evaluated_samples: bool
     save_evaluation: bool
+    save_evaluation_metadata: bool
     save_labels: bool
     save_candidate_box_before_trim: bool
     save_candidate_box_after_trim: bool
@@ -83,23 +86,60 @@ class TrimResult(TypedDict):
     passes_completed: int
     search_complete: bool
     residual_exclusions: int
+    residual_exclusion_indices: list[int]
+    all_requested_exclusions_removed: bool
 
 class IterationTimings(TypedDict):
-    """Describe nonoverlapping box stages in elapsed seconds; skipped stages stay zero.
+    """Describe the nonoverlapping stages of one box or component iteration in elapsed seconds; a stage that did not run is None.
 
-    Order generation excludes the leanness order. Leanness includes its own order.
-    Measurement includes lean-box membership and the retained useful fraction.
-    Measurements inside the trimmer remain in trim. Total excludes progress callbacks.
+    The fourteen keys are the DesignOptPy stage names. adapt_growth_rate and grow are None in consolidation.
+    shape and prepare belong to component trims. trimming_order excludes the leanness order; leanness includes
+    its own order. Measurements inside the trimming search stay in trim. A recorded 0.0 is a measured duration.
+    total is always measured and excludes progress callbacks.
     """
-    generate: float
-    adapt_growth: float
-    evaluate: float
-    label: float
-    trimming_order: float
-    trim: float
-    leanness: float
-    measure: float
+    adapt_growth_rate: float | None
+    grow: float | None
+    generate: float | None
+    evaluate: float | None
+    label: float | None
+    count: float | None
+    shape: float | None
+    prepare: float | None
+    trimming_order: float | None
+    trim: float | None
+    leanness: float | None
+    measure: float | None
+    convergence: float | None
     total: float
+
+class FinalizationTimings(TypedDict):
+    """Describe the final processing after the phase loops in elapsed seconds; leanness is None when final leanness did not run."""
+    leanness: float | None
+    total: float
+
+class SsoOperationSummary(TypedDict):
+    """Describe evaluated rows and batches per phase and the independent stopping facts of one run, also without history."""
+    total_evaluations: int
+    exploration_evaluations: int
+    consolidation_evaluations: int
+    exploration_iterations: int
+    consolidation_iterations: int
+    total_budget_exhausted: bool
+    exploration_budget_exhausted: bool
+    consolidation_budget_exhausted: bool
+    exploration_iterations_exhausted: bool
+    consolidation_iterations_exhausted: bool
+    purity_satisfied: bool
+    converged_exploration: bool
+    converged_consolidation: bool
+    last_batch_invalid: bool
+    trimming_search_incomplete: bool
+
+class ChaChaGeneratorState(TypedDict):
+    """Describe the copied run generator before the first draw: ChaCha8 key bytes, stream number, and word position."""
+    seed: list[int]
+    stream: int
+    word_pos: int
 
 class TrimmingTimings(TypedDict):
     """Describe native component cut-search stages in nonnegative elapsed seconds.
@@ -136,6 +176,7 @@ class BoxIteration(TypedDict):
     candidate_box_after_trim: DesignBox | None
     samples: FloatArray | None
     evaluation: DesignEvaluation | None
+    evaluation_metadata: object | None
     labels: DesignLabels | None
     trimming: TrimResult | None
     growth_rate_update: GrowthRateUpdate | None
@@ -334,7 +375,7 @@ class DifferentiationOptions(TypedDict, total=False):
     """Control native bounded stencils, model-row budgets, and retained evidence."""
     step_size: ArrayLike | None
     typical_x: ArrayLike | None
-    relative_step: bool
+    use_relative_step_size: bool
     bounds: DesignBox | None
     max_evaluations: int | None
     evaluation_batch_size: int
@@ -1046,11 +1087,14 @@ class StencilOptions(TypedDict, total=False):
     """Describe checked native fields for StencilOptions."""
     relative_points: ArrayLike
     step_size: ArrayLike | Literal['default', 'automatic'] | None
-    relative_step: bool
+    use_relative_step_size: bool
     retain_evaluation_trace: bool
     typical_x: ArrayLike | None
     lower_bound: ArrayLike | None
     upper_bound: ArrayLike | None
+    max_evaluations: int | None
+    evaluation_batch_size: int | None
+    base_value: Sequence[ArrayLike] | None
 
 class StencilDerivativeResult(TypedDict):
     """Retain requested offsets and steps, actual fitted probes, and minimum applied reciprocal condition."""
@@ -1062,6 +1106,8 @@ class StencilDerivativeResult(TypedDict):
     step_sizes: FloatArray
     reciprocal_condition: float
     ill_conditioned: bool
+    evaluations: int
+    batch_metadata: list[dict[str, str]]
 
 class FiniteDifferenceCoefficientResult(TypedDict):
     """Describe checked native fields for FiniteDifferenceCoefficientResult."""
@@ -1074,8 +1120,8 @@ class SignalDerivativeResult(TypedDict):
     values: FloatArray
     minimum_reciprocal_condition: float
     ill_conditioned: bool
-StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike]]
-StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike]]
+StencilModel: TypeAlias = Callable[[FloatArray], 'Sequence[ArrayLike] | FunctionEvaluation']
+StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], 'Sequence[ArrayLike] | FunctionEvaluation']
 
 class DistanceOptions(TypedDict, total=False):
     """Describe checked native fields for DistanceOptions."""
@@ -2356,12 +2402,13 @@ class GeometryWorkPolicy(TypedDict, total=False):
     maximum_cells: int | None
     maximum_linear_programs: int | None
     maximum_linear_program_iterations: int
+    linear_program_tolerance: float
 
 class RegionSamplingOptions(TypedDict, total=False):
     """Describe checked native fields for RegionSamplingOptions."""
-    maximum_proposals: int | None
+    maximum_evaluations: int | None
     maximum_batches: int | None
-    batch_size: int
+    maximum_refill_batch_size: int | None
     adaptive_batch_size: bool
     maximum_padding: int
     retain_history: bool
@@ -2403,6 +2450,7 @@ class MeasureOptions(TypedDict, total=False):
     refresh: bool
     confidence_level: float
     maximum_membership_rows: int | None
+    evaluation_batch_size: int | None
 
 class MeasureEstimate(TypedDict):
     """Describe checked native fields for MeasureEstimate."""
@@ -2417,6 +2465,7 @@ class MeasureEstimate(TypedDict):
     fraction_interval: list[float] | None
     measure_interval: list[float] | None
     cache_hit: bool
+    evaluation_batch_size: int | None
 
 class PlanarTrimmingOptions(TypedDict, total=False):
     """Describe checked native fields for PlanarTrimmingOptions."""
@@ -2461,6 +2510,8 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     measure: MeasureOptions
     retain_diagnostics: bool
     workers: int
+    defer_leanness_updates: bool
+    leanness_order: Literal['score-ascending', 'score-descending', 'random']
 
 class ComponentSsoOptions(TypedDict, total=False):
     """Describe checked native fields for ComponentSsoOptions.
@@ -2486,6 +2537,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     minimum_growth_factor: float
     maximum_growth_factor: float
     growth_adaptation: Literal['linear', 'volume', 'volume-conservative']
+    minimum_growth_exponent: float
     apply_leanness: Literal['always', 'end-only', 'never']
     use_padding: bool
     minimum_padding: int
@@ -2518,6 +2570,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_evaluations: bool
     retain_regions: bool
     retain_trimming: bool
+    save_evaluation_metadata: bool
     save_geometry_change: bool
     performance_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
@@ -2550,6 +2603,8 @@ class ComponentTrimResult(TypedDict):
     measure: float | None
     retained_viable: int
     residual_exclusions: int
+    residual_exclusion_indices: list[int]
+    stopped_at_pass_cap: bool | None
     passes_completed: int
     candidates_evaluated: int
     search_complete: bool
@@ -2605,19 +2660,6 @@ class ComponentGeometryEvidence(TypedDict):
     provider_metric: str | None
     provider_work: DynamicWorkEvidence | None
 
-class ComponentIterationTimings(TypedDict):
-    """Describe checked native fields for ComponentIterationTimings."""
-    adapt_growth: float
-    convergence: float
-    prepare: float
-    leanness: float
-    grow: float
-    sample: float
-    evaluate: float
-    label: float
-    trim: float
-    total: float
-
 class ComponentIterationRecord(TypedDict):
     """Describe one completed component iteration and independently optional evidence.
 
@@ -2664,12 +2706,13 @@ class ComponentIterationRecord(TypedDict):
     trimming_status: Literal['complete', 'work-limit', 'geometry-unavailable', 'completion-unavailable'] | None
     trimming_search_complete: bool | None
     residual_exclusions: int | None
+    residual_exclusion_indices: list[int] | None
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
     trimming_rank_deficient_trials: int
     sampler_proposals: int
-    timings: ComponentIterationTimings
+    timings: IterationTimings
     growth_rate_update: GrowthRateUpdate | None
     growth_rate_after_rollback: float | None
 
@@ -2705,6 +2748,10 @@ class ComponentOptimizationResult(TypedDict):
     termination_reasons: list[SsoTerminationReason]
     has_useful_retained_evidence: bool
     provider_geometry_work: list[DynamicWorkEvidence | None]
+    effective_options: ComponentSsoOptions
+    operation_summary: SsoOperationSummary
+    finalization_timings: FinalizationTimings
+    initial_rng_state: ChaChaGeneratorState | None
 
 class BoxOptimizationResult(TypedDict):
     """Describe checked native fields for BoxOptimizationResult."""
@@ -2723,6 +2770,11 @@ class BoxOptimizationResult(TypedDict):
     random_provenance: RandomProvenance | None
     termination_reasons: list[SsoTerminationReason]
     has_useful_retained_evidence: bool
+    effective_options: BoxSsoOptions
+    evaluator_snapshot: object | None
+    operation_summary: SsoOperationSummary
+    finalization_timings: FinalizationTimings
+    initial_rng_state: ChaChaGeneratorState | None
 
 class ScorerCallbacks(TypedDict, total=False):
     """Rank both deficit groups in compensation scoring. Labels still come from deficit signs."""
@@ -2965,6 +3017,8 @@ class TrimmingProposal(TypedDict):
     cut: PlanarCutTag | CornerCutTag
 FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
 SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
+FamilyFinalStatus: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss', 'empty-family']
+VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 
 class GeneticAssignmentSearch(TypedDict):
     """Describe checked native fields for GeneticAssignmentSearch."""
@@ -2998,14 +3052,19 @@ class LinearInequalities(TypedDict):
     rhs: ArrayLike
 
 class PolyhedralEvidence(TypedDict):
-    """Linear-program intersection evidence: a Chebyshev-center witness or a checked Farkas certificate."""
+    """Linear-program intersection evidence: a program-point witness candidate (Chebyshev center or minimax-residual point) or a checked Farkas certificate."""
     outcome: Literal['interior', 'empty', 'undecided', 'not-applicable']
     point: FloatArray | None
     is_applicable: bool
-    number_rows: int
-    program_status: str | None
+    row_count: int
+    equality_count: int
+    active_rows: int
+    program_solves: int
+    solver_status: OptimizationStatus | None
     largest_normalized_residual: float | None
     certificate_residual: float | None
+    core: list[int] | None
+    minimax_point: FloatArray | None
 
 class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     """Describe checked native fields for CommonDesignOptions."""
@@ -3024,7 +3083,9 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     membership_residual_options: dict[str, MembershipOptionT] | None
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
     check_with_linear_program: bool
-    physical_linear_rows: LinearInequalities | None
+    physical_linear_inequalities: LinearInequalities | None
+    variant_score_policy: DeficitScoringOptions
+    variant_score_weights: ArrayLike | None
 
 class GroupingOptions(TypedDict, total=False):
     """Describe checked native fields for GroupingOptions."""
@@ -3067,6 +3128,8 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    variant_score_policy: DeficitScoringOptions
+    variant_score_weights: ArrayLike | None
     reuse_evaluated_costs: bool
     assignment_streams: AssignmentStreams
 
@@ -3081,6 +3144,8 @@ class FamilyDiagnostics(TypedDict):
     constraint_evaluations: int
     cache_hits: int
     elapsed_seconds: float
+    pooled_rows: int
+    pooled_member_rows: int
     failed_superset_prunes: int
     backtracking_steps: int
     singleton_fallbacks: int
@@ -3189,7 +3254,7 @@ class FamilyOptimizationCandidate(TypedDict):
     evidence: SubproblemEvidence
 
 class FamilyOptimizationResult(TypedDict):
-    """Describe checked native fields for FamilyOptimizationResult."""
+    """Family search result; without a feasible assignment the genetic final_status is certified-infeasible only when every processed entry is, unlike DesignOptPy."""
     best: FamilyOptimizationCandidate | None
     candidates: list[FamilyOptimizationCandidate] | None
     traversal_complete: bool
@@ -3200,6 +3265,9 @@ class FamilyOptimizationResult(TypedDict):
     processed_assignments: int
     subset_results: list[SubsetResult]
     assignment_results: list[AssignmentResult]
+    selected_assignment: AssignmentScheme | None
+    metaheuristic_output: str | None
+    final_status: FamilyFinalStatus | None
 
 class BoxIterationMetrics(TypedDict):
     """Describe checked native fields for BoxIterationMetrics."""
@@ -3278,7 +3346,7 @@ class ComponentIterationMetrics(TypedDict):
     padding_ratio: float
     shape_samples: int
     sampler_proposals: int
-    timings: ComponentIterationTimings
+    timings: IterationTimings
     elapsed_seconds: float
     cumulative_seconds: float
     rolled_back: bool
@@ -5455,6 +5523,13 @@ class AssignmentSchemeData(TypedDict):
     """Describe serialized canonical group labels in restricted enumeration results."""
     groups: list[int]
 
+class AssignmentEnumeration(TypedDict):
+    """Retain the found partitions of one budgeted enumeration and the exact entered search-state count."""
+    schemes: list[AssignmentSchemeData]
+    complete: bool
+    stop_reason: FamilyStopReason
+    visited_states: int
+
 class RestrictedAssignmentEnumeration(TypedDict):
     """Retain complete assignment prefixes and the exact admitted search-state count."""
     schemes_by_component: list[list[AssignmentSchemeData]]
@@ -5498,6 +5573,7 @@ class PlanarRegionOptions(TypedDict, total=False):
     perform_detailed_redundancy_check: bool
     redundancy_margin: float
     redundancy_rule: Literal['exact', 'witness']
+    witness_source: Literal['evidence', 'anchors']
     growth_direction_type: Literal['plane-direction', 'away-from-center']
 
 class CornerRegionOptions(TypedDict, total=False):
@@ -5535,6 +5611,7 @@ class HullRegionOptions(TypedDict, total=False):
     keep_defining_rows_only: bool
     compute_variant_score: bool
     variant_score_policy: RegionScoringOptions
+    sampling_box_slack: float
 
 class BoxRegionOptions(TypedDict, total=False):
     """Control the evidence size of a bounding-box region.
@@ -5542,8 +5619,10 @@ class BoxRegionOptions(TypedDict, total=False):
     keep_defining_rows_only=True keeps, after each full update, only the inside coordinate extrema and the face
     support rows, at most 6 rows per coordinate. That update keeps its box and membership. Later updates see fewer
     earlier rows and can differ (solution quality). The default False keeps every row.
+    sampling_box_slack (default 0, in [0, 1]) widens the proposal box toward the outside evidence; membership stays.
     """
     keep_defining_rows_only: bool
+    sampling_box_slack: float
 
 class FamilyMembershipResidual(Protocol[_KeywordOptionT_contra]):
     """Accept one sample row, selected regions, and caller-typed guidance keyword values."""
@@ -5573,6 +5652,6 @@ class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
         """Return a candidate report, or exchange finite in-bound query batches for actual native trial evidence."""
         ...
 
-CommonDesignReason: TypeAlias = Literal['no-regions', 'empty-bound-intersection', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'contains-certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program-witness', 'certified-empty-linear-program']
+CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
 SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']

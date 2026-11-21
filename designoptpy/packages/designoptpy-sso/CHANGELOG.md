@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** `PolyhedralIntersection.solver_status` changes its type from `int | None` to the status name of the
+  linear program solve: `"optimal"`, `"max_iterations"`, `"infeasible"`, `"unbounded"`, or `"numerical_error"`
+  (`None` without a program, as before). A SciPy status integer outside the documented range maps to
+  `"numerical_error"`, as in the point linear-program adapter. The decision, the point, the certificate, and every
+  count of the test do not change.
+- Result-signal change: before, `solver_status` held the SciPy `linprog` integer, for example `0`; now it holds the
+  name, for example `"optimal"`. Reason: one status name in both languages. DesignOptRs
+  `PolyhedralEvidence.solver_status` holds the same names.
 - New functions `plot_component_boxes(axes, box, layout)` (in `designoptpy.sso.box_plotting`, re-exported by
   `designoptpy.sso.plotting`) and `plot_component_regions(axes, regions)` (in `designoptpy.sso.plotting`): they draw each
   component in its own variables, one panel per component or all components on one axes. `plot_component_boxes` splits a

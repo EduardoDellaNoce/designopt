@@ -129,7 +129,7 @@ fn certified_analytical_support_enables_total_measure_without_claiming_exactness
         10,
         &mut ChaCha8Rng::seed_from_u64(3),
         &RegionSamplingOptions {
-            maximum_proposals: Some(1000),
+            maximum_evaluations: Some(1000),
             ..Default::default()
         },
     )

@@ -348,23 +348,57 @@ pub(crate) struct PyDesignEvaluation {
     inner: DesignEvaluation,
 }
 
+/// One Python object that an evaluator attaches to a batch evaluation as native evaluation metadata.
+///
+/// The native solver shares the handle; it does not copy or interpret the object. `Py<PyAny>` is
+/// thread-safe to hold, so the handle meets the `Send + Sync` bound of `EvaluationMetadata`.
+struct PythonMetadata(Py<PyAny>);
+
+/// Return the Python object behind native evaluation metadata, or None.
+///
+/// Input: optional native metadata. Output: the attached Python object, shared and not copied, when a Python
+/// evaluator attached it. Metadata of a native evaluator has no Python form, so it reads as None. None stays None.
+fn metadata_to_python(
+    py: Python<'_>,
+    metadata: Option<&designopt_core::EvaluationMetadata>,
+) -> Option<Py<PyAny>> {
+    metadata
+        .and_then(|value| value.downcast_ref::<PythonMetadata>())
+        .map(|value| value.0.clone_ref(py))
+}
+
 #[pymethods]
 impl PyDesignEvaluation {
     /// Copy two row-aligned deficit matrices into a checked evaluation record.
     /// The checked extraction already owns each copy, so the record takes those arrays without a second copy.
+    /// `metadata` attaches one optional Python object of the evaluator call; the solvers keep it shared and
+    /// report it in `evaluation_metadata` when `save_evaluation_metadata` is true.
     #[new]
-    #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None))]
+    #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None, *, metadata=None))]
     fn new(
         performance_deficit: RealArray2,
         physical_feasibility_deficit: Option<RealArray2>,
+        metadata: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let performance = performance_deficit.0;
         let physical = physical_feasibility_deficit
             .map(|array| array.0)
             .unwrap_or_else(|| Array2::zeros((performance.nrows(), 0)));
         Ok(Self {
-            inner: DesignEvaluation::new(performance, physical).map_err(native_error)?,
+            inner: DesignEvaluation::new(performance, physical)
+                .map_err(native_error)?
+                .with_metadata(
+                    metadata.map(|value| {
+                        designopt_core::EvaluationMetadata::new(PythonMetadata(value))
+                    }),
+                ),
         })
+    }
+
+    /// Return the attached Python metadata object, or None when the evaluation carries none.
+    #[getter]
+    fn metadata(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        metadata_to_python(py, self.inner.metadata())
     }
 
     /// Return a copy of the sample-by-requirement performance deficits.

@@ -85,7 +85,7 @@ fn joint_sampler_reports_limits_without_partial_rows() {
     let mut rng = ChaCha8Rng::seed_from_u64(7);
     let batch_capped = RegionSamplingOptions {
         maximum_batches: Some(1),
-        batch_size: Some(10),
+        maximum_refill_batch_size: Some(10),
         maximum_padding: 100,
         ..Default::default()
     };
@@ -97,7 +97,7 @@ fn joint_sampler_reports_limits_without_partial_rows() {
     assert_eq!(limited.attempted_count, 20);
 
     let proposal_capped = RegionSamplingOptions {
-        maximum_proposals: Some(150),
+        maximum_evaluations: Some(150),
         ..Default::default()
     };
     let refused = sample_all_feasible(&regions, &layout, 100, &mut rng, &proposal_capped).unwrap();
@@ -375,7 +375,7 @@ fn reference_vector(name: &str) -> serde_json::Value {
 ///
 /// The vector `G030-refill-batches.json` comes from DesignOptPy `sample_all_feasible`: two one-coordinate
 /// components whose regions equal their domains `[0, 1]`, so every proposal is accepted, and 20 designs. The cap 7
-/// (`RegionSamplingOptions::batch_size`) gives the batches 7, 7, and 6; no cap gives one batch. Each design costs
+/// (`RegionSamplingOptions::maximum_refill_batch_size`) gives the batches 7, 7, and 6; no cap gives one batch. Each design costs
 /// one membership test per component, so both cases charge 40 tests. Counts compare exactly. Each batch continues
 /// one proposal stream, so the capped and the uncapped samples of one seed are equal bit for bit.
 ///
@@ -394,7 +394,7 @@ fn joint_sampler_refill_cap_splits_batches() {
             .as_u64()
             .map(|cap| usize::try_from(cap).unwrap());
         let options = RegionSamplingOptions {
-            batch_size,
+            maximum_refill_batch_size: batch_size,
             ..Default::default()
         };
         let mut rng = ChaCha8Rng::seed_from_u64(3);

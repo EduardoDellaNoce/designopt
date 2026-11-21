@@ -666,8 +666,10 @@ impl DynamicRegion {
         options: &RegionSamplingOptions,
     ) -> RegionResult<RegionSamplingResult> {
         self.require(self.capabilities().sampling, "sampling")?;
-        if options.batch_size == Some(0) {
-            return Err(invalid("sampling batch_size must be positive"));
+        if options.maximum_refill_batch_size == Some(0) {
+            return Err(invalid(
+                "sampling maximum_refill_batch_size must be positive",
+            ));
         }
         count
             .checked_mul(self.bounds().dimension())
@@ -686,7 +688,7 @@ impl DynamicRegion {
             .ok_or_else(|| invalid("sampling work counter overflowed"))?;
         check_work(
             total,
-            options.maximum_proposals,
+            options.maximum_evaluations,
             "custom sampling including validation membership",
         )?;
         if result.samples.nrows() > 0
@@ -1414,7 +1416,7 @@ fn validate_sampling_result(
     }
     check_work(
         result.attempted_count,
-        options.maximum_proposals,
+        options.maximum_evaluations,
         "custom sampling membership evaluations",
     )?;
     check_work(

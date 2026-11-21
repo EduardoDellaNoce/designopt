@@ -115,7 +115,7 @@ fn derivative_budgets_and_unrepresentable_nodes_do_not_claim_completion() {
     assert!((result.jacobian[(0, 0, 0)] - 2.0).abs() < 1e-9);
     let options = DifferentiationOptions {
         step_size: Some(array![1e-6]),
-        relative_step: false,
+        use_relative_step_size: false,
         ..Default::default()
     };
     let mut forbidden = |_: ArrayView2<'_, f64>| -> designopt_core::Result<Array2<f64>> {

@@ -222,7 +222,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             let result = unavailable_common(
                 SearchOutcome::CertifiedInfeasible,
                 None,
-                CommonDesignReason::ContainsCertifiedInfeasibleSubset,
+                CommonDesignReason::CertifiedInfeasibleSubset,
             );
             self.memo.store(members, &result);
             return Ok(Some(result));
@@ -372,7 +372,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         let Some(positions) = result
             .linear_program
             .as_ref()
-            .and_then(|evidence| evidence.certificate_regions.as_ref())
+            .and_then(|evidence| evidence.core.as_ref())
         else {
             return Ok(());
         };
@@ -396,7 +396,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         let evidence = polyhedral_intersection(
             &selected,
             &bounds,
-            self.common.physical_linear_rows.as_ref(),
+            self.common.physical_linear_inequalities.as_ref(),
             self.common.feasibility_tolerance,
         )?;
         add_count(&mut self.diagnostics.linear_program_tests, 1)?;
@@ -404,7 +404,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             let mut core_result = unavailable_common(
                 SearchOutcome::CertifiedInfeasible,
                 Some(bounds),
-                CommonDesignReason::CertifiedEmptyLinearProgram,
+                CommonDesignReason::LinearProgramCertificate,
             );
             core_result.diagnostics.linear_program_tests = 1;
             core_result.linear_program = Some(evidence);

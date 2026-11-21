@@ -73,16 +73,20 @@ pub struct PolyhedralEvidence {
     pub is_applicable: bool,
     /// Region and caller inequality rows of the test, after constant rows are removed.
     /// Constraint generation can solve the program with a subset of them (see `active_rows`).
-    pub number_rows: usize,
+    pub row_count: usize,
     /// Caller equality rows of the test. Every program holds all of them, except a constant row
     /// with an offset of exactly zero, which holds everywhere.
     pub equality_count: usize,
-    /// Region and caller rows in the last solved program. It equals `number_rows` for one direct solve.
+    /// Region and caller rows in the last solved program. It equals `row_count` for one direct solve.
     pub active_rows: usize,
     /// Simplex solves of the test. Zero when no program ran.
     pub program_solves: usize,
-    /// Public status name of the last simplex solve, when one ran.
-    pub program_status: Option<String>,
+    /// Status name of the last linear program (LP) solve, or `None` when no program ran.
+    ///
+    /// The values are the names of `designopt_point::OptimizationStatus` that the simplex solve gives:
+    /// `"optimal"`, `"max_iterations"`, `"infeasible"`, `"unbounded"`, and `"numerical_error"`.
+    /// DesignOptPy `PolyhedralIntersection.solver_status` holds the same names.
+    pub solver_status: Option<String>,
     /// Optimal value `s` of the last solved program: the largest normalized residual of its rows at its point.
     /// With constraint generation that program holds `active_rows` of the rows. An `Interior` outcome also
     /// requires every left-out row to have a negative residual at the point. Negative is interior.
@@ -93,13 +97,13 @@ pub struct PolyhedralEvidence {
     /// passing certificate (a multiplier above `1e-9` of the largest one). Caller rows belong to no region.
     /// The certificate uses the common bounds of all input regions, so this smaller list is a
     /// candidate empty core, not a proof by itself.
-    pub certificate_regions: Option<Vec<usize>>,
+    pub core: Option<Vec<usize>>,
     /// Point of the last solved program in physical coordinates, mapped and clamped to the common bounds
     /// as the interior point, for every decision: the design of smallest largest normalized residual `s`
     /// (the minimax-residual point). It equals `point` for `Interior`.
     ///
     /// `None` when no program ran, when the last program has no optimum (as `largest_normalized_residual`),
-    /// or when the mapped point is not finite. With constraint generation (`active_rows < number_rows`) it
+    /// or when the mapped point is not finite. With constraint generation (`active_rows < row_count`) it
     /// is the minimax point of the active rows. When the loop ends because no left-out row is violated, it
     /// also meets every left-out row within the generation tolerance. With one direct solve it is the
     /// minimax point of all rows. The test does not verify it; the common-design search checks it as the
@@ -111,21 +115,21 @@ pub struct PolyhedralEvidence {
 fn evidence_without_program(
     outcome: PolyhedralOutcome,
     is_applicable: bool,
-    number_rows: usize,
+    row_count: usize,
     equality_count: usize,
 ) -> PolyhedralEvidence {
     PolyhedralEvidence {
         outcome,
         point: None,
         is_applicable,
-        number_rows,
+        row_count,
         equality_count,
         active_rows: 0,
         program_solves: 0,
-        program_status: None,
+        solver_status: None,
         largest_normalized_residual: None,
         certificate_residual: None,
-        certificate_regions: None,
+        core: None,
         minimax_point: None,
     }
 }
@@ -587,7 +591,7 @@ pub fn polyhedral_intersection_with_equalities(
                     equality_count,
                 );
                 evidence.certificate_residual = Some(row.offset + row.delta + rounding);
-                evidence.certificate_regions = Some(row.region.into_iter().collect());
+                evidence.core = Some(row.region.into_iter().collect());
                 return Ok(evidence);
             }
             if row.offset < 0.0 {
@@ -615,7 +619,7 @@ pub fn polyhedral_intersection_with_equalities(
             unit_row: index,
         });
     }
-    let number_rows = normalized.len();
+    let row_count = normalized.len();
     // Normalize the caller equality rows in the same way. They own no region.
     let mut equality_rows: Vec<EqualityRow> = Vec::new();
     if let Some(rows) = equalities {
@@ -630,7 +634,7 @@ pub fn polyhedral_intersection_with_equalities(
                 evidence_without_program(
                     PolyhedralOutcome::Undecided,
                     true,
-                    number_rows,
+                    row_count,
                     equality_count,
                 )
             };
@@ -671,16 +675,16 @@ pub fn polyhedral_intersection_with_equalities(
     let batch = (2 * free_columns.len()).max(8);
     let tolerance = SimplexOptions::default().feasibility_tolerance;
     // Few rows give one direct solve. More rows start from the face rows (and equality rows) alone.
-    let mut active: Vec<usize> = if number_rows <= batch {
-        (0..number_rows).collect()
+    let mut active: Vec<usize> = if row_count <= batch {
+        (0..row_count).collect()
     } else {
         Vec::new()
     };
-    let mut is_active = vec![number_rows <= batch; number_rows];
+    let mut is_active = vec![row_count <= batch; row_count];
     let mut evidence = evidence_without_program(
         PolyhedralOutcome::Undecided,
         true,
-        number_rows,
+        row_count,
         equality_count,
     );
     loop {
@@ -688,7 +692,7 @@ pub fn polyhedral_intersection_with_equalities(
             solve_chebyshev_program(&normalized, &active, &equality_rows, &free_columns, s_upper)?;
         evidence.program_solves += 1;
         evidence.active_rows = active.len();
-        evidence.program_status = Some(result.status.as_str().into());
+        evidence.solver_status = Some(result.status.as_str().into());
         evidence.largest_normalized_residual = None;
         evidence.certificate_residual = None;
         evidence.minimax_point = None;
@@ -712,7 +716,7 @@ pub fn polyhedral_intersection_with_equalities(
         evidence.minimax_point = point.iter().all(|value| value.is_finite()).then_some(point);
         // Left-out rows whose residual exceeds `s` at the program point, most violated first.
         // Equal violations keep the row order, so the rounds are reproducible.
-        let mut violated: Vec<(f64, usize)> = (0..number_rows)
+        let mut violated: Vec<(f64, usize)> = (0..row_count)
             .filter(|&index| !is_active[index])
             .filter_map(|index| {
                 let row = &normalized[index];
@@ -724,7 +728,7 @@ pub fn polyhedral_intersection_with_equalities(
             // The full minimum is at least this value, so no interior point exists. Try the certificate.
             if let Some((inequality, equality)) =
                 program_multipliers(&result, active.len(), equality_rows.len())
-                && let Some((residual, certificate_regions)) = farkas_residual(
+                && let Some((residual, core)) = farkas_residual(
                     &unit_rows,
                     &normalized,
                     &active,
@@ -738,7 +742,7 @@ pub fn polyhedral_intersection_with_equalities(
                 evidence.certificate_residual = Some(residual);
                 if residual < 0.0 {
                     evidence.outcome = PolyhedralOutcome::Empty;
-                    evidence.certificate_regions = Some(certificate_regions);
+                    evidence.core = Some(core);
                     return Ok(evidence);
                 }
             }
@@ -749,7 +753,7 @@ pub fn polyhedral_intersection_with_equalities(
             // The generation tolerance can leave out a row whose residual lies between `s` and zero.
             // An interior answer needs every left-out row strictly satisfied at the point, so such a row
             // joins the program, and the program is solved again. Rows only join, so the loop ends.
-            let not_interior: Vec<usize> = (0..number_rows)
+            let not_interior: Vec<usize> = (0..row_count)
                 .filter(|&index| !is_active[index])
                 .filter(|&index| {
                     let row = &normalized[index];
