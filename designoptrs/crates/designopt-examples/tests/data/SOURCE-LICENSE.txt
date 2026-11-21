@@ -4,8 +4,9 @@ sources of the same repository:
 
 - G017-evolution-classes.json: the sample-class rule of plot_component_evolution
   of designoptpy.sso.plotting, with the classify method of
-  designoptpy.sso.regions.BoundingBoxRegion. The tolerance is stated in the
-  description field and in tests/sso_figures.rs.
+  designoptpy.sso.regions.BoundingBoxRegion. The test
+  evolution_sample_classes_match_the_reference_vectors in tests/sso_figures.rs
+  reads it; the tolerance is stated in the description field and in that test.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

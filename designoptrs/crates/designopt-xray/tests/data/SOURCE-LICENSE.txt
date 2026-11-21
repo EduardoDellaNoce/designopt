@@ -16,15 +16,19 @@ DesignOptPy sources of the same repository:
 - G045-violation-color-text.json: convert_color_name_or_hexcode_to_rgb of
   designoptpy.core.plotting.colors, the color rule of the violation color cell,
   with Python 3.13.5 and Matplotlib 3.11.1 after matplotlib.rcdefaults(). The
-  test compares the channel bytes round(255 * rgb) exactly. The color values
+  test violation_color_text_follows_the_python_color_rules in
+  tests/workbook_values.rs reads it and compares the channel bytes
+  round(255 * rgb) exactly. The color values
   reproduce the named colors of Matplotlib: the CSS4 color keywords, the
   Tableau 10 colors, and the xkcd color survey names (CC0). The Matplotlib
   license is in data/matplotlib-LICENSE.txt of this crate.
 - G047-stored-deficit-options.json: stored_evaluation of
   designoptpy.sso._xray_stored with MeasureDeficitOptions of
   designoptpy.sso.evaluation (normalization factors and side weights), with
-  Python 3.13.5 and NumPy. The test compares the deficits within relative
-  1e-12 (absolute 1e-15 near zero) and the signed infinities exactly.
+  Python 3.13.5 and NumPy. The test
+  stored_conversion_applies_factors_and_weights_like_python in
+  tests/stored_observations.rs reads it and compares the deficits within
+  relative 1e-12 (absolute 1e-15 near zero) and the signed infinities exactly.
 
 Each file states its tolerance in its description field and in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

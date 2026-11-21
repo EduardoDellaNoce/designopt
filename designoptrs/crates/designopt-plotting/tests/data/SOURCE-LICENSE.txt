@@ -8,20 +8,26 @@ SSO run-history, box, and projection views (package designoptpy-sso):
 
 - G015-metric-views.json: _metric_views of designoptpy.sso.plotting, the
   renderer of plot_box_metrics and plot_component_metrics, for the fixtures of
-  tests/sso_metric_views.rs. The tolerance is stated in the description field
-  and in tests/sso_metric_views.rs and tests/private/sso_metric_series.rs.
+  tests/sso_metric_views.rs. The tests metric_views_match_the_reference_vectors
+  in tests/sso_metric_views.rs and derived_series_match_the_reference_vectors in
+  tests/private/sso_metric_series.rs read it; the tolerance is stated in the
+  description field and in those tests.
 - G015-number-text.json: _three_digits, _math_number, _percent_text, and
-  _time_unit of designoptpy.sso.plotting. The tolerance is stated in the
-  description field and in tests/private/sso_number_text.rs.
+  _time_unit of designoptpy.sso.plotting. The test
+  number_text_matches_the_reference_vectors in tests/private/sso_number_text.rs
+  reads it; the tolerance is stated in the description field and in that test.
 - G016-comparison-views.json: plot_sso_comparison_box_component_metrics and
   _peak_break of designoptpy.sso.batch_plotting, for the fixtures of
-  tests/sso_comparison_views.rs. The tolerance is stated in the description
-  field and in that test file.
-- G020-box-faces.json: plot_box of designoptpy.sso.box_plotting. The tolerance
-  is stated in the description field and in tests/box_scene_faces.rs.
+  tests/sso_comparison_views.rs. The test
+  comparison_views_match_the_reference_vectors in that file reads it; the
+  tolerance is stated in the description field and in that test.
+- G020-box-faces.json: plot_box of designoptpy.sso.box_plotting. The test
+  box_scene_has_the_twelve_edges_of_the_cuboid in tests/box_scene_faces.rs
+  reads it; the tolerance is stated in the description field and in that test.
 - G022-projection-layers.json: plot_projection of designoptpy.sso.plotting,
-  for the fixture of tests/projection_figure.rs. The tolerance is stated in
-  the description field and in that test file.
+  for the fixture of tests/projection_figure.rs. The test
+  projection_layers_match_the_reference_vectors in that file reads it; the
+  tolerance is stated in the description field and in that test.
 
 Population stage and Bayesian progress views (package designoptpy-point,
 module designoptpy.point.plotting):
