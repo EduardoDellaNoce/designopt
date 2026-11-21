@@ -24,10 +24,11 @@ use rand_chacha::ChaCha8Rng;
 use super::logging::{ConstraintLog, ConstraintLogger, ObjectiveLog, ObjectiveLogger};
 use super::policies::{self, Observations, ObservedConstraints, ObservedObjective, Witness};
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
+use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
-    ConstraintCallback, ConstraintResiduals, MovingAsymptotesOptions, NonlinearConstraints,
-    SequentialOptions, augmented_lagrangian_with_callbacks,
+    ConstraintCallback, ConstraintResiduals, MovingAsymptotesOptions, NonfiniteModelPolicy,
+    NonlinearConstraints, SequentialOptions, augmented_lagrangian_with_callbacks,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
@@ -57,8 +58,8 @@ pub struct PointProblem<'model, 'constraint> {
     pub objective: &'model mut dyn Objective,
     /// Optional nonlinear residuals with their tolerances and nonfinite policy.
     pub constraints: Option<&'model mut NonlinearConstraints<'constraint>>,
-    /// Design bounds. Population, sampling, pattern-search, Nelder-Mead, and MMA solvers need
-    /// finite bounds.
+    /// Design bounds. Population, sampling, pattern-search, Nelder-Mead, MMA, and Bayesian solvers
+    /// need finite bounds.
     pub bounds: PointBounds,
     /// Zero or more start rows, one design per row. Local solvers and CMA-ES require exactly one row.
     pub initial_design: Array2<f64>,
@@ -127,6 +128,19 @@ pub struct SamplingSolver {
     pub seed: u64,
 }
 
+/// Bayesian optimization options and the seed of its random stream.
+///
+/// `solve` passes no `BayesianCallbacks`, as DesignOptPy `solve` passes options only. A caller
+/// who needs a callback calls `bayesian::bayesian_optimization_with_callbacks` directly or wraps
+/// it in a `CustomSolver`.
+#[derive(Clone, Debug, Default)]
+pub struct BayesianSolver {
+    /// Options of the run. `evaluation_ledger` must stay `None`: `solve` owns the budget.
+    pub options: BayesianOptions,
+    /// Seed of the `ChaCha8Rng` stream. Native seeds do not reproduce NumPy samples.
+    pub seed: u64,
+}
+
 /// Pareto search options with domain policies and a seed, for the mapped Pareto workflow.
 #[derive(Clone, Debug, Default)]
 pub struct ParetoSolver {
@@ -175,6 +189,9 @@ pub enum PointSolver {
     CovarianceMatrixAdaptation(PopulationSolver<CovarianceMatrixAdaptationOptions>),
     /// Direct sampling, `"sampling"`.
     Sampling(SamplingSolver),
+    /// Gaussian-process Bayesian optimization, `"bayesian"`. It needs finite bounds and
+    /// continuous variables, and takes zero or more start rows, at most `initial_evaluations`.
+    Bayesian(BayesianSolver),
 }
 
 impl Default for PointSolver {
@@ -199,6 +216,7 @@ impl PointSolver {
             Self::GeneticAlgorithm(_) => "genetic-algorithm",
             Self::CovarianceMatrixAdaptation(_) => "covariance-matrix-adaptation",
             Self::Sampling(_) => "sampling",
+            Self::Bayesian(_) => "bayesian",
         }
     }
 
@@ -222,6 +240,7 @@ impl PointSolver {
                 Self::CovarianceMatrixAdaptation(PopulationSolver::default())
             }
             "sampling" => Self::Sampling(SamplingSolver::default()),
+            "bayesian" => Self::Bayesian(BayesianSolver::default()),
             _ => return None,
         })
     }
@@ -229,6 +248,18 @@ impl PointSolver {
     /// Return true for a solver that starts from exactly one design: the local solvers and CMA-ES.
     fn needs_one_start(&self) -> bool {
         !matches!(
+            self,
+            Self::DifferentialEvolution(_)
+                | Self::ParticleSwarm(_)
+                | Self::GeneticAlgorithm(_)
+                | Self::Sampling(_)
+                | Self::Bayesian(_)
+        )
+    }
+
+    /// Return true for a solver that accepts integer coordinates: DE, PSO, GA, and sampling.
+    fn accepts_integer_variables(&self) -> bool {
+        matches!(
             self,
             Self::DifferentialEvolution(_)
                 | Self::ParticleSwarm(_)
@@ -249,7 +280,7 @@ impl PointSolver {
         if self.needs_one_start() && start_rows != 1 {
             return input_error(format!("{name} requires one initial design"));
         }
-        if !problem.integer_variables.is_empty() && self.needs_one_start() {
+        if !problem.integer_variables.is_empty() && !self.accepts_integer_variables() {
             return input_error(format!("{name} does not support integer_variables"));
         }
         let needs_constraints = matches!(
@@ -352,6 +383,23 @@ impl PointSolver {
                 }
                 Ok(())
             }
+            Self::Bayesian(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                // The solver has no rejected-design state, so it rejects this policy whatever
+                // the box and the start; a refinement phase must reject it before the search.
+                if problem
+                    .constraints
+                    .as_ref()
+                    .is_some_and(|source| source.nonfinite_policy == NonfiniteModelPolicy::Reject)
+                {
+                    return input_error(
+                        "bayesian_optimization requires finite model values".into(),
+                    );
+                }
+                solver.options.validate()
+            }
         }
     }
 }
@@ -428,6 +476,9 @@ pub enum SolverDetails {
     NelderMead(Box<NelderMeadResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
     Population(Box<FeasiblePopulationResult>),
+    /// Bayesian optimization. Its `counts` are those of its own phase ledger. The mapped workflows
+    /// qualify a result with this record by its selected observation.
+    Bayesian(Box<BayesianOptimizationResult>),
     /// A two-phase solve; the phases are in `search_result` and `refinement_result`.
     Sequential,
     /// A caller's solver without a native record.
@@ -566,26 +617,29 @@ impl Default for WorkflowOptions {
 /// integer coordinates with a solver other than DE, PSO, GA, or sampling
 /// (`"{name} does not support integer_variables"`); SLP, augmented Lagrangian, or MMA without
 /// constraints (`"{name} requires at least one nonlinear constraint"`); a population, sampling,
-/// pattern-search, Nelder-Mead, or MMA solver with an infinite bound (`"{name} requires finite
-/// bounds"`); an `evaluation_ledger` in the solver options or `BruteForceOptions::initial_designs`
-/// (`"{name} options must not carry {field}; solve owns it"`); the `validate` errors of the options
-/// of every phase, the refinement phase included; and the option values that the domain form of a
-/// population solver always rejects, with its messages:
+/// pattern-search, Nelder-Mead, MMA, or Bayesian solver with an infinite bound (`"{name} requires
+/// finite bounds"`); an `evaluation_ledger` in the solver options or
+/// `BruteForceOptions::initial_designs` (`"{name} options must not carry {field}; solve owns
+/// it"`); the `validate` errors of the options of every phase, the refinement phase included;
+/// Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`
+/// (`"bayesian_optimization requires finite model values"`); and the option values that the
+/// domain form of a population solver always rejects, with its messages:
 /// `ConstraintSelection::ScalarMerit` for sampling, `ScalarMerit` together with
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
 /// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
 /// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
 /// search callback. Checks that need the box or the refinement start (for example velocity-limit
-/// lengths or a box-width overflow) run when the phase starts, as the DesignOptPy solvers check
-/// them. Callback errors propagate unchanged.
+/// lengths, a box-width overflow, or Bayesian start rows outside the box or more than
+/// `initial_evaluations`) run when the phase starts, as the DesignOptPy solvers check them.
+/// Callback errors propagate unchanged.
 ///
 /// # Algorithm and limits
 ///
 /// - Budget. One ledger holds `problem.evaluation_budget`. Each native phase gets the smaller of
-///   its own row cap and the remaining rows (a population phase gets a ledger with the remaining
-///   rows), and its rows are charged to the solve ledger. Policy checks reserve their rows on the
-///   same ledger, so the budget covers the whole solve. `counts` reports every row.
+///   its own row cap and the remaining rows (a population or Bayesian phase gets a ledger with the
+///   remaining rows), and its rows are charged to the solve ledger. Policy checks reserve their
+///   rows on the same ledger, so the budget covers the whole solve. `counts` reports every row.
 /// - Logging. `log_evaluations` wraps the objective and the constraint callback of every phase in
 ///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged. The logs of two
 ///   phases are merged in call order under `log_history_limit`.
@@ -1169,6 +1223,11 @@ fn run_native(
                 },
             )?
         }
+        PointSolver::Bayesian(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_bayesian(problem, &options, solver.seed)?
+        }
     };
     ledger.charge(&result.counts);
     Ok(result)
@@ -1426,6 +1485,64 @@ fn run_population(
     envelope.objective_threshold = objective_threshold;
     envelope.details = SolverDetails::Population(Box::new(result));
     Ok(envelope)
+}
+
+/// Run Bayesian optimization on the finite box of a problem and copy its record into the envelope.
+///
+/// Inputs: the problem, the options (their `evaluation_ledger` is the phase ledger), and the seed
+/// of the `ChaCha8Rng` stream. The start rows are the supplied initial design (`None` for an empty
+/// start, so the solver samples every initial row). Output: the envelope with the shared fields
+/// of the record, and the record in `details`. Errors: the input and callback errors of
+/// `bayesian_optimization`.
+fn run_bayesian(
+    problem: &mut PointProblem<'_, '_>,
+    options: &BayesianOptions,
+    seed: u64,
+) -> Result<SolveResult> {
+    let box_bounds: DesignBox = problem.bounds.finite_box()?;
+    let starts = problem.initial_design.clone();
+    let initial = (starts.nrows() > 0).then(|| starts.view());
+    let constrained = problem.constraints.is_some();
+    let mut population = PopulationProblem {
+        objective: &mut *problem.objective,
+        bounds: &box_bounds,
+        constraints: problem.constraints.as_deref_mut(),
+        integer_variables: problem.integer_variables.clone(),
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let result = bayesian_optimization(&mut population, initial, &mut rng, options)?;
+    Ok(from_bayesian(result, constrained))
+}
+
+/// Copy a Bayesian result into the envelope.
+///
+/// `final_constraints` is the residual record of the selected observation when the problem has
+/// constraints and the record has a verdict; otherwise `None`, for example after the budget
+/// denied a requested fresh final observation. `objective_threshold` is the threshold of the run
+/// when it is above `-inf`, the inactive default.
+fn from_bayesian(result: BayesianOptimizationResult, constrained: bool) -> SolveResult {
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.final_constraints = result
+        .selected_observation_index
+        .filter(|_| constrained && result.feasible.is_some())
+        .and_then(|index| result.evaluated_constraints.get(index))
+        .cloned();
+    envelope.objective_threshold =
+        (result.objective_threshold > f64::NEG_INFINITY).then_some(result.objective_threshold);
+    envelope.details = SolverDetails::Bayesian(Box::new(result));
+    envelope
 }
 
 /// Count every call of an objective on the solve ledger before it runs.

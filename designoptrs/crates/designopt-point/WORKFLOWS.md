@@ -26,12 +26,20 @@ solve. `SolverSelection::Native(&PointSolver)` selects a native solver with its 
 | `GeneticAlgorithm(PopulationSolver<_>)` | `"genetic-algorithm"` | `genetic_algorithm_with_domain` |
 | `CovarianceMatrixAdaptation(PopulationSolver<_>)` | `"covariance-matrix-adaptation"` | `covariance_matrix_adaptation_with_domain`, start row 0 as the mean |
 | `Sampling(SamplingSolver)` | `"sampling"` | `brute_force_sampling_with_callbacks` |
+| `Bayesian(BayesianSolver)` | `"bayesian"` | `bayesian::bayesian_optimization`, start rows as the supplied initial design |
 
 SQP is the closest native analog of the DesignOptPy default, SciPy SLSQP. `PointSolver::from_name`
-returns a variant with default options and seed 0. A population solver draws from
-`ChaCha8Rng::seed_from_u64(seed)`; native seeds do not reproduce NumPy samples. Bayesian
-optimization and the gradient methods have no variant yet. A penalty/barrier method runs as a
-`CustomSolver`, because DesignOptPy `solve` has no penalty/barrier name either.
+returns a variant with default options and seed 0. A population solver and Bayesian optimization
+draw from `ChaCha8Rng::seed_from_u64(seed)`; native seeds do not reproduce NumPy samples. The
+gradient methods have no variant yet. A penalty/barrier method runs as a `CustomSolver`, because
+DesignOptPy `solve` has no penalty/barrier name either.
+
+`BayesianSolver` holds `BayesianOptions` and the seed. Bayesian optimization needs finite bounds
+and continuous variables, and takes zero or more start rows, at most `initial_evaluations` (zero
+rows: it samples every initial row). Its `evaluation_ledger` must stay `None`, because `solve`
+owns the budget. `solve` passes no `BayesianCallbacks`, as DesignOptPy `solve` passes options
+only; call `bayesian::bayesian_optimization_with_callbacks` directly or wrap it in a
+`CustomSolver` to replace a collaborator.
 
 `solve` checks every input before any callback and returns `InvalidInput` for:
 
@@ -39,10 +47,13 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
 - integer coordinates with a solver other than DE, PSO, GA, or sampling;
 - SLP, augmented Lagrangian, or MMA without nonlinear constraints. DesignOptPy SLP and MMA also run
   without constraints; the native methods need at least one residual;
-- a population, sampling, pattern-search, Nelder-Mead, or MMA solver with an infinite bound;
+- a population, sampling, pattern-search, Nelder-Mead, MMA, or Bayesian solver with an infinite
+  bound;
 - an `evaluation_ledger` in the solver options or a `BruteForceOptions::initial_designs`, because
   `solve` owns both (`"{name} options must not carry {field}; solve owns it"`);
 - the `validate` errors of the options of each phase, the refinement phase included;
+- Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`, because the
+  solver has no rejected-design state;
 - the option values that the domain form of a population solver always rejects, with its messages:
   `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only),
   `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
@@ -53,8 +64,9 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
   refinement with `max_evaluations == 0`).
 
 So an invalid refinement option runs no search callback. Checks that need the box or the
-refinement start (for example velocity-limit lengths or a box-width overflow) run when the phase
-starts, before its first callback, as the DesignOptPy solvers check them.
+refinement start (for example velocity-limit lengths, a box-width overflow, or Bayesian start rows
+outside the box or more than `initial_evaluations`) run when the phase starts, before its first
+callback, as the DesignOptPy solvers check them.
 
 ```rust
 use designopt_core::Result;
@@ -98,11 +110,19 @@ smallest violation (then the smallest objective); CMA-ES reports its evaluated i
 sampling its first observed row. A population record in `details` counts the rows of its own phase.
 `message` names its stop reason.
 
+A Bayesian result copies `point`, `objective_value`, `status`, `solver_status`, `success`,
+`feasible`, `message`, `n_iterations`, `initial_point` (the incumbent of the initial batch), and
+`initial_objective_value`. `final_constraints` is the residual row of the selected observation
+when the problem has constraints and the record has a verdict; it is `None` after a denied
+requested fresh final observation. `objective_threshold` is the threshold of the options when it
+is above `-inf`. The `SolverDetails::Bayesian` record counts the rows of its own phase.
+
 ## Budget
 
 One `EvaluationLedger` holds `problem.evaluation_budget` for the whole solve. A native phase gets
-the smaller of its own row cap and the remaining rows; a population phase gets a ledger with the
-remaining rows. The phase rows are then charged to the solve ledger. Every policy check reserves
+the smaller of its own row cap and the remaining rows; a population or Bayesian phase gets a ledger
+with the remaining rows, and its own `max_evaluations` still applies. The phase rows are then
+charged to the solve ledger. Every policy check reserves
 its rows on the solve ledger before its call. `counts` reports the rows of all phases and checks;
 a phase result reports its own rows and the rows of its policy checks.
 
@@ -225,8 +245,10 @@ specification there.
 - `refinement` takes only native solvers.
 - `WorkflowOptions` has no `feasible_start` field. DesignOptPy `solve(feasible_start=...)` has no
   native counterpart in this module yet.
-- No `PointSolver` variant exists for Bayesian optimization, the gradient methods, or penalty and
-  barrier methods. Use a `CustomSolver` for them.
+- No `PointSolver` variant exists for the gradient methods or for penalty and barrier methods. Use
+  a `CustomSolver` for them.
+- `PointSolver::Bayesian` runs with the native collaborators only; a Bayesian run with callbacks is
+  a `CustomSolver`.
 
 ## Mapped workflows
 
@@ -274,6 +296,27 @@ Qualification of a scalar mapped run:
   `ObjectiveThreshold` stop whose fresh objective misses the threshold
   (`FinalObjectiveThresholdFailed`). A passing check keeps the solver verdict.
 - A failed check sets `success == false` and a message; `solver_status` keeps the run termination.
+
+A Bayesian result (`details` is `SolverDetails::Bayesian`, from `PointSolver::Bayesian` or a
+`CustomSolver`) is qualified by its selected observation, as DesignOptPy qualifies a
+`BayesianOptimizationResult`:
+
+- Deterministic mode runs no mapping call, and `final_evaluation` stays `None`. The residual row
+  `evaluated_constraints[selected_observation_index]` of the record qualifies the design: a positive
+  rejection entry (the last inequality) gives `RejectedDesign` and `objective == Some(+inf)`; in the
+  performance score, a positive entry among the other inequalities (the weighted physical deficits,
+  whose signs equal the raw deficit signs) gives `FinalFeasibilityFailed` and keeps the objective.
+  The rule reads the record, not `final_constraints`, so it also qualifies a result whose requested
+  fresh final observation was denied. A record without a selected observation stays unqualified;
+  an index outside the observations, or a row without the rejection column, is an `Evaluation`
+  error.
+- Noisy mode runs the one fresh observation as for every solver, and `objective` is its
+  solver-scale value. `optimization.objective_value` keeps the objective of the selected
+  observation, except that a rejected fresh observation gives `+inf`. Without an explicit
+  `constraint_tolerance` (and always in the performance score), the residual check uses the
+  `constraint_tolerance` of the record when it is set.
+- A failed qualification also sets `useful_completion = false` in the record. The other fields of
+  the record keep the solver's own values.
 
 `optimize_performance_score` minimizes the deficit score of the performance deficits
 (`performance_weight`, `score_good`, `score_bad`, or caller `PerformanceScorers`) under the weighted

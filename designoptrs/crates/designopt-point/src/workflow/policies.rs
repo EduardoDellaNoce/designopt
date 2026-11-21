@@ -142,6 +142,12 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     }
                 }
             }
+            SolverDetails::Bayesian(record) => {
+                // The incumbent after each iteration. As in DesignOptPy, its residuals enter the batch.
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             SolverDetails::Sequential | SolverDetails::Custom => {}
         }
     }

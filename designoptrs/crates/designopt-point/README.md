@@ -322,6 +322,7 @@ See [population.md](population.md), "Feasible-first comparison".
 `bayesian::bayesian_optimization` minimizes an expensive scalar inside a finite box with a Gaussian-process surrogate.
 It ports DesignOptPy `bayesian_optimization` with its option, record, and result names; see [bayesian.md](bayesian.md).
 `bayesian_optimization_with_callbacks` replaces the sampler, the acquisition, the acquisition optimizer, the exploration schedule, the model trainer, or the stop rule.
+`workflow::solve` runs it as `workflow::PointSolver::Bayesian` (name `"bayesian"`), with the native collaborators and the solve budget.
 
 - Work and budget: `max_iterations` (30), `initial_evaluations` (10), `trial_batch_size` (100), `evaluate_from_batch` (1), `max_evaluations`, and `evaluation_ledger`.
   Every objective row, constraint row, direct acquisition query, and fresh final observation counts. A denied batch ends the run with `MaxEvaluations`.
@@ -382,7 +383,8 @@ See [constrained.md](constrained.md) for method-specific formulas and collaborat
 and returns one `workflow::SolveResult` envelope. The native record stays in `SolveResult::details`.
 `workflow::PointSolver` names the solvers as DesignOptPy `solve` does: `"sqp"` (the default, the closest native analog of SLSQP),
 `"slp"`, `"augmented-lagrangian"`, `"mma"`, `"pattern-search"`, `"nelder-mead"`, `"differential-evolution"`,
-`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, and `"sampling"`.
+`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, `"sampling"`, and `"bayesian"`.
+The mapped workflows qualify a Bayesian result by its selected observation, as DesignOptPy does.
 One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
 (`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).

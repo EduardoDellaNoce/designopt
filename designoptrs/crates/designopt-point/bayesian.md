@@ -39,6 +39,10 @@ println!("{} after {} iterations", result.status.as_str(), result.n_iterations);
 of DesignOptPy: `sampling_function`, `acquisition_function`, `acquisition_optimizer`,
 `exploration_update`, `model_trainer`, and `stop_callback`. A missing collaborator uses its native default.
 
+`workflow::solve` runs the solver as `workflow::PointSolver::Bayesian` (name `"bayesian"`) with the native
+collaborators, the solve budget, and a seeded `ChaCha8Rng`. The mapped workflows qualify its result by the selected
+observation; see `WORKFLOWS.md`.
+
 ## Behavior
 
 The solver has four steps.
