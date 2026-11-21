@@ -254,6 +254,76 @@ fn noisy_mode_qualifies_with_one_fresh_observation() {
     assert_eq!(fresh.designs, array![[0.5, 0.5, 1.5]]);
 }
 
+/// Noisy mode rechecks a population threshold stop with the fresh objective.
+///
+/// Differential evolution (6 members, seed 2) with `objective_threshold = 100` stops after its
+/// initial population, because every fixture objective is below `100` there (mapping calls 1 and
+/// 2). The mapping adds `1000` to `p` from call 3 on, so the fresh final observation misses the
+/// threshold. Expect `FinalObjectiveThresholdFailed`, `success == false`, the solver termination
+/// `ObjectiveThreshold`, and the verdict of the run kept. Regression: the workflow envelope drops
+/// the population threshold, so the recheck never runs.
+#[test]
+fn noisy_population_threshold_stop_is_rechecked() {
+    let calls = std::cell::Cell::new(0_usize);
+    let mut mapping = |designs: ArrayView2<'_, f64>| -> Result<MappingResponse> {
+        calls.set(calls.get() + 1);
+        let shift = if calls.get() >= 3 { 1000.0 } else { 0.0 };
+        let p = designs.map_axis(Axis(1), |x| {
+            (x[0] - 1.0).powi(2) + (x[2] - 2.0).powi(2) + shift
+        });
+        let q = designs.map_axis(Axis(1), |x| x[0] + x[2] - 2.0);
+        MappingResponse::new(p.insert_axis(Axis(1)), q.insert_axis(Axis(1)))
+    };
+    let solver = PointSolver::DifferentialEvolution(PopulationSolver {
+        options: DifferentialEvolutionOptions {
+            population: PopulationOptions {
+                population_size: 6,
+                objective_threshold: Some(100.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        seed: 2,
+        ..Default::default()
+    });
+    let mut objective = performance_column;
+    let mut mappers = QuantityMappers {
+        objective: &mut objective,
+        inequality: None,
+        equality: None,
+    };
+    let options = QuantityOptions {
+        mapped: MappedOptions {
+            noisy_repeat_evaluations: true,
+            ..fixed_middle()
+        },
+        ..Default::default()
+    };
+    let result = optimize_quantities_of_interest(
+        &mut mapping,
+        array![[0.0, 0.5, 0.0]].view(),
+        array![-5.0, -5.0].view(),
+        array![5.0, 5.0].view(),
+        &mut mappers,
+        SolverSelection::Native(&solver),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(result.optimization.objective_threshold, Some(100.0));
+    assert_eq!(
+        result.optimization.solver_status,
+        OptimizationStatus::ObjectiveThreshold
+    );
+    assert_eq!(
+        result.optimization.status,
+        OptimizationStatus::FinalObjectiveThresholdFailed
+    );
+    assert!(!result.optimization.success);
+    assert_eq!(result.optimization.feasible, Some(true));
+    assert!(result.objective.unwrap() > 100.0);
+}
+
 /// A budget that denies the initial batch leaves the objective and the verdict unavailable.
 ///
 /// Regression: the workflow observes a design that the solver never evaluated.

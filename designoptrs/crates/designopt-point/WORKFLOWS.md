@@ -96,7 +96,9 @@ reason, `feasible` only when its qualification was available, and the witness of
 `point`. Its start fields follow DesignOptPy: DE, PSO, and GA report the initial member with the
 smallest violation (then the smallest objective); CMA-ES reports its evaluated initial mean and
 sampling its first observed row. A population record in `details` counts the rows of its own phase.
-`message` names its stop reason.
+`message` names its stop reason. `objective_threshold` is `BruteForceOptions::objective_threshold`
+for sampling and `PopulationOptions::objective_threshold` for DE, PSO, and GA, so the noisy recheck
+of the mapped workflows applies to a threshold stop of each of them.
 
 ## Budget
 

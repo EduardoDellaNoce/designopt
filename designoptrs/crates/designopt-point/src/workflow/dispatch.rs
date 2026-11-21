@@ -1062,7 +1062,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
@@ -1083,7 +1083,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
@@ -1104,7 +1104,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
