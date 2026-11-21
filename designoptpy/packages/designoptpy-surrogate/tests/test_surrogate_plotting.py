@@ -11,9 +11,10 @@ Each test closes the figures it creates and leaves caller figures open.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Never
+from typing import Never, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -35,8 +36,10 @@ from designoptpy.surrogate import (
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
+    CrossValidationResult,
     GaussianProcessSurrogate,
     LinearSurrogate,
+    MissingModelSnapshotWarning,
     PolynomialSurrogate,
     Prediction,
     SnapshotMode,
@@ -305,6 +308,75 @@ class PlanarClassifier:
             values described above.
         """
         return np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0
+
+
+class RowCountingSumModel:
+    """Predict the coordinate sum as one measure and record the rows of every call."""
+
+    def __init__(self, design_samples: FloatArray) -> None:
+        """Store the training designs and start an empty call record.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Training designs, one row per design; they define the plotted box.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.design_samples = np.asarray(design_samples, dtype=float)
+        self.calls: list[int] = []
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Record the row count of the call and return the coordinate sum of each row.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Query designs, one row per design.
+
+        Returns
+        -------
+        Prediction
+            One column: the coordinate sum of each queried design.
+        """
+        rows = np.asarray(design_samples, dtype=float)
+        self.calls.append(rows.shape[0])
+        return Prediction(np.sum(rows, axis=1, keepdims=True))
+
+
+class RowCountingPlanarClassifier(PlanarClassifier):
+    """Score designs as :class:`PlanarClassifier` and record the rows of every call."""
+
+    def __init__(self) -> None:
+        """Start an empty call record.
+
+        No inputs beyond the instance.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.calls: list[int] = []
+
+    def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+        """Record the row count of the call and return the planar scores.
+
+        Parameters
+        ----------
+        design_samples : np.ndarray
+            Query designs, one row per design.
+
+        Returns
+        -------
+        np.ndarray
+            The coordinate sum minus half the dimension, one score per design.
+        """
+        self.calls.append(design_samples.shape[0])
+        return super().decision_function(design_samples)
 
 
 class FirstCoordinateModel:
@@ -1159,6 +1231,141 @@ def test_bad_score_shape_is_rejected() -> None:
         )
 
 
+def draw_batched_boundary(case: str, batch_size: int | None) -> tuple[list[int], np.ndarray]:
+    """Draw the boundary of one batching case on new axes and close the figure.
+
+    Parameters
+    ----------
+    case : str
+        ``"level set"`` (coordinate-sum model, two free coordinates, 5 points per axis),
+        ``"classifier 2d"`` (planar classifier, resolution 5), or ``"classifier 3d"``
+        (planar classifier, resolution 3).
+    batch_size : int | None
+        ``prediction_batch_size`` of the plot call.
+
+    Returns
+    -------
+    tuple[list[int], np.ndarray]
+        The row count of every model or classifier call, in call order, and the drawn
+        vertices: the contour path vertices in two dimensions, or the projected surface
+        path vertices after one draw in three dimensions.
+    """
+    unit = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    if case == "classifier 3d":
+        figure = plt.figure()
+        axes_3d = figure.add_subplot(projection="3d")
+        classifier = RowCountingPlanarClassifier()
+        surface = plot_classifier_decision_boundary_3d(
+            axes_3d, classifier, unit, resolution=3, prediction_batch_size=batch_size
+        )
+        figure.canvas.draw()
+        paths, calls = surface.get_paths(), classifier.calls
+    else:
+        figure, axes = plt.subplots()
+        if case == "level set":
+            model = RowCountingSumModel(unit[:, :2])
+            artists = plot_surrogate_boundary(
+                axes, model, 1.0, interpolation_points=5, prediction_batch_size=batch_size
+            )
+            calls = model.calls
+        else:
+            planar = RowCountingPlanarClassifier()
+            artists = plot_classifier_decision_boundary_2d(
+                axes, planar, unit[:, :2], resolution=5, prediction_batch_size=batch_size
+            )
+            calls = planar.calls
+        paths = cast(QuadContourSet, artists[0]).get_paths()
+    plt.close(figure)
+    return calls, np.concatenate([path.vertices for path in paths])
+
+
+@pytest.mark.parametrize(
+    "case,batch_size,expected",
+    [
+        ("level set", 10, [10, 10, 5]),
+        ("classifier 2d", 7, [7, 7, 7, 4]),
+        ("classifier 3d", 10, [10, 10, 7]),
+    ],
+)
+def test_boundary_plots_predict_in_bounded_batches(
+    case: str, batch_size: int, expected: list[int]
+) -> None:
+    """Each grid prediction call receives at most ``prediction_batch_size`` rows, in order.
+
+    Parameters
+    ----------
+    case : str
+        Plot function and grid of :func:`draw_batched_boundary`.
+    batch_size : int
+        Largest number of grid designs per call.
+    expected : list[int]
+        Row counts of the calls: the grid has 25 (5**2), 25 (5**2), or 27 (3**3) designs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A grid of ``n`` designs splits into ``ceil(n / b)`` consecutive batches, the last with
+    the remaining rows. The coordinate-sum model and the planar classifier compute each
+    row on its own, so the batched grid gives the same values, and the drawn contour or
+    surface equals the one of a single call (``prediction_batch_size=None``). The batch
+    counts are also cases of ``G151-prediction-batches.json``.
+
+    Regression: Prevent the boundary plots from predicting the whole grid in one call or
+    from writing the batch results back in another order.
+    """
+    calls, vertices = draw_batched_boundary(case, batch_size)
+    assert calls == expected
+    whole_calls, whole_vertices = draw_batched_boundary(case, None)
+    assert whole_calls == [sum(expected)]
+    assert_allclose(vertices, whole_vertices, atol=1e-12, rtol=0.0)
+
+
+@pytest.mark.parametrize("value,error", [(0, ValueError), (True, TypeError), (2.5, TypeError)])
+def test_boundary_batch_size_is_validated(value: object, error: type[Exception]) -> None:
+    """An invalid ``prediction_batch_size`` raises before any model or classifier call.
+
+    Parameters
+    ----------
+    value : object
+        Invalid batch size: zero, a Boolean, or a fraction.
+    error : type[Exception]
+        Expected exception type: ``ValueError`` for a value below one and ``TypeError`` for
+        a value that is not an integer.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The batch size is a count of rows, so a Boolean or a float is the wrong kind and zero
+    lies outside the domain.
+
+    Regression: Prevent invalid batch sizes from reaching the model, where they would
+    give empty or fractional row slices.
+    """
+    unit = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    model = RowCountingSumModel(unit[:, :2])
+    classifier = RowCountingPlanarClassifier()
+    _, axes = plt.subplots()
+    axes_3d = plt.figure().add_subplot(projection="3d")
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_surrogate_boundary(axes, model, 1.0, prediction_batch_size=value)
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_classifier_decision_boundary_2d(
+            axes, classifier, unit[:, :2], prediction_batch_size=value
+        )
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_classifier_decision_boundary_3d(axes_3d, classifier, unit, prediction_batch_size=value)
+    assert model.calls == []
+    assert classifier.calls == []
+
+
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
     """Fit square-corner labels and render their separating line at x = 0.5.
 
@@ -1270,6 +1477,138 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
     assert true_artist.get_marker() == "x"
     assert_allclose(true_artist.get_color(), [0.25, 0.5, 0.75])
     assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
+
+
+# Cases of G152-positive-class.json: labels, positive class, accepted rows, rejected rows,
+# and the legend texts of both groups. The samples are the rows of _GROUP_SAMPLES.
+_GROUP_SAMPLES = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+_POSITIVE_CLASS_CASES = [
+    (
+        np.array([False, True, True]),
+        None,
+        [1, 2],
+        "accepted (label: true)",
+        "rejected (label: false)",
+    ),
+    (np.array([-1, 1, 1]), None, [1, 2], "accepted (label: 1)", "rejected (label: -1)"),
+    (
+        np.array(["bad", "good", "good"]),
+        None,
+        [1, 2],
+        "accepted (label: good)",
+        "rejected (label: bad)",
+    ),
+    (
+        np.array(["bad", "good", "good"]),
+        "bad",
+        [0],
+        "accepted (label: bad)",
+        "rejected (label: good)",
+    ),
+    (np.array([0, 1, 2]), 1, [1], "accepted (label: 1)", "rejected (other labels)"),
+    (
+        np.array([False, True, True]),
+        False,
+        [0],
+        "accepted (label: false)",
+        "rejected (label: true)",
+    ),
+    (np.empty(0), None, [], "accepted (no label)", "rejected (no other label)"),
+]
+
+
+@pytest.mark.parametrize(
+    "labels,positive_class,accepted_rows,accepted_label,rejected_label", _POSITIVE_CLASS_CASES
+)
+def test_positive_class_selects_the_accepted_group(
+    labels: np.ndarray,
+    positive_class: bool | int | str | None,
+    accepted_rows: list[int],
+    accepted_label: str,
+    rejected_label: str,
+) -> None:
+    """The rows equal to the positive class form the accepted group, all others the rejected.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Boolean, numeric, or text labels, one per row of ``_GROUP_SAMPLES``; the empty
+        case uses no row.
+    positive_class : bool | int | str | None
+        Explicit positive class, or None for the default of the label kind.
+    accepted_rows : list[int]
+        Rows of ``_GROUP_SAMPLES`` expected in the accepted group.
+    accepted_label, rejected_label : str
+        Expected legend texts of the two groups.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default selects True, the largest number (1 of -1 and 1), or the last text in
+    code-point order (``"good"`` after ``"bad"``). Boolean labels name the complementary
+    value; two other labels read "other labels". Numeric labels without rows select no
+    class. These are the cases of ``G152-positive-class.json``.
+
+    Regression: Prevent nonzero or nonempty labels from all being drawn as accepted, and
+    prevent an empty training set from failing in the default-class step.
+    """
+    samples = _GROUP_SAMPLES[: labels.size]
+    _, axes = plt.subplots()
+    accepted, rejected, _ = plot_classifier_training_data_2d(
+        axes,
+        PlanarClassifier(),
+        samples,
+        labels,
+        positive_class=positive_class,
+        support_vectors=np.empty((0, 2)),
+    )
+    others = [row for row in range(labels.size) if row not in accepted_rows]
+    for artist, rows, label in (
+        (accepted, accepted_rows, accepted_label),
+        (rejected, others, rejected_label),
+    ):
+        assert_allclose(
+            np.column_stack(artist.get_data()).reshape(-1, 2), samples[rows], atol=1e-12
+        )
+        assert artist.get_label() == label
+
+
+def test_positive_class_errors() -> None:
+    """An absent class, a class of another kind, and a NaN label raise before drawing.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A text class must equal one of the text labels, a numeric label set needs a numeric
+    class, and NaN equals no class, so a NaN label cannot be grouped.
+
+    Regression: Prevent a mistyped or absent positive class from silently drawing empty
+    groups.
+    """
+    _, axes = plt.subplots()
+    text = np.array(["bad", "good", "good"])
+    with pytest.raises(ValueError, match="positive_class must equal one of the training labels"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, text, positive_class="ugly"
+        )
+    with pytest.raises(TypeError, match="positive_class must have the type of the labels"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, [-1, 1, 1], positive_class="1"
+        )
+    with pytest.raises(ValueError, match="labels must not contain NaN"):
+        plot_classifier_training_data_2d(
+            axes, PlanarClassifier(), _GROUP_SAMPLES, [0.0, np.nan, 1.0]
+        )
 
 
 @pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
@@ -1400,6 +1739,78 @@ def test_section_plot_renders_analytic_output_values() -> None:
         and np.ptp(line.get_xdata()) > 0.5
         for line in lines
     )
+
+
+@pytest.mark.parametrize(("deviation", "narrow"), [(1e307, False), (1e305, True)])
+def test_section_band_note_holds_when_the_axis_span_overflows(
+    deviation: float, narrow: bool
+) -> None:
+    """The narrow-band note follows the band width when the axis span exceeds the float limit.
+
+    Parameters
+    ----------
+    deviation : float
+        Constant prediction standard deviation. The band full width is ``4 * deviation``:
+        20 % of the axis range for 1e307 and 0.2 % for 1e305.
+    narrow : bool
+        Whether the band is below 2 % of the axis range, so the note must name it.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The training measures -1e308 and 1e308 give the axis ends (-1e308, 1e308). Their
+    difference overflows to infinity, although both ends are finite. Matplotlib's own
+    autoscaling also subtracts these data limits and emits an overflow RuntimeWarning. The
+    test ignores warnings that Matplotlib modules emit and makes every other RuntimeWarning
+    an error. The figure is not drawn: the Matplotlib tick locator cannot place ticks on a
+    span beyond the float limit.
+
+    Regression: Prevent an overflowing axis span from marking a wide band as narrower than
+    2 %, removing its edge lines, and emitting an overflow RuntimeWarning from the section
+    view.
+    """
+
+    class WideRange:
+        """Predict a zero mean and a constant deviation for the measures -1e308 and 1e308."""
+
+        design_samples = np.array([[0.0], [1.0]])
+        measures = np.array([[-1e308], [1e308]])
+
+        def predict(self, designs: FloatArray) -> Prediction:
+            """Return a zero mean and the constant standard deviation of the test case.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                Zero means and the standard deviations ``deviation``, one row per design.
+            """
+            rows = np.asarray(designs).shape[0]
+            return Prediction(
+                np.zeros((rows, 1)),
+                np.full((rows, 1), deviation),
+                uncertainty_kind="response",
+            )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        # Filters added later take precedence over the error filter above.
+        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"matplotlib\.")
+        figure = plot_surrogate_sections(WideRange(), interpolation_points=5)
+    axis = figure.axes[0]
+    low, high = axis.get_ylim()
+    assert np.isfinite([low, high]).all()
+    assert ("narrower than 2 %" in axis.get_title()) is narrow
+    edges = np.asarray(axis.collections[0].get_edgecolor())
+    assert (edges.size > 0 and bool(np.all(edges[:, 3] > 0.0))) is not narrow
 
 
 def test_failed_section_predictions_do_not_leak_figures() -> None:
@@ -1740,8 +2151,93 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
             assert_allclose([vertices[:, 1].min(), vertices[:, 1].max()], [0.0, 1.0], atol=1e-12)
 
 
-def test_top_down_progress_plot_requires_model_snapshots() -> None:
-    """A metrics-only run explains how to keep the history that progress plots need.
+def gid_offsets(figure: Figure, gid: str) -> np.ndarray:
+    """Return the offsets of the first scatter of a figure that carries an identifier.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure whose axes collections are searched.
+    gid : str
+        Public artist group identifier, as passed in ``training_options`` or
+        ``evaluated_options``.
+
+    Returns
+    -------
+    np.ndarray
+        Marker positions, one row per marker, shape ``(n_markers, 2)`` in a map.
+    """
+    collections = [item for axis in figure.axes for item in axis.collections]
+    return np.asarray(next(item for item in collections if item.get_gid() == gid).get_offsets())
+
+
+def progress_record(
+    iteration: int,
+    selected: list[list[float]],
+    model: CoordinateSumModel | RowCountingSumModel | None,
+) -> TopDownIteration:
+    """Build one hand-made learning record on the unit square.
+
+    Parameters
+    ----------
+    iteration : int
+        One-based iteration number.
+    selected : list[list[float]]
+        Selected designs of the round, one row per design; an empty list for none.
+    model : CoordinateSumModel | RowCountingSumModel | None
+        Snapshot model stored in ``model_before_update``; None for no snapshot.
+
+    Returns
+    -------
+    TopDownIteration
+        Record whose selected measures are the coordinate sums of the selected designs.
+    """
+    designs = np.asarray(selected, dtype=float).reshape(-1, 2)
+    return TopDownIteration(
+        iteration=iteration,
+        mode=CandidateMode.LIMIT,
+        selected_designs=designs,
+        selected_measures=np.sum(designs, axis=1, keepdims=True),
+        acquisition=np.zeros(designs.shape[0]),
+        candidate_selections=(),
+        model_before_update=model,
+    )
+
+
+def unit_square_history(
+    records: tuple[TopDownIteration, ...], final_checkpoint: TopDownIteration | None = None
+) -> TopDownActiveLearningResult:
+    """Build a hand-made top-down result: unit square, one measure, limits 0.5 and 1.5.
+
+    Parameters
+    ----------
+    records : tuple[TopDownIteration, ...]
+        Round records of the result.
+    final_checkpoint : TopDownIteration | None, default=None
+        Record of the final model update with its pre-update model.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        Result whose initial designs are ``[[0, 0], [1, 1]]`` with their coordinate sums.
+    """
+    initial = np.array([[0.0, 0.0], [1.0, 1.0]])
+    return TopDownActiveLearningResult(
+        model=CoordinateSumModel(initial),
+        design_samples=initial,
+        measures=np.sum(initial, axis=1, keepdims=True),
+        lower_limits=np.array([0.5]),
+        upper_limits=np.array([1.5]),
+        initial_rng_state={},
+        iterations=records,
+        design_space=Box(np.zeros(2), np.ones(2)),
+        initial_designs=initial,
+        final_checkpoint=final_checkpoint,
+    )
+
+
+def test_progress_plot_without_snapshots_warns_and_shows_observed_designs() -> None:
+    """A metrics-only run gives an observation-only figure and one missing-snapshot warning.
 
     No inputs.
 
@@ -1752,10 +2248,13 @@ def test_top_down_progress_plot_requires_model_snapshots() -> None:
 
     Notes
     -----
-    The default policy keeps full models; this run selects metrics only explicitly.
+    The run keeps no model state (``METRICS_ONLY``), so its one record has no snapshot.
+    The figure shows the measured designs before the round, which are the initial designs
+    ``[[0, 0], [1, 1]]``, and the selected design ``[0.5, 0.5]``, and it draws no
+    predicted contour.
 
-    Regression: Prevent progress plots from attempting model-boundary reconstruction without
-    retained model snapshots.
+    Regression: Prevent progress plots from raising or silently skipping rounds without a
+    retained model, so that sparse histories can be inspected.
     """
     result = train_top_down(
         FirstCoordinateModel,
@@ -1770,10 +2269,132 @@ def test_top_down_progress_plot_requires_model_snapshots() -> None:
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.METRICS_ONLY),
     )
     assert result.iterations[0].model_before_update is None
-    assert result.iterations[0].model_parameters_before_update is None
-    assert result.snapshot_policy.mode is SnapshotMode.METRICS_ONLY
-    with pytest.raises(ValueError, match="snapshot_policy"):
-        plot_top_down_iteration_progress(result, interpolation_points=8)
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[1\]"):
+        (figure,) = plot_top_down_iteration_progress(
+            result,
+            interpolation_points=8,
+            training_options={"gid": "observed"},
+            evaluated_options={"gid": "selected"},
+        )
+    assert not contours_of([figure])
+    assert "model snapshot unavailable" in figure.axes[0].get_title()
+    assert_allclose(gid_offsets(figure, "observed"), result.initial_designs, atol=1e-12)
+    assert_allclose(gid_offsets(figure, "observed"), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
+    assert_allclose(gid_offsets(figure, "selected"), [[0.5, 0.5]], atol=1e-12)
+
+
+def test_progress_plot_default_selection_and_final_checkpoint() -> None:
+    """The default draws rounds with designs or a snapshot, and reads the final checkpoint.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Iteration 1 keeps a snapshot and one selected design, iteration 2 one selected design
+    without a snapshot, and iteration 3 neither, so the default draws iterations 1 and 2.
+    The observed designs of iteration 2 are the initial designs followed by the design
+    selected in iteration 1. When ``final_checkpoint`` holds the snapshot of iteration 2,
+    as a sparse policy with ``retain_final=True`` keeps it, both figures have predicted
+    contours and no warning is emitted. An explicit selection draws iteration 3 too.
+
+    Regression: Prevent the default selection from drawing empty rounds, and prevent a
+    snapshot kept only in ``final_checkpoint`` from being ignored.
+    """
+    initial = np.array([[0.0, 0.0], [1.0, 1.0]])
+    model = CoordinateSumModel(initial)
+    second = progress_record(2, [[0.75, 0.5]], None)
+    records = (
+        progress_record(1, [[0.25, 0.5]], model),
+        second,
+        progress_record(3, [], None),
+    )
+    options = {"training_options": {"gid": "observed"}, "interpolation_points": 5}
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
+        figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
+    titles = [figure.axes[0].get_title().split(",")[0] for figure in figures]
+    assert titles == ["Iteration 1: $f_{1}$", "Iteration 2: $f_{1}$"]
+    assert contours_of(figures[:1])
+    assert not contours_of(figures[1:])
+    assert "model snapshot unavailable" in figures[1].axes[0].get_title()
+    assert_allclose(
+        gid_offsets(figures[1], "observed"), [[0.0, 0.0], [1.0, 1.0], [0.25, 0.5]], atol=1e-12
+    )
+    checkpoint = replace(second, model_before_update=model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MissingModelSnapshotWarning)
+        checkpointed = plot_top_down_iteration_progress(
+            unit_square_history(records, final_checkpoint=checkpoint), **options
+        )
+    assert len(checkpointed) == 2
+    assert all(contours_of([figure]) for figure in checkpointed)
+    with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[3\]"):
+        (explicit,) = plot_top_down_iteration_progress(
+            unit_square_history(records), iterations=[3], **options
+        )
+    assert "model snapshot unavailable" in explicit.axes[0].get_title()
+    assert not contours_of([explicit])
+
+
+def test_progress_plot_figure_budget_raises_before_drawing() -> None:
+    """Two requested figures with ``maximum_figures=1`` raise before any figure or prediction.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both records hold the same counting model, so a prediction before the budget check
+    would show in its call record.
+
+    Regression: Prevent the budget from being checked after figures are opened or models
+    are queried.
+    """
+    model = RowCountingSumModel(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    records = (progress_record(1, [[0.5, 0.5]], model), progress_record(2, [[0.25, 0.5]], model))
+    before = plt.get_fignums()
+    with pytest.raises(ValueError, match=r"maximum_figures \(1\)"):
+        plot_top_down_iteration_progress(unit_square_history(records), maximum_figures=1)
+    assert plt.get_fignums() == before
+    assert model.calls == []
+
+
+def test_progress_plot_applies_figure_options_and_prediction_batches() -> None:
+    """A 5 x 5 map with batch size 10 makes calls of 10, 10, and 5 rows at the given dpi.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The map grid has 25 designs, so batches of at most 10 rows give the calls 10, 10, 5
+    (also a case of ``G151-prediction-batches.json``). The figure properties are applied
+    to the created figure. A sequence of pairs is not a mapping.
+
+    Regression: Prevent the progress plot from ignoring its figure options or from
+    predicting the whole grid in one call.
+    """
+    model = RowCountingSumModel(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    result = unit_square_history((progress_record(1, [[0.5, 0.5]], model),))
+    (figure,) = plot_top_down_iteration_progress(
+        result, interpolation_points=5, prediction_batch_size=10, figure_options={"dpi": 72}
+    )
+    assert model.calls == [10, 10, 5]
+    assert figure.dpi == 72
+    with pytest.raises(TypeError, match="figure_options"):
+        plot_top_down_iteration_progress(result, figure_options=[("dpi", 72)])
 
 
 def test_cross_validation_residual_panels_show_prediction_minus_observation() -> None:
@@ -1817,6 +2438,94 @@ def test_cross_validation_residual_panels_show_prediction_minus_observation() ->
         assert len(lefts) == 1
     finally:
         plt.close(figure)
+
+
+def affine_cross_validation() -> CrossValidationResult:
+    """Cross-validate a line on y = 2x + 3 at nine points with three folds.
+
+    No inputs.
+
+    Returns
+    -------
+    CrossValidationResult
+        Out-of-fold predictions, the zero-based fold of each row, and the pooled and
+        per-fold metrics.
+    """
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = 2.0 * x[:, 0] + 3.0
+    return cross_validate(LinearSurrogate, x, y, data_validation_partition=3, rng=0)
+
+
+def test_per_fold_panels_show_each_fold_with_its_metrics() -> None:
+    """Each fold panel shows the held-out rows of its fold and the metrics of that fold.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Panel ``k`` must hold the rows whose ``fold_index`` is ``k``, compared through the
+    result arrays, so the check does not depend on the fit. The three panels of the one
+    measure share one range. A NaN coefficient of determination in the second fold
+    record shows as "unavailable" in the second panel title only.
+
+    Regression: Prevent the per-fold layout from pooling the folds, mixing the rows of
+    two folds, or showing a metric of another fold.
+    """
+    result = affine_cross_validation()
+    figure = plot_cross_validation_predictions(
+        result, panels="per-fold", scatter_options={"gid": "held-out"}
+    )
+    assert len(figure.axes) == 3
+    fold_index = np.asarray(result.fold_index)
+    for fold, axis in enumerate(figure.axes):
+        mask = fold_index == fold
+        (points,) = [item for item in axis.collections if item.get_gid() == "held-out"]
+        expected = np.column_stack(
+            (np.asarray(result.true_measures)[mask, 0], np.asarray(result.predictions)[mask, 0])
+        )
+        assert_allclose(points.get_offsets(), expected, atol=1e-12)
+        assert axis.get_title().startswith(f"fold {fold + 1}:")
+        assert axis.get_xlim() == figure.axes[0].get_xlim()
+        assert axis.get_ylim() == figure.axes[0].get_ylim()
+    second = replace(result.fold_metrics[1], r_squared=np.array([np.nan]))
+    changed = replace(result, fold_metrics=(result.fold_metrics[0], second, result.fold_metrics[2]))
+    titles = [
+        axis.get_title()
+        for axis in plot_cross_validation_predictions(changed, panels="per-fold").axes
+    ]
+    assert ["unavailable" in title for title in titles] == [False, True, False]
+
+
+def test_per_fold_panels_reject_missing_fold_metrics() -> None:
+    """Per-fold titles need one metric record per fold; the layout name must be known.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Without fold records, a per-fold title has no metrics to show, so the call raises.
+    Without metric titles, the same result draws one panel per fold.
+
+    Regression: Prevent per-fold titles from showing wrong or missing metrics without an
+    error, and prevent a mistyped layout name from drawing the default layout.
+    """
+    result = replace(affine_cross_validation(), fold_metrics=())
+    with pytest.raises(ValueError, match="one record per fold"):
+        plot_cross_validation_predictions(result, panels="per-fold")
+    figure = plot_cross_validation_predictions(result, panels="per-fold", show_metrics=False)
+    assert [axis.get_title() for axis in figure.axes] == ["fold 1", "fold 2", "fold 3"]
+    with pytest.raises(ValueError, match="pooled or per-fold"):
+        plot_cross_validation_predictions(result, panels="per_fold")  # type: ignore[arg-type]
 
 
 def test_section_selection_draws_only_the_selected_pairs() -> None:

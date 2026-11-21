@@ -451,8 +451,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   always drew one figure per output and retained snapshot, up to 30 rounds times the output count, and every 3-D figure
   extracted its isosurfaces. Now a caller can select zero-based outputs and iteration numbers; the other figures, their
   grid predictions, and their isosurface extractions are skipped. The figures keep the order by output, then by
-  iteration. An iteration number without a record, an output index outside the outputs, or a selection without any
-  model snapshot raises `ValueError`.
+  iteration. An iteration number without a record or an output index outside the outputs raises `ValueError`.
 - Interface change: the figure of `plot_data_scatter_full` holds only the axes of the plotted pairs. Before, the function
   created the complete square grid of axes and hid the unused ones, so `figure.axes` also held hidden axes. Now a
   GridSpec defines the grid and only the used cells get an axes, in row-major grid order. The rendered picture is the
@@ -543,3 +542,58 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   construction, because a learning run changes the row count at every update. Tradeoff: `repartition=True` averages
   out the luck of one partition, but each score then mixes setting quality with partition luck, so a reliable
   choice needs more trials, about twice as many.
+
+### Surrogate figures and training progress (P26)
+
+- `prediction_batch_size` (new, default 10000) of `plot_surrogate_boundary`, `plot_classifier_decision_boundary_2d`,
+  and `plot_classifier_decision_boundary_3d`. Before, each plot predicted or scored its whole grid in one call, so the
+  default 3-D level set sent one million rows to one model call. Now each call receives at most this many consecutive
+  grid rows, in grid order, and each batch is checked before the next call. None restores one call per grid. The
+  option is a positive integer; 0 raises `ValueError`, and `True` or `2.5` raises `TypeError`, before any model call.
+  Tradeoff: the results agree with one call up to floating-point rounding, because a model can group the arithmetic
+  of different row counts differently. The default grids now make 100 calls for the 3-D level set (100**3 designs),
+  5 for the 2-D classifier boundary (201**2 designs), and 7 for the 3-D classifier boundary (41**3 designs).
+  `plot_classifier_slices` takes no new option and inherits the 2-D default, so each slice now makes two grid calls
+  (10,201 designs) instead of one; a slice without a crossing keeps its one-row side check.
+- Result-signal change: `plot_top_down_iteration_progress` no longer raises when model snapshots are missing. Before,
+  a result without any snapshot, or a selection without one, raised `ValueError`, and every other record without a
+  snapshot was skipped without a figure, so a sparse or `METRICS_ONLY` history could not be inspected. Now a record
+  without a snapshot gives an observation-only figure: the initial designs and the selected designs of the earlier
+  records (the designs measured before the round), the selected designs of the round, a grey design-space box or
+  cube, and the title `Iteration <n>: <measure>, model snapshot unavailable`. The call warns once with the new
+  `MissingModelSnapshotWarning` (exported by `designoptpy.surrogate`) and names these iterations. The default
+  selection `iterations=None` now draws the records whose round evaluated a design or that keep a snapshot; before,
+  it selected every record. It drops only rounds without designs and without a snapshot, which drew nothing before.
+  A record without a snapshot whose iteration equals `final_checkpoint.iteration` uses the snapshot of
+  `final_checkpoint`. Each grid prediction batch is now checked for its row count and its column count (the
+  outputs of `result.measures`); before, the predictions were not checked. An empty `result.iterations` raises
+  `ValueError` that names `retain_trace=True`. The test that asserted the error is replaced by tests of the
+  fallback. Limit: the observed designs include rejected designs, and after a resumed `train_top_down_mapping` run
+  they hold only the designs of earlier rounds, because `initial_designs` is then empty.
+- `plot_top_down_iteration_progress` options `maximum_figures` (default 512), `figure_options` (default None), and
+  `prediction_batch_size` (default 10000). Before, the call opened one figure per selected output and record without
+  a limit, gave no access to the figure properties, and predicted each map, slice, or volume grid in one model call.
+  Now a selection that requests more than `maximum_figures` figures raises `ValueError` before any figure, prediction,
+  or warning; `figure_options` is a mapping of Matplotlib figure properties applied with `Figure.set` to every created
+  figure (`TypeError` for another kind); and each model call receives at most `prediction_batch_size` grid designs
+  (None: one call per grid). Tradeoff: batched predictions agree with one call up to floating-point rounding.
+- `plot_cross_validation_predictions(panels="per-fold")` (new option, default `"pooled"`). Before, the plot pooled the
+  held-out rows of all folds in one panel per measure, and `fold_index` only counted the folds, so the spread of the
+  error between folds was not visible. Now `"per-fold"` draws one panel per measure and fold with the rows of that
+  fold, titled `fold <k + 1>` and, with `show_metrics`, the R^2 and RMSE of `result.fold_metrics[k]`. Each measure
+  starts a new row with at most `max_columns` folds per row; the panels of one measure share one range, and residual
+  panels one symmetric range. `"pooled"` draws the same figure as before. An unknown layout raises `ValueError`;
+  with `"per-fold"` and `show_metrics`, a `fold_metrics` length other than the largest fold index plus one raises
+  `ValueError`, and a result without held-out rows raises `ValueError`.
+- Result-signal change: `plot_classifier_training_data_2d` and `plot_classifier_training_data_3d` take
+  `positive_class` (new, default None). Before, the labels went through NumPy truth conversion, so every nonzero number
+  and every nonempty text was accepted: the labels `[-1, 1]` or `["bad", "good"]` drew every design as accepted, which
+  is false. Now the rows equal to the positive class form the accepted group and all other rows the rejected group.
+  None selects True for Boolean labels, the largest numeric label, or the last distinct text label in code-point
+  order (the class that a positive scikit-learn decision score predicts). The legend names the classes:
+  `accepted (label: <p>)`, and `rejected (label: <o>)`, `rejected (other labels)`, or `rejected (no other label)`.
+  Boolean labels keep their groups and texts; numeric `0`/`1` labels keep their groups, and the texts now read
+  `1` and `0`. Numeric or text labels without rows give `accepted (no label)`. Other label kinds and a class of
+  another kind raise `TypeError`; a NaN label or a class that equals no label raises `ValueError`.
+  `plot_classifier_slices` uses the default class and the texts of the whole data set in every slice, so a slab
+  without the positive class does not select another one.

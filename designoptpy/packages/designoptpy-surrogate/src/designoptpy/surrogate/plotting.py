@@ -20,8 +20,10 @@ requirement (bad designs); data series and predictions take the neutral item col
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
-from typing import Any, cast
+import warnings
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
+from typing import Any, Literal, cast
 from weakref import WeakKeyDictionary
 
 import matplotlib.pyplot as plt
@@ -65,16 +67,20 @@ from designoptpy.surrogate.boundary_plotting import (
     _UNPREDICTED_EDGE,
     _camera_direction,
     _hidden_behind,
+    _in_row_batches,
     _number,
     _oriented_triangles,
+    _prediction_batch_size,
     _with_defaults,
 )
+from designoptpy.surrogate.learning_snapshots import MissingModelSnapshotWarning
 from designoptpy.surrogate.model_protocols import (
     SurrogateModel,
     _mean_prediction,
     _real_numeric_array,
+    validate_prediction_batch,
 )
-from designoptpy.surrogate.top_down import TopDownActiveLearningResult
+from designoptpy.surrogate.top_down import TopDownActiveLearningResult, TopDownIteration
 from designoptpy.surrogate.validation import CrossValidationResult
 
 # Above this many points, a scatter uses small, half-transparent markers so that dense
@@ -120,6 +126,10 @@ _OCCLUDING_OPACITY = 0.2
 # measure lines; grey stays for references.
 _LIMIT_ROUND_COLOR = item_color(2)
 _EXPLORATION_ROUND_COLOR = item_color(3)
+
+# Panel layout of the cross-validation plot: one panel per measure with all held-out rows,
+# or one panel per measure and fold with the rows of that fold.
+type CrossValidationPanels = Literal["pooled", "per-fold"]
 
 
 def _matrix(value: ArrayLike, name: str) -> np.ndarray:
@@ -241,6 +251,39 @@ def _count(number: int, noun: str) -> str:
         Text such as ``"1 measure"`` or ``"400 samples"``.
     """
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _fit_text(r_squared: float, rmse: float) -> str:
+    """Return the fit text of a cross-validation panel title.
+
+    Parameters
+    ----------
+    r_squared : float
+        Coefficient of determination; any float. A nonfinite value, such as ``-inf``,
+        is unavailable.
+    rmse : float
+        Root mean squared error; any float. A nonfinite value is unavailable.
+
+    Returns
+    -------
+    str
+        ``"$R^2$ = <value>, RMSE = <value>"`` with three significant digits, or
+        ``"$R^2 = 1 - <gap>$, RMSE = <value>"`` for ``0.995 <= r_squared < 1``. An
+        unavailable value reads ``"unavailable"``.
+
+    Notes
+    -----
+    Near a perfect fit, the coefficient rounds to 1.00; writing it as one minus the gap
+    keeps the digits of the gap.
+    """
+    r_squared = r_squared if np.isfinite(r_squared) else float("nan")
+    rmse = rmse if np.isfinite(rmse) else float("nan")
+    fit = (
+        f"$R^2 = 1 - {_number(1.0 - r_squared).strip('$')}$"
+        if 0.995 <= r_squared < 1.0
+        else f"$R^2$ = {_number(r_squared)}"
+    )
+    return f"{fit}, RMSE = {_number(rmse)}"
 
 
 def _point_style(count: int) -> tuple[float, float]:
@@ -842,6 +885,7 @@ def plot_cross_validation_predictions(
     show_reference_line: bool = True,
     show_metrics: bool = True,
     show_residuals: bool = False,
+    panels: CrossValidationPanels = "pooled",
     max_columns: int = 3,
     scatter_options: dict[str, object] | None = None,
     reference_line_options: dict[str, object] | None = None,
@@ -861,15 +905,27 @@ def plot_cross_validation_predictions(
         and predicted values for each output, and the zero line of the residual panels.
     show_metrics : bool, default=True
         True writes the out-of-fold coefficient of determination (:math:`R^2`) and root
-        mean squared error (RMSE) of ``result.metrics`` above each panel, so the text
-        never covers a point. The legend label states the sample and fold counts.
+        mean squared error (RMSE) above each panel, so the text never covers a point:
+        the pooled metrics of ``result.metrics``, or, with ``panels="per-fold"``, the
+        metrics of the panel's fold from ``result.fold_metrics``. The legend label states
+        the sample and fold counts.
     show_residuals : bool, default=False
         True adds a residual panel below each observed-versus-predicted panel. It plots
         the held-out error, predicted minus observed, against the observed value, on the
         same horizontal axis.
+    panels : {"pooled", "per-fold"}, default="pooled"
+        Panel layout. ``"pooled"`` draws one panel per measure with the held-out rows of
+        all folds. ``"per-fold"`` draws one panel per measure and fold, with the rows
+        whose ``result.fold_index`` equals that fold; the folds are the sorted distinct
+        values of ``result.fold_index``, and a panel title starts with ``"fold <k + 1>"``
+        for the zero-based fold ``k``. All panels of one measure share one range, so the
+        folds compare directly. Cost: the figure holds the measure count times the fold
+        count of panels, and twice that with ``show_residuals``.
     max_columns : int, default=3
         Largest number of measures per figure row, at least one. One gives a single
-        column of panels, for example for one column of a paper.
+        column of panels, for example for one column of a paper. With
+        ``panels="per-fold"``, it is the largest number of fold panels per row, and each
+        measure starts a new row.
     scatter_options : dict, optional
         Keyword properties overriding the default prediction-point style, in every panel.
     reference_line_options : dict, optional
@@ -879,15 +935,19 @@ def plot_cross_validation_predictions(
     -------
     matplotlib.figure.Figure
         Newly created figure containing one observed-versus-predicted axes per output
-        measure, at most ``max_columns`` per row, and a legend above the axes. With
-        ``show_residuals``, each of these axes is followed in ``figure.axes`` by its
-        residual axes.
+        measure (``"pooled"``) or per measure and fold (``"per-fold"``, ordered by
+        measure, then by fold), at most ``max_columns`` per row, and a legend above the
+        axes. With ``show_residuals``, each of these axes is followed in ``figure.axes``
+        by its residual axes.
 
     Raises
     ------
     ValueError
         If the result arrays are not real numeric data, ``measure_names`` has the
-        wrong length, or ``max_columns`` is below one.
+        wrong length, or ``max_columns`` is below one. If ``panels`` is not ``"pooled"``
+        or ``"per-fold"``. With ``panels="per-fold"``: if the result has no held-out
+        row, or, with ``show_metrics``, if ``result.fold_metrics`` does not hold one
+        record per fold (its length must be the largest fold index plus one).
     TypeError
         If ``max_columns`` is not an integer.
 
@@ -905,6 +965,13 @@ def plot_cross_validation_predictions(
     computed, including any diagnostic weights of that call; the plot does not compute
     them again. A metric that is not finite shows as "unavailable".
 
+    The per-fold layout shows each fold's own held-out rows and metrics. Fold metrics
+    show how much the out-of-fold error varies from one fold to another: a fold whose
+    validation rows lie in a region that the other folds do not cover can have a much
+    larger error. A pooled metric averages over all folds and hides that spread. The
+    folds of one measure share one range, so a fold with larger errors looks wider
+    around the identity line.
+
     A residual is the held-out prediction minus the observation. The residual panel
     enlarges the vertical scale of the errors, so it shows patterns that the identity
     line hides: a trend with the observed value (a bias at high or low responses) or a
@@ -916,15 +983,56 @@ def plot_cross_validation_predictions(
     predictions = _matrix(result.predictions, "predictions")
     count = truth.shape[1]
     names = _names(measure_names, count, "f", "measure")
-    columns = min(count, validate_integer(max_columns, "max_columns", minimum=1))
-    rows = -(-count // columns)
-    # With residuals, every measure takes a tall cell for the comparison and a short cell
+    column_limit = validate_integer(max_columns, "max_columns", minimum=1)
+    if panels not in ("pooled", "per-fold"):
+        raise ValueError("panels must be pooled or per-fold")
+    fold_index = np.asarray(result.fold_index).reshape(-1)
+    folds = np.unique(fold_index)
+    per_fold = panels == "per-fold"
+    if per_fold:
+        if folds.size == 0:
+            raise ValueError("per-fold panels need at least one held-out row")
+        # The fold metrics are indexed by the zero-based fold.
+        if show_metrics and len(result.fold_metrics) != int(folds[-1]) + 1:
+            raise ValueError("fold_metrics must hold one record per fold")
+    # Grid cells of each panel: (measure, held-out rows, fold or None, grid row, grid
+    # column, labels the vertical axis, labels the horizontal axis). The pooled layout has
+    # one panel per measure. The per-fold layout fills one block of rows per measure,
+    # with at most max_columns folds per row; the panels on the left edge label the
+    # vertical axis, and the lowest panel of each block column the horizontal axis.
+    cells: list[tuple[int, np.ndarray, int | None, int, int, bool, bool]] = []
+    if per_fold:
+        columns = min(folds.size, column_limit)
+        block_rows = -(-folds.size // columns)
+        rows = count * block_rows
+        for index in range(count):
+            for position, fold in enumerate(folds):
+                row, column = divmod(position, columns)
+                cells.append(
+                    (
+                        index,
+                        fold_index == fold,
+                        int(fold),
+                        index * block_rows + row,
+                        column,
+                        column == 0,
+                        position + columns >= folds.size,
+                    )
+                )
+    else:
+        columns = min(count, column_limit)
+        rows = -(-count // columns)
+        everything = np.ones(truth.shape[0], dtype=bool)
+        for index in range(count):
+            row, column = divmod(index, columns)
+            cells.append((index, everything, None, row, column, True, True))
+    # With residuals, every panel takes a tall cell for the comparison and a short cell
     # below it for the residuals.
     cells_per_measure = 2 if show_residuals else 1
     panel_height = 3.1 + (1.9 if show_residuals else 0.0)
     figure_size = (
         (5.0, 5.4 + (1.6 if show_residuals else 0.0))
-        if count == 1
+        if count == 1 and not per_fold
         else (0.6 + 3.3 * columns, 0.7 + panel_height * rows)
     )
     # About one tick interval per 0.6 inch of panel side, from three to seven, so a wide
@@ -932,8 +1040,7 @@ def plot_cross_validation_predictions(
     panel_side = figure_size[0] / columns - 0.9
     tick_intervals = int(min(7, max(3, round(panel_side / 0.6))))
     area, alpha = _point_style(truth.shape[0])
-    folds = np.unique(np.asarray(result.fold_index)).size
-    sample_note = f"{_count(truth.shape[0], 'sample')}, {_count(folds, 'fold')}"
+    sample_note = f"{_count(truth.shape[0], 'sample')}, {_count(folds.size, 'fold')}"
     point_options = _with_defaults(
         {
             "s": area * 1.2,
@@ -961,17 +1068,22 @@ def plot_cross_validation_predictions(
                 height_ratios=[1.0, 0.5] * rows if show_residuals else None,
             )
             handles: list[Artist] = []
-            for index, name in enumerate(names):
-                row, column = divmod(index, columns)
+            for index, rows_shown, fold, row, column, left, bottom in cells:
+                name = names[index]
+                first_panel = not handles
                 axis = figure.add_subplot(grid[row * cells_per_measure, column])
                 residual_axis = (
                     figure.add_subplot(grid[2 * row + 1, column], sharex=axis)
                     if show_residuals
                     else None
                 )
-                points = axis.scatter(truth[:, index], predictions[:, index], **point_options)
-                if index == 0:
+                points = axis.scatter(
+                    truth[rows_shown, index], predictions[rows_shown, index], **point_options
+                )
+                if first_panel:
                     handles.append(points)
+                # The range spans every held-out row of the measure, so all folds of one
+                # measure share it.
                 finite = np.concatenate((truth[:, index], predictions[:, index]))
                 finite = finite[np.isfinite(finite)]
                 if finite.size:
@@ -983,7 +1095,7 @@ def plot_cross_validation_predictions(
                             (low - pad, high + pad),
                             **cast(dict[str, Any], line_options),
                         )
-                        if index == 0:
+                        if first_panel:
                             handles.append(line)
                     axis.set_xlim(low - pad, high + pad)
                     axis.set_ylim(low - pad, high + pad)
@@ -998,31 +1110,25 @@ def plot_cross_validation_predictions(
                 axis.yaxis.set_major_locator(
                     MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
                 )
+                # The metrics sit above the panel, so they never cover a point: the pooled
+                # metrics, or those of the panel's own fold.
+                title = "" if fold is None else f"fold {fold + 1}"
                 if show_metrics:
-                    # A nonfinite metric, such as R^2 = -inf, is reported as unavailable.
-                    r_squared = float(result.metrics.r_squared[index])
-                    rmse = float(result.metrics.rmse[index])
-                    r_squared = r_squared if np.isfinite(r_squared) else float("nan")
-                    rmse = rmse if np.isfinite(rmse) else float("nan")
-                    # Near a perfect fit, R^2 rounds to 1.00; writing it as 1 minus the gap
-                    # keeps the digits of the gap.
-                    fit = (
-                        f"$R^2 = 1 - {_number(1.0 - r_squared).strip('$')}$"
-                        if 0.995 <= r_squared < 1.0
-                        else f"$R^2$ = {_number(r_squared)}"
-                    )
-                    # The metrics sit above the panel, so they never cover a point.
-                    axis.set_title(
-                        f"{fit}, RMSE = {_number(rmse)}", fontsize=11.0, color=NEUTRAL_COLOR
-                    )
-                axis.set_ylabel(f"predicted {name}")
+                    metrics = result.metrics if fold is None else result.fold_metrics[fold]
+                    fit = _fit_text(float(metrics.r_squared[index]), float(metrics.rmse[index]))
+                    title = fit if fold is None else f"{title}: {fit}"
+                if title:
+                    axis.set_title(title, fontsize=11.0, color=NEUTRAL_COLOR)
+                if left:
+                    axis.set_ylabel(f"predicted {name}")
                 if residual_axis is None:
-                    axis.set_xlabel(f"observed {name}")
+                    if bottom:
+                        axis.set_xlabel(f"observed {name}")
                     continue
                 axis.tick_params(labelbottom=False)
-                error = predictions[:, index] - truth[:, index]
+                error = predictions[rows_shown, index] - truth[rows_shown, index]
                 residual_axis.scatter(
-                    truth[:, index], error, **{**point_options, "label": "_nolegend_"}
+                    truth[rows_shown, index], error, **{**point_options, "label": "_nolegend_"}
                 )
                 if show_reference_line:
                     residual_axis.axhline(
@@ -1036,15 +1142,19 @@ def plot_cross_validation_predictions(
                             },
                         ),
                     )
-                finite_error = np.abs(error[np.isfinite(error)])
+                # One symmetric range from all errors of the measure, shared by its folds.
+                measure_error = predictions[:, index] - truth[:, index]
+                finite_error = np.abs(measure_error[np.isfinite(measure_error)])
                 reach = 1.1 * float(np.max(finite_error, initial=0.0)) or 1.0
                 residual_axis.set_ylim(-reach, reach)
                 residual_axis.set_box_aspect(0.5)
                 residual_axis.yaxis.set_major_locator(
                     MaxNLocator(nbins=3, steps=_TICK_STEPS, symmetric=True)
                 )
-                residual_axis.set_xlabel(f"observed {name}")
-                residual_axis.set_ylabel(f"error in {name}")
+                if bottom:
+                    residual_axis.set_xlabel(f"observed {name}")
+                if left:
+                    residual_axis.set_ylabel(f"error in {name}")
             if handles:
                 _figure_legend(figure, handles)
             if show_residuals:
@@ -1281,11 +1391,13 @@ def plot_surrogate_sections(
             # A band whose full width is below 2 % of its row's vertical range is very narrow
             # at this scale: its edge lines would look like a doubled prediction line, so
             # they are removed, and a note line names the measure. The test uses data
-            # units, not the rendered line width.
+            # units, not the rendered line width. It compares halves: the half-width with
+            # 2 % of half the span. The ends are halved before the subtraction, so the span
+            # of finite ends cannot overflow to infinity and mark a wide band as narrow.
             narrow: set[int] = set()
             for row, measure_index in enumerate(chosen_measures):
                 low, high = axes[row, 0].get_ylim()
-                if 2.0 * widest.get(measure_index, 0.0) < 0.02 * (high - low):
+                if widest.get(measure_index, 0.0) < 0.02 * (0.5 * high - 0.5 * low):
                     narrow.add(measure_index)
                     for item in bands.get(measure_index, []):
                         cast(PolyCollection, item).set_edgecolor("none")
@@ -1986,6 +2098,177 @@ def _tint_hidden(
         set_colors(cast(Any, colors))
 
 
+def _record_snapshot(
+    result: TopDownActiveLearningResult, record: TopDownIteration
+) -> tuple[SurrogateModel, np.ndarray] | None:
+    """Return the pre-update model of a learning record and its training designs.
+
+    Parameters
+    ----------
+    result : TopDownActiveLearningResult
+        Result that holds ``record`` and the optional ``final_checkpoint``.
+    record : TopDownIteration
+        One round record of ``result.iterations``.
+
+    Returns
+    -------
+    tuple of (SurrogateModel, ndarray) or None
+        The snapshot model and its training designs, shape ``(n_training, n_dimensions)``.
+        None when no snapshot is available.
+
+    Notes
+    -----
+    The snapshot is ``record.model_before_update``. When the record keeps none, and
+    ``result.final_checkpoint`` belongs to the same iteration number, the snapshot of the
+    checkpoint is used: a sparse policy with ``retain_final=True`` can keep the state
+    before the final update only there, because rounds without a novel design can follow
+    that update. A snapshot model without training designs counts as missing, because
+    the plotted query box and the training markers need them.
+    """
+    model = record.model_before_update
+    checkpoint = result.final_checkpoint
+    if model is None and checkpoint is not None and checkpoint.iteration == record.iteration:
+        model = checkpoint.model_before_update
+    if model is None or model.design_samples is None:
+        return None
+    return model, model.design_samples
+
+
+def _batched_means(
+    model: SurrogateModel, rows: np.ndarray, *, batch_size: int | None, measure_count: int
+) -> np.ndarray:
+    """Predict the means of every output for grid rows, in checked row batches.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Snapshot model. A model with ``predict_mean`` skips its uncertainty step.
+    rows : ndarray of shape (n_rows, n_dimensions)
+        Grid designs, at least one row.
+    batch_size : int or None
+        Largest number of rows per model call; None predicts all rows in one call.
+    measure_count : int
+        Number of outputs that the result records; every batch must have this width.
+
+    Returns
+    -------
+    ndarray of shape (n_rows, measure_count)
+        Finite predicted means, row ``i`` for grid row ``i``.
+
+    Raises
+    ------
+    ValueError
+        If a batch is not a :class:`~designoptpy.surrogate.Prediction`, has another row
+        count than its query, or another column count than ``measure_count``. A
+        nonfinite mean already raises when the model builds its ``Prediction``.
+
+    Notes
+    -----
+    With batches, a model that returned a wrong row count could shift the rows of the
+    later batches without an error. Each batch is therefore checked before the next one
+    is predicted.
+    """
+    return _in_row_batches(
+        lambda batch: (
+            validate_prediction_batch(
+                _mean_prediction(model, batch), batch.shape[0], measure_count
+            ).mean
+        ),
+        rows,
+        batch_size,
+    )
+
+
+def _observed_designs(result: TopDownActiveLearningResult, dimension: int) -> list[np.ndarray]:
+    """Return, for each learning record, the designs measured before its round.
+
+    Parameters
+    ----------
+    result : TopDownActiveLearningResult
+        Result with the optional ``initial_designs`` and the round records.
+    dimension : int
+        Number of design variables.
+
+    Returns
+    -------
+    list of ndarray
+        Entry ``p`` belongs to ``result.iterations[p]``: the rows of
+        ``result.initial_designs`` (none when it is None), followed by the
+        ``selected_designs`` of every earlier record, in record order. Shape
+        ``(n_observed, dimension)``.
+
+    Notes
+    -----
+    This reconstruction uses measured coordinates only. It includes rejected designs (a
+    signed infinite response), which the training designs of a model leave out. After
+    :func:`~designoptpy.surrogate.train_top_down_mapping` resumes a fitted model,
+    ``initial_designs`` is an empty matrix, so the rows then hold only the designs of
+    earlier rounds.
+    """
+    initial = (
+        np.empty((0, dimension))
+        if result.initial_designs is None
+        else np.asarray(result.initial_designs, dtype=float).reshape(-1, dimension)
+    )
+    blocks = [
+        initial,
+        *(
+            np.asarray(record.selected_designs, dtype=float).reshape(-1, dimension)
+            for record in result.iterations
+        ),
+    ]
+    stacked = np.vstack(blocks)
+    # The rows before record p: the initial block and the blocks of records 0 to p - 1.
+    ends = np.cumsum([block.shape[0] for block in blocks])
+    return [stacked[: int(ends[position])] for position in range(len(result.iterations))]
+
+
+def _new_figure(
+    size: tuple[float, float], figure_options: Mapping[str, object] | None, figures: list[Figure]
+) -> Figure:
+    """Create one progress figure, register it, and apply the caller figure properties.
+
+    Parameters
+    ----------
+    size : tuple of float
+        Width and height in inches.
+    figure_options : mapping or None
+        Matplotlib figure properties, applied with :meth:`Figure.set`; None applies none.
+    figures : list of Figure
+        Figures of the call. The new figure is appended before the properties are
+        applied, so a bad property closes it with the other figures of the call.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The new empty figure.
+    """
+    figure = plt.figure(figsize=size)
+    figures.append(figure)
+    if figure_options:
+        figure.set(**cast(dict[str, Any], dict(figure_options)))
+    return figure
+
+
+def _no_snapshot_key() -> Patch:
+    """Return the legend key of a map region that is grey because no snapshot exists.
+
+    No inputs.
+
+    Returns
+    -------
+    matplotlib.patches.Patch
+        The grey key of :func:`_shade_unpredicted`, labeled
+        ``"not predicted (no model snapshot)"``.
+    """
+    return Patch(
+        facecolor=_UNPREDICTED_COLOR,
+        edgecolor=_UNPREDICTED_EDGE,
+        linewidth=0.8,
+        label="not predicted (no model snapshot)",
+    )
+
+
 def plot_top_down_iteration_progress(
     result: TopDownActiveLearningResult,
     *,
@@ -2003,6 +2286,9 @@ def plot_top_down_iteration_progress(
     equal_aspect: bool | None = None,
     slices: int | None = None,
     max_columns: int = 3,
+    maximum_figures: int = 512,
+    figure_options: Mapping[str, object] | None = None,
+    prediction_batch_size: int | None = 10_000,
 ) -> tuple[Figure, ...]:
     """Plot every selected measure/iteration boundary from top-down active learning.
 
@@ -2043,8 +2329,10 @@ def plot_top_down_iteration_progress(
         Zero-based output columns to plot. None (the default) plots every output.
     iterations : sequence of int, optional
         Iteration numbers, as stored in ``TopDownIteration.iteration``, to plot. None
-        (the default) plots every iteration. A selected iteration without a model
-        snapshot still has no figure.
+        (the default) plots the records whose round evaluated at least one design, and
+        every record that keeps a model snapshot. A round without a novel design has no
+        update and no new state, so the default leaves it out. An explicitly selected
+        record is always drawn, also without designs or snapshot.
     design_variable_names : sequence of str, optional
         Axis labels, one per design variable. The defaults are ``$x_{1}$``, ...
     measure_names : sequence of str, optional
@@ -2065,50 +2353,107 @@ def plot_top_down_iteration_progress(
         Slice figures only: the largest number of slice panels per row, at least one.
         The figure keeps its 6.4-inch width, so fewer columns give larger panels in a
         taller figure, for example 2 to inspect individual designs.
+    maximum_figures : int, default=512
+        Largest number of figures that one call may create, a positive integer. The
+        call raises before any figure, prediction, or warning when the selected
+        measures times the selected records exceed it. Each open figure keeps its
+        artists in memory until the caller closes it, and a long run keeps one record
+        per round, so the default selection asks for one figure per round and measure.
+        Select fewer records or measures, or raise the limit.
+    figure_options : mapping or None, default=None
+        Matplotlib figure properties applied with :meth:`Figure.set` to every figure
+        that the call creates, immediately after its creation, for example
+        ``{"dpi": 72}``. None applies none.
+    prediction_batch_size : int or None, default=10000
+        Largest number of grid designs per model call, a positive integer. None predicts
+        the grid of one map, slice, or volume in one call. The option bounds the working
+        memory of each call, not the cached grid predictions. The results agree with one
+        call up to floating-point rounding, because a model can group the arithmetic of
+        different row counts differently.
 
     Returns
     -------
     tuple of matplotlib.figure.Figure
-        One newly created figure per selected measure and selected iteration having a
-        fitted model with retained designs. A round without a model update holds no
-        snapshot, so it has no figure. The figures are ordered by measure, then by
-        iteration in the order of ``result.iterations``; the order of a selection does
-        not change this order, and a repeated entry adds no figure. Absent model
-        snapshots raise ValueError. The title starts with
-        ``"Iteration <number>: <measure name>"`` and states the training-design count;
-        it is the title of ``figure.axes[0]``: the axes of a single map or view, or the
+        One newly created figure per selected measure and selected record. A record
+        with a model snapshot shows the predicted boundaries; a record without one gives
+        an observation-only figure (see the notes). The figures are ordered by measure,
+        then by iteration in the order of ``result.iterations``; the order of a selection
+        does not change this order, and a repeated entry adds no figure. Zero selected
+        figures give an empty tuple without a warning. The title starts with
+        ``"Iteration <number>: <measure name>"``, followed by ``", model before the
+        update"`` or ``", model snapshot unavailable"``, and states the design count; it
+        is the title of ``figure.axes[0]``: the axes of a single map or view, or the
         empty header axes above the panels of a slice figure.
 
     Raises
     ------
     ValueError
-        If resolutions, plot_domain, design dimension, or retained snapshots are invalid.
-        If a measure index lies outside the output columns, if an iteration number
-        matches no record, if no selected iteration holds a model snapshot, if a name
-        sequence has the wrong length, or if ``slices`` or ``max_columns`` is below one.
+        If resolutions, plot_domain, or the design dimension are invalid, or if
+        ``result.iterations`` is empty (a run with ``retain_trace=False`` or zero
+        rounds). If a measure index lies outside the output columns, if an iteration
+        number matches no record, if a name sequence has the wrong length, if
+        ``slices``, ``max_columns``, ``maximum_figures``, or ``prediction_batch_size`` is
+        below one, or if the selection requests more than ``maximum_figures`` figures.
+        Also if a prediction batch is not a ``Prediction``, has another row count than
+        its query, or another column count than ``result.measures``.
     TypeError
-        If a measure index, an iteration number, ``slices``, or ``max_columns`` is not
-        an integer.
+        If a measure index, an iteration number, ``slices``, ``max_columns``,
+        ``maximum_figures``, or ``prediction_batch_size`` is not an integer, or if
+        ``figure_options`` is not a mapping or None.
+
+    Warns
+    -----
+    MissingModelSnapshotWarning
+        Once per call, when at least one selected record has no model snapshot. The
+        message names the sorted iteration numbers of these records.
 
     Notes
     -----
     Both dimensional routes use the same selected plot domain. Retain full
     models or model checkpoints during training to draw progress boundaries.
     If rendering fails, close figures created here. The caller owns returned figures.
-    The call creates one figure for each selected output and each selected retained
-    snapshot. Each snapshot predicts ``interpolation_points**2`` (two dimensions),
+    All checks, the selection, and the figure budget come before the first figure,
+    the first prediction, and the warning.
+    The call creates one figure for each selected output and each selected record.
+    Each snapshot predicts ``interpolation_points**2`` (two dimensions),
     ``slices * interpolation_points**2`` (slices), or ``isosurface_points**3`` grid
-    designs once, and the cache keeps these predictions until the call returns.
+    designs once, in consecutive batches of at most ``prediction_batch_size`` rows,
+    and the cache keeps these predictions until the call returns. Each batch must hold
+    one finite row per query design and one column per output of ``result.measures``;
+    it is checked before the next batch is predicted, because a wrong row count would
+    otherwise shift the rows of later batches without an error.
     Unselected snapshots are not predicted, and unselected outputs get no isosurface
     extraction. A selection therefore reduces the figure count, the open-figure memory,
     and the plotting work in proportion.
 
     The function uses each retained pre-update model to predict finite response limits
     over the selected plotting domain. It shows the training designs of the model and the
-    new evaluations of that iteration. Sparse or missing snapshots cannot reconstruct
-    every requested boundary. The function reuses each record's grid and complete
-    prediction across output plots. Storing these intermediate results for reuse is
-    caching; it avoids repeated predictions within this plotting call.
+    new evaluations of that iteration. The snapshot of a record is its
+    ``model_before_update``. When that is None and ``result.final_checkpoint`` has the
+    same iteration number, the snapshot of the checkpoint is used: a sparse policy with
+    ``retain_final=True`` can keep the state before the final update only there. A
+    snapshot without training designs counts as missing. The function reuses each
+    record's grid and complete prediction across output plots. Storing these
+    intermediate results for reuse is caching; it avoids repeated predictions within
+    this plotting call.
+
+    A record without a model snapshot (sparse retention, ``METRICS_ONLY``, or a round
+    without an update) gives an observation-only figure, which calls no model. Its
+    observed designs are the rows of ``result.initial_designs`` followed by the
+    selected designs of every earlier record of ``result.iterations``; they take the
+    training style with the legend label ``"observed design"`` (a ``label`` in
+    ``training_options`` still wins), and the selected designs keep their diamonds. The
+    two-dimensional map and every slice are grey over the whole design-space box
+    (``"not predicted (no model snapshot)"``); the three-dimensional view shows the
+    empty design-space cube and the note ``"no model snapshot: no predicted boundary"``.
+    ``plot_domain`` has no effect there, and no observed-violation cross is drawn,
+    because the reconstructed designs carry no aligned measures. The reconstruction has
+    two limits: it includes rejected designs (a signed infinite response), which the
+    training designs of a model leave out, and after
+    :func:`~designoptpy.surrogate.train_top_down_mapping` resumes a fitted model,
+    ``initial_designs`` is an empty matrix, so only the designs of earlier rounds
+    appear. Observations locate the measured designs, but a fitted boundary needs the
+    model state before the update, so the figure cannot reconstruct it.
 
     Each figure shows one measure and the model before the update of that iteration.
     The predicted lower-limit boundary is blue and dashed, and the predicted
@@ -2164,15 +2509,14 @@ def plot_top_down_iteration_progress(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < 2:
             raise ValueError(f"{name} must be an integer of at least two")
+    figure_limit = validate_integer(maximum_figures, "maximum_figures", minimum=1)
+    batch_size = _prediction_batch_size(prediction_batch_size)
+    if figure_options is not None and not isinstance(figure_options, Mapping):
+        raise TypeError("figure_options must be a mapping or None")
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
     if plot_domain not in {"training", "design_space"}:
         raise ValueError("plot_domain must be training or design_space")
-    if not any(record.model_before_update is not None for record in result.iterations):
-        raise ValueError(
-            "result does not contain model snapshots; train with a snapshot_policy in "
-            "SnapshotMode.CHECKPOINTS or SnapshotMode.FULL_MODELS to plot iteration progress"
-        )
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")
@@ -2182,16 +2526,57 @@ def plot_top_down_iteration_progress(
     measure_count = result.measures.shape[1]
     x_names = _names(design_variable_names, dimension, "x", "design variable")
     y_names = _names(measure_names, measure_count, "f", "measure")
+    if not result.iterations:
+        # A run without a retained trace, or with zero rounds, keeps no record.
+        raise ValueError(
+            "result holds no iteration records; progress plots need a run with "
+            "retain_trace=True and at least one round"
+        )
     selected_measures = _selection(measure_indices, measure_count, "measure_indices")
-    records = result.iterations
-    if iterations is not None:
+    snapshots = [_record_snapshot(result, record) for record in result.iterations]
+    if iterations is None:
+        # A round without a novel design made no update and holds no new state. A record
+        # with a snapshot stays selected, also without designs, so a hand-built history
+        # keeps every figure that has a model.
+        positions = [
+            position
+            for position, record in enumerate(result.iterations)
+            if record.selected_designs.shape[0] > 0 or snapshots[position] is not None
+        ]
+    else:
         wanted = {validate_integer(number, "iterations") for number in iterations}
-        missing = wanted - {record.iteration for record in records}
+        missing = wanted - {record.iteration for record in result.iterations}
         if missing:
             raise ValueError(f"iterations {sorted(missing)} match no iteration record")
-        records = tuple(record for record in records if record.iteration in wanted)
-        if not any(record.model_before_update is not None for record in records):
-            raise ValueError("the selected iterations hold no model snapshot")
+        positions = [
+            position
+            for position, record in enumerate(result.iterations)
+            if record.iteration in wanted
+        ]
+    requested = len(selected_measures) * len(positions)
+    if requested > figure_limit:
+        raise ValueError(
+            f"the selection requests {requested} figures, more than maximum_figures "
+            f"({figure_limit}); select fewer iterations or measure_indices, or raise "
+            "maximum_figures"
+        )
+    if requested == 0:
+        return ()
+    unavailable = sorted(
+        {
+            result.iterations[position].iteration
+            for position in positions
+            if snapshots[position] is None
+        }
+    )
+    if unavailable:
+        warnings.warn(
+            f"model snapshots unavailable for iterations {unavailable}; the figures show "
+            "observed designs without predicted boundaries",
+            MissingModelSnapshotWarning,
+            stacklevel=2,
+        )
+    observed_rows = _observed_designs(result, dimension) if unavailable else []
     training_style: dict[str, object] = {
         "s": 22.0 if result.design_samples.shape[0] <= _DENSE_POINTS else 16.0,
         "marker": "o",
@@ -2202,6 +2587,11 @@ def plot_top_down_iteration_progress(
         "label": "training design",
     }
     training_style.update(training_options or {})
+    # An observation-only figure draws its observed designs in the training style; a
+    # caller label still wins.
+    observed_style = dict(training_style)
+    if "label" not in (training_options or {}):
+        observed_style["label"] = "observed design"
     evaluated_style: dict[str, object] = {
         "path_effects": [withStroke(linewidth=2.5, foreground="white")],
         "s": 50.0,
@@ -2246,8 +2636,8 @@ def plot_top_down_iteration_progress(
     square = (
         equal_aspect if equal_aspect is not None else bool(np.max(spans) <= 3.0 * np.min(spans))
     )
-    # Grid predictions per record: one map, one map per slice (None outside the queried
-    # range), or one volume. Each holds every output column.
+    # Grid predictions per record position: one map, one map per slice (None outside the
+    # queried range), or one volume. Each holds every output column.
     map_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
     slice_cache: dict[int, tuple[tuple[np.ndarray, ...], list[np.ndarray | None]]] = {}
     volume_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
@@ -2260,25 +2650,78 @@ def plot_top_down_iteration_progress(
             )
             any_limit = bool(np.isfinite(limits[0]) or np.isfinite(limits[1]))
             measure_name = y_names[measure_index]
-            for record_index, record in enumerate(records):
-                model = record.model_before_update
-                if model is None or model.design_samples is None:
+            for record_index in positions:
+                record = result.iterations[record_index]
+                snapshot = snapshots[record_index]
+                if snapshot is None:
+                    # Without the pre-update model, the figure shows only measured designs.
+                    observed = observed_rows[record_index]
+                    # The title of a slice figure is narrower than the figure, and the figure
+                    # grows with its title lines, so the long second line breaks there.
+                    separator = ";\n" if use_slices else "; "
+                    title = (
+                        f"Iteration {record.iteration}: {measure_name}, model snapshot "
+                        f"unavailable\n{_count(observed.shape[0], 'observed design')} from the "
+                        f"initial data and earlier rounds{separator}no predicted boundary"
+                    )
+                    with plt.rc_context(cast(Any, figure_style())):
+                        if use_slices:
+                            _slice_figure(
+                                None,
+                                record_index,
+                                slice_cache,
+                                measure_index,
+                                int(cast(int, slice_count)),
+                                column_limit,
+                                (box_lower, box_upper),
+                                (box_lower, box_upper),
+                                interpolation_points,
+                                limits,
+                                styles,
+                                (
+                                    observed,
+                                    np.zeros(observed.shape[0], dtype=bool),
+                                    record.selected_designs,
+                                ),
+                                (observed_style, evaluated_style),
+                                x_names,
+                                measure_name,
+                                plot_domain == "training",
+                                square,
+                                title,
+                                figure_options,
+                                figures,
+                            )
+                        else:
+                            _observation_figure(
+                                (box_lower, box_upper),
+                                (observed, record.selected_designs),
+                                (observed_style, evaluated_style),
+                                x_names,
+                                square,
+                                title,
+                                figure_options,
+                                figures,
+                            )
                     continue
-                train = model.design_samples
+                model, train = snapshot
+                predict = partial(
+                    _batched_means, model, batch_size=batch_size, measure_count=measure_count
+                )
                 lower, upper = (
                     (np.min(train, axis=0), np.max(train, axis=0))
                     if plot_domain == "training"
                     else (box_lower, box_upper)
                 )
                 # A model without retained measures marks no violation.
-                observed = getattr(model, "measures", None)
+                observed_measures = getattr(model, "measures", None)
                 violates = (
                     np.zeros(train.shape[0], dtype=bool)
-                    if observed is None
-                    else _limit_violation(observed[:, measure_index], *limits)
+                    if observed_measures is None
+                    else _limit_violation(observed_measures[:, measure_index], *limits)
                 )
                 counts = _count(train.shape[0], "training design")
-                if observed is not None:
+                if observed_measures is not None:
                     counts += f", {int(np.count_nonzero(violates))} with an observed violation"
                 if plot_domain == "design_space":
                     counts += "\npredicted over the whole design-space box"
@@ -2286,7 +2729,7 @@ def plot_top_down_iteration_progress(
                 with plt.rc_context(cast(Any, figure_style())):
                     if use_slices:
                         figure = _slice_figure(
-                            model,
+                            predict,
                             record_index,
                             slice_cache,
                             measure_index,
@@ -2304,11 +2747,13 @@ def plot_top_down_iteration_progress(
                             plot_domain == "training",
                             square,
                             f"{title}\n{counts}",
+                            figure_options,
                             figures,
                         )
                         continue
-                    figure = plt.figure(figsize=(6.4, 6.9) if dimension == 2 else (6.4, 6.6))
-                    figures.append(figure)
+                    figure = _new_figure(
+                        (6.4, 6.9) if dimension == 2 else (6.4, 6.6), figure_options, figures
+                    )
                     handles: list[Artist | _OverlayKey] = []
                     unreached: list[str] = []
                     if dimension == 2:
@@ -2320,7 +2765,7 @@ def plot_top_down_iteration_progress(
                             ]
                             mesh = tuple(np.meshgrid(*coordinates, indexing="xy"))
                             query = np.column_stack([coordinate.ravel() for coordinate in mesh])
-                            map_cache[record_index] = mesh, _mean_prediction(model, query).mean
+                            map_cache[record_index] = mesh, predict(query)
                         mesh, values = map_cache[record_index]
                         surface = values[:, measure_index].reshape(mesh[0].shape)
                         if plot_domain == "training":
@@ -2357,7 +2802,7 @@ def plot_top_down_iteration_progress(
                         (points, crosses, chosen), unreached = _draw_volume_view(
                             figure,
                             handles,
-                            model,
+                            predict,
                             record_index,
                             volume_cache,
                             measure_index,
@@ -2439,8 +2884,134 @@ def _frame_map(axis: Axes, box_lower: np.ndarray, box_upper: np.ndarray, square:
     axis.grid(False)
 
 
+def _volume_axes(
+    figure: Figure, box_lower: np.ndarray, box_upper: np.ndarray, x_names: tuple[str, ...]
+) -> Axes3D:
+    """Add the three-dimensional axes of a progress view: the design-space cube and camera.
+
+    Parameters
+    ----------
+    figure : Figure
+        Empty figure that receives the axes.
+    box_lower, box_upper : ndarray of shape (3,)
+        Corners of the design-space box.
+    x_names : tuple of str
+        Display names of the three design variables; the third labels the vertical axis.
+
+    Returns
+    -------
+    mpl_toolkits.mplot3d.axes3d.Axes3D
+        Axes with an explicit drawing order (``computed_zorder=False``), the box as
+        limits, the camera of the progress views (elevation 24 degrees, azimuth -55
+        degrees), the box drawn as a cube, at most four round ticks per axis, and light
+        pane grids.
+
+    Notes
+    -----
+    The limits, the cube, and the camera fix the projection, which the depth test of
+    :func:`_hidden_behind` reads, so they are set before any marker is drawn.
+    """
+    # Light pane grids stay behind the surfaces and markers.
+    with plt.rc_context({"grid.color": "#e3e3e3", "grid.linewidth": 0.6}):
+        axis = cast(Axes3D, figure.add_subplot(111, projection="3d", computed_zorder=False))
+    plot_axis = cast(Any, axis)
+    plot_axis.set_xlim(float(box_lower[0]), float(box_upper[0]))
+    plot_axis.set_ylim(float(box_lower[1]), float(box_upper[1]))
+    plot_axis.set_zlim(float(box_lower[2]), float(box_upper[2]))
+    plot_axis.view_init(elev=_VIEW_ELEVATION, azim=_VIEW_AZIMUTH)
+    # A cube for the design box, and at most four round ticks per axis, so that the tick
+    # labels of neighbouring axes do not collide.
+    plot_axis.set_box_aspect((1.0, 1.0, 1.0), zoom=0.92)
+    for coordinate_axis in (plot_axis.xaxis, plot_axis.yaxis, plot_axis.zaxis):
+        coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
+    plot_axis.set_zlabel(x_names[2])
+    # The tick labels of the second axis sit a little further out, so they stay apart from
+    # those of the first axis at the shared bottom corner.
+    plot_axis.yaxis.set_tick_params(pad=7.0)
+    plot_axis.yaxis.labelpad = 12.0
+    return axis
+
+
+def _observation_figure(
+    box: tuple[np.ndarray, np.ndarray],
+    designs: tuple[np.ndarray, np.ndarray],
+    design_styles: tuple[dict[str, object], dict[str, object]],
+    x_names: tuple[str, ...],
+    square: bool,
+    title: str,
+    figure_options: Mapping[str, object] | None,
+    figures: list[Figure],
+) -> Figure:
+    """Draw the observation-only progress figure of a record without a model snapshot.
+
+    Parameters
+    ----------
+    box : tuple of two ndarray
+        Lower and upper corners of the design-space box, with two or three coordinates.
+    designs : tuple of two ndarray
+        Observed designs (the initial designs and the selected designs of earlier
+        records) and the selected designs of the record, one row per design.
+    design_styles : tuple of dict
+        Scatter properties of the observed and of the selected designs.
+    x_names : tuple of str
+        Display names of the design variables.
+    square : bool
+        Two dimensions: True draws one unit of both coordinates with the same length.
+    title : str
+        Axes title, two lines.
+    figure_options : mapping or None
+        Caller figure properties, applied right after the figure is created.
+    figures : list of Figure
+        Figures of the call; the new figure is appended at once, so a later error closes
+        it.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Figure with one axes. Two dimensions: the design-space box, grey everywhere,
+        with the legend key ``"not predicted (no model snapshot)"``. Three dimensions:
+        the design-space cube without surfaces and the note
+        ``"no model snapshot: no predicted boundary"`` under the axes. Both show the
+        observed designs and the selected designs, and the legend keeps the row
+        reservation of the predicted figures, so the axes keep their size.
+
+    Notes
+    -----
+    The figure calls no model. The observed designs carry no aligned measures, so no
+    observed-violation cross is drawn, and nothing is predicted, so ``plot_domain`` has
+    no effect.
+    """
+    box_lower, box_upper = box
+    observed, selected = designs
+    dimension = box_lower.shape[0]
+    figure = _new_figure((6.4, 6.9) if dimension == 2 else (6.4, 6.6), figure_options, figures)
+    regions: list[Artist | _OverlayKey] = []
+    if dimension == 2:
+        axis: Axes = figure.add_subplot(111)
+        # Nothing is predicted, so the whole design-space box is grey.
+        _shade_unpredicted(axis, box_lower, box_upper, None)
+        regions.append(_no_snapshot_key())
+        _frame_map(axis, box_lower, box_upper, square)
+    else:
+        axis = _volume_axes(figure, box_lower, box_upper, x_names)
+        figure.supxlabel(
+            "no model snapshot: no predicted boundary", fontsize=10.0, color=NEUTRAL_COLOR
+        )
+    points, _, chosen = _draw_designs(
+        axis, observed, np.zeros(observed.shape[0], dtype=bool), selected, *design_styles
+    )
+    axis.set_xlabel(x_names[0])
+    axis.set_ylabel(x_names[1])
+    # The second title line is long; with many observed designs it wraps instead of
+    # leaving the figure.
+    axis.set_title(title, fontsize=12.0, wrap=True)
+    # The fixed rows of the predicted figures keep the axes size equal across iterations.
+    _figure_legend(figure, regions, [points, chosen], rows=4)
+    return figure
+
+
 def _slice_figure(
-    model: SurrogateModel,
+    predict: Callable[[np.ndarray], np.ndarray] | None,
     record_index: int,
     cache: dict[int, tuple[tuple[np.ndarray, ...], list[np.ndarray | None]]],
     measure_index: int,
@@ -2458,19 +3029,24 @@ def _slice_figure(
     unpredicted: bool,
     square: bool,
     title: str,
+    figure_options: Mapping[str, object] | None,
     figures: list[Figure],
 ) -> Figure:
-    """Draw one slice figure of a three-dimensional snapshot.
+    """Draw one slice figure of a three-dimensional record, predicted or observation-only.
 
     Parameters
     ----------
-    model : SurrogateModel
-        Pre-update model of the iteration.
+    predict : callable or None
+        Predicted means of every output for a matrix of grid designs, from the
+        pre-update model of the iteration (in checked row batches). None draws the
+        observation-only figure of a record without a model snapshot: no prediction,
+        every slice grey.
     record_index : int
         Key of the record in ``cache``.
     cache : dict
         Slice predictions per record: the grid and, per slice, the predicted outputs
-        (None for a slice outside the queried range). Filled on first use.
+        (None for a slice outside the queried range). Filled on first use; not used
+        without ``predict``.
     measure_index : int
         Zero-based output column of the figure.
     count : int
@@ -2486,19 +3062,23 @@ def _slice_figure(
     styles : tuple of dict
         Contour properties of the lower and the upper limit.
     designs : tuple of ndarray
-        Training designs, their observed-violation flags, and the selected designs.
+        Training designs (observed designs without ``predict``), their observed-violation
+        flags, and the selected designs.
     design_styles : tuple of dict
-        Scatter properties of the training and the selected designs.
+        Scatter properties of the training (or observed) and the selected designs.
     x_names : tuple of str
         Display names of the three design variables.
     measure_name : str
         Display name of the measure.
     unpredicted : bool
-        True greys the part of each slice outside the queried box.
+        True greys the part of each slice outside the queried box and reserves the
+        fourth legend row of the grey key.
     square : bool
         True draws one unit of both map coordinates with the same length.
     title : str
         Figure title.
+    figure_options : mapping or None
+        Caller figure properties, applied right after the figure is created.
     figures : list of Figure
         Figures of the call; the new figure is appended at once, so a later error
         closes it.
@@ -2514,7 +3094,11 @@ def _slice_figure(
     The slab edges divide the box range of the third design variable into ``count``
     equal parts, and each slice lies at the center of its slab. A design belongs to the
     slab that contains its third coordinate; the upper box face belongs to the last slab.
+    Without ``predict``, the legend holds the grey key
+    ``"not predicted (no model snapshot)"`` and the two design keys, and the footer keeps
+    only its first clause, because no region is predicted.
     """
+    observation_only = predict is None
     box_lower, box_upper = box
     edges = np.linspace(float(box_lower[2]), float(box_upper[2]), count + 1)
     # An inner edge within 0.1 % of the range from zero is zero, so a title reads 0.
@@ -2522,34 +3106,51 @@ def _slice_figure(
     heights = 0.5 * (edges[:-1] + edges[1:])
     # A center that is zero up to rounding is written as zero.
     heights[np.abs(heights) <= 1e-9 * float(edges[-1] - edges[0])] = 0.0
-    if record_index not in cache:
-        coordinates = [
-            np.linspace(float(query[0][index]), float(query[1][index]), interpolation_points)
-            for index in range(2)
-        ]
-        mesh = tuple(np.meshgrid(*coordinates, indexing="xy"))
-        planar = np.column_stack([coordinate.ravel() for coordinate in mesh])
-        predictions: list[np.ndarray | None] = []
-        for height in heights:
-            if not float(query[0][2]) <= height <= float(query[1][2]):
-                predictions.append(None)
-                continue
-            full = np.column_stack((planar, np.full(planar.shape[0], height)))
-            predictions.append(_mean_prediction(model, full).mean)
-        cache[record_index] = mesh, predictions
-    mesh, predictions = cache[record_index]
+    mesh: tuple[np.ndarray, ...] = ()
+    predictions: list[np.ndarray | None] = [None] * count
+    if predict is not None:
+        if record_index not in cache:
+            coordinates = [
+                np.linspace(float(query[0][index]), float(query[1][index]), interpolation_points)
+                for index in range(2)
+            ]
+            mesh = tuple(np.meshgrid(*coordinates, indexing="xy"))
+            planar = np.column_stack([coordinate.ravel() for coordinate in mesh])
+            predictions = []
+            for height in heights:
+                if not float(query[0][2]) <= height <= float(query[1][2]):
+                    predictions.append(None)
+                    continue
+                full = np.column_stack((planar, np.full(planar.shape[0], height)))
+                predictions.append(predict(full))
+            cache[record_index] = mesh, predictions
+        mesh, predictions = cache[record_index]
     columns = min(count, max_columns)
     rows = -(-count // columns)
     panel = (6.4 - 0.9) / columns
-    figure = plt.figure(
-        figsize=(
+    # Without a snapshot, the footer has one line: no region is predicted.
+    footer = (
+        f"the slabs split the design-space box in {x_names[2]}; titles count the observed "
+        "designs of each slab"
+        if observation_only
+        else f"the slabs split the design-space box in {x_names[2]}; titles count the training "
+        f"designs of each slab;\nregions hold at the slice's {x_names[2]}, designs at their own "
+        f"{x_names[2]}, so a design can lie on the other predicted side"
+    )
+    figure = _new_figure(
+        (
             6.4,
             _slice_figure_height(
-                rows, panel, 4 if unpredicted else 3, title.count("\n") + 1, footer_lines=2
+                rows,
+                panel,
+                4 if unpredicted else 3,
+                title.count("\n") + 1,
+                footer_lines=footer.count("\n") + 1,
             ),
-        )
+        ),
+        figure_options,
+        figures,
     )
-    figures.append(figure)
     # A thin header row holds the figure title, so that the constrained layout places it
     # between the legend and the panels.
     grid = figure.add_gridspec(rows + 1, columns, height_ratios=[0.02, *([1.0] * rows)])
@@ -2557,13 +3158,7 @@ def _slice_figure(
     header.axis("off")
     header.set_title(title, fontsize=12.0)
     # The projection caveat lies under the panels, in its own layout row.
-    figure.supxlabel(
-        f"the slabs split the design-space box in {x_names[2]}; titles count the training "
-        f"designs of each slab;\nregions hold at the slice's {x_names[2]}, designs at their own "
-        f"{x_names[2]}, so a design can lie on the other predicted side",
-        fontsize=10.0,
-        color=NEUTRAL_COLOR,
-    )
+    figure.supxlabel(footer, fontsize=10.0, color=NEUTRAL_COLOR)
     # Wider gaps keep the end tick labels of neighbouring panels apart.
     engine = figure.get_layout_engine()
     if isinstance(engine, ConstrainedLayoutEngine):
@@ -2584,7 +3179,7 @@ def _slice_figure(
     for index, height in enumerate(heights):
         axis = axes[index]
         values = predictions[index]
-        if unpredicted:
+        if unpredicted or observation_only:
             _shade_unpredicted(
                 axis, box_lower, box_upper, None if values is None else (query[0], query[1])
             )
@@ -2624,14 +3219,17 @@ def _slice_figure(
             axis.tick_params(labelleft=False)
         if not (row == rows - 1 or index + columns >= count):
             axis.tick_params(labelbottom=False)
-    regions: list[Artist | _OverlayKey] = list(
-        _limit_map_keys(measure_name, limits, styles, drawn, unpredicted)
+    regions: list[Artist | _OverlayKey] = (
+        [_no_snapshot_key()]
+        if observation_only
+        else list(_limit_map_keys(measure_name, limits, styles, drawn, unpredicted))
     )
     points, crosses, chosen = cast(
         tuple[PathCollection, PathCollection, PathCollection], first_designs
     )
     markers: list[Artist | _OverlayKey] = [points]
-    if np.isfinite(limits[0]) or np.isfinite(limits[1]):
+    # Observed designs carry no aligned measures, so they mark no violation.
+    if not observation_only and (np.isfinite(limits[0]) or np.isfinite(limits[1])):
         markers.append(_OverlayKey((points, crosses), f"observed {measure_name} violation (bad)"))
     markers.append(chosen)
     _figure_legend(figure, regions, markers, rows=4 if unpredicted else 3)
@@ -2642,7 +3240,7 @@ def _slice_figure(
 def _draw_volume_view(
     figure: Figure,
     handles: list[Artist | _OverlayKey],
-    model: SurrogateModel,
+    predict: Callable[[np.ndarray], np.ndarray],
     record_index: int,
     cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]],
     measure_index: int,
@@ -2664,8 +3262,9 @@ def _draw_volume_view(
         Empty figure that receives the axes.
     handles : list
         Legend keys; the function appends one key per finite limit.
-    model : SurrogateModel
-        Pre-update model of the iteration.
+    predict : callable
+        Predicted means of every output for a matrix of grid designs, from the
+        pre-update model of the iteration (in checked row batches).
     record_index : int
         Key of the record in ``cache``.
     cache : dict
@@ -2712,19 +3311,8 @@ def _draw_volume_view(
     """
     box_lower, box_upper = box
     unreached: list[str] = []
-    # Light pane grids stay behind the surfaces and markers.
-    with plt.rc_context({"grid.color": "#e3e3e3", "grid.linewidth": 0.6}):
-        axis = cast(Axes3D, figure.add_subplot(111, projection="3d", computed_zorder=False))
+    axis = _volume_axes(figure, box_lower, box_upper, x_names)
     plot_axis = cast(Any, axis)
-    plot_axis.set_xlim(float(box_lower[0]), float(box_upper[0]))
-    plot_axis.set_ylim(float(box_lower[1]), float(box_upper[1]))
-    plot_axis.set_zlim(float(box_lower[2]), float(box_upper[2]))
-    plot_axis.view_init(elev=_VIEW_ELEVATION, azim=_VIEW_AZIMUTH)
-    # A cube for the design box, and at most four round ticks per axis, so that the tick
-    # labels of neighbouring axes do not collide.
-    plot_axis.set_box_aspect((1.0, 1.0, 1.0), zoom=0.92)
-    for coordinate_axis in (plot_axis.xaxis, plot_axis.yaxis, plot_axis.zaxis):
-        coordinate_axis.set_major_locator(MaxNLocator(nbins=3, steps=_TICK_STEPS))
     if record_index not in cache:
         intervals = tuple(
             np.linspace(float(query[0][index]), float(query[1][index]), isosurface_points)
@@ -2732,7 +3320,7 @@ def _draw_volume_view(
         )
         grids = tuple(np.meshgrid(*intervals, indexing="ij"))
         volume_query = np.column_stack([grid.ravel() for grid in grids])
-        prediction = _mean_prediction(model, volume_query).mean.reshape((*grids[0].shape, -1))
+        prediction = predict(volume_query).reshape((*grids[0].shape, -1))
         cache[record_index] = grids, prediction
     grids, prediction = cache[record_index]
     volume = prediction[..., measure_index]
@@ -2798,7 +3386,6 @@ def _draw_volume_view(
                 ),
             )
         )
-    plot_axis.set_zlabel(x_names[2])
     note = "grey outline: where a surface meets a side of the prediction range"
     if np.any(query[0] > box_lower) or np.any(query[1] < box_upper):
         # The model is queried only inside the training range; its box is drawn dotted, so
@@ -2810,10 +3397,6 @@ def _draw_volume_view(
         )
     # The note lies under the axes, in its own layout row, so it never meets a tick label;
     # it is written after the depth test below.
-    # The tick labels of the second axis sit a little further out, so they stay apart from
-    # those of the first axis at the shared bottom corner.
-    plot_axis.yaxis.set_tick_params(pad=7.0)
-    plot_axis.yaxis.labelpad = 12.0
     train, violates, selected = designs
     artists = _draw_designs(axis, train, violates, selected, *design_styles)
     # A mark behind a shaded surface looks as if seen through it; the axes draw all

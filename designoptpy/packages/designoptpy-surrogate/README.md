@@ -411,6 +411,7 @@ This one-class bootstrap lets active learning start before both labels have been
 The returned `SklearnSvmClassifier` provides `predict` and a positive-for-`True` `decision_function`.
 Its `support_vectors_` are in original design coordinates, including for a model fitted through a standardizing pipeline.
 The classifier boundary and training-data plots accept this adapter directly.
+For a classifier trained with other labels, such as `-1` and `1` or `"bad"` and `"good"`, `plot_classifier_training_data_2d` and `_3d` take `positive_class`: the rows with that label form the accepted group, and the default is the largest number or the last text in code-point order, the class that a positive decision score predicts in scikit-learn.
 
 ### Preprocessing and kernel
 
@@ -694,6 +695,7 @@ The `cadence` counts completed model updates:
 | `FULL_MODELS` (default) | A deep copy of the model at every update |
 
 The default keeps every pre-update model, so a reader can plot iteration progress and reconstruct earlier predictions from any run.
+Sparse policies give observation-only progress figures for the rounds without a snapshot.
 Select `SnapshotMode.METRICS_ONLY` for long runs or large models when that history is not needed. The fitted models and selected designs do not change.
 Deep copying recursively copies nested data, so later model updates cannot change the saved state.
 The final post-update model is always `result.model`.
@@ -1031,16 +1033,25 @@ The function never closes caller-created figures or axes.
 `plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
 Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.
 The three-dimensional default scores 68,921 designs.
+`prediction_batch_size` (default 10000) of `plot_surrogate_boundary` and of both classifier boundary plots sets the largest number of grid designs per model or classifier call; `None` predicts the whole grid in one call.
+Batches bound the working memory of each call, not the grid arrays, and the results agree with one call up to floating-point rounding.
 Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
 `plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
-It returns one new figure per measure and iteration that has a fitted model.
-The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset; None, the default, plots all.
+It returns one new figure per selected measure and selected iteration record.
+The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset.
+`measure_indices=None`, the default, plots every output; `iterations=None`, the default, plots the rounds that evaluated a design or keep a model snapshot.
 A selection skips the grid predictions and isosurface extractions of the other figures. The figures keep the order by measure, then by iteration.
+A record without a model snapshot (a sparse `snapshot_policy` or `METRICS_ONLY`) gives an observation-only figure: the designs measured before the round and the selected designs, without predicted boundaries, because a boundary needs the pre-update model.
+The call then emits one `MissingModelSnapshotWarning` that names these iterations. A snapshot kept only in `result.final_checkpoint` is used for its iteration.
+`maximum_figures` (default 512) raises `ValueError` before any figure, prediction, or warning when the selection requests more figures; each open figure keeps its artists in memory.
+`figure_options` (default None) is a mapping of Matplotlib figure properties applied to every created figure, such as `{"dpi": 72}`.
+`prediction_batch_size` (default 10000) bounds the grid designs per model call, and each batch is checked for its row and column count.
 In three dimensions, `slices=k` replaces the isosurface view by `k` two-dimensional maps at fixed values of the third design variable, each with the designs of its slab; `max_columns` (default 3) sets the panels per row; the figure keeps its width, so 2 gives larger panels in a taller figure.
 The isosurface view dims a marker that lies behind the shaded lower-limit surface (a core blended toward the surface tone with a thin light halo), so the figure shows its depth; a legend key shows the dimmed look.
 `plot_top_down_learning_history` shows, per iteration, the share of the design space where a model snapshot predicts another limit status than the final model, and the number of designs evaluated per round.
 A curve that falls to zero shows that the learned boundary stopped moving; it does not show that the model is correct.
 `plot_cross_validation_predictions(show_residuals=True)` adds a panel of held-out errors under each measure, and `max_columns=1` stacks the measures in one column.
+`plot_cross_validation_predictions(panels="per-fold")` draws one panel per measure and fold, titled with the metrics of that fold from `result.fold_metrics`; the folds of one measure share one range, so the spread of the out-of-fold error between folds becomes visible, which a pooled metric hides.
 `plot_surrogate_sections` takes `variable_indices` and `measure_indices` to draw only some panels.
 `plot_data_scatter_full(pairs="measure_variable")` plots only each measure against each design variable, in a compact grid.
 `plot_classifier_decision_boundary_2d(show_predicted_sides=True)` shades and names the predicted accepted and rejected sides.

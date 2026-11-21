@@ -256,6 +256,24 @@ class ActiveLearningSnapshotPolicy:
         )
 
 
+class MissingModelSnapshotWarning(UserWarning):
+    """Warn that a plotted learning record keeps no model snapshot.
+
+    :func:`designoptpy.surrogate.plotting.plot_top_down_iteration_progress` draws the
+    boundaries that the pre-update model of a round predicts. A record without that model
+    keeps only measured data: the snapshot policy skipped its update (``CHECKPOINTS`` or
+    ``PARAMETERS`` between their cadence steps), retained none (``METRICS_ONLY``), or the
+    round made no update. The plot then draws an observation-only figure for the record:
+    the observed designs and the selected designs, without predicted boundaries. It warns
+    once per call with this category and names every such iteration number.
+
+    Observations locate the measured designs, but a fitted boundary needs the model state
+    before the update, so the plot cannot reconstruct it. Retain ``FULL_MODELS`` (the
+    default) to draw every boundary. To silence or escalate the warning, filter this
+    category with :func:`warnings.filterwarnings` or :func:`warnings.catch_warnings`.
+    """
+
+
 def _resolve_snapshot_policy(
     snapshot_policy: ActiveLearningSnapshotPolicy | None,
 ) -> ActiveLearningSnapshotPolicy:
