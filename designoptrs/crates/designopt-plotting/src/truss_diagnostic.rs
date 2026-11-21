@@ -3,9 +3,9 @@
 
 //! Structural diagrams from supplied geometry and finite-element results, without solving a truss.
 
-use crate::diagnostic::label_check;
-use crate::frame::{Colorbar, Handle, LegendEntry, number, scalar_key};
-use crate::scene::render_scene;
+use crate::diagnostic::{LABEL_FONT_SIZE, label_check};
+use crate::frame::{Colorbar, Handle, LegendEntry, line_color, number, scalar_key};
+use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
     Axis, Camera3d, Label3d, Line3d, LinePattern, PlotOptions, Point3d, Result, Scene3d, SvgPlot,
@@ -13,6 +13,9 @@ use crate::{
 };
 use ndarray::ArrayView2;
 use std::fmt::Write;
+
+/// Width, in pixels, of the undeformed reference lines when no style sets one.
+const REFERENCE_WIDTH: f64 = 1.2;
 
 /// Return the count note of a truss diagram: every member is drawn, and members without a finite
 /// response are drawn as reference lines, so the note counts them separately instead of calling
@@ -33,6 +36,72 @@ pub struct TrussData<'a> {
     pub responses: Option<&'a [f64]>,
     /// Optional finite displacement rows, matching the undeformed node matrix.
     pub displacement: Option<ArrayView2<'a, f64>>,
+}
+
+/// Drawing style of one truss layer. `None` keeps the default of the layer.
+///
+/// [`TrussPlotOptions`] holds one shared style (`truss_options`) and one style per layer
+/// (`undeformed_options`, `deformed_options`). For each field, the layer value replaces the
+/// shared value, and the shared value replaces the layer default. DesignOptPy uses the same
+/// option names and the same precedence.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrussLineStyle {
+    /// Stroke color. It is drawn through the light-color rule of the native lines: a light color
+    /// ([`crate::style::is_light_color`]) has its channels scaled by 0.8, as the 2D reference
+    /// path, the legend lines, and the scene lines are drawn. The default `BLUE` is not light.
+    /// With responses, members with a finite response keep their response color, so this color
+    /// then applies only to the undeformed reference. `None` keeps the layer default.
+    pub color: Option<[u8; 3]>,
+    /// Stroke width in pixels, finite within (0,32]. It replaces the area-scaled widths of the
+    /// layer. On the displayed layer it also removes the "smallest area" and "largest area"
+    /// legend keys, because the widths no longer show areas. `None` keeps the layer default.
+    pub linewidth: Option<f64>,
+    /// Stroke pattern: solid, dashed ("6 4"), or dotted ("1.5 3"). `None` keeps the layer
+    /// default. In a 3D scene the pattern also gives the segment its role (see `scene3d_svg`):
+    /// a `Dashed` segment is a reference, drawn before all data and at 40 % opacity when it
+    /// lies behind the center of the data box; a `Solid` or `Dotted` segment sorts with the
+    /// data. A layer pattern therefore also sets the 3D draw order of that layer.
+    pub linestyle: Option<LinePattern>,
+}
+
+impl TrussLineStyle {
+    /// Return this style with each `None` field replaced by the field of `shared`.
+    ///
+    /// Inputs: a layer style (`self`) and the shared style. Output: the merged style, where a
+    /// layer field wins over a shared field. A field that both leave `None` stays `None`, so the
+    /// caller applies the layer default.
+    fn over_shared(&self, shared: &Self) -> Self {
+        Self {
+            color: self.color.or(shared.color),
+            linewidth: self.linewidth.or(shared.linewidth),
+            linestyle: self.linestyle.or(shared.linestyle),
+        }
+    }
+}
+
+/// Text style of the member numbers ("bar numbers") of a truss diagram.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrussTextStyle {
+    /// Font size in pixels, finite within (0,64]. `None` is the annotation-chip size, 12 pixels.
+    /// In a 3D scene, the test that leaves out overlapping labels uses this size.
+    pub fontsize: Option<f64>,
+    /// Text color. `None` is `NEUTRAL_COLOR`. A light color ([`crate::style::is_light_color`])
+    /// is drawn with its channels scaled by 0.6, with and without the chip.
+    pub color: Option<[u8; 3]>,
+    /// Draw the white chip (rounded box, opacity 0.92) behind the text, which hides the member
+    /// line under the number. Without the chip, the text has no box and no halo. Default `true`.
+    pub bbox: bool,
+}
+
+impl Default for TrussTextStyle {
+    /// Use 12-pixel `NEUTRAL_COLOR` text on a white chip.
+    fn default() -> Self {
+        Self {
+            fontsize: None,
+            color: None,
+            bbox: true,
+        }
+    }
 }
 
 /// Structural drawing choices. They do not change or recompute supplied numerical results.
@@ -60,10 +129,28 @@ pub struct TrussPlotOptions {
     /// scene with the default camera. `Some` draws a 3D scene with this camera, for example an
     /// oblique view of a plane truss.
     pub camera: Option<Camera3d>,
+    /// Line style shared by the undeformed and the deformed layer. Default: every field `None`,
+    /// which keeps the layer defaults. A field of `undeformed_options` or `deformed_options`
+    /// replaces the same field here; a field here replaces the layer default.
+    pub truss_options: TrussLineStyle,
+    /// Line style of the undeformed layer, over `truss_options`. Default: every field `None`.
+    /// Without a displacement, the undeformed layer is the displayed truss, with the default
+    /// color `BLUE` (or the response colors), area-scaled widths, and solid lines. With a
+    /// displacement, it is the reference, with the default color `PHASE_COLOR`, 1.2 pixels, and
+    /// dashed lines.
+    pub undeformed_options: TrussLineStyle,
+    /// Line style of the deformed layer, over `truss_options`, used only with a displacement.
+    /// Default: every field `None`. The deformed layer is then the displayed truss, with the
+    /// default color `BLUE` (or the response colors), area-scaled widths, and solid lines.
+    pub deformed_options: TrussLineStyle,
+    /// Text style of the member numbers, used only with `member_numbers`, in 2D and in 3D.
+    /// Default: `TrussTextStyle::default()`, 12-pixel `NEUTRAL_COLOR` text on a white chip.
+    pub bar_number_options: TrussTextStyle,
 }
 
 impl Default for TrussPlotOptions {
-    /// Use unit deformation scale, widths up to six pixels, node markers, and automatic response limits.
+    /// Use unit deformation scale, widths up to six pixels, node markers, automatic response
+    /// limits, and the default layer and member-number styles.
     fn default() -> Self {
         Self {
             deformation_scale: 1.0,
@@ -75,6 +162,10 @@ impl Default for TrussPlotOptions {
             area_label: "area".into(),
             response_limits: None,
             camera: None,
+            truss_options: TrussLineStyle::default(),
+            undeformed_options: TrussLineStyle::default(),
+            deformed_options: TrussLineStyle::default(),
+            bar_number_options: TrussTextStyle::default(),
         }
     }
 }
@@ -89,11 +180,33 @@ impl Default for TrussPlotOptions {
 /// Returned counts describe members, excluding reference segments, markers, and text labels.
 /// Responses with both signs, such as tension and compression, use a diverging map centered at
 /// zero (blue negative, grey zero, ochre positive); one-signed responses use a light-to-dark blue
-/// ramp. A color key reports the numerical range. The undeformed geometry is a dashed grey
-/// line, named in the legend with the deformation scale. Member numbers sit on white chips.
-/// A plane truss (two-column nodes, no camera) uses Cartesian axes with one screen scale, so its
-/// axes, ticks, and color key match `truss_svg`; other trusses are 3D scenes (see `scene3d_svg`).
-/// This function performs no structural analysis.
+/// ramp. A color key reports the numerical range. By default, the undeformed geometry is a dashed
+/// grey line, named in the legend with the deformation scale, and member numbers sit on white
+/// chips. A plane truss (two-column nodes, no camera) uses Cartesian axes with one screen scale, so
+/// its axes, ticks, and color key match `truss_svg`; other trusses are 3D scenes (see
+/// `scene3d_svg`). This function performs no structural analysis.
+///
+/// Inputs: `data`, the geometry and the supplied results; `style`, the drawing choices of the
+/// truss diagram; and `options`, the shared figure options. Output: the SVG figure. `plotted`
+/// counts the members with a finite response (every member without responses), and `skipped`
+/// counts the members without one.
+///
+/// Layer styles: the displayed truss is the deformed layer with a displacement, else the
+/// undeformed layer; with a displacement, the undeformed layer is the reference. For each
+/// [`TrussLineStyle`] field (color, width, pattern), the layer option (`undeformed_options` or
+/// `deformed_options`) wins over `truss_options`, which wins over the layer default. The
+/// defaults are `BLUE`, area-scaled widths, and solid lines for the displayed truss, and
+/// `PHASE_COLOR`, 1.2 pixels, and dashed lines for the reference. Exception: with responses, a
+/// member with a finite response keeps its response color, and a member without one stays the
+/// dotted grey line; the style color then applies only to the reference. An explicit width of
+/// the displayed truss removes the two area keys. The legend keys copy the effective styles;
+/// without an explicit width, they keep 1.6 pixels (reference) and 3 pixels (displayed truss).
+/// `bar_number_options` sets the font size, the color, and the chip of the member numbers.
+///
+/// Errors: `InvalidInput` for invalid geometry, areas, responses, or displacements; for a style
+/// line width outside (0,32] ("truss line width must lie in (0,32]"); and for a member-number
+/// font size outside (0,64] ("truss label font size must lie in (0,64]"). Every check runs
+/// before drawing.
 pub fn truss_diagnostic_svg(
     data: &TrussData<'_>,
     style: &TrussPlotOptions,
@@ -102,6 +215,26 @@ pub fn truss_diagnostic_svg(
     options.validate()?;
     label_check(&style.response_label)?;
     label_check(&style.area_label)?;
+    if [
+        &style.truss_options,
+        &style.undeformed_options,
+        &style.deformed_options,
+    ]
+    .iter()
+    .any(|layer| {
+        layer
+            .linewidth
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 32.0)
+    }) {
+        return Err(invalid("truss line width must lie in (0,32]"));
+    }
+    if style
+        .bar_number_options
+        .fontsize
+        .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
+    {
+        return Err(invalid("truss label font size must lie in (0,64]"));
+    }
     if !(2..=3).contains(&data.nodes.ncols())
         || data.nodes.nrows() > options.max_points
         || data.members.len() > options.max_points
@@ -181,48 +314,76 @@ pub fn truss_diagnostic_svg(
                 .min(style.max_line_width)
         }
     };
+    // Effective layer styles: a layer field wins over the shared field, which wins over the
+    // layer default. With a displacement, the deformed layer is the displayed truss and the
+    // undeformed layer is the reference; without one, the undeformed layer is displayed.
+    let undeformed_style = style.undeformed_options.over_shared(&style.truss_options);
+    let deformed_style = style.deformed_options.over_shared(&style.truss_options);
+    let displayed = if data.displacement.is_some() {
+        &deformed_style
+    } else {
+        &undeformed_style
+    };
+    // The undeformed reference, drawn only with a displacement.
+    let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
+    let reference_width = undeformed_style.linewidth.unwrap_or(REFERENCE_WIDTH);
+    let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dashed);
+    let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
+    // An explicit width replaces the area-scaled widths of the displayed truss.
+    let member_width = |i: usize| displayed.linewidth.unwrap_or_else(|| width_of(i));
+    let number_size = style.bar_number_options.fontsize.unwrap_or(LABEL_FONT_SIZE);
+    let number_color = style.bar_number_options.color.unwrap_or(NEUTRAL_COLOR);
     let response_of = |i: usize| data.responses.map_or(0.0, |v| v[i]);
     let omitted = (0..data.members.len())
         .filter(|&i| !response_of(i).is_finite())
         .count();
+    // Response colors win over the style color, so the color key stays true for every member.
     let color_of = |i: usize| {
         if data.responses.is_some() {
             crate::frame::key_color(map, responses, response_of(i))
         } else {
-            BLUE
+            displayed.color.unwrap_or(BLUE)
         }
     };
     let mut legend = Vec::new();
     if data.displacement.is_some() {
+        // The keys copy the effective styles. Without an explicit width they keep their own
+        // widths, 1.6 pixels for the reference and 3 pixels for the displayed truss.
         legend.push(LegendEntry {
             text: "undeformed".into(),
             handle: Handle::Line {
-                color: PHASE_COLOR,
-                width: 1.6,
-                dash: Some("6 4"),
+                color: reference_color,
+                width: undeformed_style.linewidth.unwrap_or(1.6),
+                dash: reference_pattern.dash_array(),
                 marker: None,
             },
         });
+        let width = displayed.linewidth.unwrap_or(3.0);
+        let dash = displayed_pattern.dash_array();
         legend.push(LegendEntry {
             text: format!(
                 "deformed, displacement × {}",
                 number(style.deformation_scale)
             ),
-            // The key copies the member colors: a ramp for response colors, else blue.
+            // The key copies the member colors: a ramp for response colors, else the line color.
             handle: if data.responses.is_some() {
-                Handle::Ramp { map, width: 3.0 }
+                Handle::Ramp { map, width, dash }
             } else {
                 Handle::Line {
-                    color: BLUE,
-                    width: 3.0,
-                    dash: None,
+                    color: displayed.color.unwrap_or(BLUE),
+                    width,
+                    dash,
                     marker: None,
                 }
             },
         });
     }
-    // Unequal areas: two keys give the widths of the smallest and the largest area.
-    if let Some(values) = data.areas.filter(|_| !all_equal) {
+    // Unequal areas: two keys give the widths of the smallest and the largest area. An explicit
+    // width of the displayed truss replaces the area widths, so the keys are left out.
+    if let Some(values) = data
+        .areas
+        .filter(|_| !all_equal && displayed.linewidth.is_none())
+    {
         for (text, index) in [
             (
                 "smallest",
@@ -313,19 +474,28 @@ pub fn truss_diagnostic_svg(
                 .collect();
             write!(
                 canvas.svg,
-                "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\" fill=\"none\"/>",
-                hex(crate::frame::line_color(PHASE_COLOR))
+                "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"{reference_width}\"{} fill=\"none\"/>",
+                hex(line_color(reference_color)),
+                dash_attribute(reference_pattern)
             )
             .unwrap();
         }
         for (i, &[a, b]) in data.members.iter().enumerate() {
             let path = segment(&canvas, deformed[a], deformed[b]);
             if response_of(i).is_finite() {
+                // Response colors and the default blue are written unchanged; only a style
+                // color follows the light-color rule of the native lines.
+                let color = if data.responses.is_none() && displayed.color.is_some() {
+                    line_color(color_of(i))
+                } else {
+                    color_of(i)
+                };
                 write!(
                     canvas.svg,
-                    "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\"><title>member {}: {}</title></path>",
-                    hex(color_of(i)),
-                    width_of(i),
+                    "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\"{} stroke-linecap=\"round\"><title>member {}: {}</title></path>",
+                    hex(color),
+                    member_width(i),
+                    dash_attribute(displayed_pattern),
                     i + 1,
                     crate::field::number_text(response_of(i))
                 )
@@ -354,14 +524,26 @@ pub fn truss_diagnostic_svg(
             for (i, &[a, b]) in data.members.iter().enumerate() {
                 let (x1, y1) = canvas.point(deformed[a][0], deformed[a][1]);
                 let (x2, y2) = canvas.point(deformed[b][0], deformed[b][1]);
-                crate::diagnostic::label_chip(
-                    &mut canvas.svg,
-                    (x1 + x2) / 2.0,
-                    (y1 + y2) / 2.0,
-                    &(i + 1).to_string(),
-                    NEUTRAL_COLOR,
-                    12.0,
-                );
+                let (x, y, text) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (i + 1).to_string());
+                if style.bar_number_options.bbox {
+                    crate::diagnostic::label_chip(
+                        &mut canvas.svg,
+                        x,
+                        y,
+                        &text,
+                        number_color,
+                        number_size,
+                    );
+                } else {
+                    crate::diagnostic::centered_label(
+                        &mut canvas.svg,
+                        x,
+                        y,
+                        &text,
+                        number_color,
+                        number_size,
+                    );
+                }
             }
         }
         let count = member_note(data.members.len(), omitted);
@@ -372,9 +554,9 @@ pub fn truss_diagnostic_svg(
         if data.displacement.is_some() {
             scene.lines.push(Line3d {
                 points: [original[a], original[b]],
-                color: PHASE_COLOR,
-                width: 1.2,
-                pattern: LinePattern::Dashed,
+                color: reference_color,
+                width: reference_width,
+                pattern: reference_pattern,
             });
         }
         if !response_of(i).is_finite() {
@@ -391,8 +573,8 @@ pub fn truss_diagnostic_svg(
         scene.lines.push(Line3d {
             points: [deformed[a], deformed[b]],
             color: color_of(i),
-            width: width_of(i),
-            pattern: LinePattern::Solid,
+            width: member_width(i),
+            pattern: displayed_pattern,
         });
         if style.member_numbers {
             scene.labels.push(Label3d {
@@ -418,13 +600,27 @@ pub fn truss_diagnostic_svg(
         &scene,
         &camera,
         options,
-        legend,
-        colorbar,
-        &escape(&note),
-        Some(count),
-        false,
+        SceneRenderExtras {
+            legend,
+            colorbar,
+            extra_note: escape(&note),
+            count_note: Some(count),
+            label_font_size: number_size,
+            label_color: number_color,
+            label_chip: style.bar_number_options.bbox,
+            turn_frame: false,
+        },
     )?;
     plot.plotted = plotted;
     plot.skipped = omitted;
     Ok(plot)
+}
+
+/// Return the SVG dash attribute of a stroke pattern, with a leading space, or an empty string
+/// for a solid line.
+fn dash_attribute(pattern: LinePattern) -> String {
+    pattern
+        .dash_array()
+        .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
+        .unwrap_or_default()
 }

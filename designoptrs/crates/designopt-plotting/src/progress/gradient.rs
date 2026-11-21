@@ -1112,11 +1112,12 @@ fn render(
         scene,
         &camera,
         &panel,
-        legend,
-        None,
-        note,
-        Some(count_note("records", plotted, skipped)),
-        false,
+        crate::scene::SceneRenderExtras {
+            legend,
+            extra_note: note.to_string(),
+            count_note: Some(count_note("records", plotted, skipped)),
+            ..crate::scene::SceneRenderExtras::default()
+        },
     )?;
     svg.plotted = plotted;
     svg.skipped = skipped;

@@ -209,7 +209,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
-| `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
+| `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
@@ -629,7 +629,8 @@ write_gallery_index(&folder, "Rotation study")?;
 ## Structural diagnostic diagrams
 
 `TrussData` borrows finite 2D/3D nodes, member indices, optional positive areas, responses, and displacements.
-`TrussPlotOptions` controls deformation scale, line widths, member numbers, node markers, response label/range, and camera.
+`TrussPlotOptions` controls deformation scale, line widths, member numbers, node markers, response label/range, camera,
+layer line styles, and the member-number text style.
 `truss_diagnostic_svg` retains the undeformed geometry as dashed reference lines when displacement data exist.
 It draws the supplied scaled deformation and does not recompute equilibrium or member responses.
 Without a minimum width, member widths scale from zero area to the maximum supplied area.
@@ -638,6 +639,33 @@ Equal areas use the maximum width. Areas must be positive and finite.
 Finite response colors saturate outside explicit response limits. The scalar key states the color range and units.
 Nonfinite responses omit their displayed members. Dashed undeformed references remain visible.
 Returned counts describe members, excluding references, markers, and labels.
+
+Layer and label styles change the look of the diagram, not its data. The defaults draw the figure described above.
+
+- The displayed truss is the deformed layer with a displacement, else the undeformed layer.
+  With a displacement, the undeformed layer is the reference.
+- `TrussLineStyle { color, linewidth, linestyle }` styles one layer. `None` keeps the layer default.
+  `truss_options` is shared by both layers. `undeformed_options` and `deformed_options` style one layer each.
+  `deformed_options` is used only with a displacement.
+- Precedence, for each field: the layer option wins over `truss_options`, which wins over the layer default.
+  Layer defaults: the displayed truss is `BLUE` (or the response colors), area-scaled, and solid.
+  The reference is `PHASE_COLOR`, 1.2 pixels, and dashed.
+- With responses, a member with a finite response keeps its response color, so the color key stays true.
+  A member without a response stays the dotted grey line. The style color then applies only to the reference.
+- An explicit `linewidth` (pixels, within (0,32]) replaces the area-scaled widths of its layer.
+  On the displayed truss, it also removes the "smallest area" and "largest area" keys.
+- `linestyle` is a `LinePattern`: solid, dashed ("6 4"), or dotted ("1.5 3").
+  `LinePattern::as_str` and `LinePattern::from_name` use the exact names `"solid"`, `"dashed"`, and `"dotted"`.
+  In a 3D scene the pattern also sets the draw order: a dashed segment is a reference, drawn before the data
+  and at 40 % opacity behind the center of the data box; solid and dotted segments sort with the data.
+- A light style color is drawn darker (channels scaled by 0.8), as the other native lines are.
+- The legend keys copy the effective styles. Without an explicit width, they keep 1.6 pixels (reference) and 3 pixels.
+- `bar_number_options: TrussTextStyle { fontsize, color, bbox }` styles the member numbers in 2D and 3D.
+  The defaults are 12 pixels, `NEUTRAL_COLOR`, and a white chip (`bbox: true`). The font size must lie in (0,64].
+  Without the chip, the text has no box and no halo. A light text color is drawn darker (channels scaled by 0.6).
+  In a 3D scene, the test that leaves out overlapping labels uses this font size.
+- DesignOptPy `plot_truss_deformation` uses the same option names and the same precedence. It takes open Matplotlib
+  mappings; this crate takes the typed subset of color, width, and pattern for lines and size, color, and box for text.
 The complete generated primitive count must still fit `max_points`.
 
 ## Point-optimization result views

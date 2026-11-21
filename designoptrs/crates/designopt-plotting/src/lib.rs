@@ -120,7 +120,9 @@ pub use sso_history::{
 pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
 pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
-pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
+pub use truss_diagnostic::{
+    TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+};
 
 /// Cartesian plot appearance, axis scales, and resource limits.
 #[derive(Clone, Debug)]
