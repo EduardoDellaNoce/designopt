@@ -302,7 +302,12 @@ impl AxisScale {
     ///
     /// `Linear` returns every value unchanged, so linear figures keep their arithmetic exactly.
     /// `Log` returns `log10(v)` for a finite positive value and `None` otherwise. `SymmetricLog`
-    /// returns the scaled value of a finite value and `None` for a nonfinite one.
+    /// returns the finite scaled value of every finite value and `None` for a nonfinite one.
+    ///
+    /// Overflow: the ratio `|v| / t` can exceed the `f64` range for a small threshold, for example
+    /// `1e300 / 1e-300`, although its logarithm (600) is small. The logarithmic part then uses
+    /// `log10(|v|) - log10(t)`, which is equal in exact arithmetic. Every other value keeps the
+    /// ratio form.
     pub(crate) fn scaled(self, value: f64) -> Option<f64> {
         match self {
             Self::Linear => Some(value),
@@ -312,7 +317,12 @@ impl AxisScale {
                 if ratio <= 1.0 {
                     SYMLOG_LINEAR_DECADES * (value / linear_threshold)
                 } else {
-                    value.signum() * (SYMLOG_LINEAR_DECADES + ratio.log10())
+                    let decades = if ratio.is_finite() {
+                        ratio.log10()
+                    } else {
+                        value.abs().log10() - linear_threshold.log10()
+                    };
+                    value.signum() * (SYMLOG_LINEAR_DECADES + decades)
                 }
             }),
         }
@@ -320,6 +330,10 @@ impl AxisScale {
 
     /// Return the data value of a scaled value: the inverse of [`AxisScale::scaled`].
     /// A result beyond the `f64` range is infinite.
+    ///
+    /// Overflow: on a symmetric logarithmic axis the power `10^(|s| - c)` can exceed the `f64`
+    /// range although `t 10^(|s| - c)` does not, for example `1e-300 × 10^600`. The power then
+    /// takes the exponent `|s| - c + log10(t)`, which is equal in exact arithmetic.
     pub(crate) fn unscaled(self, scaled: f64) -> f64 {
         match self {
             Self::Linear => scaled,
@@ -328,9 +342,14 @@ impl AxisScale {
                 if scaled.abs() <= SYMLOG_LINEAR_DECADES {
                     scaled / SYMLOG_LINEAR_DECADES * linear_threshold
                 } else {
-                    scaled.signum()
-                        * linear_threshold
-                        * 10f64.powf(scaled.abs() - SYMLOG_LINEAR_DECADES)
+                    let decades = scaled.abs() - SYMLOG_LINEAR_DECADES;
+                    let power = 10f64.powf(decades);
+                    let magnitude = if power.is_finite() {
+                        linear_threshold * power
+                    } else {
+                        10f64.powf(decades + linear_threshold.log10())
+                    };
+                    scaled.signum() * magnitude
                 }
             }
         }

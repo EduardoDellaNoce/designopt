@@ -19,7 +19,8 @@
 - Add `AxisScale` (`Linear`, `Log`, `SymmetricLog { linear_threshold }`) and the `PlotOptions` fields `x_scale` and
   `y_scale` (default `Linear`: no visible change). `history_svg`, `history_xy_svg`, and `diagnostic_svg` draw base-10
   logarithmic and symmetric logarithmic axes (the Matplotlib `log` and `symlog` scales with the DesignOptPy
-  `linscale` 0.6); the other plot functions reject them. A value that a logarithmic axis cannot show is omitted,
+  `linscale` 0.6); the other plot functions reject them. Every finite value has a finite position on a symmetric
+  logarithmic axis, also when `|v| / t` exceeds the `f64` range. A value that a logarithmic axis cannot show is omitted,
   counted in `skipped`, and named in the count note. `PlotOptions::validate` rejects a symmetric logarithmic
   threshold that is not finite and positive, logarithmic limits at or below zero, and `equal_aspect: Some(true)`
   with a scale that is not linear. Result signal: `skipped` and the count note also count values that a

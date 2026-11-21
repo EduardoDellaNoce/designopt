@@ -150,6 +150,95 @@ fn axis_positions_match_the_reference_vector() {
     }
 }
 
+/// A symmetric logarithmic axis with a tiny threshold draws extreme finite values at their true
+/// positions, although the ratio `|v| / t` of such a value exceeds the `f64` range.
+///
+/// Fixture: threshold `t = 1e-300`, so `s(v) = sign(v) (c + log10(|v|) + 300)` beyond `t`, with
+/// `c = 2/3`. (1) `history_xy_svg` with values `[1e20, 1e100, 1e300]` and automatic limits: all
+/// three records are drawn, and the middle marker lies at `(400 - 320) / (600 - 320)` of the way
+/// between the outer markers. (2) `diagnostic_svg` with values `[-1e300, -1, 0, 1, 1e300]` and
+/// explicit limits `[-1e300, 1e300]`: each circle center has `cy = top + height (1 - f)` with
+/// `f = (s(v) - s(low)) / (s(high) - s(low))`. (3) `diagnostic_svg` with the explicit limits
+/// `[2e299, 5e299]`, which hold no decade: the linear tick rule labels the data range with the
+/// shared factor `×10^299`. Tolerance: 0.01 pixel for a center against the clip rectangle, and
+/// 0.015 pixel for the middle marker against two other rounded centers.
+/// Regression: the overflowing ratio counted finite values as nonpositive omissions and wrote NaN
+/// coordinates, and the overflowing inverse labeled the ticks with the largest `f64` value.
+#[test]
+fn symmetric_logarithmic_axis_places_extreme_finite_values() {
+    let threshold = 1e-300;
+    let scale = AxisScale::SymmetricLog {
+        linear_threshold: threshold,
+    };
+    let history = history_xy_svg(
+        &[0.0, 1.0, 2.0],
+        &[1e20, 1e100, 1e300],
+        HistoryOrder::StrictlyIncreasing,
+        HistoryLine::Straight,
+        &PlotOptions {
+            y_scale: scale,
+            ..PlotOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((history.plotted, history.skipped), (3, 0));
+    assert!(!history.svg.contains("NaN") && !history.svg.contains("nonpositive"));
+    let circles = drawing(&history).circles;
+    assert_eq!(circles.len(), 3);
+    let middle = circles[0].1 + (circles[2].1 - circles[0].1) * (80.0 / 280.0);
+    assert!((circles[1].1 - middle).abs() <= 0.015, "{circles:?}");
+
+    let c = 0.6 / 0.9;
+    let scaled = |v: f64| {
+        if v == 0.0 {
+            0.0
+        } else {
+            v.signum() * (c + v.abs().log10() + 300.0)
+        }
+    };
+    let values = [-1e300, -1.0, 0.0, 1.0, 1e300];
+    let series = Series2d {
+        label: String::new(),
+        points: values.iter().map(|&v| [0.5, v]).collect(),
+        color: designopt_plotting::style::BLUE,
+        style: SeriesStyle::Scatter,
+        dashed: false,
+    };
+    let limited = |limits: (f64, f64)| PlotOptions {
+        x_limits: Some((0.0, 1.0)),
+        y_limits: Some(limits),
+        y_scale: scale,
+        ..PlotOptions::default()
+    };
+    let plot = diagnostic_svg(&[series], &[], &[], &limited((-1e300, 1e300))).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (5, 0));
+    assert!(!plot.svg.contains("NaN"));
+    let figure = drawing(&plot);
+    let (_, top, _, height) = figure.clip;
+    assert_eq!(figure.circles.len(), values.len());
+    for ((_, cy), value) in figure.circles.iter().zip(values) {
+        let fraction = (scaled(value) - scaled(-1e300)) / (scaled(1e300) - scaled(-1e300));
+        let expected = top + height * (1.0 - fraction);
+        assert!((cy - expected).abs() <= 0.01, "{value}: {cy} != {expected}");
+    }
+
+    let narrow = Series2d {
+        label: String::new(),
+        points: vec![[0.5, 3e299]],
+        color: designopt_plotting::style::BLUE,
+        style: SeriesStyle::Scatter,
+        dashed: false,
+    };
+    let plot = diagnostic_svg(&[narrow], &[], &[], &limited((2e299, 5e299))).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (1, 0));
+    assert!(
+        plot.svg
+            .contains("×10<tspan baseline-shift=\"super\" font-size=\"75%\">299</tspan>"),
+        "{}",
+        plot.svg
+    );
+}
+
 /// The wide-range rule gives the DesignOptPy scale for every recorded value list.
 ///
 /// Fixture: `G347-axis-scales.json`, `log_if_wide`. Tolerance: exact (a scale name).

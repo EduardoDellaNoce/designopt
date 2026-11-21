@@ -298,7 +298,8 @@ the linear map of its scaled value `s(v)`:
 - `AxisScale::SymmetricLog { linear_threshold: t }`: `s(v) = c v / t` for `|v| <= t` and
   `s(v) = sign(v) (c + log10(|v| / t))` beyond, with `c = 0.6 / (1 - 1/10) = 2/3`. The linear part `[0, t]`
   takes 2/3 of one decade, as with the Matplotlib `symlog` scale and `linscale=0.6` that DesignOptPy uses.
-  Every value has a position, so zero, small values, and large values share one axis.
+  Every finite value has a finite position, so zero, small values, and large values share one axis. When `|v| / t`
+  exceeds the `f64` range (for example `1e300 / 1e-300`), the logarithm is computed as `log10(|v|) - log10(t)`.
 
 `history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. Every other plot function returns the
 input error "this plot draws linear axes only: set x_scale and y_scale to linear", so no scale is silently ignored.
