@@ -3,11 +3,76 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::path::Path;
+
 use designopt_core::{DesignOptError, Result};
 use designopt_point::differentiation::{
-    bfgs_inverse_update, damped_bfgs_hessian_update, is_negligible_step,
+    BfgsSkipReason, bfgs_inverse_update, bfgs_inverse_update_with_record,
+    damped_bfgs_hessian_update, is_negligible_step,
 };
-use ndarray::{Array2, array};
+use ndarray::{Array1, Array2, array};
+use serde_json::Value;
+
+/// Decode a JSON number or a nonfinite tag of the reference vectors.
+fn number(value: &Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unexpected tag {value}");
+    match value["value"].as_str().expect("nonfinite value") {
+        "nan" => f64::NAN,
+        "positive_infinity" => f64::INFINITY,
+        "negative_infinity" => f64::NEG_INFINITY,
+        other => panic!("unknown nonfinite value {other}"),
+    }
+}
+
+/// Decode a JSON vector.
+fn vector(value: &Value) -> Array1<f64> {
+    value
+        .as_array()
+        .expect("JSON array")
+        .iter()
+        .map(number)
+        .collect()
+}
+
+/// Decode a JSON matrix stored as a list of rows.
+fn matrix(value: &Value) -> Array2<f64> {
+    let rows: Vec<Array1<f64>> = value
+        .as_array()
+        .expect("JSON rows")
+        .iter()
+        .map(vector)
+        .collect();
+    Array2::from_shape_fn((rows.len(), rows[0].len()), |(i, j)| rows[i][j])
+}
+
+/// Compare one scalar with the reference: nonfinite values exactly, finite values within relative `1e-12`.
+fn assert_close(actual: f64, expected: f64, label: &str) {
+    if expected.is_finite() {
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs().max(f64::MIN_POSITIVE),
+            "{label}: {actual} != {expected}"
+        );
+    } else {
+        assert!(
+            actual.to_bits() == expected.to_bits() || (actual.is_nan() && expected.is_nan()),
+            "{label}: {actual} != {expected}"
+        );
+    }
+}
+
+/// Compare one matrix entry by entry within `1e-12 * max(1, |b|)`.
+fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, label: &str) {
+    assert_eq!(actual.dim(), expected.dim(), "{label}");
+    for (a, b) in actual.iter().zip(expected) {
+        assert!(
+            (a - b).abs() <= 1e-12 * b.abs().max(1.0),
+            "{label}: {actual} != {expected}"
+        );
+    }
+}
 
 /// A positive secant pair preserves symmetry and maps the displacement to its gradient change.
 #[test]
@@ -33,7 +98,7 @@ fn direct_update_satisfies_the_undamped_secant_equation() -> Result<()> {
             .all(|(a, b)| (a - b).abs() < 1e-12)
     );
     assert_eq!(updated[(0, 1)], updated[(1, 0)]);
-    assert_eq!(original, Array2::eye(2));
+    assert_eq!(original, Array2::<f64>::eye(2));
     Ok(())
 }
 
@@ -73,7 +138,7 @@ fn skipped_model_updates_and_nonfinite_arithmetic_have_distinct_signals() -> Res
     let (unchanged, applied) =
         bfgs_inverse_update(&Array2::eye(1), array![1.0].view(), array![2.0].view(), 1.1)?;
     assert!(!applied);
-    assert_eq!(unchanged, Array2::eye(1));
+    assert_eq!(unchanged, Array2::<f64>::eye(1));
     Ok(())
 }
 
@@ -143,5 +208,90 @@ fn invalid_secant_and_step_inputs_return_errors() -> Result<()> {
         assert!(is_negligible_step(array![value].view(), array![[0.0]].view()).is_err());
         assert!(is_negligible_step(array![0.0].view(), array![[value]].view()).is_err());
     }
+    Ok(())
+}
+
+/// The inverse BFGS update record names each skip reason and rebuilds the reference terms.
+///
+/// The cases come from `tests/data/reference-vectors/G078-bfgs-inverse-update-record.json`, which
+/// DesignOptPy wrote: applied updates with and without terms, `no-change` for a zero step and a zero
+/// gradient change, `curvature` for negative and relatively small curvature, and `nonfinite` for an
+/// overflowing curvature. Tolerances: matrix entries `1e-12 * max(1, |b|)`; `curvature` and
+/// `curvature_threshold` relative `1e-12`, nonfinite tags exactly; `applied` and `skip_reason` exactly.
+/// `bfgs_inverse_update` returns the same matrix and flag bit for bit. A native case adds an update whose
+/// arithmetic overflows (`s = (1e150, 0)`, `y = (1e-160, 0)`): it is `nonfinite` and keeps its terms.
+///
+/// Regression: a skipped update without a truthful reason, terms that differ from DesignOptPy, terms for a
+/// skip before the update arithmetic, or a changed matrix or flag of the plain update.
+#[test]
+fn bfgs_inverse_update_record_matches_reference_vectors() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G078-bfgs-inverse-update-record.json");
+    let text = std::fs::read_to_string(&path).expect("reference vector file");
+    let document: Value = serde_json::from_str(&text).expect("strict JSON");
+    let cases = document["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 9);
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let inverse = matrix(&case["inverse_hessian"]);
+        let step = vector(&case["step"]);
+        let change = vector(&case["gradient_change"]);
+        let tolerance = number(&case["curvature_tolerance"]);
+        let include_terms = case["include_terms"].as_bool().expect("include_terms");
+        let (updated, record) = bfgs_inverse_update_with_record(
+            &inverse,
+            step.view(),
+            change.view(),
+            tolerance,
+            include_terms,
+        )?;
+        let expected = &case["expected"];
+        assert_matrix_close(&updated, &matrix(&expected["matrix"]), name);
+        assert_eq!(
+            record.applied,
+            expected["applied"].as_bool().expect("applied"),
+            "{name}"
+        );
+        let reason = expected["skip_reason"]
+            .as_str()
+            .map(|text| BfgsSkipReason::from_name(text).expect("known reason"));
+        assert_eq!(record.skip_reason, reason, "{name}");
+        assert_eq!(
+            record.skip_reason.map(BfgsSkipReason::as_str),
+            expected["skip_reason"].as_str()
+        );
+        assert_close(record.curvature, number(&expected["curvature"]), name);
+        assert_close(
+            record.curvature_threshold,
+            number(&expected["curvature_threshold"]),
+            name,
+        );
+        for (term, key) in [
+            (&record.first_term, "first_term"),
+            (&record.second_term, "second_term"),
+            (&record.third_term, "third_term"),
+        ] {
+            match term {
+                Some(term) => assert_matrix_close(term, &matrix(&expected[key]), name),
+                None => assert!(expected[key].is_null(), "{name}: {key} missing"),
+            }
+        }
+        let (plain, applied) =
+            bfgs_inverse_update(&inverse, step.view(), change.view(), tolerance)?;
+        assert_eq!(plain, updated, "{name}");
+        assert_eq!(applied, record.applied, "{name}");
+    }
+    let (unchanged, record) = bfgs_inverse_update_with_record(
+        &Array2::eye(2),
+        array![1e150, 0.0].view(),
+        array![1e-160, 0.0].view(),
+        1e-12,
+        true,
+    )?;
+    assert_eq!(unchanged, Array2::<f64>::eye(2));
+    assert_eq!(record.skip_reason, Some(BfgsSkipReason::Nonfinite));
+    assert!(
+        record.first_term.is_some() && record.second_term.is_some() && record.third_term.is_some()
+    );
     Ok(())
 }

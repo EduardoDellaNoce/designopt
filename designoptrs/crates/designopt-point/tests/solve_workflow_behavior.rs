@@ -9,15 +9,19 @@ use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
 };
+use designopt_point::gradient_methods::{
+    GradientCallbacks, GradientMethod, GradientMethodHooks, LocalOptions,
+    gradient_method_with_constraints,
+};
 use designopt_point::population::{
     BruteForceOptions, ConstraintSelection, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
     ParticleSwarmOptions, PopulationFeasibilityOptions,
 };
 use designopt_point::workflow::{
-    PointProblem, PointSolver, PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult,
-    SolverDetails, SolverSelection, WorkflowOptions, solve,
+    GradientSolver, PointProblem, PointSolver, PopulationSolver, ReturnedPhase, SamplingSolver,
+    SolveResult, SolverDetails, SolverSelection, WorkflowOptions, solve,
 };
-use designopt_point::{EvaluationBudget, OptimizationStatus, PointBounds};
+use designopt_point::{EvaluationBudget, EvaluationOptions, OptimizationStatus, PointBounds};
 use ndarray::{Array2, ArrayView1, array};
 
 /// Minimize `(x - 0.2)^2` on `[0, 1]` with a search solver and a refinement solver.
@@ -511,4 +515,93 @@ fn agreeing_observations_qualify_the_returned_design_without_a_query() {
     assert_eq!(result.status, OptimizationStatus::ObjectiveThreshold);
     assert_eq!(calls, 2);
     assert_eq!((result.counts.objective, result.counts.constraints), (2, 2));
+}
+
+/// `solve` dispatches the six gradient-method names with their merit policy.
+///
+/// Every name gives a variant through `from_name`, and `as_str` returns the name. Steepest descent
+/// with `penalty_constant = 0.5` on `(x - 2)^2` subject to `x - 1 <= 0`, bounds `[-5, 5]`, start `0`,
+/// returns the infeasible merit minimum `4/3` (within `1e-5`), its native gradient record, and the
+/// counts of the direct `gradient_method_with_constraints` call. Without constraints, steepest descent
+/// with default options converges on `(x - 2)^2` over `[-inf, inf]`.
+///
+/// Regression: a gradient-method name that `solve` cannot dispatch, a merit policy that `solve` drops,
+/// or a gradient-method name that `solve` rejects for an infinite bound.
+#[test]
+fn solve_runs_the_gradient_methods_with_their_merit_policy() {
+    for name in [
+        "steepest-descent",
+        "conjugate-gradient",
+        "quasi-newton",
+        "modified-newton",
+        "limited-memory-bfgs",
+        "trust-region",
+    ] {
+        let solver = PointSolver::from_name(name).expect("gradient-method name");
+        assert_eq!(solver.as_str(), name);
+    }
+    let evaluation = EvaluationOptions {
+        penalty_constant: 0.5,
+        ..Default::default()
+    };
+    let bounds = PointBounds::new(array![-5.0], array![5.0]).unwrap();
+    let direct = {
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 2.0).powi(2)) };
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 1.0], array![]);
+        let mut constraints = NonlinearConstraints::new(
+            &mut residuals,
+            ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+        )
+        .unwrap();
+        gradient_method_with_constraints(
+            GradientMethod::SteepestDescent,
+            &mut objective,
+            array![0.0].view(),
+            &bounds,
+            &mut constraints,
+            &LocalOptions::default(),
+            &evaluation,
+            GradientCallbacks::default(),
+            GradientMethodHooks::default(),
+        )
+        .unwrap()
+    };
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 2.0).powi(2)) };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 1.0], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.0].view());
+    problem.constraints = Some(&mut constraints);
+    let solver = PointSolver::SteepestDescent(GradientSolver {
+        options: LocalOptions::default(),
+        evaluation,
+    });
+    let result = solve(
+        &mut problem,
+        SolverSelection::Native(&solver),
+        &WorkflowOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(result.status, OptimizationStatus::Infeasible);
+    assert!((result.point[0] - 4.0 / 3.0).abs() <= 1e-5, "{result:?}");
+    assert!(matches!(result.details, SolverDetails::Gradient(_)));
+    assert_eq!(result.counts.objective, direct.counts.objective);
+    assert_eq!(result.counts.constraints, direct.counts.constraints);
+
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 2.0).powi(2)) };
+    let unbounded = PointBounds::new(array![f64::NEG_INFINITY], array![f64::INFINITY]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, unbounded, array![0.0].view());
+    let default = PointSolver::from_name("steepest-descent").unwrap();
+    let result = solve(
+        &mut problem,
+        SolverSelection::Native(&default),
+        &WorkflowOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(result.status, OptimizationStatus::Converged, "{result:?}");
 }

@@ -46,6 +46,7 @@ pub mod workflow; // Solver selection, workflow policies, and mapped workflows.
 pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
+    limited_memory_bfgs_with_constraints,
 };
 pub use merit::{EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluator};
 pub use pattern_search::{

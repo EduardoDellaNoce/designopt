@@ -60,6 +60,12 @@ gradient methods. It receives one `ConvergenceState` after each completed outer 
 `starting_point` and `point`, their original objectives, the endpoint residuals in `constraints`, the iteration,
 and `tolerance`, which is `convergence_tolerance` or else `common.objective_tolerance`.
 For the augmented Lagrangian and penalty methods, `starting_point` is the accepted design where the inner solve started.
+The default objective-change rule of penalty, barrier, SLP, SQP, and MMA is
+`gradient_methods::objective_change_within_tolerance(f_(k-1), f_k, common.objective_tolerance, common.objective_relative_tolerance)`.
+It passes when `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`.
+A NaN or infinite value never passes. The relative tolerance defaults to `0.0`, which keeps the absolute rule bit for bit.
+A custom convergence callback replaces the rule; its `ConvergenceState::tolerance` carries only the absolute tolerance.
+The augmented Lagrangian method applies no objective-change rule, so it reads neither tolerance.
 Final stationarity controls remain in `common.stationarity`.
 
 A true custom convergence decision has these method-specific effects:
@@ -231,17 +237,25 @@ derivative controls.
 
 ## Penalty and barrier continuation
 
-Exterior mode minimizes `f + [sum(P(c))+sum(h^2)]/factor`.
+Exterior mode minimizes `f + [sum(P(c))+sum(P_e(h))]/factor`.
 The default elementwise penalty is `P(c)=max(c,0)^2`.
 `PenaltyFunction` can supply another elementwise transformation.
 It must return one nonnegative value per residual. Positive infinity can reject a residual.
 
-Barrier mode minimizes `f + factor*sum(B(c)) + sum(h^2)/factor`.
+Barrier mode minimizes `f + factor*sum(B(c)) + sum(P_e(h))/factor`.
 `PenaltyMode::Barrier` is the one barrier mode, and `barrier_function` selects `B`, as in DesignOptPy.
 The default logarithmic barrier is `B(c)=-log(-c)` for `c<0`.
 `PenaltyFunction::inverse_barrier` is the other provided barrier, `B(c)=-1/c` on the same domain.
 Both are positive infinity at `c>=0`. A custom barrier may return negative finite values.
 The direct squared and logarithmic formulas retain efficient native paths.
+
+The equality penalty `P_e` is `h^2` by default in both modes, and the equality multipliers are `2*h/factor`.
+`PenaltyOptions::equality_penalty_function` supplies another `P_e`, as DesignOptPy `equality_penalty_function` does.
+It must return one nonnegative value or positive infinity per residual; another value is an input error.
+Its multipliers are `P_e'(h)/factor`, from the central difference with step `1e-6*max(abs(h),1)`.
+The duality gap and the barrier multipliers use only inequalities, so `P_e` does not enter them.
+`penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+This omission is deliberate: the augmented Lagrangian method covers multiplier terms.
 
 A gradient-based inner solver needs a start strictly inside the barrier domain, because a clipped merit has no slope.
 Without such a start, `QuasiNewton` and `LimitedMemoryBfgs` return `NoFeasibleStep` before any solve.
@@ -251,6 +265,7 @@ The default differential evolution ranks designs, so it can reach the interior f
 The first predecessor objective is positive infinity.
 An unchanged initial design cannot terminate the first solved subproblem.
 An objective plateau must also be physically feasible.
+The plateau test is the objective-change rule of `common`, with both tolerances.
 Barrier mode additionally requires `sum(lambda_i*(-c_i)) <= duality_gap_tolerance`.
 The default gap tolerance is `1e-6`.
 Multiplier estimates use `lambda_i=factor*B'(c_i)`.
@@ -367,6 +382,7 @@ It contracts the allowance at ratios below `0.25`.
 Rejected trials retry inside the same outer iteration.
 At the smallest allowance, a scaled predicted slope distinguishes zero steps from unavailable descent.
 A repeated infeasible zero step returns `Infeasible` when the stopping criterion passes.
+The default stopping criterion is the objective-change rule of `common`, with both tolerances.
 This is a termination signal, not a global infeasibility proof.
 
 Defaults are move allowance `0.5`, update `0.5`, minimum allowance `1e-6`, and initial weight one.
@@ -431,6 +447,7 @@ Later weights use the larger of that value and its average with the previous wei
 A line search with `converged=false` rejects the step even when it returns a positive multiplier.
 SQP keeps the design and records step size zero.
 Only a rejected evaluated zero trial can still satisfy the stopping rule.
+The default stopping rule is the objective-change rule of `common`, with both tolerances.
 Other rejection returns `NoFeasibleStep`.
 Tiny QP steps use coordinate rounding scales and `10*QP_tolerance*finite_width`.
 
@@ -493,7 +510,7 @@ MMA evaluates a successful subproblem design directly. It has no physical merit 
 Explicit subproblem failure returns `NumericalError` at the last accepted physical point.
 Failed subproblem evidence remains available.
 The outer default is 1000 iterations, with objective-change stopping and final feasible-direction verification.
-The default stopping rule requires feasibility.
+The default stopping rule is the objective-change rule of `common`, with both tolerances, and requires feasibility.
 A custom convergence callback returning true stops MMA even when the endpoint is infeasible.
 That completed physical check produces `Infeasible` in both status fields, without success.
 SLP keeps its feasibility prerequisite for custom stops.

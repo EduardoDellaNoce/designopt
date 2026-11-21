@@ -408,6 +408,14 @@ pub struct LeastSquaresResult {
     pub gradient_norm: Option<f64>,
     /// Numerical rank of the final available endpoint Jacobian.
     pub jacobian_rank: Option<usize>,
+    /// Levenberg-Marquardt damping for the next trial, independent of history retention.
+    ///
+    /// The value is `initial_damping` when no trial completed, else `next_damping` of the last completed
+    /// trial. A progress-callback stop reports `next_damping` of the trial that it observed. A budget
+    /// denial or a numerical stop inside a trial keeps the current damping, which is the `next_damping`
+    /// of the previous trial. `None` for every Gauss-Newton result, which has no damping. DesignOptPy
+    /// reports the same value as `LevenbergMarquardtResult.final_damping`.
+    pub final_damping: Option<f64>,
     /// Seconds for the complete call, including callbacks.
     pub elapsed_seconds: f64,
     /// Selected attempted-step records. Empty when retention is disabled.
@@ -811,6 +819,10 @@ fn solve(
         counts: EvaluationCounts::default(),
         gradient_norm: None,
         jacobian_rank: None,
+        final_damping: match method {
+            Method::GaussNewton(_) => None,
+            Method::LevenbergMarquardt(controls) => Some(controls.initial_damping),
+        },
         elapsed_seconds: 0.0,
         history: Vec::new(),
     };
@@ -1137,6 +1149,8 @@ fn solve(
         if stopped {
             result.status = OptimizationStatus::Stopped;
             result.message = "Stopped by progress callback.".into();
+            // The observed trial completed, so its next damping is the damping of the next trial.
+            damping = next_damping;
             break;
         }
         match method {
@@ -1170,6 +1184,7 @@ fn solve(
     result.history = Vec::from(history);
     result.final_residuals = Some(residuals);
     result.objective_value = Some(value);
+    result.final_damping = damping;
     result.counts = evaluator.counts;
     result.solver_status = result.status;
     result.success =

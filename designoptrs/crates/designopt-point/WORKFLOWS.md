@@ -26,12 +26,22 @@ solve. `SolverSelection::Native(&PointSolver)` selects a native solver with its 
 | `GeneticAlgorithm(PopulationSolver<_>)` | `"genetic-algorithm"` | `genetic_algorithm_with_domain` |
 | `CovarianceMatrixAdaptation(PopulationSolver<_>)` | `"covariance-matrix-adaptation"` | `covariance_matrix_adaptation_with_domain`, start row 0 as the mean |
 | `Sampling(SamplingSolver)` | `"sampling"` | `brute_force_sampling_with_callbacks` |
+| `SteepestDescent(GradientSolver<LocalOptions>)` | `"steepest-descent"` | `gradient_method_with_constraints`, or the plain `steepest_descent` |
+| `ConjugateGradient(GradientSolver<LocalOptions>)` | `"conjugate-gradient"` | `gradient_method_with_constraints`, or the plain `conjugate_gradient` |
+| `QuasiNewton(GradientSolver<LocalOptions>)` | `"quasi-newton"` | `gradient_method_with_constraints`, or the plain `quasi_newton` |
+| `ModifiedNewton(GradientSolver<LocalOptions>)` | `"modified-newton"` | `gradient_method_with_constraints`, or the plain `modified_newton` |
+| `LimitedMemoryBfgs(GradientSolver<LimitedMemoryBfgsOptions>)` | `"limited-memory-bfgs"` | `limited_memory_bfgs_with_constraints`, or the plain `limited_memory_bfgs` |
+| `TrustRegion(GradientSolver<TrustRegionOptions>)` | `"trust-region"` | `trust_region_with_constraints`, or the plain `trust_region` |
 
 SQP is the closest native analog of the DesignOptPy default, SciPy SLSQP. `PointSolver::from_name`
 returns a variant with default options and seed 0. A population solver draws from
-`ChaCha8Rng::seed_from_u64(seed)`; native seeds do not reproduce NumPy samples. Bayesian
-optimization and the gradient methods have no variant yet. A penalty/barrier method runs as a
-`CustomSolver`, because DesignOptPy `solve` has no penalty/barrier name either.
+`ChaCha8Rng::seed_from_u64(seed)`; native seeds do not reproduce NumPy samples. A gradient method
+holds `GradientSolver { options, evaluation }`: with problem constraints it minimizes the merit of
+`evaluation` (DesignOptPy `LocalOptions.evaluation`); without constraints the merit equals the objective
+and the plain method runs. The gradient methods accept infinite bounds. Their records keep no residuals,
+so `final_constraints` is `None`. Custom derivatives, hooks, and line searches need a `CustomSolver`.
+Bayesian optimization has no variant yet. A penalty/barrier method runs as a `CustomSolver`, because
+DesignOptPy `solve` has no penalty/barrier name either.
 
 `solve` checks every input before any callback and returns `InvalidInput` for:
 
@@ -129,7 +139,9 @@ a phase result reports its own rows and the rows of its policy checks.
   population candidates, and the witness (`final_constraints`) of the final design. The other
   candidates are evaluated in one counted batch. DesignOptPy
   reuses only gradient-method records, so the native constraint counts can be lower; the designs
-  agree for a deterministic model. Set it to false for a model that can change between calls.
+  agree for a deterministic model. The native gradient-method records hold no residuals, so the
+  selection evaluates their candidates in the counted batch, and the constraint counts of these
+  methods can be higher than in DesignOptPy. Set it to false for a model that can change between calls.
 - `refinement` (default `None`) runs a second native solver from the returned design, clipped into
   the bounds. Any `PointSolver` variant can refine.
 
@@ -225,8 +237,8 @@ specification there.
 - `refinement` takes only native solvers.
 - `WorkflowOptions` has no `feasible_start` field. DesignOptPy `solve(feasible_start=...)` has no
   native counterpart in this module yet.
-- No `PointSolver` variant exists for Bayesian optimization, the gradient methods, or penalty and
-  barrier methods. Use a `CustomSolver` for them.
+- No `PointSolver` variant exists for Bayesian optimization or penalty and barrier methods. Use a
+  `CustomSolver` for them.
 
 ## Mapped workflows
 

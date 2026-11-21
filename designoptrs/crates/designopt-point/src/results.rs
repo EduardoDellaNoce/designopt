@@ -431,7 +431,8 @@ pub struct ConvergenceState<'a> {
 
 /// Return the retained design, numerical evidence, and optional diagnostic records.
 ///
-/// `feasible` certifies only the supplied box. This solver has no general constraints.
+/// `limited_memory_bfgs` certifies only the supplied box. `limited_memory_bfgs_with_constraints` also
+/// checks the residuals of its constraints, and its `objective_value` is the minimized merit.
 /// Stationarity is local first-order evidence. It does not certify a global minimum.
 #[derive(Clone, Debug)]
 pub struct OptimizationResult {
@@ -448,9 +449,13 @@ pub struct OptimizationResult {
     /// Solver termination, corrected for completed physical infeasibility after nominal convergence.
     /// A denied required observation preserves the nominal solver termination.
     pub solver_status: OptimizationStatus,
-    /// True only for `Converged` with verified box feasibility.
+    /// True only for `Converged` with verified feasibility: the box for `limited_memory_bfgs`, the box
+    /// and the constraint residuals for `limited_memory_bfgs_with_constraints`.
     pub success: bool,
-    /// Box feasibility, or `None` when the budget prevented observing any retained design.
+    /// Feasibility, or `None` when the budget prevented the evidence.
+    ///
+    /// `limited_memory_bfgs` reports box feasibility. `limited_memory_bfgs_with_constraints` reports the
+    /// box and the residual tolerances of the returned design.
     pub feasible: Option<bool>,
     /// Human-readable termination evidence.
     pub message: String,
@@ -460,6 +465,13 @@ pub struct OptimizationResult {
     pub counts: EvaluationCounts,
     /// Final stationarity measure; absent when no final gradient is available.
     pub projected_gradient_norm: Option<f64>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
+    /// the violation of the residuals that decided feasibility. DesignOptPy has the same field.
+    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including callback time.
     pub elapsed_seconds: f64,
     /// Selected records. Empty when `retain_history` is false.

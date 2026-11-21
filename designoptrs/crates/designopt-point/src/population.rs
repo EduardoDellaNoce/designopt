@@ -4069,18 +4069,53 @@ pub fn population_objective_range(
     .0)
 }
 
-/// Check the absolute change of two finite incumbent scalars against a finite nonnegative tolerance.
-/// Return false when either observation is unavailable or invalid. Feasibility is checked by the solver.
+/// Check the change of two finite incumbent scalars against an absolute and a relative tolerance.
+///
+/// Inputs:
+/// - `state`: the generation evidence. The predicate reads `objective_value` of `state.optimum` and
+///   of `state.optimum_previous`.
+/// - `tolerance`: finite nonnegative absolute allowance on the change, in objective units.
+/// - `relative_tolerance`: finite nonnegative allowance relative to the larger of the two
+///   incumbent magnitudes. Zero keeps the absolute rule.
+///
+/// Output: `Ok(true)` when `|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)`.
+/// The rule is [`crate::gradient_methods::objective_change_within_tolerance`], which evaluates the
+/// relative branch in a scaled form that stays finite near the `f64` limit. `Ok(false)` when either
+/// incumbent or its objective value is unavailable, or when a value is NaN or infinite. Two equal
+/// values, also two zeros, pass. With `tolerance = 0.0` and a positive `relative_tolerance`, a
+/// positive rescaling of the objective does not change the decision. At `relative_tolerance = 0.0`
+/// the decision is bit-identical to the plain absolute test `(f - f_prev).abs() <= tolerance`.
+///
+/// Errors: `InvalidInput` when either tolerance is negative, NaN, or infinite. Both checks run
+/// before any observation check, so an invalid value fails in the first generation.
+///
+/// Use: the predicate is for `PopulationCallbacks::convergence` closures, which capture the two
+/// tolerances. A stop through it is `CustomConvergence` and is subject to the feasibility gate of
+/// that callback. The default convergence rule of the population methods (the population objective
+/// spread, or the best-objective change of a one-member run, with
+/// `PopulationOptions::convergence_tolerance`) stays absolute. Feasibility of the
+/// returned design is checked by the solver. DesignOptPy has the same name; its keyword
+/// `relative_tolerance` defaults to `0.0`.
 pub fn best_objective_change(
     state: &PopulationConvergenceState<'_>,
     tolerance: f64,
+    relative_tolerance: f64,
 ) -> Result<bool> {
     nonnegative(tolerance, "best objective tolerance")?;
-    Ok(state
+    nonnegative(relative_tolerance, "best objective relative tolerance")?;
+    let Some((next, old)) = state
         .optimum
         .and_then(|x| x.objective_value)
         .zip(state.optimum_previous.and_then(|x| x.objective_value))
-        .is_some_and(|(next, old)| (next - old).abs() <= tolerance))
+    else {
+        return Ok(false);
+    };
+    crate::gradient_methods::objective_change_within_tolerance(
+        old,
+        next,
+        tolerance,
+        relative_tolerance,
+    )
 }
 
 /// Return the current incumbent of the selection mode without a new model evaluation.

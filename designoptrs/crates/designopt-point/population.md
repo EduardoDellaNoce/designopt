@@ -596,6 +596,11 @@ This immutable record contains current and preceding candidates, current and pre
 It cannot mutate the solver's population through those references.
 `population_objective_range` and `best_objective_change` provide checked reusable native predicates.
 The latter returns false when a preceding finite incumbent is unavailable.
+It takes an absolute `tolerance` and a `relative_tolerance` and passes when
+`|f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|)`, the rule of
+`gradient_methods::objective_change_within_tolerance`. A zero `relative_tolerance` keeps the absolute rule.
+The default convergence rule stays absolute; a closure that calls `best_objective_change` gives the relative
+decision, and its stop is `CustomConvergence`.
 The callback runs after every completed generation, also while its decision cannot stop the run.
 Under `FeasibleFirst`, a true decision produces `CustomConvergence` only while every current member is physically feasible, unless `infeasible_spread` is `StopWithEvidence`.
 Otherwise the run continues to another stop: the iteration limit, a budget, or a progress request.

@@ -11,6 +11,7 @@ use designopt_core::{DerivativeOrder, DesignOptError, Result, StencilDerivativeR
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 
+use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
     FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
@@ -25,7 +26,9 @@ use crate::line_search::{
     LineDomain, LineSearch, LineSearchOptions, ScalarLineSearchResult, custom_search_counted,
     search_counted,
 };
-use crate::{ConvergenceState, EvaluationCounts, Gradient, Objective, OptimizationStatus};
+use crate::{
+    ConvergenceState, EvaluationCounts, EvaluationOptions, Gradient, Objective, OptimizationStatus,
+};
 
 /// Configure interval-bounded gradient methods and their progress and stationarity checks.
 #[derive(Clone, Debug)]
@@ -36,6 +39,15 @@ pub struct LocalOptions {
     pub max_evaluations: Option<usize>,
     /// Finite nonnegative absolute objective-change stop tolerance.
     pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule passes when `|f_k - f_(k-1)| <= objective_tolerance +
+    /// objective_relative_tolerance * max(|f_k|, |f_(k-1)|)` (see
+    /// [`objective_change_within_tolerance`]). With `objective_tolerance = 0.0` and a positive value,
+    /// a positive rescaling of the objective does not change the decision. A supplied
+    /// `GradientCallbacks::convergence` callback replaces the rule and does not receive this value.
+    /// DesignOptPy has the same option name.
+    pub objective_relative_tolerance: f64,
     /// Finite nonnegative stationarity tolerance, scaled by max(1, initial projected norm).
     pub gradient_tolerance: f64,
     /// Positive finite gradient step: relative, or absolute when `use_relative_step_size` is false.
@@ -131,6 +143,7 @@ impl Default for LocalOptions {
             max_iterations: 100,
             max_evaluations: None,
             objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
             gradient_tolerance: 1e-6,
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
@@ -183,11 +196,93 @@ impl LocalOptions {
         {
             return Err(DesignOptError::InvalidInput("local controls require finite nonnegative tolerances, positive derivative steps/history settings, and a finite nonnegative curvature_tolerance".into()));
         }
+        if !self.objective_relative_tolerance.is_finite() || self.objective_relative_tolerance < 0.0
+        {
+            return Err(DesignOptError::InvalidInput(
+                "objective_relative_tolerance must be finite and nonnegative".into(),
+            ));
+        }
         self.gradient_step.validate("gradient_step")?;
         self.hessian_step.validate("hessian_step")?;
         self.typical_x.validate("typical_x")?;
         self.line_search.validate()
     }
+}
+
+/// Decide whether two successive objective values differ by at most a combined tolerance.
+///
+/// Return `Ok(true)` when
+/// `|current_value - previous_value| <= absolute_tolerance + relative_tolerance * max(|current_value|, |previous_value|)`.
+/// Return `Ok(false)` when either value is NaN or infinite, because such a value gives no evidence of a
+/// small change. Two zeros pass for any tolerances. The decision is symmetric in the two values, and
+/// equality passes. This is the default objective-change stop rule of steepest descent, conjugate
+/// gradient, quasi-Newton, modified Newton, sequential linear programming (SLP), sequential quadratic
+/// programming (SQP), the method of moving asymptotes (MMA), and the penalty method. DesignOptPy has
+/// the same function name and rule.
+///
+/// Inputs:
+/// - `previous_value`, `current_value`: two successive objective values, any `f64`.
+/// - `absolute_tolerance`: finite nonnegative allowance on the change, in objective units.
+///   The solver default is `1e-6`.
+/// - `relative_tolerance`: finite nonnegative allowance relative to
+///   `max(|current_value|, |previous_value|)`. Zero keeps the absolute rule.
+///
+/// Output: the decision. Errors: `InvalidInput` when a tolerance is negative, NaN, or infinite.
+/// The tolerances are checked before the values.
+///
+/// Theory: with `relative_tolerance == 0.0` the function evaluates the plain absolute test
+/// `(current_value - previous_value).abs() <= absolute_tolerance`, bit for bit the earlier rule of
+/// every solver. The difference of two finite values overflows to infinity only when the true change
+/// exceeds `f64::MAX`, which also exceeds every finite tolerance, so this test cannot give a false
+/// stop. A positive `relative_tolerance` measures the change against the larger magnitude
+/// `scale = max(|current_value|, |previous_value|)`. With `absolute_tolerance == 0.0`, the decision
+/// then does not change when the objective is multiplied by a positive constant.
+///
+/// The relative branch divides both sides by `scale`, so it stays finite near the `f64` limit. The
+/// change becomes `|current - previous| / scale` when both values have the same sign, and
+/// `|current| / scale + |previous| / scale` otherwise. Each term of the second form is at most one,
+/// so it cannot overflow. The allowance becomes `absolute_tolerance / scale + relative_tolerance`.
+/// The unscaled test would give `inf <= inf`, a false stop, for `previous_value = -f64::MAX`,
+/// `current_value = f64::MAX`, and `relative_tolerance = 1.1`. The scaled test gives `2 <= 1.1`, false.
+///
+/// Limits: a small change shows stagnation, not stationarity. The local methods therefore follow a
+/// true decision with a first-order stationarity test, and the constrained methods also require
+/// feasibility. Population runs reach this rule through [`crate::population::best_objective_change`]
+/// in a `PopulationCallbacks::convergence` closure.
+pub fn objective_change_within_tolerance(
+    previous_value: f64,
+    current_value: f64,
+    absolute_tolerance: f64,
+    relative_tolerance: f64,
+) -> Result<bool> {
+    for (name, tolerance) in [
+        ("absolute_tolerance", absolute_tolerance),
+        ("relative_tolerance", relative_tolerance),
+    ] {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{name} must be finite and nonnegative"
+            )));
+        }
+    }
+    if !previous_value.is_finite() || !current_value.is_finite() {
+        return Ok(false);
+    }
+    if relative_tolerance == 0.0 {
+        return Ok((current_value - previous_value).abs() <= absolute_tolerance);
+    }
+    let scale = current_value.abs().max(previous_value.abs());
+    if scale == 0.0 {
+        return Ok(true);
+    }
+    let change = if (current_value >= 0.0) == (previous_value >= 0.0) {
+        (current_value - previous_value).abs() / scale
+    } else {
+        current_value.abs() / scale + previous_value.abs() / scale
+    };
+    // A tiny scale can round the allowance to infinity, which passes; the change is at most two.
+    let allowance = absolute_tolerance / scale + relative_tolerance;
+    Ok(change <= allowance)
 }
 
 /// Request a stop from the state of one completed iteration: both designs, both objectives, and the tolerance.
@@ -211,8 +306,9 @@ pub type GradientProgressCallback<'a> = dyn FnMut(&GradientIteration) -> bool + 
 pub struct GradientCallbacks<'a> {
     /// Analytic derivative of the complete scalar. None uses bounded numerical differences.
     pub gradient: Option<&'a mut dyn Gradient>,
-    /// Replace the absolute objective-change stop rule, followed by stationarity verification.
-    /// The rule receives the `ConvergenceState` of each iteration with a changed endpoint.
+    /// Replace the objective-change stop rule, followed by stationarity verification.
+    /// The rule receives the `ConvergenceState` of each iteration with a changed endpoint. Its `tolerance`
+    /// is the absolute `objective_tolerance`; the rule does not receive `objective_relative_tolerance`.
     pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Observe attempted steps independently of retained history.
     pub progress: Option<&'a mut GradientProgressCallback<'a>>,
@@ -303,7 +399,9 @@ pub struct GradientIteration {
 /// Return a finite box-local endpoint with independent progress and stationarity evidence.
 ///
 /// `Converged` requires the stable projected-gradient test. `Stalled` means a progress rule fired
-/// while that test still failed. `feasible` covers the supplied inclusive box only.
+/// while that test still failed. The plain entry points check the supplied inclusive box only.
+/// `gradient_method_with_constraints` also checks the residuals of its constraints, and its
+/// `objective_value` is the minimized merit.
 #[derive(Clone, Debug)]
 pub struct GradientOptimizationResult {
     /// Direction method used by this run.
@@ -320,18 +418,33 @@ pub struct GradientOptimizationResult {
     pub status: OptimizationStatus,
     /// Solver termination before later final qualification.
     pub solver_status: OptimizationStatus,
-    /// True only after verified projected stationarity and box feasibility.
+    /// True only after verified projected stationarity and feasibility.
+    ///
+    /// The plain entry points verify the box only. `gradient_method_with_constraints` also requires
+    /// the residuals of its constraints to meet their tolerances at the returned design.
     pub success: bool,
-    /// Inclusive box feasibility of the retained design.
+    /// Feasibility of the retained design, or `None` without evidence.
+    ///
+    /// The plain entry points report inclusive box feasibility. `gradient_method_with_constraints`
+    /// reports the box and the residual tolerances, and `None` when the budget denied the evidence.
     pub feasible: Option<bool>,
     /// Human-readable numerical termination evidence.
     pub message: String,
     /// Completed iterations, including a completed rejected search. Budget-interrupted searches are excluded.
     pub n_iterations: usize,
     /// Invoked objective rows/batches, completed derivatives, and attempted subproblem solves.
+    /// `gradient_method_with_constraints` adds the constraint rows and batches.
     pub counts: EvaluationCounts,
     /// Final stationarity norm when a gradient is available at the retained point.
     pub projected_gradient_norm: Option<f64>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// The plain entry points return designs inside the box and check no constraint, so they report
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
+    /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
+    /// design has `constraint_violation <= t`. DesignOptPy has the same field.
+    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callback time.
     pub elapsed_seconds: f64,
     /// Optional selected iteration records.
@@ -579,6 +692,130 @@ pub fn modified_newton_with_line_search(
         None,
         Some(line_search),
     )
+}
+
+/// Supply the method-specific callbacks of `gradient_method_with_constraints`.
+///
+/// The default holds no hook, so every method uses its native derivatives and line search.
+#[derive(Default)]
+pub struct GradientMethodHooks<'a> {
+    /// Analytic merit Hessian of modified Newton. Other methods reject it.
+    pub hessian: Option<&'a mut dyn Hessian>,
+    /// Custom conjugacy coefficient of conjugate gradient. Other methods reject it.
+    pub conjugacy_coefficient: Option<&'a mut ConjugacyCoefficientCallback<'a>>,
+    /// Custom line search, as in the `_with_line_search` functions. It searches the merit.
+    pub line_search: Option<&'a mut dyn LineSearch>,
+}
+
+/// Minimize the constraint merit of a bounded scalar with one gradient method and qualify the design.
+///
+/// # Inputs and outputs
+///
+/// `method` selects steepest descent, conjugate gradient, quasi-Newton, or modified Newton. The
+/// scalar `objective` is the raw objective. `constraints` supplies the residuals and their
+/// tolerances. `evaluation` is the scalarization and constraint-merit policy of the minimized merit,
+/// applied to the residuals of `constraints`. The default policy has no terms, so the merit equals
+/// the objective; the residuals are still evaluated and qualify the returned design. `options`,
+/// `callbacks`, and `hooks` follow the plain methods. A supplied gradient, Hessian, conjugacy
+/// coefficient, or line search works on the merit, not on the raw objective.
+///
+/// The result has the fields of the plain methods. `objective_value`, `initial_objective_value`,
+/// and every iteration record report the merit. `feasible`, `success`, `status`, and
+/// `constraint_violation` come from the final qualification. `counts` reports the physical objective
+/// and constraint rows and batches, also in the iteration records.
+///
+/// Errors (`InvalidInput`, before any model call): a `hessian` hook with a method other than
+/// `ModifiedNewton` (`"hessian applies only to modified-newton"`), a `conjugacy_coefficient` hook with
+/// a method other than `ConjugateGradient` (`"conjugacy_coefficient applies only to
+/// conjugate-gradient"`), an invalid policy (`EvaluationOptions::validate`), invalid tolerances or no
+/// residual, and the input errors of the plain method. Callback and merit errors propagate. A
+/// `+inf` merit at a finite-difference probe is an `Evaluation` error.
+///
+/// # Algorithm and limits
+///
+/// Each merit row costs one objective row and one constraint row; finite-difference probes evaluate
+/// the merit, so they call the constraints too. `options.max_evaluations` caps the sum of objective
+/// and constraint rows, as `ConstrainedOptions::max_evaluations` does. A denied row ends the run
+/// with `MaxEvaluations` at the last accepted design. A `+inf` trial merit (a barrier at or beyond
+/// its boundary, or a saturated penalty) is valid: it ranks after every finite merit, so the line
+/// search rejects the trial at any finite merit magnitude. Its record holds `+inf`, as in
+/// DesignOptPy. A user gradient or line search that evaluates the solver scalar also receives
+/// `+inf` there. The plain `golden_section_search` and `backtracking_search` reject nonfinite
+/// values, so a custom search that wraps them returns their `Evaluation` error at such a trial.
+///
+/// Final qualification of the returned design: without a cap, one fresh constraint query decides,
+/// as in DesignOptPy. Under a cap, the residuals observed together with the merit rows at the
+/// returned design decide when they agree; otherwise the fresh query runs and the cap can deny it.
+/// The constrained methods of this crate require both the accepted witness and the fresh verdict
+/// to be feasible; for a deterministic constraint callback both rules agree. The merit can have its
+/// minimum at an infeasible design: a converged run there reports `Infeasible` in `status` and
+/// `solver_status`, with `success == false`. A denied final query keeps the design and the nominal
+/// `solver_status`, reports `MaxEvaluations` and `feasible == None`. A penalty policy only
+/// discourages violation; it does not certify feasibility. DesignOptPy runs the same methods with
+/// `LocalOptions.evaluation`.
+#[allow(clippy::too_many_arguments)]
+pub fn gradient_method_with_constraints(
+    method: GradientMethod,
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    constraints: &mut NonlinearConstraints<'_>,
+    options: &LocalOptions,
+    evaluation: &EvaluationOptions,
+    callbacks: GradientCallbacks<'_>,
+    hooks: GradientMethodHooks<'_>,
+) -> Result<GradientOptimizationResult> {
+    if hooks.hessian.is_some() && method != GradientMethod::ModifiedNewton {
+        return Err(DesignOptError::InvalidInput(
+            "hessian applies only to modified-newton".into(),
+        ));
+    }
+    if hooks.conjugacy_coefficient.is_some() && method != GradientMethod::ConjugateGradient {
+        return Err(DesignOptError::InvalidInput(
+            "conjugacy_coefficient applies only to conjugate-gradient".into(),
+        ));
+    }
+    let GradientMethodHooks {
+        hessian,
+        conjugacy_coefficient,
+        line_search,
+    } = hooks;
+    let (mut result, qualified) = minimize_merit(
+        objective,
+        bounds,
+        constraints,
+        options.max_evaluations,
+        evaluation,
+        |calls| {
+            local_solve_counted(
+                method,
+                calls,
+                initial_point,
+                bounds,
+                options,
+                callbacks,
+                hessian,
+                conjugacy_coefficient,
+                line_search,
+            )
+        },
+        |result| CoreOutcome {
+            point: result.point.clone(),
+            evaluated: result.objective_value.is_some(),
+            status: result.status,
+            success: result.success,
+        },
+    )?;
+    result.status = qualified.status;
+    result.solver_status = qualified.solver_status;
+    result.success = qualified.success;
+    result.feasible = qualified.feasible;
+    result.constraint_violation = qualified.constraint_violation;
+    qualified.physical_counts(&mut result.counts);
+    if let Some(message) = qualified.message {
+        result.message = message.into();
+    }
+    Ok(result)
 }
 
 /// Execute the shared bounded search on a physical objective with its own hard evaluation cap.
@@ -1028,20 +1265,23 @@ fn local_solve_counted(
             value
         };
         if !unchanged {
-            stagnant = callbacks.convergence.as_mut().map_or_else(
-                || (next_value - current_value).abs() <= options.objective_tolerance,
-                |callback| {
-                    callback(&ConvergenceState {
-                        iteration,
-                        point: endpoint.view(),
-                        starting_point: current.view(),
-                        objective_value: next_value,
-                        starting_objective_value: current_value,
-                        tolerance: options.objective_tolerance,
-                        constraints: None,
-                    })
-                },
-            );
+            stagnant = match callbacks.convergence.as_mut() {
+                Some(callback) => callback(&ConvergenceState {
+                    iteration,
+                    point: endpoint.view(),
+                    starting_point: current.view(),
+                    objective_value: next_value,
+                    starting_objective_value: current_value,
+                    tolerance: options.objective_tolerance,
+                    constraints: None,
+                }),
+                None => objective_change_within_tolerance(
+                    current_value,
+                    next_value,
+                    options.objective_tolerance,
+                    options.objective_relative_tolerance,
+                )?,
+            };
             norm = None;
         }
         let record = GradientIteration {
@@ -1128,6 +1368,7 @@ fn local_solve_counted(
         n_iterations,
         counts: calls.counts,
         projected_gradient_norm: norm,
+        constraint_violation: feasible.filter(|&inside| inside).map(|_| 0.0),
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })

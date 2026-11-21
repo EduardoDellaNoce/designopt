@@ -6,6 +6,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G073-stationarity-evidence.json: the verdict and the evidence of the public
   constrained first-order stationarity check. The tests in
   constrained_stationarity_evidence.rs read it.
+- G074-objective-change-criterion.json: the decisions of the objective-change
+  stop rule (objective_change_within_tolerance in methods/_gradient.py) with an
+  absolute and a relative tolerance. The tests in
+  objective_change_stopping_behavior.rs read it.
 - G075-absolute-step-gradient-record.json: the gradient record of one
   steepest-descent iteration with the nominal stencil and an absolute step.
   The tests in solver_derivative_controls.rs read it.
@@ -15,6 +19,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G078-bfgs-inverse-update-record.json: the updated matrix, the skip reason,
+  the curvature values, and the term breakdown of the inverse BFGS update
+  (bfgs_inverse_update_with_record in differentiation.py) for nine cases. The
+  tests in secant_and_step_utilities.rs read it.
 - G081-default-gradient-record.json: the gradient record of one
   steepest-descent iteration with the default derivative options. The tests in
   solver_derivative_controls.rs read it.
@@ -36,6 +44,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G180-max-evaluations.json: the row-cap decision, the required rows, and the
   error text of coefficient recovery and model validation. The tests in
   coefficient_recovery_behavior.rs read it.
+- G339-best-objective-change.json: the decisions of the population
+  best-objective-change criterion (best_objective_change in
+  methods/population.py) with a relative tolerance, on one-member incumbents.
+  The tests in objective_change_stopping_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

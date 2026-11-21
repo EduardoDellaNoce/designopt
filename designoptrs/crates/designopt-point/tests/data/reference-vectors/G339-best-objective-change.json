@@ -1,0 +1,61 @@
+{
+ "description": "Decisions of the population criterion best_objective_change(state, tolerance, relative_tolerance) on one-member incumbents: false without a previous best, else the objective-change rule |f - f_prev| <= tolerance + relative_tolerance * max(|f|, |f_prev|) of G074. previous_best null means no previous best. Exact boolean comparison.",
+ "cases": [
+  {
+   "name": "no-previous-best",
+   "previous_best": null,
+   "current_best": 1.0,
+   "tolerance": 1e-06,
+   "relative_tolerance": 2.0,
+   "expected": false
+  },
+  {
+   "name": "absolute-pass",
+   "previous_best": 1.0,
+   "current_best": 1.0000005,
+   "tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": true
+  },
+  {
+   "name": "absolute-fail",
+   "previous_best": 100.0,
+   "current_best": 99.95,
+   "tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": false
+  },
+  {
+   "name": "relative-pass",
+   "previous_best": 100.0,
+   "current_best": 99.95,
+   "tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": true
+  },
+  {
+   "name": "relative-fail",
+   "previous_best": 100.0,
+   "current_best": 99.0,
+   "tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": false
+  },
+  {
+   "name": "opposite-signs-near-the-float-limit",
+   "previous_best": -1.7976931348623157e+308,
+   "current_best": 1.7976931348623157e+308,
+   "tolerance": 0.0,
+   "relative_tolerance": 2.0,
+   "expected": true
+  },
+  {
+   "name": "opposite-signs-below-the-allowance",
+   "previous_best": -1.7976931348623157e+308,
+   "current_best": 1.7976931348623157e+308,
+   "tolerance": 0.0,
+   "relative_tolerance": 1.1,
+   "expected": false
+  }
+ ]
+}

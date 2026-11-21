@@ -231,6 +231,11 @@ A denied required final check returns `MaxEvaluations`, `success=false`, and `fe
 A known infeasible endpoint cannot retain nominal successful convergence.
 Box feasibility concerns supplied bounds. Penalty terms alone do not verify original physical constraints.
 The result keeps an accepted improved point when its next derivative cannot be completed.
+The plain gradient methods, `limited_memory_bfgs`, and `trust_region` check the box only and report
+`constraint_violation: Some(0.0)` for a design in the box. Their `_with_constraints` entry points also check the
+residuals of their constraints: without a cap one fresh constraint query decides, as in DesignOptPy; under a cap the
+agreeing residuals observed with the merit rows of the returned design decide. The constrained methods below use the
+stricter conjunction of the accepted witness and the fresh verdict; for a deterministic callback both rules agree.
 
 `EvaluationBudget { total: None }` is unlimited; `Some(0)` admits no callback rows.
 Cloned `EvaluationLedger` handles share state.
@@ -290,6 +295,8 @@ Policy values may be `+inf` (a saturated penalty or a barrier at its boundary); 
 Under `NonfiniteModelPolicy::Reject`, a rejected design has merit `+inf` and an inactive `-inf` inequality adds no term.
 The evaluator implements `Objective`, so every scalar solver of the crate can minimize the merit.
 `counts()` reports the objective and constraint rows and batches that the evaluator invoked; it enforces no budget.
+`gradient_methods::gradient_method_with_constraints`, `limited_memory_bfgs_with_constraints`, and
+`trust_region::trust_region_with_constraints` minimize this merit with budgeted physical rows and qualify the returned design.
 
 ## Trajectories for result figures
 
@@ -333,6 +340,11 @@ Armijo accepts equality in its sufficient-decrease inequality.
 A custom search with `converged=false` rejects its multiplier.
 Only a matching actual last probe can supply an accepted endpoint observation.
 The removed final-step evaluation toggle has no replacement alias.
+`ScalarLineSearchResult` keeps `accepted_trial` and `last_rejected_trial` whatever `retain_history` says,
+so retention changes only `history`. Custom searches report neither.
+`golden_section_search_with_evaluator` and `backtracking_search_with_evaluator` search the merit of an
+`ObjectiveEvaluator` and return the decomposition record of the accepted design in `accepted_evaluation`.
+Their `+inf` trial merits are rejected trials, and a `+inf` probe merit is an `Evaluation` error.
 
 Dense BFGS uses `damped_bfgs_hessian_update`.
 Powell damping blends insufficient curvature with the current Hessian model before the rank-two update.
@@ -416,6 +428,9 @@ Rounded pole or move-bound collisions return `NoRepresentableProgress` at the la
 
 Penalty and barrier inner solves default to differential evolution, as in DesignOptPy. A population search tolerates the nonsmooth merit of these methods.
 It needs finite bounds, and an infinite bound is an input error. Its seeded `ChaCha8` stream repeats a run exactly.
+Equalities receive `sum(P_e(h))/factor` in both modes. `PenaltyOptions::equality_penalty_function` supplies `P_e`; `None` keeps `h^2`.
+`penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+This omission is deliberate: the augmented Lagrangian method covers multiplier terms.
 Augmented-Lagrangian inner solves default to quasi-Newton with 300 iterations and objective tolerance `1e-12`, as in DesignOptPy. The augmented Lagrangian merit stays smooth, so a gradient method suits it.
 Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `None` for the default of each method.
 Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.
@@ -439,7 +454,9 @@ See [constrained.md](constrained.md) for method-specific formulas and collaborat
 and returns one `workflow::SolveResult` envelope. The native record stays in `SolveResult::details`.
 `workflow::PointSolver` names the solvers as DesignOptPy `solve` does: `"sqp"` (the default, the closest native analog of SLSQP),
 `"slp"`, `"augmented-lagrangian"`, `"mma"`, `"pattern-search"`, `"nelder-mead"`, `"differential-evolution"`,
-`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, and `"sampling"`.
+`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, `"sampling"`, `"steepest-descent"`,
+`"conjugate-gradient"`, `"quasi-newton"`, `"modified-newton"`, `"limited-memory-bfgs"`, and `"trust-region"`.
+A gradient method holds `workflow::GradientSolver { options, evaluation }`; with constraints it minimizes the merit of `evaluation`.
 One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
 (`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).

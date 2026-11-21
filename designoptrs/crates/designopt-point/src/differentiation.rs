@@ -9,6 +9,7 @@ use designopt_core::{
     finite_differences_coefficients_with_diagnostics,
 };
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, Axis, Slice};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 use crate::PointBounds;
@@ -807,6 +808,65 @@ pub fn projected_gradient_norm(
         .fold(0.0_f64, |norm, value| norm.max(value.abs())))
 }
 
+/// Name why an inverse BFGS update kept the input matrix.
+///
+/// The update checks the reasons in the order of the variants. DesignOptPy uses the same names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BfgsSkipReason {
+    /// Every entry of the step, or every entry of the gradient change, is zero.
+    NoChange,
+    /// The secant curvature `s^T y` is not above `curvature_tolerance * |s| |y|`, or not above
+    /// `f64::MIN_POSITIVE`, or the norm product `|s| |y|` is not finite.
+    Curvature,
+    /// The curvature `s^T y`, an intermediate product of the update, or the updated matrix is not finite.
+    Nonfinite,
+}
+
+impl BfgsSkipReason {
+    /// Return the hyphenated record name: `no-change`, `curvature`, or `nonfinite`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoChange => "no-change",
+            Self::Curvature => "curvature",
+            Self::Nonfinite => "nonfinite",
+        }
+    }
+
+    /// Return the reason with this exact record name, or `None`. No case folding and no aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "no-change" => Some(Self::NoChange),
+            "curvature" => Some(Self::Curvature),
+            "nonfinite" => Some(Self::Nonfinite),
+            _ => None,
+        }
+    }
+}
+
+/// Explain one inverse BFGS update: its decision, its curvature test, and optionally its terms.
+///
+/// The update is `first_term + second_term - third_term`, then symmetrized, with `u = s / (s^T y)`,
+/// `p = H y`, and `c = 1 + (y^T p) / (s^T y)`. The terms are diagnostics: the returned matrix uses an
+/// equal form in exact arithmetic, so a sum of the terms can differ from it by rounding.
+#[derive(Clone, Debug)]
+pub struct BfgsInverseUpdateRecord {
+    /// True when the returned matrix is the updated one.
+    pub applied: bool,
+    /// Reason of a skipped update. `None` when `applied` is true.
+    pub skip_reason: Option<BfgsSkipReason>,
+    /// Secant curvature `s^T y`, also when it is not finite.
+    pub curvature: f64,
+    /// Curvature threshold `curvature_tolerance * (|s| |y|)`, also when it is not finite.
+    pub curvature_threshold: f64,
+    /// Copy of the input matrix `H`. `None` when terms were not requested or the update arithmetic did not run.
+    pub first_term: Option<Array2<f64>>,
+    /// `c * u s^T`, entry `c * u_i * s_j`. Present under the same rule as `first_term`.
+    pub second_term: Option<Array2<f64>>,
+    /// `u p^T + p u^T`, entry `u_i p_j + p_i u_j`. Present under the same rule as `first_term`.
+    pub third_term: Option<Array2<f64>>,
+}
+
 /// Update a finite symmetric inverse Hessian when a secant pair has usable positive curvature.
 ///
 /// Supply a square matrix and equally sized finite displacement `step` and gradient change.
@@ -814,12 +874,53 @@ pub fn projected_gradient_norm(
 /// Invalid dimensions or controls return `InvalidInput`. A rejected update returns an unchanged copy.
 /// BFGS means Broyden-Fletcher-Goldfarb-Shanno. Its inverse secant condition is `H_new*y = step`.
 /// Positive secant curvature preserves positive definiteness in exact arithmetic.
+/// [`bfgs_inverse_update_with_record`] returns the same matrix and flag with the skip reason.
 pub fn bfgs_inverse_update(
     inverse: &Array2<f64>,
     step: ArrayView1<'_, f64>,
     change: ArrayView1<'_, f64>,
     curvature_tolerance: f64,
 ) -> Result<(Array2<f64>, bool)> {
+    bfgs_inverse_update_with_record(inverse, step, change, curvature_tolerance, false)
+        .map(|(matrix, record)| (matrix, record.applied))
+}
+
+/// Update a finite symmetric inverse Hessian and explain the decision in a record.
+///
+/// Inputs: a finite symmetric square matrix `inverse` (`H`), a finite `step` (`s`) and gradient change
+/// (`y`) of the same length, a finite nonnegative `curvature_tolerance` (`t`; the solvers use `1e-12`),
+/// and `include_terms`. Output: the next matrix and a [`BfgsInverseUpdateRecord`]. The matrix and the
+/// `applied` flag equal those of [`bfgs_inverse_update`] bit for bit. A skipped update returns a copy
+/// of `H`.
+///
+/// Checks, in this order:
+/// 1. `NoChange`: every entry of `s` or of `y` is zero.
+/// 2. `Nonfinite`: the curvature `s^T y` is not finite.
+/// 3. `Curvature`: `s^T y <= t * (|s| |y|)`, `s^T y <= f64::MIN_POSITIVE`, or `|s| |y|` is not finite.
+/// 4. `Nonfinite`: `y^T H y`, `s / (s^T y)`, or an entry of the updated matrix is not finite.
+///
+/// `curvature` and `curvature_threshold` hold their computed values in every record. With
+/// `include_terms`, the record holds the three terms whenever the update arithmetic ran: for an
+/// applied update and for a `Nonfinite` skip of check 4. The terms of a `Nonfinite` skip can hold
+/// nonfinite entries. Checks 1 to 3 run no update arithmetic, so their terms are `None`, which means
+/// unavailable, not zero.
+///
+/// Errors: `InvalidInput` for an empty or mismatched dimension, a nonfinite input entry, an invalid
+/// tolerance, or a matrix that is not symmetric within `1e-12 + 1e-8 * max(|H_ij|, |H_ji|)`.
+///
+/// Tradeoff: `include_terms = true` stores three `n x n` matrices and costs `O(n^2)` extra work.
+///
+/// Limits: `f64::MIN_POSITIVE` is a native guard. A positive subnormal curvature is `Curvature` here;
+/// DesignOptPy can report it as `nonfinite` after its update arithmetic overflows. An overflowing
+/// curvature is `Nonfinite` in both implementations, before the curvature test: the overflow is an
+/// arithmetic failure, not a curvature verdict. DesignOptPy has the same function name and record fields.
+pub fn bfgs_inverse_update_with_record(
+    inverse: &Array2<f64>,
+    step: ArrayView1<'_, f64>,
+    change: ArrayView1<'_, f64>,
+    curvature_tolerance: f64,
+    include_terms: bool,
+) -> Result<(Array2<f64>, BfgsInverseUpdateRecord)> {
     let n = step.len();
     if n == 0
         || change.len() != n
@@ -850,18 +951,46 @@ pub fn bfgs_inverse_update(
         }
     }
     let scale = stable_norm(&step.to_owned()) * stable_norm(&change.to_owned());
-    if !curvature.is_finite()
-        || !scale.is_finite()
-        || curvature <= curvature_tolerance * scale
+    let mut record = BfgsInverseUpdateRecord {
+        applied: false,
+        skip_reason: None,
+        curvature,
+        curvature_threshold: curvature_tolerance * scale,
+        first_term: None,
+        second_term: None,
+        third_term: None,
+    };
+    let skip = |mut record: BfgsInverseUpdateRecord, reason: BfgsSkipReason| {
+        record.skip_reason = Some(reason);
+        Ok((inverse.clone(), record))
+    };
+    if step.iter().all(|&v| v == 0.0) || change.iter().all(|&v| v == 0.0) {
+        return skip(record, BfgsSkipReason::NoChange);
+    }
+    if !curvature.is_finite() {
+        return skip(record, BfgsSkipReason::Nonfinite);
+    }
+    if !scale.is_finite()
+        || curvature <= record.curvature_threshold
         || curvature <= f64::MIN_POSITIVE
     {
-        return Ok((inverse.clone(), false));
+        return skip(record, BfgsSkipReason::Curvature);
     }
     let product = inverse.dot(&change);
     let yhy = change.dot(&product);
     let u = step.to_owned() / curvature;
+    if include_terms {
+        let coefficient = 1.0 + yhy / curvature;
+        record.first_term = Some(inverse.clone());
+        record.second_term = Some(Array2::from_shape_fn((n, n), |(i, j)| {
+            coefficient * u[i] * step[j]
+        }));
+        record.third_term = Some(Array2::from_shape_fn((n, n), |(i, j)| {
+            u[i] * product[j] + product[i] * u[j]
+        }));
+    }
     if !yhy.is_finite() || u.iter().any(|x| !x.is_finite()) {
-        return Ok((inverse.clone(), false));
+        return skip(record, BfgsSkipReason::Nonfinite);
     }
     let mut updated = inverse.clone();
     for i in 0..n {
@@ -871,7 +1000,7 @@ pub fn bfgs_inverse_update(
         }
     }
     if updated.iter().any(|x| !x.is_finite()) {
-        return Ok((inverse.clone(), false));
+        return skip(record, BfgsSkipReason::Nonfinite);
     }
     for i in 0..n {
         for j in i + 1..n {
@@ -880,7 +1009,8 @@ pub fn bfgs_inverse_update(
             updated[(j, i)] = symmetric;
         }
     }
-    Ok((updated, true))
+    record.applied = true;
+    Ok((updated, record))
 }
 
 /// Explain a Powell-damped direct Broyden-Fletcher-Goldfarb-Shanno (BFGS) update.

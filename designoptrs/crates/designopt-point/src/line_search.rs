@@ -10,9 +10,11 @@ use crate::differentiation::{
 };
 use designopt_core::{DesignOptError, Result};
 use nalgebra::Matrix3;
-use ndarray::{Array1, ArrayView1};
+use ndarray::{Array1, ArrayView1, ArrayView2};
 
+use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::evaluation::{CountedObjective, CountedScalar};
+use crate::merit::{ObjectiveEvaluation, ObjectiveEvaluator};
 use crate::{LineSearchIteration, Objective};
 
 /// Largest magnitude of a valid finite merit in a constrained method.
@@ -21,6 +23,14 @@ use crate::{LineSearchIteration, Objective};
 /// A sample at or above this magnitude is therefore a placeholder, not a measured value.
 /// A placeholder has no curvature, so a golden-section search does not fit a parabola through it.
 pub(crate) const FINITE_MERIT_LIMIT: f64 = 1e100;
+
+/// Finite placeholder of a rejected merit, above `FINITE_MERIT_LIMIT`.
+///
+/// The merit view of a constrained method stores a rejected design (a `+inf` or NaN merit) as this
+/// value. That view clips every finite merit to `FINITE_MERIT_LIMIT`, so the placeholder ranks after
+/// every finite merit, and a search reads it as a placeholder. The `_with_constraints` gradient
+/// methods and the evaluator line searches do not clip their merits, so they keep `+inf` instead.
+pub(crate) const REJECTED_MERIT: f64 = 1e110;
 
 /// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
 ///
@@ -270,6 +280,27 @@ pub struct ScalarLineSearchResult {
     /// Multiplier of the last evaluated line sample, or zero when only the start exists.
     /// This value does not depend on history retention, so a stop decision can read it.
     pub last_trial_step: f64,
+    /// Accepted evaluated trial, independent of history retention.
+    ///
+    /// Golden section: the `QuadraticInterpolation` record of the returned step, also when the search
+    /// reused the stored value of a sampled step. Backtracking: the accepted trial. With retained
+    /// history it equals the last record. `None` when the search rejects its selection, when a
+    /// budget ended it, and for a custom search. DesignOptPy has the same field.
+    pub accepted_trial: Option<LineSearchIteration>,
+    /// Last rejected trial, independent of history retention.
+    ///
+    /// Golden section: the rejected `QuadraticInterpolation` record; a zero-length line gives the start
+    /// record (phase `ZeroLength`, step `0`). Backtracking: the last trial. `None` when the search
+    /// accepts, when a budget ended it, when backtracking evaluated no trial (a zero step limit or a
+    /// direction that is not a descent direction), and for a custom search. A rejected trial of an
+    /// evaluator search holds its merit `+inf`. DesignOptPy has the same field.
+    pub last_rejected_trial: Option<LineSearchIteration>,
+    /// Decomposition record of the accepted design, from the evaluator of
+    /// `golden_section_search_with_evaluator` or `backtracking_search_with_evaluator`.
+    ///
+    /// Its `point` equals the accepted point, and its `objective` is the true finite merit. `None` for
+    /// a rejected search and for every search without an evaluator. DesignOptPy has the same field.
+    pub accepted_evaluation: Option<ObjectiveEvaluation>,
     /// Optional ordered phase and interval records.
     pub history: Vec<LineSearchIteration>,
 }
@@ -295,8 +326,73 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
 /// The final parabola needs three measured samples. Beside a sample of magnitude at least `1e100`, which
 /// a constrained merit uses for a rejected or clipped design, the search takes the best sample instead.
 /// A final step equal to a sampled step reuses that sample, so the search calls the objective once less.
+/// `accepted_trial` and `last_rejected_trial` do not depend on `options.retain_history`.
+/// The objective must return finite values; a nonfinite value is an `Evaluation` error.
 pub fn golden_section_search(
     objective: &mut dyn Objective,
+    starting_point: ArrayView1<'_, f64>,
+    direction: ArrayView1<'_, f64>,
+    maximum_step: f64,
+    bounds: Option<&PointBounds>,
+    options: &GoldenSectionOptions,
+    starting_value: Option<f64>,
+) -> Result<ScalarLineSearchResult> {
+    let mut calls = CountedObjective::new(objective, None);
+    golden_section_standalone(
+        &mut calls,
+        starting_point,
+        direction,
+        maximum_step,
+        bounds,
+        options,
+        starting_value,
+    )
+}
+
+/// Minimize the merit of an objective evaluator along a line and keep the accepted decomposition record.
+///
+/// Inputs and outputs follow `golden_section_search`; `evaluator` replaces the objective. Each search
+/// row is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run for every
+/// trial, also at `penalty_constant == 0`, and the callback rows equal those of the plain evaluator.
+/// An accepted search sets `accepted_evaluation` to the record of its accepted design, also when the
+/// final step reused a stored sample value.
+///
+/// Infinite merits: a `+inf` trial merit (a barrier at or beyond its boundary, a saturated penalty, or
+/// a rejected design) is a valid value. The search keeps it as `+inf`, which ranks after every finite
+/// merit, so the decrease test rejects the trial at any finite merit magnitude. The trial records hold
+/// `+inf`, as in DesignOptPy. The accepted record keeps its true finite merit. Errors: those of
+/// `golden_section_search` and of the evaluator. DesignOptPy `golden_section_search` accepts an
+/// `ObjectiveEvaluator` in place of its objective.
+///
+/// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
+pub fn golden_section_search_with_evaluator(
+    evaluator: &mut ObjectiveEvaluator<'_, '_>,
+    starting_point: ArrayView1<'_, f64>,
+    direction: ArrayView1<'_, f64>,
+    maximum_step: f64,
+    bounds: Option<&PointBounds>,
+    options: &GoldenSectionOptions,
+    starting_value: Option<f64>,
+) -> Result<ScalarLineSearchResult> {
+    search_with_evaluator(evaluator, |calls| {
+        golden_section_standalone(
+            calls,
+            starting_point,
+            direction,
+            maximum_step,
+            bounds,
+            options,
+            starting_value,
+        )
+    })
+}
+
+/// Validate a standalone golden-section request, evaluate the start when needed, and run the search.
+///
+/// Inputs follow `golden_section_search`; `calls` is the unlimited counting boundary of the caller.
+/// Output: the search result with the start call included in `n_evaluations`.
+fn golden_section_standalone(
+    calls: &mut CountedObjective<'_>,
     starting_point: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
     maximum_step: f64,
@@ -311,7 +407,6 @@ pub fn golden_section_search(
     let direction = direction.to_owned();
     let maximum =
         maximum_step.min(bounds.map_or(f64::INFINITY, |b| bounded_maximum(&start, &direction, b)));
-    let mut calls = CountedObjective::new(objective, None);
     let value = match starting_value {
         Some(value) => value,
         None => calls.evaluate(start.view())?.expect("unlimited objective"),
@@ -323,7 +418,7 @@ pub fn golden_section_search(
         bounds,
         snap_faces: false,
     };
-    let mut result = golden_section_counted(&mut calls, &domain, options, value, true)?;
+    let mut result = golden_section_counted(calls, &domain, options, value, true)?;
     result.n_evaluations += usize::from(starting_value.is_none());
     Ok(result)
 }
@@ -335,9 +430,120 @@ pub fn golden_section_search(
 /// by default, or two probes along the line with `line_slope_estimate`.
 /// Start at min(initial_step,maximum_step). Accept threshold equality, including equal stored values.
 /// Return zero on rejection. An accepted rounded endpoint can equal the start; the solver owns that stop decision.
+/// `accepted_trial` and `last_rejected_trial` do not depend on `options.retain_history`.
+/// The objective must return finite values; a nonfinite value is an `Evaluation` error.
 #[allow(clippy::too_many_arguments)]
 pub fn backtracking_search(
     objective: &mut dyn Objective,
+    starting_point: ArrayView1<'_, f64>,
+    direction: ArrayView1<'_, f64>,
+    maximum_step: f64,
+    bounds: Option<&PointBounds>,
+    directional_derivative: Option<f64>,
+    options: &BacktrackingOptions,
+    starting_value: Option<f64>,
+) -> Result<ScalarLineSearchResult> {
+    let mut calls = CountedObjective::new(objective, None);
+    backtracking_standalone(
+        &mut calls,
+        starting_point,
+        direction,
+        maximum_step,
+        bounds,
+        directional_derivative,
+        options,
+        starting_value,
+    )
+}
+
+/// Perform Armijo backtracking on the merit of an objective evaluator and keep the accepted record.
+///
+/// Inputs and outputs follow `backtracking_search`; `evaluator` replaces the objective. Each trial
+/// is one [`ObjectiveEvaluator::evaluate`] call, so the penalty and barrier policies run for every
+/// trial, also at `penalty_constant == 0`. The finite-difference probes of an omitted directional
+/// derivative are evaluator calls too. An accepted search sets `accepted_evaluation` to the record of
+/// its accepted design.
+///
+/// Infinite merits: a `+inf` trial merit stays `+inf` in the records, so the trial fails the Armijo
+/// test at any finite merit magnitude and is rejected. A `+inf` merit at a finite-difference probe,
+/// including the two line probes of `line_slope_estimate`, is an `Evaluation` error, because the
+/// slope is undefined there. Errors: those of `backtracking_search` and of the evaluator. DesignOptPy
+/// `backtracking_search` accepts an `ObjectiveEvaluator` in place of its objective.
+///
+/// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
+#[allow(clippy::too_many_arguments)]
+pub fn backtracking_search_with_evaluator(
+    evaluator: &mut ObjectiveEvaluator<'_, '_>,
+    starting_point: ArrayView1<'_, f64>,
+    direction: ArrayView1<'_, f64>,
+    maximum_step: f64,
+    bounds: Option<&PointBounds>,
+    directional_derivative: Option<f64>,
+    options: &BacktrackingOptions,
+    starting_value: Option<f64>,
+) -> Result<ScalarLineSearchResult> {
+    search_with_evaluator(evaluator, |calls| {
+        backtracking_standalone(
+            calls,
+            starting_point,
+            direction,
+            maximum_step,
+            bounds,
+            directional_derivative,
+            options,
+            starting_value,
+        )
+    })
+}
+
+/// Run one standalone search on the merit of an evaluator and attach the accepted record.
+///
+/// The search runs on an unlimited transformed boundary in the infinite-merit mode of
+/// `CountedObjective::with_infinite_trial_merits`. Each closure call evaluates its rows with
+/// [`ObjectiveEvaluator::evaluate`]. The records of one-row calls (the trials) are kept. After an
+/// accepted search, the latest kept record whose design equals the accepted point, bit for bit,
+/// becomes `accepted_evaluation`. Line points are formed by one deterministic rule, so a reused
+/// sample value has the record of its earlier call.
+fn search_with_evaluator(
+    evaluator: &mut ObjectiveEvaluator<'_, '_>,
+    search: impl FnOnce(&mut CountedObjective<'_>) -> Result<ScalarLineSearchResult>,
+) -> Result<ScalarLineSearchResult> {
+    let row_batches = evaluator.accepts_row_batches();
+    let mut trials: Vec<ObjectiveEvaluation> = Vec::new();
+    let mut result = {
+        let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
+            let (values, records) = evaluator.evaluate(points)?;
+            // A probe batch holds no accepted design, so only one-row calls keep their records.
+            if points.nrows() == 1 {
+                trials.extend(records);
+            }
+            Ok(Some(values))
+        };
+        let mut calls = CountedObjective::transformed(
+            &mut batch,
+            EvaluationLedger::new(EvaluationBudget::default()),
+            None,
+            row_batches,
+        )
+        .with_infinite_trial_merits();
+        search(&mut calls)?
+    };
+    if result.converged {
+        result.accepted_evaluation = trials
+            .into_iter()
+            .rev()
+            .find(|record| record.point == result.point);
+    }
+    Ok(result)
+}
+
+/// Validate a standalone backtracking request, prepare its slope, and run the search.
+///
+/// Inputs follow `backtracking_search`; `calls` is the unlimited counting boundary of the caller.
+/// Output: the search result with the start and the slope probes included in `n_evaluations`.
+#[allow(clippy::too_many_arguments)]
+fn backtracking_standalone(
+    calls: &mut CountedObjective<'_>,
     starting_point: ArrayView1<'_, f64>,
     direction: ArrayView1<'_, f64>,
     maximum_step: f64,
@@ -358,7 +564,6 @@ pub fn backtracking_search(
     let direction = direction.to_owned();
     let maximum =
         maximum_step.min(bounds.map_or(f64::INFINITY, |b| bounded_maximum(&start, &direction, b)));
-    let mut calls = CountedObjective::new(objective, None);
     let value = match starting_value {
         Some(value) => value,
         None => calls.evaluate(start.view())?.expect("unlimited objective"),
@@ -371,7 +576,7 @@ pub fn backtracking_search(
         snap_faces: false,
     };
     let along_line = match directional_derivative {
-        None if options.line_slope_estimate => line_slope(&mut calls, &domain, value)?,
+        None if options.line_slope_estimate => line_slope(calls, &domain, value)?,
         _ => None,
     };
     let derivative = if let Some(derivative) = directional_derivative.or(along_line) {
@@ -383,7 +588,7 @@ pub fn backtracking_search(
         )?;
         // The directional derivative keeps the nominal central stencil with its relative step.
         calculate_gradient(
-            &mut calls,
+            calls,
             &start,
             value,
             &derivative_bounds,
@@ -404,7 +609,7 @@ pub fn backtracking_search(
         ));
     }
     let preparation_calls = calls.counts.objective;
-    let mut result = backtracking_counted(&mut calls, &domain, derivative, options, value, true)?;
+    let mut result = backtracking_counted(calls, &domain, derivative, options, value, true)?;
     result.n_evaluations += preparation_calls;
     Ok(result)
 }
@@ -442,8 +647,12 @@ fn line_slope(
     if near == *domain.start || far == near {
         return Ok(None);
     }
-    let near_value = calls.evaluate(near.view())?.expect("unlimited objective");
-    let far_value = calls.evaluate(far.view())?.expect("unlimited objective");
+    let near_value = calls
+        .evaluate_probe(near.view())?
+        .expect("unlimited objective");
+    let far_value = calls
+        .evaluate_probe(far.view())?
+        .expect("unlimited objective");
     Ok(Some(
         (4.0 * (near_value - value) - (far_value - value)) / (2.0 * step),
     ))
@@ -485,6 +694,10 @@ impl LineDomain<'_> {
 }
 
 /// Validate a custom selection and retain only trusted actual endpoint observations.
+///
+/// Trace records need finite values. On a boundary of a merit run
+/// (`CountedObjective::with_infinite_trial_merits`), a record can also hold `+inf`: the solver
+/// scalar returns that merit at a rejected design, and the search can record it.
 pub(crate) fn custom_search_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
@@ -492,6 +705,7 @@ pub(crate) fn custom_search_counted(
     current_value: f64,
     retain: bool,
 ) -> Result<ScalarLineSearchResult> {
+    let rejected_allowed = calls.allows_infinite_trial_merits();
     let initial_count = calls.counts.objective;
     let mut last: Option<(Array1<f64>, f64)> = None;
     let (selection, exhausted) = {
@@ -522,6 +736,9 @@ pub(crate) fn custom_search_counted(
         budget_exhausted: exhausted,
         n_evaluations: calls.counts.objective - initial_count,
         last_trial_step: 0.0,
+        accepted_trial: None,
+        last_rejected_trial: None,
+        accepted_evaluation: None,
         history: Vec::new(),
     };
     if exhausted {
@@ -546,9 +763,9 @@ pub(crate) fn custom_search_counted(
         if !record.step_size.is_finite()
             || record.point.len() != domain.start.len()
             || record.point.iter().any(|x| !x.is_finite())
-            || record
-                .objective_value
-                .is_some_and(|value| !value.is_finite())
+            || record.objective_value.is_some_and(|value| {
+                !value.is_finite() && !(rejected_allowed && value == f64::INFINITY)
+            })
             || record.working_interval.0.is_nan()
             || record.working_interval.1.is_nan()
             || record.working_interval.0 > record.working_interval.1
@@ -575,7 +792,7 @@ pub(crate) fn custom_search_counted(
     Ok(result)
 }
 
-/// Retain the best evaluated line point independently of optional phase records.
+/// Retain the best evaluated line point and the latest trial independently of optional phase records.
 struct SearchTrace {
     best_step: f64,
     best_value: f64,
@@ -583,10 +800,15 @@ struct SearchTrace {
     n_evaluations: usize,
     history: Vec<LineSearchIteration>,
     retain: bool,
+    /// Latest evaluated or reused trial, kept whatever the retention setting.
+    latest: Option<LineSearchIteration>,
 }
 
 impl SearchTrace {
     /// Initialize known center evidence without invoking the objective.
+    ///
+    /// The start is not a trial. A zero-length line selects the start itself and rejects it, so for
+    /// phase `ZeroLength` the start record becomes the latest trial.
     fn new(domain: &LineDomain<'_>, value: f64, phase: LineSearchPhase, retain: bool) -> Self {
         let mut trace = Self {
             best_step: 0.0,
@@ -595,36 +817,43 @@ impl SearchTrace {
             n_evaluations: 0,
             history: Vec::new(),
             retain,
+            latest: None,
         };
-        let interval = if phase == LineSearchPhase::ZeroLength {
+        let zero_length = phase == LineSearchPhase::ZeroLength;
+        let interval = if zero_length {
             (0.0, 0.0)
         } else {
             (0.0, domain.maximum_step)
         };
-        trace.record(domain, 0.0, Some(value), phase, 0, interval);
+        let start = trace.record(domain.point(0.0), 0.0, Some(value), phase, 0, interval);
+        if zero_length {
+            trace.latest = Some(start);
+        }
         trace
     }
 
-    /// Append an owned sample snapshot when diagnostic retention is enabled.
+    /// Build one sample record and append a copy when diagnostic retention is enabled.
     fn record(
         &mut self,
-        domain: &LineDomain<'_>,
+        point: Array1<f64>,
         step: f64,
         value: Option<f64>,
         phase: LineSearchPhase,
         iteration: usize,
         interval: (f64, f64),
-    ) {
+    ) -> LineSearchIteration {
+        let record = LineSearchIteration {
+            iteration,
+            phase,
+            step_size: step,
+            point,
+            objective_value: value,
+            working_interval: interval,
+        };
         if self.retain {
-            self.history.push(LineSearchIteration {
-                iteration,
-                phase,
-                step_size: step,
-                point: domain.point(step),
-                objective_value: value,
-                working_interval: interval,
-            });
+            self.history.push(record.clone());
         }
+        record
     }
 
     /// Record a step whose value an earlier sample of the same step already gave.
@@ -642,7 +871,15 @@ impl SearchTrace {
         interval: (f64, f64),
     ) {
         self.last_step = step;
-        self.record(domain, step, Some(value), phase, iteration, interval);
+        let record = self.record(
+            domain.point(step),
+            step,
+            Some(value),
+            phase,
+            iteration,
+            interval,
+        );
+        self.latest = Some(record);
     }
 
     /// Evaluate one line sample, count actual work, and update the best evaluated candidate.
@@ -656,7 +893,8 @@ impl SearchTrace {
         iteration: usize,
         interval: (f64, f64),
     ) -> Result<Option<f64>> {
-        let Some(value) = calls.evaluate(domain.point(step).view())? else {
+        let point = domain.point(step);
+        let Some(value) = calls.evaluate(point.view())? else {
             return Ok(None);
         };
         self.n_evaluations += 1;
@@ -665,11 +903,15 @@ impl SearchTrace {
             self.best_value = value;
             self.best_step = step;
         }
-        self.record(domain, step, Some(value), phase, iteration, interval);
+        let record = self.record(point, step, Some(value), phase, iteration, interval);
+        self.latest = Some(record);
         Ok(Some(value))
     }
 
     /// Return a selected or best evaluated point with independent budget and completion flags.
+    ///
+    /// The latest trial becomes `accepted_trial` of a converged search and `last_rejected_trial`
+    /// otherwise. A budget-ended search reports neither.
     fn finish(
         self,
         domain: &LineDomain<'_>,
@@ -678,6 +920,11 @@ impl SearchTrace {
         budget_exhausted: bool,
     ) -> ScalarLineSearchResult {
         let (step, value) = selected.unwrap_or((self.best_step, Some(self.best_value)));
+        let (accepted_trial, last_rejected_trial) = match (budget_exhausted, converged) {
+            (true, _) => (None, None),
+            (false, true) => (self.latest, None),
+            (false, false) => (None, self.latest),
+        };
         ScalarLineSearchResult {
             step_size: step,
             point: domain.point(step),
@@ -689,6 +936,9 @@ impl SearchTrace {
             budget_exhausted,
             n_evaluations: self.n_evaluations,
             last_trial_step: self.last_step,
+            accepted_trial,
+            last_rejected_trial,
+            accepted_evaluation: None,
             history: self.history,
         }
     }

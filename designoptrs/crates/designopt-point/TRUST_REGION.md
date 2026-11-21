@@ -90,12 +90,18 @@ History spacing and any supplied cap must be positive.
 
 ## Result evidence and limits
 
-`TrustRegionResult` stores retained and initial points/scalars, status, success, box feasibility,
-attempted trials, counts, optional stable stationarity norm, final radius, elapsed seconds, and history.
-`feasible` refers to observed inclusive-bound feasibility. It is `None` before any permitted observation.
+`TrustRegionResult` stores retained and initial points/scalars, status, success, feasibility,
+attempted trials, counts, optional stable stationarity norm, final radius, `constraint_violation`, elapsed seconds, and history.
+For `trust_region`, `feasible` refers to observed inclusive-bound feasibility. It is `None` before any permitted observation.
 `solver_status` preserves the solver reason before later shared qualification.
 `Converged` requires verified stable projected-gradient stationarity.
-No result certifies a global minimum or general constraint feasibility.
+`trust_region` certifies no general constraint feasibility, and no result certifies a global minimum.
+
+`trust_region_with_constraints` minimizes the merit of an `EvaluationOptions` policy over the residuals of its
+`NonlinearConstraints`. Each merit row costs one objective and one constraint row; `max_evaluations` caps their sum.
+A `+inf` trial merit is a rejected trial, so the radius contracts. A `+inf` probe merit is an `Evaluation` error.
+The final qualification follows `gradient_method_with_constraints` (see `GRADIENT_METHODS.md`): a merit minimum at an
+infeasible design reports `Infeasible`, and `constraint_violation` reports its largest raw excess.
 
 Records include both the proposed `trial_point` and retained `point`.
 They keep trial scalar, actual and predicted reduction, ratio, acceptance decision, old and new radii,

@@ -33,6 +33,28 @@ DesignOptPy passes the same state to its `convergence_function`.
 The progress callback observes a completed search and can request `Stopped`.
 This callback runs before the next endpoint derivative check, independently of history retention.
 
+The plain entry points check the box only. `gradient_method_with_constraints` adds nonlinear constraints:
+
+```rust,ignore
+gradient_method_with_constraints(method, objective, initial_view, bounds, constraints,
+    &options, &evaluation, callbacks, hooks)
+```
+
+`constraints` is `&mut NonlinearConstraints`, and `evaluation` is the `EvaluationOptions` merit policy
+(DesignOptPy `LocalOptions.evaluation`). The method minimizes the merit; see the README section "Merit evaluation".
+`GradientMethodHooks` holds the modified-Newton Hessian, the conjugacy coefficient, and a custom line search.
+A hook that does not belong to `method` is an input error. Supplied derivatives describe the merit.
+`limited_memory_bfgs_with_constraints` and `trust_region::trust_region_with_constraints` are the family entry points.
+Every merit row costs one objective row and one constraint row; `max_evaluations` caps their sum.
+A `+inf` trial merit (a barrier outside its interior) is a rejected trial; its record keeps `+inf`.
+`+inf` ranks after every finite merit, so the trial fails acceptance at any finite merit magnitude.
+A custom line search or derivative callback that evaluates the solver scalar receives `+inf` there.
+A `+inf` merit at a finite-difference probe is an `Evaluation` error.
+The final qualification reads the residuals of the returned design: a fresh query without a cap,
+or the agreeing residuals observed with its merit rows under a cap. A merit minimum at an infeasible
+design reports `Infeasible`. `constraint_violation` is the largest raw excess of that evidence;
+the plain entry points report `Some(0.0)` for a design in the box.
+
 ## Defining direction calculations
 
 Steepest descent starts with `d = -g`.
@@ -78,6 +100,7 @@ and its value needs no second call. Custom searches keep clipped trials without 
 
 `LocalOptions` defaults to 100 completed searches, unlimited objective rows, and no direction normalization.
 Objective and gradient tolerances both default to `1e-6`. Dense inverse curvature tolerance defaults to `1e-12`.
+`objective_relative_tolerance` defaults to `0.0`, which keeps the absolute objective-change rule.
 The curvature tolerance accepts every finite nonnegative value, including values above one.
 
 `gradient_step`, `hessian_step`, and `typical_x` are `CoordinateControl` values.
@@ -144,6 +167,17 @@ The record has `skipped`, `damping`, `curvature`, and `model_curvature`.
 If `s^T y < 0.2 s^T B s`, Powell damping mixes y with B*s to retain positive model curvature.
 Zero steps or nonpositive model curvature leave B unchanged.
 Nonfinite update arithmetic returns a numerical error.
+
+`differentiation::bfgs_inverse_update_with_record(H,s,y,curvature_tolerance,include_terms)` returns the inverse
+update of `bfgs_inverse_update`, bit for bit, with a `BfgsInverseUpdateRecord`.
+The record has `applied`, `skip_reason`, `curvature` (`s^T y`), and `curvature_threshold` (`curvature_tolerance*|s|*|y|`).
+`BfgsSkipReason` is checked in this order: `NoChange` (`s` or `y` is zero), `Nonfinite` (`s^T y` overflows),
+`Curvature` (`s^T y` not above the threshold or `f64::MIN_POSITIVE`), and `Nonfinite` (update arithmetic overflows).
+Its names are `no-change`, `curvature`, and `nonfinite`, as in DesignOptPy.
+With `include_terms`, the record keeps `first_term = H`, `second_term = c*u*s^T`, and `third_term = u*p^T + p*u^T`,
+with `u = s/(s^T y)`, `p = H*y`, and `c = 1 + y^T p/(s^T y)`. The update is `first - third + second`, then symmetrized.
+The terms are `None` when not requested or when a skip came before the update arithmetic.
+They cost three `n x n` matrices. Quasi-Newton keeps calling `bfgs_inverse_update`.
 `is_negligible_step` compares each displacement with ten spacings of that coordinate's reference scale.
 It returns the decision, Euclidean norm, and a tolerance vector.
 
@@ -170,6 +204,20 @@ It accepts `f(x+t*d) <= f(x) + fraction*t*dot(g,d)`, including equality.
 The scalar slope refers to the proposed direction, including when coordinate addition rounds.
 Repeated rounded trial points are actual callbacks.
 
+`accepted_trial` and `last_rejected_trial` do not depend on `retain_history`; the switch changes only `history`.
+Golden section reports its quadratic-interpolation record: accepted, or rejected. A reused sample value keeps that record.
+A zero-length golden line reports its start record, at step zero, as the last rejected trial.
+Backtracking reports its last trial. With a zero step limit or a direction that is not a descent direction, it
+evaluates no trial and reports neither. A budget-ended search and a custom search report neither.
+`n_evaluations` counts the objective calls of a standalone search, including its start and slope probes.
+
+`golden_section_search_with_evaluator` and `backtracking_search_with_evaluator` take an `ObjectiveEvaluator`
+in place of the objective. Each row is one `ObjectiveEvaluator::evaluate` call, so the policies run for every trial.
+An accepted search sets `accepted_evaluation` to the decomposition record of its accepted design.
+A `+inf` trial merit is valid: the search keeps `+inf` in its records and rejects the trial at any finite merit magnitude.
+A `+inf` merit at a finite-difference probe, including the `line_slope_estimate` probes, is an `Evaluation` error.
+The plain searches keep their rule that every objective value is finite.
+
 Each `_with_line_search` function adds a mutable `LineSearch` as its final argument.
 The callback returns a finite multiplier inside `[0, maximum_step]` and an acceptance flag.
 A false flag rejects the selection and records zero actual step.
@@ -184,6 +232,15 @@ Interior components keep their full gradient units, even inside narrow intervals
 The success threshold is `gradient_tolerance * max(1, initial_projected_norm)`.
 Only verified stationarity returns `Converged`.
 A small objective change with a nonstationary final gradient returns `Stalled`.
+
+The default objective-change rule is `objective_change_within_tolerance(f_(k-1), f_k, objective_tolerance,
+objective_relative_tolerance)`. It passes when
+`|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`.
+A NaN or infinite value never passes. With the zero relative default, the rule is the plain absolute test, bit for bit.
+A positive relative tolerance evaluates the test divided by `max(|f_k|, |f_(k-1)|)`, so it stays finite near `f64::MAX`.
+With `objective_tolerance = 0` and a positive relative tolerance, a positive rescaling of the objective
+does not change the decision. A `GradientCallbacks::convergence` callback replaces the rule. Its `ConvergenceState`
+carries the absolute `objective_tolerance` as `tolerance`, and not `objective_relative_tolerance`.
 A rejected search returns `NoFeasibleStep`.
 An accepted step with unchanged stored coordinates returns `NoRepresentableProgress`.
 
