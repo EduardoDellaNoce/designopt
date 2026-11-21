@@ -6,6 +6,7 @@ use super::evaluators::Evaluator;
 use super::regions::{geometry_options, measure_options, sampling_options};
 use super::regions::{region_values, regions_value};
 use super::shared::*;
+use super::sso::HostSampler;
 use crate::ops::evidence::{array_value, to_value, to_value_replacing};
 use crate::*;
 use designopt_regions::{
@@ -13,7 +14,7 @@ use designopt_regions::{
 };
 use designopt_sso::component_strategies::*;
 use designopt_sso::components::*;
-use designopt_sso::{BoxOrdering, RandomProvenance};
+use designopt_sso::{BoxOrdering, BoxSampler, RandomProvenance};
 use designopt_sso::{
     GrowthAdaptation, LeannessPolicy, RequirementSpace, TrimmingOrderMode, TrimmingPasses,
 };
@@ -632,21 +633,25 @@ fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             true,
         )?,
     };
-    to_value(&sample_individual_feasible_with(
+    let mut sampler = HostSampler::optional(args.optional("sampler"), context)?;
+    let result = sample_individual_feasible_with(
         &regions,
         &layout,
         args.usize("count")?,
         &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
         &sampling_options(args.optional("options"))?,
         &individual,
-        None,
-    )?)
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    context.failure_latch.check()?;
+    to_value(&result?)
 }
 /// Draw full designs from the product of the component proposals and keep rows that every region accepts.
 fn sample_joint(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let regions = prepared_regions(args.required("regions")?, context)?;
     let layout = layout(args.required("layout")?)?;
-    to_value(&sample_all_feasible_with(
+    let mut sampler = HostSampler::optional(args.optional("sampler"), context)?;
+    let result = sample_all_feasible_with(
         &regions,
         &layout,
         args.usize("count")?,
@@ -655,8 +660,10 @@ fn sample_joint(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         &JointSamplingOptions {
             sample_design_space: default(args, "sample_design_space", false)?,
         },
-        None,
-    )?)
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    context.failure_latch.check()?;
+    to_value(&result?)
 }
 /// Assemble auxiliary boundary-evidence rows through native simple or advanced complement sampling.
 fn shapes(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -991,7 +998,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "sample_individual_feasible",
                 family: "sso_regions",
-                doc: "Draw region-feasible full designs and preserve partial output plus actual local work. options are the region sampling options (maximum_evaluations, maximum_batches, maximum_refill_batch_size, adaptive_batch_size, maximum_padding, retain_history). sample_design_space (default false) proposes from the declared domain instead of the region envelopes; maximum_evaluations_per_component (None: no cap) caps the membership rows of one component; require_complete_component_partition (default true) rejects a partial layout.",
+                doc: "Draw region-feasible full designs and preserve partial output plus actual local work. options are the region sampling options (maximum_evaluations, maximum_batches, maximum_refill_batch_size, adaptive_batch_size, maximum_padding, retain_history). sample_design_space (default false) proposes from the declared domain instead of the region envelopes; maximum_evaluations_per_component (None: no cap) caps the membership rows of one component; require_complete_component_partition (default true) rejects a partial layout. sampler (default None: uniform proposals) is a host base sampler [box, count, seed] -> (count, box width) real matrix that draws every proposal and padding filler of a component in its proposal box; native code rejects rows with another shape, nonfinite values, or rows outside the box. Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives uniform samples.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
@@ -1001,13 +1008,14 @@ pub(super) fn register(registry: &mut Registry) {
                     k("sample_design_space", Bool, "false"),
                     k("maximum_evaluations_per_component", Optional(&UInt), "None"),
                     k("require_complete_component_partition", Bool, "true"),
+                    k("sampler", Optional(&Callback), "None"),
                 ],
                 run: sample,
             },
             Operation {
                 name: "sample_all_feasible",
                 family: "sso_regions",
-                doc: "Draw full designs from the product of the component proposals and keep the rows that every region accepts, with complete-design rejection and refills of at most maximum_refill_batch_size rows. One unit of work is one component membership test. Needs a complete layout. sample_design_space (default false) proposes from the declared domain. A partial sample reports its termination.",
+                doc: "Draw full designs from the product of the component proposals and keep the rows that every region accepts, with complete-design rejection and refills of at most maximum_refill_batch_size rows. One unit of work is one component membership test. Needs a complete layout. sample_design_space (default false) proposes from the declared domain. A partial sample reports its termination. sampler (default None: uniform proposals) is a host base sampler [box, count, seed] -> (count, dimension) real matrix that draws the complete proposal designs in the combined proposal box; native code rejects rows with another shape, nonfinite values, or rows outside the box.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
@@ -1015,6 +1023,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("options", Optional(&Record), "None"),
                     k("seed", UInt, "0"),
                     k("sample_design_space", Bool, "false"),
+                    k("sampler", Optional(&Callback), "None"),
                 ],
                 run: sample_joint,
             },

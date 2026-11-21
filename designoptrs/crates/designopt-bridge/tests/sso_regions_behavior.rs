@@ -1066,3 +1066,100 @@ fn host_metaheuristic_asks_assignment_costs_through_the_scope_service() {
         "metaheuristic needs assignment_search custom"
     );
 }
+
+/// Host base sampler that fills every requested row with one value and counts its calls.
+struct ConstantSampler {
+    value: f64,
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for ConstantSampler {
+    /// Reply to `[box, count, seed]` with a `(count, box width)` matrix of one constant value.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let width = values[0]
+            .as_object()
+            .and_then(|object| object.with::<DesignBox, _>(|bounds| Ok(bounds.dimension())))
+            .map_err(|error| HostFailure::new(error.message))?;
+        let count = values[1]
+            .as_usize()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Value::real_array(vec![count, width], vec![self.value; count * width])
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Run one component feasible sampler on the unit interval with a constant host base sampler.
+fn constant_component_samples(
+    operation: &str,
+    value: f64,
+) -> (designopt_bridge::BridgeResult<Value>, usize) {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("native region")
+        .value;
+    let layout = Value::Object(
+        registry
+            .new_object(
+                "ComponentLayout",
+                &arguments(
+                    vec![
+                        Value::List(vec![Value::List(vec![Value::UInt(0)])]),
+                        Value::UInt(1),
+                    ],
+                    vec![],
+                ),
+            )
+            .expect("layout")
+            .object,
+    );
+    let calls = Rc::new(Cell::new(0));
+    let sampler = Value::Callback(CallbackCell::new(ConstantSampler {
+        value,
+        calls: Rc::clone(&calls),
+    }));
+    let result = registry
+        .call(
+            operation,
+            &arguments(
+                vec![Value::List(vec![region]), layout, Value::UInt(3)],
+                vec![("sampler", sampler)],
+            ),
+        )
+        .map(|output| output.value);
+    (result, calls.get())
+}
+
+/// A host base sampler draws the proposals of both component feasible samplers, and native code still
+/// rejects rows outside the proposal box.
+///
+/// Regression: C, C++, and Julia callers cannot replace the uniform proposals of
+/// `sample_individual_feasible` and `sample_all_feasible`, or a sampler row outside the box passes.
+#[test]
+fn component_feasible_samplers_draw_proposals_from_a_host_sampler() {
+    for operation in ["sample_individual_feasible", "sample_all_feasible"] {
+        let (result, calls) = constant_component_samples(operation, 0.25);
+        let result = result.expect("host proposals");
+        assert!(calls > 0, "{operation}");
+        let (shape, data) = field(&result, "samples").as_real_array().expect("rows");
+        assert_eq!(shape, &[3, 1], "{operation}");
+        assert!(data.iter().all(|value| *value == 0.25), "{operation}");
+
+        let (result, _) = constant_component_samples(operation, 2.0);
+        let error = result.expect_err("rows outside the box");
+        assert_eq!(error.kind, ErrorKind::InvalidInput, "{operation}");
+        assert!(
+            error
+                .message
+                .contains("sampler samples must lie within the proposal box"),
+            "{operation}: {}",
+            error.message
+        );
+    }
+}

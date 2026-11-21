@@ -14,6 +14,12 @@ These entries complete the exposure of the first parity wave. Results of existin
   `custom`; with another explicit search the call fails with `metaheuristic needs assignment_search custom`, and
   `custom` without one fails with `assignment_search custom needs a metaheuristic`. The result reports
   `selected_assignment` as an `AssignmentScheme` object.
+- sso_regions family: `sample_individual_feasible` and `sample_all_feasible` take `sampler` (host callback, default
+  None: uniform proposals). It uses the base-sampler protocol of `optimize_box`: `[box, count, seed] -> (count, box
+  width)` real matrix. It draws every proposal (and every padding filler of the individual sampler) in the proposal
+  box. Native code rejects another shape or nonfinite rows (`sampler must return finite samples with the requested
+  shape`) and rows outside the box (`sampler samples must lie within the proposal box`). Rejection keeps the sampler
+  distribution restricted to the regions, so only a uniform sampler gives uniform samples.
 
 ### Native options, records, and operations of the first parity wave
 

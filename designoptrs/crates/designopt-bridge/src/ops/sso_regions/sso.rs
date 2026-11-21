@@ -281,9 +281,35 @@ pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value
     Ok(value)
 }
 /// Supply custom samples using an independent seed drawn from the optimizer's explicit generator.
-struct HostSampler {
+///
+/// The host callback receives `[box, count, seed]`: the proposal box, the positive row count, and a
+/// `u64` seed that the native generator draws for this call. It returns a `(count, dimension)` real
+/// matrix. Native code checks the shape, finiteness, and box membership of the rows. The box run,
+/// the component runs, and the component feasible samplers share this protocol.
+pub(super) struct HostSampler {
     callback: CallbackRef,
     slot: LatchSlot,
+}
+impl HostSampler {
+    /// Read an optional host sampler callback and attach it to the operation latch.
+    ///
+    /// Input: the omitted, None, or callback argument and the operation context. Output: `None`
+    /// for an omitted or None argument, else the adapter; a non-callback value is a type error.
+    pub(super) fn optional(
+        value: Option<&Value>,
+        context: &CallContext,
+    ) -> BridgeResult<Option<Self>> {
+        value
+            .map(|value| {
+                let slot = LatchSlot::default();
+                slot.activate(context);
+                Ok(Self {
+                    callback: value.as_callback()?.clone(),
+                    slot,
+                })
+            })
+            .transpose()
+    }
 }
 impl BoxSampler for HostSampler {
     /// Copy bounds, count, and native-derived u64 seed. Native code validates returned rows and containment.
