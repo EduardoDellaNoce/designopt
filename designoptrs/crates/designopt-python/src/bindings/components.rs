@@ -1124,6 +1124,10 @@ fn base_sampler<'a, 'py>(
 /// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler of the complete
 /// proposal designs in the combined proposal box; it returns `(count, dimension)` finite rows inside that box.
 #[pyfunction(name = "sample_all_feasible", signature = (regions, layout, count, *, options=None, sample_design_space=false, seed=0, sampler=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn py_sample_all_feasible(
     py: Python<'_>,
     regions: &Bound<'_, PyAny>,
