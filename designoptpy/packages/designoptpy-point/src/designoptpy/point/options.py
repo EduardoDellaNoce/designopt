@@ -165,7 +165,8 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     The options set separate recovery work limits, randomness, and optional callback row limits.
     Recovery is opt-in: ``solve`` runs it only when it receives this record
     (``feasible_start=None`` is the default). The recovery phase minimizes positive
-    nonlinear inequality residuals plus squared nonlinear equality residuals. It keeps the bounds,
+    nonlinear inequality residuals plus ``equality_residual_weight`` times the squared nonlinear
+    equality residuals. It keeps the bounds,
     the linear constraints, and the integer variables as hard requirements. This is the standard
     phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
     so the objective measures only the nonlinear part. The main solver continues from the
@@ -212,6 +213,23 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         CONVERGED in ``feasibility_result``, so a stall can pass as convergence in that record.
         Under a recovery or workflow budget, the saved rows stay available, so a budget stop can
         occur later. Integer recovery does not use this field.
+    equality_residual_weight : float
+        Weight ``w`` of the squared equality term in the recovery objective
+        ``sum(max(c, 0)) + w * sum(h**2)`` (see :func:`nonlinear_constraint_violation`);
+        default 1. A finite positive real number. The weight changes only the objective of the
+        start preparation, not the constraints of the main solver. A larger weight moves a
+        compromise start of incompatible constraints toward the equalities. Zero is rejected,
+        because recovery could then stop at an equality-violating design whose measure is zero.
+
+    Raises
+    ------
+    TypeError
+        A count is not an integer, ``integer_polish`` is not a boolean, ``rng`` is of the wrong
+        kind, ``evaluation_budget`` is not an ``EvaluationBudget`` or None, ``stationarity`` is
+        not a ``StationarityOptions``, or ``equality_residual_weight`` is not a real scalar.
+    ValueError
+        A count is below its minimum, an integer seed is negative, or
+        ``equality_residual_weight`` is not finite and positive.
     """
 
     continuous_max_iterations: int = 200
@@ -221,14 +239,15 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     rng: Generator | int | None = None
     evaluation_budget: EvaluationBudget | None = None
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    equality_residual_weight: float = 1.0
 
     def __post_init__(self) -> None:
-        """Validate recovery counts, random generator, and independent callback budget.
+        """Validate recovery counts, random generator, callback budget, and equality weight.
 
         The method requires discrete work limits before model evaluation.
         It validates the random generator control; None remains allowed for it and for the
         callback budget. Recovery uses its own settings while the enclosing workflow can impose a
-        total row cap.
+        total row cap. The equality weight must be finite and positive.
 
         The method has no explicit inputs. It reads the initialized fields documented on
         :class:`FeasibleStartOptions`.
@@ -238,7 +257,15 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         None
             The method validates and initializes this FeasibleStartOptions instance in place. It
             returns no value.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A field is outside its documented domain (see the class ``Raises`` section).
         """
+        _normalize_real_fields(self)
+        if not np.isfinite(self.equality_residual_weight) or self.equality_residual_weight <= 0.0:
+            raise ValueError("equality_residual_weight must be finite and positive.")
         # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
         for name, minimum in (
             ("continuous_max_iterations", 0),
@@ -667,6 +694,20 @@ class PopulationOptions(ImmutableArrayRecord):
         draw, no design, and no status. Tradeoff: policy work and memory grow with the
         evaluated rows, and a policy error (for example a penalty that returns NaN) now stops
         the run also with ``penalty_constant=0``.
+    objective_threshold : float
+        Objective target of differential evolution, particle swarm, and the genetic algorithm;
+        default ``-inf`` (disabled). A real number or ``+inf``; NaN raises ValueError. The run
+        stops with status OBJECTIVE_THRESHOLD when the best member (the incumbent of the run) is
+        feasible and its merit is finite and at most this value. Feasible means zero
+        tolerance-adjusted constraint excess, ``violation(None) == 0``, in both selection modes:
+        under ``"scalar-merit"`` the selection ignores the excess, but the test still requires a
+        feasible member. The merit is the evaluator scalar of ``evaluation``, so the threshold has
+        the units of that scalar. ``+inf`` accepts the first feasible best member with a finite
+        merit. The test runs after the initial population (unless the domain is fixed; then
+        ``n_iterations`` is 0) and after each completed generation, after ``stop_callback`` and
+        before the convergence test. The final check of the accounting boundary decides
+        ``feasible`` and ``success``; a failed check keeps the status. The mapped workflows
+        recheck the threshold against the fresh final observation in noisy mode.
     """
 
     history_limit: int | None = None
@@ -681,6 +722,7 @@ class PopulationOptions(ImmutableArrayRecord):
     reuse_evaluated_designs: bool = False
     skip_infeasible_objectives: bool = False
     retain_evaluations: bool = False
+    objective_threshold: float = -np.inf
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -706,6 +748,8 @@ class PopulationOptions(ImmutableArrayRecord):
         validate_integer(self.population_size, "population_size", minimum=1)
         if self.population_tolerance < 0.0 or not np.isfinite(self.population_tolerance):
             raise ValueError("population_tolerance must be finite and nonnegative.")
+        if np.isnan(self.objective_threshold):
+            raise ValueError("objective_threshold must not be NaN.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
         _validate_constraint_selection(self.constraint_selection, self.evaluation)

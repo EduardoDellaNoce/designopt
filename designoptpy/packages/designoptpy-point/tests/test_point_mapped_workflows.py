@@ -961,6 +961,136 @@ def test_raw_rejection_cannot_be_hidden_by_custom_mappers() -> None:
     assert any(np.any(np.isposinf(record.physical_feasibility)) for record in result.evaluations)
 
 
+class _ThreeVariableMapping:
+    """Map ``(x0, x1, x2)`` to one performance and two physical measures, and count calls.
+
+    The performance is ``(x0 - 1)**2 + (x2 - 2)**2``. The physical measures are
+    ``x0 + x2 - 2`` and ``x0 - 0.5``. ``calls`` counts the response calls.
+    """
+
+    def __init__(self) -> None:
+        """Start with zero counted calls.
+
+        Returns
+        -------
+        None
+            The constructor sets ``calls`` to zero.
+        """
+        self.calls = 0
+
+    def response(self, designs: FloatArray) -> MappingResult:
+        """Return the measures of full design rows.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Full design rows, shape (n_samples, 3).
+
+        Returns
+        -------
+        MappingResult
+            Performance, shape (n_samples, 1), and physical measures, shape (n_samples, 2).
+        """
+        self.calls += 1
+        performance = (designs[:, [0]] - 1.0) ** 2 + (designs[:, [2]] - 2.0) ** 2
+        physical = np.column_stack((designs[:, 0] + designs[:, 2] - 2.0, designs[:, 0] - 0.5))
+        return MappingResult(performance, physical)
+
+
+def test_combined_constraint_mapper_matches_separate_mappers() -> None:
+    """One combined constraint mapper gives the result of the two separate mappers.
+
+    Regression: the combined form maps residuals differently or costs extra model rows.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    With ``x1`` fixed at 0.5, the problem minimizes ``(x0 - 1)**2 + (x2 - 2)**2`` subject to
+    ``x0 + x2 - 2 <= 0`` and ``x0 - 0.5 = 0``. The equality gives ``x0 = 0.5``, and the active
+    inequality then gives ``x2 = 1.5``, objective ``0.25 + 0.25 = 0.5``. Both forms give the
+    solver the same residuals, so SLSQP follows the same path with the same model rows.
+    """
+    separate_mapping = _ThreeVariableMapping()
+    separate = optimize_quantities_of_interest(
+        separate_mapping,
+        [0.0, 0.5, 0.0],
+        [-5.0, -5.0],
+        [5.0, 5.0],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: physical[:, :1],
+        equality=lambda performance, physical: physical[:, 1:],
+        fixed_variables=[False, True, False],
+    )
+    combined_mapping = _ThreeVariableMapping()
+    combined = optimize_quantities_of_interest(
+        combined_mapping,
+        [0.0, 0.5, 0.0],
+        [-5.0, -5.0],
+        [5.0, 5.0],
+        lambda performance, physical: performance[:, 0],
+        combined=lambda performance, physical: (physical[:, :1], physical[:, 1:]),
+        fixed_variables=[False, True, False],
+    )
+    assert_allclose(separate.design, [0.5, 0.5, 1.5], atol=1e-5)
+    assert separate.objective == pytest.approx(0.5, abs=1e-6)
+    np.testing.assert_array_equal(combined.design, separate.design)
+    assert combined.objective == separate.objective
+    assert combined.optimization.status is separate.optimization.status
+    assert combined.number_of_evaluations == separate.number_of_evaluations
+    assert combined_mapping.calls == separate_mapping.calls
+
+
+def test_combined_and_separate_constraint_mappers_cannot_be_mixed() -> None:
+    """A combined constraint mapper next to a separate one fails before any model call.
+
+    Regression: a separate mapper is silently ignored, or the error comes after model work.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Both entry points share the check, so the scalar and the Pareto workflow raise the same
+    error, and the mapping counts zero calls.
+    """
+    mapping = _ThreeVariableMapping()
+    message = (
+        r"^combined constraint mappers cannot be mixed with separate inequality or equality "
+        r"mappers\.$"
+    )
+    with pytest.raises(ValueError, match=message):
+        optimize_quantities_of_interest(
+            mapping,
+            [0.0, 0.5, 0.0],
+            [-5.0, -5.0, -5.0],
+            [5.0, 5.0, 5.0],
+            lambda performance, physical: performance[:, 0],
+            inequality=lambda performance, physical: physical[:, :1],
+            combined=lambda performance, physical: (physical[:, :1], None),
+        )
+    with pytest.raises(ValueError, match=message):
+        optimize_quantities_of_interest_pareto(
+            mapping,
+            [0.0, 0.5, 0.0],
+            [-5.0, -5.0, -5.0],
+            [5.0, 5.0, 5.0],
+            lambda performance, physical: np.column_stack((performance[:, 0], physical[:, 0])),
+            equality=lambda performance, physical: physical[:, 1:],
+            combined=lambda performance, physical: (None, physical[:, 1:]),
+        )
+    assert mapping.calls == 0
+
+
 def test_unknown_constraint_width_supports_an_initial_empty_usable_batch() -> None:
     """An empty vectorized constraint result declares its columns before all-invalid sampling.
 

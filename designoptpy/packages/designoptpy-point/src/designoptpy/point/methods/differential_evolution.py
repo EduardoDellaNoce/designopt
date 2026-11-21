@@ -99,6 +99,7 @@ from designoptpy.point.methods.population import (
     _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
+    _objective_threshold_reached,
     _population_has_converged,
     _population_result,
     _ranks_before,
@@ -358,8 +359,9 @@ def differential_evolution(
         Best design/objective, initial and final populations/objectives,
         termination status, evaluation counts, and differential-evolution
         generation history. ``status`` follows the result signals of
-        :mod:`designoptpy.point.methods.population`: CONVERGED, the only success, requires the
-        convergence test and a feasible returned design. When ``problem.evaluation_budget``
+        :mod:`designoptpy.point.methods.population`: CONVERGED requires the convergence test
+        and a feasible returned design; OBJECTIVE_THRESHOLD (``objective_threshold``) gives
+        success with a feasible returned design. When ``problem.evaluation_budget``
         denies a trial batch, the run
         stops with status MAX_EVALUATIONS and keeps the last evaluated population; the denied
         generation has no record. A denied initial population returns the first planned row
@@ -394,9 +396,9 @@ def differential_evolution(
     store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, excess, records = _values_and_excess(evaluator, population, options)
+            values, excess, violation, records = _values_and_excess(evaluator, population, options)
         else:
-            values, excess, _, _, records = store.evaluate(evaluator, population, 0)
+            values, excess, violation, _, _, records = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
@@ -416,6 +418,11 @@ def differential_evolution(
     )
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     generations = options.max_iterations if fixed_status is None else 0
+    if fixed_status is None and _objective_threshold_reached(
+        best_objective_value, float(violation[best_index]), options
+    ):
+        # A feasible initial best member already reaches the threshold: no generation runs.
+        status, generations = OptimizationStatus.OBJECTIVE_THRESHOLD, 0
     # Declare the extents as int; ndarray.shape is typed as a tuple of Any.
     size: int
     dimension: int
@@ -451,6 +458,7 @@ def differential_evolution(
         is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
         trial_excess = excess.copy()
+        trial_violation = violation.copy()
         # A trial equal to its target also keeps its target's record.
         trial_records = None if records is None else list(records)
         # Store diagnostics: a trial equal to its target requests no observation.
@@ -459,13 +467,17 @@ def differential_evolution(
         if np.any(is_new):
             try:
                 if store is None:
-                    trial_values[is_new], trial_excess[is_new], new_records = _values_and_excess(
-                        evaluator, trials[is_new], options
-                    )
+                    (
+                        trial_values[is_new],
+                        trial_excess[is_new],
+                        trial_violation[is_new],
+                        new_records,
+                    ) = _values_and_excess(evaluator, trials[is_new], options)
                 else:
                     (
                         trial_values[is_new],
                         trial_excess[is_new],
+                        trial_violation[is_new],
                         reused[is_new],
                         origins[is_new],
                         new_records,
@@ -483,6 +495,7 @@ def differential_evolution(
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]
         excess[accepted] = trial_excess[accepted]
+        violation[accepted] = trial_violation[accepted]
         if records is not None and trial_records is not None:
             for target in np.flatnonzero(accepted):
                 records[target] = trial_records[target]
@@ -514,6 +527,11 @@ def differential_evolution(
         _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
+            break
+        if _objective_threshold_reached(
+            best_objective_value, float(violation[best_index]), options
+        ):
+            status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
         if _population_has_converged(
             values,

@@ -10,7 +10,7 @@ custom specification whose module nothing has imported yet. Explicit problem fam
 passing scalar objectives to residual or Pareto solver rules. A bundled solver receives the problem
 and its options record. A custom solver receives the problem and, when supplied, the options value.
 Optional workflow policies add evaluation logging, feasible-start recovery, best-feasible selection,
-or a refinement phase around a named solver.
+a refinement phase, a returned-design tolerance, or a constraint back-off around a named solver.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 """
@@ -29,7 +29,7 @@ from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.options import FeasibleStartOptions
-from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 # Each bundled solver validates its own options class. A custom solver can accept a
@@ -353,6 +353,9 @@ def solve(
     reuse_history_residuals: bool = True,
     refinement: str | SolverSpec | None = None,
     refinement_options: SolverOptions | None = None,
+    return_constraint_tolerance: float | None = None,
+    constraint_backoff: float = 0.0,
+    backoff_tolerance: float | None = None,
 ) -> SolverResult:
     """Solve a problem through a common interface that selects the requested solver.
 
@@ -368,7 +371,7 @@ def solve(
     another parameter list needs a small adapter: a closure or a ``functools.partial`` object
     that receives the problem and calls the solver.
 
-    Four workflow options add a policy around a named scalar or Pareto solver. The solver itself
+    Six workflow options add a policy around a named scalar or Pareto solver. The solver itself
     runs unchanged:
 
     - ``log_evaluations`` records every objective and constraint callback call.
@@ -376,6 +379,11 @@ def solve(
     - ``return_best_feasible`` selects the best feasible design among the start, the retained
       history, and the final design. It applies to scalar solvers only.
     - ``refinement`` starts a second scalar solver from the design that the first solver returns.
+    - ``return_constraint_tolerance`` judges every returned design of the workflow with one
+      residual tolerance. It applies to scalar solvers only.
+    - ``constraint_backoff`` solves a tightened problem, whose inequalities and bounds move
+      inward, and judges the returned design against the original constraints. It applies to
+      scalar solvers only.
 
     A callable is a function or object that supports a function call.
 
@@ -408,9 +416,10 @@ def solve(
         from the first feasible initial row. A Pareto solver keeps its initial rows only when
         all of them are feasible. Otherwise recovery starts from the initial row with the
         smallest summed overall violation of every constraint source. It minimizes positive
-        nonlinear inequalities plus squared nonlinear equalities, and it keeps the bounds, the
-        linear constraints, and the integer variables as hard requirements (phase one). The
-        solver then starts from the recovered design.
+        nonlinear inequalities plus ``FeasibleStartOptions.equality_residual_weight`` times the
+        squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the
+        integer variables as hard requirements (phase one). The solver then starts from the
+        recovered design.
     return_best_feasible : bool
         When true, the workflow returns the best feasible design among the start, the retained
         history, and the final design when it improves the result or replaces an infeasible final
@@ -434,6 +443,38 @@ def solve(
         a :class:`~designoptpy.point.results.SequentialOptimizationResult`. Default None.
     refinement_options : SolverOptions | None
         Options of the refinement solver, with the same rules as ``options``.
+    return_constraint_tolerance : float | None
+        Residual tolerance ``t`` of every returned-design decision of the workflow; default None
+        keeps the tolerances of the constraint sources. A value judges every residual column of
+        a returned design with ``c <= t`` and ``|h| <= t``, linear and nonlinear alike: the final
+        verdict (``feasible``, ``success``, and the replacement of a converged status by
+        INFEASIBLE), the best-feasible candidates, and both phase verdicts of a refinement. Bounds
+        and integer coordinates stay exact. The solvers keep searching with the source
+        tolerances. ``t`` must be finite, nonnegative, and at most ``problem.constraint_tolerance``,
+        the smallest source tolerance. Without a constraint source that is
+        ``DEFAULT_CONSTRAINT_TOLERANCE``, and ``t`` changes no verdict, because bounds and
+        integer coordinates stay exact. The value applies to scalar solvers only.
+    constraint_backoff : float
+        Back-off ``d`` of the tightened problem; default 0.0 (no tightening). A finite
+        nonnegative real number. With ``d > 0`` the solver solves a tightened problem: each
+        nonlinear and linear inequality becomes ``c(x) + d <= 0``, a coordinate with two finite
+        bounds moves inward by ``s = min(d, 1/2) * (ub - lb)``, and a coordinate with one finite
+        bound moves by ``d`` (:func:`~designoptpy.point.workflow_wrappers.backed_off_bounds`).
+        Equalities, fixed coordinates, and infinite bounds stay unchanged. The start rows are
+        clipped into the tightened bounds. Without ``refinement`` the solver phase solves the
+        tightened problem; with ``refinement`` only the refinement phase does. A ``feasible_start``
+        recovery of a tightened phase also runs on the tightened problem, so its start check
+        uses the back-off tolerance, and so does a best-feasible selection. The returned design is
+        then judged with one counted query of the original constraints, so ``feasible`` keeps its
+        meaning; ``return_constraint_tolerance`` applies to that query. The status of a tightened
+        phase describes the tightened run: INFEASIBLE there means that the run did not meet the
+        tightened constraints, while ``feasible`` describes the original constraints. Counts and
+        logs record the original residuals. The value applies to scalar solvers and requires a
+        problem without ``integer_variables``.
+    backoff_tolerance : float | None
+        Acceptance tolerance of both constraint sources of the tightened problem; default None
+        uses ``s_min / 10`` with the smallest back-off ``s_min = min(d, every two-sided s)``.
+        A finite nonnegative real number; it requires ``constraint_backoff > 0``.
 
     Returns
     -------
@@ -446,6 +487,10 @@ def solve(
     ------
     ValueError
         The solver name is unknown, or a workflow option does not apply to the selected solver.
+        ``return_constraint_tolerance`` is negative, not finite, or larger than the smallest
+        constraint-source tolerance. ``constraint_backoff`` or ``backoff_tolerance`` is negative
+        or not finite, ``backoff_tolerance`` is given without a positive back-off, or a back-off
+        meets a Pareto solver or a problem with integer variables.
     TypeError
         The options or a workflow option has the wrong type.
 
@@ -457,8 +502,9 @@ def solve(
     wrapped solver, such as a functools.partial object, receives the same arguments as the
     original function.
 
-    With recovery or best-feasible selection, the counts include the recovery work, the selection
-    constraint checks, and one final constraint check of the returned design.
+    With recovery, best-feasible selection, or a returned-design tolerance, the counts include the
+    recovery work, the selection constraint checks, and one final constraint check of the
+    returned design.
     Recovery is an attempt, not a feasibility certificate: the solver starts from the recovered
     design even when the recovery stops without feasibility. Integer problems use SciPy
     differential evolution for recovery, with the random generator ``rng`` of ``options`` when
@@ -471,8 +517,35 @@ def solve(
     With ``refinement``, the policies apply to both phases. The top-level design, objective, and
     status describe one phase, named by ``returned_phase``. The refinement design is returned only
     when it passes its final check and costs no more than a qualified search design; otherwise
-    the search design is returned. Both checks use the constraint tolerances of the problem. The
-    history identifiers of the refinement phase continue after the completed search iterations.
+    the search design is returned. Both checks use one rule: the constraint tolerances of the
+    problem, or ``return_constraint_tolerance`` when it is set. The history identifiers of the
+    refinement phase continue after the completed search iterations.
+
+    Returned-design tolerance. Example: minimize ``x`` subject to ``0.5 - x <= 0`` with the source
+    tolerance ``1e-6``. A search returns ``0.5`` and a refinement ``0.4999995``. Judged with the
+    source tolerance, both pass, and the cheaper refinement is returned; an exact check of that
+    design would then reject it. ``return_constraint_tolerance=0.0`` judges both phases with zero
+    tolerance, so the search design is returned. Theory: one acceptance rule for every returned
+    design makes the phase comparison and the final verdict agree. The value must not exceed
+    the smallest source tolerance. Then the returned check can only be stricter than the search,
+    so a design that the search judged infeasible never becomes feasible, and a converged status
+    can only change to INFEASIBLE; status and ``feasible`` stay consistent without a second
+    nominal status. Each phase and the workflow then run the final check of their accounting
+    boundary with ``t``: a sampling or Bayesian result reads its selected row, and under a
+    finite budget a result reuses its own record or matching verified observations; otherwise
+    the check costs one counted constraint query.
+
+    Constraint back-off. Theory: a design that meets the tightened problem within its tolerance
+    ``t = s_min / 10`` meets each original requirement with the margin ``s - t >= 0.9 s``, when
+    the start violates the tightened constraints by at most 1. The margin protects the returned
+    design against a small model error or rounding. Tradeoff: the design can cost more than a
+    design on the original boundary; to first order, the extra cost is the sum of each active
+    back-off times its Lagrange multiplier. The records of a tightened phase (its witness,
+    selected row, and own verdict) describe the tightened problem, so its accounting boundary
+    ignores them and queries the original constraints once; this costs one counted constraint
+    row per nonlinear callback. A refinement workflow then makes its usual final check of the
+    returned design, except that under a finite budget a returned tightened refinement design
+    keeps the verdict of that query, so no second query of the same design runs.
 
     During a workflow run the phases call counted callbacks, which enforce the evaluation
     budget. When the workflow returns, the retained ``search_result``, ``refinement_result``, and
@@ -496,11 +569,28 @@ def solve(
         raise TypeError("refinement must be a bundled solver name or SolverSpec.")
     if refinement is None and refinement_options is not None:
         raise ValueError("refinement_options requires refinement.")
+    if return_constraint_tolerance is not None:
+        return_constraint_tolerance = _as_real_scalar(
+            return_constraint_tolerance, name="return_constraint_tolerance"
+        )
+        if not np.isfinite(return_constraint_tolerance) or return_constraint_tolerance < 0.0:
+            raise ValueError("return_constraint_tolerance must be finite and nonnegative.")
+    constraint_backoff = _as_real_scalar(constraint_backoff, name="constraint_backoff")
+    if not np.isfinite(constraint_backoff) or constraint_backoff < 0.0:
+        raise ValueError("constraint_backoff must be finite and nonnegative.")
+    if backoff_tolerance is not None:
+        backoff_tolerance = _as_real_scalar(backoff_tolerance, name="backoff_tolerance")
+        if not np.isfinite(backoff_tolerance) or backoff_tolerance < 0.0:
+            raise ValueError("backoff_tolerance must be finite and nonnegative.")
+        if constraint_backoff == 0.0:
+            raise ValueError("backoff_tolerance requires constraint_backoff > 0.")
     workflow_requested = (
         log_evaluations
         or feasible_start is not None
         or return_best_feasible
         or refinement is not None
+        or return_constraint_tolerance is not None
+        or constraint_backoff > 0.0
     )
     if isinstance(problem, LeastSquaresProblem):
         if callable(solver) or workflow_requested:
@@ -528,6 +618,15 @@ def solve(
         if workflow_requested:
             raise ValueError("workflow options apply only to named solvers.")
         return _call_custom_solver(problem, solver, options=options)
+    if (
+        return_constraint_tolerance is not None
+        and return_constraint_tolerance > problem.constraint_tolerance
+    ):
+        raise ValueError(
+            "return_constraint_tolerance must not exceed the constraint tolerance of the problem."
+        )
+    if constraint_backoff > 0.0 and problem.has_integer_variables:
+        raise ValueError("constraint_backoff requires a problem without integer_variables.")
     entry = _named_entry(solver, problem)
     function, options_type = entry.load()
     effective_options = _checked_options(options, options_type)
@@ -553,6 +652,10 @@ def solve(
     if entry.problem_family == "multiobjective":
         if return_best_feasible or refinement is not None:
             raise ValueError("return_best_feasible and refinement apply only to scalar solvers.")
+        if return_constraint_tolerance is not None:
+            raise ValueError("return_constraint_tolerance applies only to scalar solvers.")
+        if constraint_backoff > 0.0:
+            raise ValueError("constraint_backoff applies only to scalar solvers.")
         pareto = _run_pareto_workflow(
             problem,
             cast(Callable[[OptimizationProblem], MultiobjectiveOptimizationResult], run),
@@ -574,6 +677,9 @@ def solve(
             reuse_history_residuals=reuse_history_residuals,
             recovery_generator=recovery_generator,
             evaluation_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
+            return_constraint_tolerance=return_constraint_tolerance,
+            constraint_backoff=constraint_backoff,
+            backoff_tolerance=backoff_tolerance,
         )
         return _with_caller_callbacks(scalar, problem)
     refinement_entry = _named_entry(refinement, problem)
@@ -599,6 +705,9 @@ def solve(
         refinement_generator=refinement_generator,
         search_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
         refinement_policy=getattr(refinement_effective_options, "evaluation", EvaluationOptions()),
+        return_constraint_tolerance=return_constraint_tolerance,
+        refinement_backoff=constraint_backoff,
+        backoff_tolerance=backoff_tolerance,
     )
     return _with_caller_callbacks(sequential, problem)
 

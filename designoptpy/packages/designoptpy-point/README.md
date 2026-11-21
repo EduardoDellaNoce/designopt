@@ -604,10 +604,15 @@ Exact-design reuse (`reuse_evaluated_designs`, default False):
 Result signals of the four population methods:
 
 - `status` names only the reason why the run stopped. `feasible` reports whether the returned design satisfies the constraints.
-- `CONVERGED`, the only success, requires both the convergence test and a feasible returned design.
+- `CONVERGED` requires both the convergence test and a feasible returned design.
   A passed test at an infeasible design gives `INFEASIBLE`.
+- Differential evolution, particle swarm, and the genetic algorithm also succeed with `OBJECTIVE_THRESHOLD`:
+  `objective_threshold` (default `-inf`, disabled) stops the run when the best member is feasible (zero tolerance-adjusted excess, also under `"scalar-merit"`) and its finite merit is at most the threshold.
+  The test runs after the initial population (unless the box is fixed; then `n_iterations` is 0) and after each completed generation, after `stop_callback` and before the convergence test. `+inf` accepts the first feasible best member.
+  `success` requires that the final check confirms feasibility. When a noisy constraint callback makes that check fail, `feasible` and `success` are False and the status stays `OBJECTIVE_THRESHOLD`, because the accounting boundary replaces only a converged status.
+  CMA-ES has no threshold option.
 - An infeasible design at the iteration limit keeps `MAX_ITERATIONS`, with `feasible=False`.
-- A `stop_callback` request gives `STOPPED`. The callback runs before the convergence test of the same generation.
+- A `stop_callback` request gives `STOPPED`. The callback runs before the threshold and convergence tests of the same generation.
 - Objective agreement among the members can pass the default test. It proves neither a global minimum nor first-order stationarity.
 - The module docstring of [`methods/population.py`](src/designoptpy/point/methods/population.py) lists every status. The `covariance_matrix_adaptation` docstring lists its statuses, including `NUMERICAL_ERROR`.
 
@@ -799,12 +804,13 @@ Final-design diagnostics, independent of history retention:
 
 ## Workflow options of solve
 
-Four independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
+Six independent workflow options add a policy around a named scalar or Pareto solver. Each option is off by default.
 The solver itself runs unchanged. Custom and residual solvers reject these options.
 
 - `log_evaluations=True` records every objective and nonlinear constraint call in `objective_log` and `constraint_log`.
   `ObjectiveLogger` and `ConstraintLogger` retain the exact call history. For a direct solver call, pass the logger as the objective and `ConstraintLogger.logged_constraints` as the nonlinear constraints.
   `log_history_limit` caps the retained calls of both logs; the full row counters remain.
+  Each log counts the attempted calls (`number_of_calls`) and their rows (`number_of_evaluations`) before the callback runs, so a call that raises still counts, as the accounting boundary counts it; a call that the evaluation budget denies does not count, and only successful calls enter the history.
   It is `None` (keep every call) or a nonnegative integer; zero keeps no call, as `history_limit=0` does in the
   SciPy adapters.
   The loggers keep the callback layout: a `combined` callback stays one combined callback, and separate `inequality` and `equality` callbacks stay separate.
@@ -815,7 +821,8 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Recovery is opt-in: the default `feasible_start=None` skips it.
   A scalar solver starts from the first feasible initial row.
   Otherwise recovery starts from the row with the smallest summed overall violation of every constraint source.
-  It minimizes positive nonlinear inequalities plus squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the integer variables as hard requirements.
+  It minimizes positive nonlinear inequalities plus `FeasibleStartOptions.equality_residual_weight` (default 1) times the squared nonlinear equalities, and it keeps the bounds, the linear constraints, and the integer variables as hard requirements.
+  The weight changes only the objective of the start preparation, not the constraints of the solver. It must be finite and positive, because a zero weight would let recovery stop at an equality-violating design.
   This is the standard phase-one formulation: linear rows are exact for SLSQP and SciPy differential evolution, so the objective measures only the nonlinear part.
   Continuous problems use SLSQP. Integer problems use SciPy differential evolution.
   The recovery uses the `rng` of the solver options when `FeasibleStartOptions` has no `rng`.
@@ -838,25 +845,48 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   Otherwise the search design is returned, also when neither phase qualifies.
   A local refinement usually ends no higher than its start, but a refinement that stops at a worse iterate,
   or slightly outside a constraint, cannot replace a better qualified search design.
-  Both checks use the constraint tolerances of the problem, so the selection costs no callback row.
+  Both checks use one rule: the constraint tolerances of the problem, or `return_constraint_tolerance` when it is set.
+  With the source tolerances, a phase whose solver reports its final check costs the selection no callback row.
   When the two phases use different merit policies, their objective values are not compared, and a qualified refinement design is returned.
   The `merit_function` of the result matches its `objective_value`.
   `log_history_limit` also caps the merged logs.
+- `return_constraint_tolerance=t` (default `None`, the source tolerances) judges every returned design of the workflow with one residual tolerance:
+  each residual column passes when `c <= t` and `|h| <= t`, and the bounds and integer coordinates stay exact.
+  It applies to the final verdict (`feasible`, `success`, and the replacement of a converged status by `INFEASIBLE`), the best-feasible candidates, and both phase verdicts of a refinement.
+  The solvers keep searching with the source tolerances, and recovery keeps them for its start check.
+  Example: for `min x` subject to `0.5 - x <= 0` with tolerance `1e-6`, a search that returns `0.5` and a refinement that returns `0.4999995` both pass the source tolerance, so the cheaper refinement wins; with `t = 0` the search design is returned.
+  `t` must be finite, nonnegative, and at most `problem.constraint_tolerance`, the smallest source tolerance.
+  Then the returned check can only be stricter than the search: a design that the search judged infeasible never becomes feasible, and a converged status can only become `INFEASIBLE`.
+  Each judged design runs the final check of its accounting boundary with `t`: a sampling or Bayesian result reads its selected row, and under a finite budget a result reuses its own record or matching observations; otherwise the check costs one counted constraint query.
+  It applies to scalar solvers only. The mapped workflows keep `constraint_tolerance` for their noisy final observation.
+- `constraint_backoff=d` (default `0.0`, no tightening) solves a tightened problem and judges the returned design against the original constraints.
+  Each nonlinear and linear inequality becomes `c(x) + d <= 0`. A coordinate with two finite bounds moves inward by `s = min(d, 1/2) * (ub - lb)`, a coordinate with one finite bound by `d`;
+  equalities, fixed coordinates, and infinite bounds stay unchanged (`backed_off_bounds(lower, upper, d)` returns the tightened bounds and `s_min = min(d, every two-sided s)`).
+  For `d >= 1/2`, or bounds that would cross, both bounds become the midpoint. The start rows are clipped into the tightened bounds.
+  The tightened problem accepts residuals within `backoff_tolerance`, by default `s_min / 10`.
+  Theory: a design that meets the tightened problem within `t = s_min / 10` meets each original requirement with the margin `s - t >= 0.9 s`.
+  Tradeoff: the design can cost more than a design on the original boundary; to first order, the extra cost is each active back-off times its Lagrange multiplier.
+  Without `refinement` the solver phase is tightened; with `refinement` only the refinement phase is. Recovery and best-feasible selection of a tightened phase run on the tightened problem.
+  The records of a tightened phase describe the tightened problem, so one counted query of the original constraints decides `feasible` (with `return_constraint_tolerance` when set).
+  Under a finite budget, a returned tightened refinement design keeps the verdict of that query, so the final check of the workflow does not query the same design again.
+  A tightened phase reports its own status: `INFEASIBLE` there means that the run did not meet the tightened constraints, while `feasible` describes the original constraints.
+  Counts and logs record the original residuals. A retained tightened phase keeps its tightened bounds, linear rows, shifted constraints, and tolerance over the caller's callbacks.
+  The option applies to scalar solvers and requires a problem without integer variables.
 
 Recovery is an attempt, not a feasibility certificate.
 The main solver continues from the recovered design even when recovery does not reach constraint feasibility.
 The retained `feasibility_result` evaluates the nonlinear violation as its objective.
 Its domain and linear feasibility do not certify the original nonlinear residual constraints.
-With recovery or best-feasible selection, the counts include recovery work, selection checks, and one final constraint check.
+With recovery, best-feasible selection, or a returned-design tolerance, the counts include recovery work, selection checks, and one final constraint check.
 `FeasibleStartOptions.evaluation_budget` limits recovery separately from the problem budget.
 `FeasibleStartOptions.stationarity` sets the first-order check after an SLSQP recovery success (default on, as in `scipy_minimize`).
 Its verdict only labels `feasibility_result` (STALLED or CONVERGED); the recovered design does not depend on it.
 `StationarityOptions(verify=False)` saves about `4 * n_free` rows of each nonlinear constraint callback, but every SLSQP success then reports CONVERGED in that record.
 See [`workflow_wrappers.py`](src/designoptpy/point/workflow_wrappers.py) and [`options.py`](src/designoptpy/point/options.py) for recovery budgets and evidence.
 
-`nonlinear_constraint_violation` computes the positive inequality violation plus the squared equality violation.
-Its `equality_penalty_factor` defaults to 1, applied after the caller normalizes each constraint group.
-Explicit nonnegative factors, including zero, remain supported.
+`nonlinear_constraint_violation` computes `sum(max(c, 0)) + w * sum(h**2)` for each design row: the positive inequality violation plus the weighted squared equality violation.
+Its `equality_residual_weight` `w` defaults to 1, applied after the caller normalizes each constraint group.
+Explicit finite nonnegative weights, including zero (the inequality-only measure), remain supported.
 
 ## Solver option defaults
 
@@ -871,7 +901,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
 | Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives with `tolerance` (`1e-6`) and `relative_tolerance` (`0`) |
 | Direct sampling | `sampling_optimization(problem, options=SamplingOptions(...))`; `max_evaluations` (`1000`; `0` evaluates nothing), `batch_size` (`None`: `ceil(sqrt(n))`), `lazy_sampling` (`False`), `retain_populations` (`True`) |
-| Population methods (DE, PSO, GA) | `PopulationOptions(...)`; `constraint_selection` (`"feasible-first"`), `retain_evaluations` (`False`) |
+| Population methods (DE, PSO, GA) | `PopulationOptions(...)`; `constraint_selection` (`"feasible-first"`), `retain_evaluations` (`False`), `objective_threshold` (`-inf`, disabled; a feasible best member at or below it stops the run with `OBJECTIVE_THRESHOLD`) |
 | Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=..., retain_history=True)`, `BacktrackingOptions(initial_step=1.0, retain_history=True)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(objective_tolerance=1e-6, objective_relative_tolerance=0.0)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
@@ -972,6 +1002,10 @@ Quantity mappers receive performance and physical-feasibility matrices, rather t
 - Mappers must accept `(0, k)` response batches, so that an entirely rejected first batch can discover the output width.
   Once a width is known, an entirely rejected batch does not invoke that mapper.
 - The performance score has a known width of one, so it needs no empty query.
+- `combined=lambda performance, physical: (inequality, equality)` replaces the separate `inequality` and `equality` mappers of
+  `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` with one call per batch, which helps when both groups share work.
+  Each group follows the rules of its separate mapper; `None` or an empty vector is an absent group. One zero-row call learns both widths.
+  Mixing `combined` with `inequality` or `equality` raises `ValueError` before any model call.
 
 Response reuse:
 
@@ -1674,6 +1708,14 @@ Rejected steps:
   The search evaluates no trial, and `last_rejected_trial` is the start record at step zero, so a solver reports no descent.
 - The unchanged design is a no-motion fallback. It does not satisfy the failed search criterion. Plots label that point as a fallback without changing the zero step.
 
+Merit decomposition records explain each scalar merit. `ObjectiveEvaluator.evaluate` returns one `ObjectiveEvaluation` per design:
+the raw objective columns, the scalarized objective, the merit, the constraint values, the penalty and barrier totals, and the term of each residual
+(`inequality_penalty_terms`, `equality_penalty_terms`, `barrier_terms`), all before scaling by `penalty_constant`.
+The terms show which constraint drives a penalty or barrier total; unused entries are zero, and a total is the sum of its terms.
+`ObjectiveEvaluator.evaluate_batch` makes the same callback calls and returns one `ObjectiveEvaluationBatch`, whose arrays hold one row per design
+(for example `inequality_penalty_terms` of shape `(n_samples, n_inequalities)`); `batch.record(i)` equals record `i` of `evaluate`.
+A zero-row batch calls the callbacks with the zero-row matrix and keeps the column widths of their outputs.
+
 Records prevent field reassignment and retain independent, read-only numerical copies.
 These protected values are immutable snapshots. Unsupported supplied objects can remain shared.
 
@@ -1819,6 +1861,13 @@ If selection then returns a feasible start, `status` is `BEST_FEASIBLE_SELECTED`
 
 `success` uses each method's documented criterion. `feasible` reports verified final bound and residual feasibility.
 `None` means that the route did not verify feasibility.
+
+`constraint_violation` is the largest raw excess (tolerance zero) at the returned design over every requirement that the final check reads:
+positive inequality and absolute equality residuals of the linear and nonlinear sources, the bound excess, and the distance of each integer coordinate to its nearest integer.
+It is `0.0` for a design that meets every requirement exactly and `None` when `feasible` is `None`, and it comes from the same evidence as the verdict.
+With one shared tolerance `t`, a feasible design has `constraint_violation <= t`. A design outside the bounds gets no nonlinear query, so its value is a positive lower bound.
+A Pareto result reports the largest value over its returned archive rows (`None` for an empty or unchecked archive); its `constraint_violation_feasible` is the different recovery objective at the recovered start.
+The coefficient-program and least-squares solvers do not pass the accounting boundary and keep `None`.
 A finite `point` alone does not certify convergence. A penalized `objective_value` is a merit value and can differ from the physical objective.
 A small objective change, collapsed population, or small polling mesh can satisfy a stopping rule without proving global optimality.
 Inspect the status, constraint residuals, and bounds before you use a design.
@@ -1831,6 +1880,7 @@ All of these also require final feasibility.
 Under `constraint_selection="feasible-first"`, the population tests also require a population without an infeasible member.
 An iteration or evaluation budget stop is never a success.
 Sampling reports `success` only for `OBJECTIVE_THRESHOLD`. Pareto search reports it for the archive-stall `CONVERGED` and for a reached hypervolume target (`OBJECTIVE_THRESHOLD`), each with a nonempty checked archive.
+Differential evolution, particle swarm, and the genetic algorithm report it for `CONVERGED` and for a reached `objective_threshold` (`OBJECTIVE_THRESHOLD`), each with a feasible returned design. A failed final check keeps `OBJECTIVE_THRESHOLD` with `success=False`, because `INFEASIBLE` replaces only a converged status.
 After a budget stop, `feasible` tells whether the returned design or archive is usable.
 Bayesian `success` and `converged` require a feasible design that meets `objective_threshold`.
 `useful_completion` separately marks a finite feasible incumbent after threshold, iteration-limit, or no-new-design termination.

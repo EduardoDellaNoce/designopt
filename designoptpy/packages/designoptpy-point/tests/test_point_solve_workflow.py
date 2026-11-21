@@ -13,6 +13,8 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 import pickle
+import re
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
@@ -48,6 +50,7 @@ from designoptpy.point import (
     SqpOptions,
     StationarityOptions,
     TrustRegionOptions,
+    backed_off_bounds,
     describe_solver,
     list_solvers,
     sampling_optimization,
@@ -220,6 +223,68 @@ def _known_minimum_solver(
         counts=EvaluationCounts(),
         initial_point=points[0],
         initial_objective_value=float(values[0]),
+    )
+
+
+def _two_point_refinement_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: evaluate x = 0.6 and x = 0.8, return x = 0.6.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        One-variable problem whose objective the fixture evaluates in one batch.
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Result at x = 0.6 with status CONVERGED and ``feasible`` None. The last objective batch
+        holds x = 0.8, so no matched observation of x = 0.6 exists.
+    """
+    points = np.array([[0.6], [0.8]])
+    values = problem.objective(points)
+    return OptimizationResult(
+        problem=problem,
+        point=points[0],
+        objective_value=float(values[0]),
+        status=OptimizationStatus.CONVERGED,
+        success=True,
+        message="fixture",
+        n_iterations=1,
+        counts=EvaluationCounts(),
+        initial_point=points[1],
+        initial_objective_value=float(values[1]),
+    )
+
+
+def _nested_backoff_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: a sampling solve with its own back-off of 0.02.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem that the custom solver receives, possibly tightened by an outer back-off.
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Two-phase result: sampling at x = 1.0, then a tightened sampling refinement at x = 0.8.
+    """
+    return solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.0]])),
+        refinement="sampling",
+        refinement_options=SamplingOptions(points=np.array([[0.8]])),
+        constraint_backoff=0.02,
+        log_evaluations=True,
     )
 
 
@@ -907,6 +972,56 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
     assert recovered.feasibility_result is not None
     assert recovered.initial_point[0] <= 0.8 + 1e-6
     np.testing.assert_allclose(recovered.point, [0.8], atol=1e-6)
+
+
+def test_recovery_weights_squared_equality_residuals() -> None:
+    """The recovery equality weight moves the compromise start of incompatible constraints.
+
+    Regression: ``FeasibleStartOptions.equality_residual_weight`` does not reach the recovery
+    objective, or a zero weight is accepted.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The constraints ``2 - x <= 0`` and ``x - 1 = 0`` cannot hold together. Below ``x = 2`` the
+    recovery minimizes ``(2 - x) + w * (x - 1)**2``, whose derivative ``-1 + 2 w (x - 1)`` is zero
+    at ``x = 1 + 1 / (2 w)``: 1.25 for ``w = 2`` and 1.5 for ``w = 1``. A zero weight would ignore
+    the equality, so the options reject it.
+    """
+    problem = OptimizationProblem(
+        lambda x: x[:, 0],
+        [[0.0]],
+        Bounds([0.0], [3.0]),
+        NonlinearConstraints(
+            combined=lambda x: (2.0 - x[:, :1], x[:, :1] - 1.0),
+        ),
+    )
+    for weight, expected in ((2.0, 1.25), (1.0, 1.5)):
+        result = solve(
+            problem,
+            "sqp",
+            feasible_start=FeasibleStartOptions(equality_residual_weight=weight),
+        )
+        assert isinstance(result, OptimizationResult)
+        assert result.feasibility_result is not None
+        assert result.feasibility_options is not None
+        assert result.feasibility_options.equality_residual_weight == weight
+        np.testing.assert_allclose(result.feasibility_result.point, [expected], atol=1e-4)
+        np.testing.assert_allclose(result.initial_point, result.feasibility_result.point)
+        # The retained recovery problem keeps the weight of its objective value.
+        assert result.feasibility_result.problem.objective(
+            result.feasibility_result.point.reshape(1, -1)
+        )[0] == pytest.approx(result.feasibility_result.objective_value, rel=1e-12)
+    with pytest.raises(
+        ValueError, match=r"^equality_residual_weight must be finite and positive\.$"
+    ):
+        FeasibleStartOptions(equality_residual_weight=0.0)
 
 
 def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> None:
@@ -2317,3 +2432,431 @@ def test_best_feasible_selection_reuses_the_residuals_of_gradient_records(solver
     assert fresh.counts.constraints - reused.counts.constraints == len(reused.history) + 1
     with pytest.raises(TypeError, match="reuse_history_residuals"):
         solve(problem, solver, reuse_history_residuals=1)  # type: ignore[arg-type]
+
+
+def _half_bound_problem(upper: float = 1.0) -> OptimizationProblem:
+    """Return ``min x`` subject to ``0.5 - x <= 0`` (tolerance 1e-6) on ``[0, upper]``.
+
+    Parameters
+    ----------
+    upper : float
+        Upper bound of the design variable; default 1.
+
+    Returns
+    -------
+    OptimizationProblem
+        One-variable problem whose constrained minimum is ``x = 0.5``, started at ``upper``.
+    """
+    return OptimizationProblem(
+        lambda points: points[:, 0],
+        [[upper]],
+        Bounds([0.0], [upper]),
+        NonlinearConstraints(inequality=lambda points: 0.5 - points[:, :1]),
+    )
+
+
+def test_return_constraint_tolerance_judges_the_returned_design() -> None:
+    """A returned-design tolerance of zero rejects a design that the source tolerance accepts.
+
+    Regression: the returned-design check ignores ``return_constraint_tolerance``.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Sampling returns 0.4999995, the cheaper point, because its residual 5e-7 lies within the
+    source tolerance 1e-6. With ``return_constraint_tolerance=0.0`` the same design fails the
+    exact check. An exhausted sweep is not a converged status, so the status stays; ``success``
+    is False in both runs, so ``feasible`` carries the check.
+    """
+    problem = _half_bound_problem()
+    options = SamplingOptions(points=np.array([[0.4999995], [0.6]]))
+    default = solve(problem, "sampling", options=options)
+    exact = solve(problem, "sampling", options=options, return_constraint_tolerance=0.0)
+    assert isinstance(default, OptimizationResult) and isinstance(exact, OptimizationResult)
+    assert_allclose(default.point, [0.4999995], atol=0.0)
+    assert default.feasible is True
+    assert_allclose(exact.point, [0.4999995], atol=0.0)
+    assert exact.feasible is False
+    assert exact.success is False
+    assert exact.status is default.status
+
+
+def test_return_constraint_tolerance_selects_the_phase_with_one_rule() -> None:
+    """One returned-design tolerance judges both phases, so the exact search design wins.
+
+    Regression: the phases are compared with the source tolerance, so a slightly infeasible
+    cheaper refinement replaces an exactly feasible search design.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The search samples 0.5 (residual 0), the refinement samples 0.4999995 (residual 5e-7). With
+    the source tolerance 1e-6 both pass, and the cheaper refinement is returned. With
+    ``return_constraint_tolerance=0.0`` only the search passes, so the search is returned.
+    """
+    problem = _half_bound_problem()
+    search = SamplingOptions(points=np.array([[0.5]]))
+    refinement = SamplingOptions(points=np.array([[0.4999995]]))
+    default = solve(
+        problem, "sampling", options=search, refinement="sampling", refinement_options=refinement
+    )
+    exact = solve(
+        problem,
+        "sampling",
+        options=search,
+        refinement="sampling",
+        refinement_options=refinement,
+        return_constraint_tolerance=0.0,
+    )
+    assert isinstance(default, SequentialOptimizationResult)
+    assert isinstance(exact, SequentialOptimizationResult)
+    assert default.returned_phase == "refinement"
+    assert exact.returned_phase == "search"
+    assert_allclose(exact.point, [0.5], atol=0.0)
+    assert exact.feasible is True
+    assert exact.refinement_result.feasible is False
+
+
+def test_return_constraint_tolerance_must_not_exceed_the_source_tolerance() -> None:
+    """A returned-design tolerance above the source tolerance fails before any callback.
+
+    Regression: a looser returned check could turn a design that the search judged infeasible
+    into a feasible one, so status and ``feasible`` could disagree.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The source tolerance is 1e-6, so 1e-3 is too large; a negative value and a Pareto solver
+    are rejected too.
+    """
+    problem = _half_bound_problem()
+    with pytest.raises(
+        ValueError,
+        match=r"^return_constraint_tolerance must not exceed the constraint tolerance of the "
+        r"problem\.$",
+    ):
+        solve(problem, "sampling", return_constraint_tolerance=1e-3)
+    with pytest.raises(
+        ValueError, match=r"^return_constraint_tolerance must be finite and nonnegative\.$"
+    ):
+        solve(problem, "sampling", return_constraint_tolerance=-1.0)
+    with pytest.raises(
+        ValueError, match=r"^return_constraint_tolerance applies only to scalar solvers\.$"
+    ):
+        solve(problem, "pareto-search", return_constraint_tolerance=0.0)
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "backoff", "expected_lower", "expected_upper", "expected_smallest"),
+    [
+        (
+            [0.0, -np.inf, 1.0, -2.0],
+            [10.0, 5.0, 1.0, np.inf],
+            0.1,
+            [1.0, -np.inf, 1.0, -1.9],
+            [9.0, 4.9, 1.0, np.inf],
+            0.1,
+        ),
+        ([0.0, 0.0], [1.0, 0.001], 0.6, [0.5, 0.0005], [0.5, 0.0005], 0.0005),
+        ([0.0, 0.0], [0.01, 100.0], 0.002, [2e-05, 0.2], [0.009980000000000001, 99.8], 2e-05),
+        ([-1.0], [1.0], 0.0, [-1.0], [1.0], 0.0),
+        ([-1e308], [1e308], 0.25, [-5e307], [5e307], 0.25),
+    ],
+)
+def test_backed_off_bounds_follow_the_width_rule(
+    lower: list[float],
+    upper: list[float],
+    backoff: float,
+    expected_lower: list[float],
+    expected_upper: list[float],
+    expected_smallest: float,
+) -> None:
+    """Bounds move inward by a width-relative or an absolute back-off, without crossing.
+
+    Regression: a wrong width scale, a missed one-sided bound, a crossing interval, or an
+    overflow of the width ``ub - lb``.
+
+    Parameters
+    ----------
+    lower, upper : list[float]
+        Bounds of the case.
+    backoff : float
+        Back-off ``d``.
+    expected_lower, expected_upper : list[float]
+        Exact float64 results of the product rule, from the reference vector
+        ``G113-backed-off-bounds.json``.
+    expected_smallest : float
+        Exact smallest back-off.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Case 1: the width-10 coordinate moves by ``0.1 * 10 = 1``, the one-sided coordinates by 0.1,
+    and the fixed coordinate stays. Case 2: ``d >= 1/2`` collapses both coordinates to their
+    midpoints, and the narrow coordinate gives ``s_min = 0.0005``. Case 3: the narrow coordinate
+    moves by ``0.002 * 0.01 = 2e-5``, which is ``s_min``. Case 4: zero back-off returns copies.
+    Case 5: ``0.25 * 1e308 - 0.25 * (-1e308) = 5e307`` stays finite, while the width would
+    overflow.
+    """
+    tightened_lower, tightened_upper, smallest = backed_off_bounds(lower, upper, backoff)
+    assert tightened_lower.tolist() == expected_lower
+    assert tightened_upper.tolist() == expected_upper
+    assert smallest == expected_smallest
+
+
+def test_constraint_backoff_returns_a_design_inside_the_original_constraints() -> None:
+    """A back-off returns a design with a margin inside the original constraint.
+
+    Regression: the back-off is ignored, or the final check uses the tightened constraints.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem minimizes ``x`` subject to ``0.5 - x <= 0`` on ``[0, 2]`` from ``x = 1.5``. The
+    back-off ``1e-3`` tightens the constraint to ``x >= 0.501`` and the bounds to
+    ``[0.002, 1.998]``; ``s_min = 1e-3`` gives the tolerance ``1e-4``. SQP therefore ends within
+    ``1e-4`` of 0.501. That design meets the original constraint exactly, so it is feasible also
+    with ``return_constraint_tolerance=0.0``, and its raw constraint violation is zero. The logs
+    hold the original residuals ``0.5 - x``, which are negative at the tightened designs.
+    """
+    problem = _half_bound_problem(upper=2.0)
+    problem = replace(problem, initial_design=np.array([[1.5]]))
+    result = solve(
+        problem,
+        "sqp",
+        constraint_backoff=1e-3,
+        return_constraint_tolerance=0.0,
+        log_evaluations=True,
+    )
+    assert isinstance(result, OptimizationResult)
+    assert 0.5009 <= result.point[0] <= 0.5011
+    assert result.feasible is True
+    assert result.constraint_violation == 0.0
+    assert result.constraint_log is not None
+    assert np.max(result.constraint_log.inequality) < 0.0
+    assert result.problem is problem
+
+
+def test_constraint_backoff_rejects_invalid_requests() -> None:
+    """Invalid back-off requests fail before any callback call.
+
+    Regression: an invalid back-off fails late, after model work, or is silently ignored.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A negative back-off has no meaning, a back-off tolerance without a back-off would be an
+    unused input, a Pareto archive has no single returned design to qualify, and a back-off of an
+    integer coordinate would move it off the integer lattice.
+    """
+    calls = {"count": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count the call and return the first coordinate.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            First coordinate of each row.
+        """
+        calls["count"] += 1
+        return points[:, 0]
+
+    problem = OptimizationProblem(objective, [[1.0]], Bounds([0.0], [2.0]))
+    integer = replace(problem, integer_variables=np.array([0]))
+    requests: list[tuple[Callable[[], object], str]] = [
+        (
+            lambda: solve(problem, "sqp", constraint_backoff=-1e-3),
+            "constraint_backoff must be finite and nonnegative.",
+        ),
+        (
+            lambda: solve(problem, "sqp", backoff_tolerance=1e-4),
+            "backoff_tolerance requires constraint_backoff > 0.",
+        ),
+        (
+            lambda: solve(problem, "pareto-search", constraint_backoff=1e-3),
+            "constraint_backoff applies only to scalar solvers.",
+        ),
+        (
+            lambda: solve(integer, "differential-evolution", constraint_backoff=1e-3),
+            "constraint_backoff requires a problem without integer_variables.",
+        ),
+    ]
+    for request, message in requests:
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            request()
+    assert calls["count"] == 0
+
+
+def test_tightened_refinement_phase_keeps_its_tightened_problem() -> None:
+    """With refinement, only the refinement phase is tightened, and its result describes that.
+
+    Regression: the search phase is tightened too, or the retained refinement phase mixes the
+    tightened bounds with the original constraints after the workflow returns.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The search samples 0.5 on the original constraint ``0.5 - x <= 0``. The tightened refinement
+    phase solves ``0.5 - x + 1e-3 <= 0`` on ``[0.002, 1.998]``. After the run, its retained
+    problem evaluates the shifted residual through the caller's callback, so the residual at
+    ``x = 0.5`` is ``1e-3``, while the search phase and the top-level result keep the original
+    problem. The refinement design costs more than the exact search design, so the search is
+    returned.
+    """
+    problem = _half_bound_problem(upper=2.0)
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[0.5]])),
+        refinement="sqp",
+        constraint_backoff=1e-3,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.returned_phase == "search"
+    assert result.problem is problem
+    refined = result.refinement_result
+    assert 0.5009 <= refined.point[0] <= 0.5011
+    assert refined.feasible is True
+    assert_allclose(refined.problem.bounds.lower, [0.002], rtol=0.0, atol=1e-15)
+    shifted = refined.problem.evaluate_constraints([[0.5]])
+    assert_allclose(shifted.inequality, [[1e-3]], rtol=1e-12)
+    assert_allclose(shifted.inequality_tolerance, [1e-4], rtol=1e-12)
+    original = result.search_result.problem.evaluate_constraints([[0.5]])
+    assert_allclose(original.inequality, [[0.0]], atol=0.0)
+
+
+def test_tightened_refinement_check_qualifies_the_returned_design_once() -> None:
+    """A returned tightened refinement design keeps its original-constraint check as witness.
+
+    Regression: the workflow boundary queries the same design a second time, so a budget that
+    admitted the refinement check ends with MAX_EVALUATIONS and ``feasible=None``.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem minimizes ``x`` subject to ``0.5 - x <= 0`` on ``[0, 2]`` with a budget of five
+    rows. Sampling at ``x = 1`` costs two rows. The custom refinement evaluates the objective at
+    0.6 and 0.8 (two rows) and returns 0.6; its boundary checks 0.6 against the original
+    constraint (the fifth row). That check is the only observation of the constraint at 0.6, so
+    the workflow must reuse it.
+    """
+    problem = replace(
+        _half_bound_problem(upper=2.0),
+        initial_design=np.array([[1.0]]),
+        evaluation_budget=EvaluationBudget(total=5),
+    )
+    refinement = SolverSpec(
+        "two-point-refinement", f"{__name__}._two_point_refinement_solver", None
+    )
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.0]])),
+        refinement=refinement,
+        constraint_backoff=1e-3,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.returned_phase == "refinement"
+    assert result.refinement_result.feasible is True
+    assert result.status == OptimizationStatus.CONVERGED
+    assert result.feasible is True
+    assert result.success is True
+    assert result.constraint_violation == 0.0
+    assert (result.counts.objective, result.counts.constraints) == (3, 2)
+
+
+def test_nested_tightened_phases_keep_every_back_off_after_the_run() -> None:
+    """A back-off inside a tightened phase adds to the outer back-off in the retained problems.
+
+    Regression: the rebuild of the retained nested phases keeps only the inner back-off, so a
+    retained problem no longer describes the problem that its solver received.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The outer refinement phase solves ``0.5 - x + 0.1 <= 0``. Its custom solver runs a nested
+    sampling solve whose refinement adds the back-off 0.02. At ``x = 0.8`` the original residual
+    is -0.3, the outer tightened residual -0.2, and the nested refinement residual -0.18. The
+    nested solve logs its calls, so its logged view must keep the outer back-off too.
+    """
+    problem = replace(_half_bound_problem(upper=2.0), initial_design=np.array([[1.5]]))
+    nested = SolverSpec("nested-backoff", f"{__name__}._nested_backoff_solver", None)
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[1.5]])),
+        refinement=nested,
+        constraint_backoff=0.1,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    outer = result.refinement_result
+    assert isinstance(outer, SequentialOptimizationResult)
+    design = np.array([[0.8]])
+    assert_allclose(result.problem.evaluate_constraints(design).inequality, [[-0.3]], rtol=1e-12)
+    assert_allclose(outer.problem.evaluate_constraints(design).inequality, [[-0.2]], rtol=1e-12)
+    assert_allclose(
+        outer.search_result.problem.evaluate_constraints(design).inequality, [[-0.2]], rtol=1e-12
+    )
+    assert_allclose(
+        outer.refinement_result.problem.evaluate_constraints(design).inequality,
+        [[-0.18]],
+        rtol=1e-12,
+    )

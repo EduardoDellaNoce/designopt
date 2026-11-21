@@ -674,6 +674,43 @@ def test_final_pareto_check_removes_designs_rejected_by_changed_model() -> None:
     assert result.status is OptimizationStatus.MAX_ITERATIONS
 
 
+def test_pareto_result_reports_the_largest_archive_violation() -> None:
+    """A Pareto result reports the largest raw excess over its returned archive rows.
+
+    Regression: the Pareto scalar is missing, or it reads rows that the final check removed.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objectives ``(x, 1 - x)`` conflict on ``[0, 1]``, so every archive row is a tradeoff.
+    The inequality ``0.6 - x <= 0`` with tolerance 0.05 keeps rows down to ``x = 0.55``, whose
+    raw excess can reach 0.05. The test recomputes ``violation(0.0)`` at the returned rows and
+    compares the largest value.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.column_stack((points[:, 0], 1.0 - points[:, 0])),
+        np.empty((0, 1)),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: 0.6 - points[:, 0], tolerance=0.05
+        ),
+    )
+    result = pareto_search(
+        problem, options=ParetoSearchOptions(population_size=12, max_iterations=15, rng=3)
+    )
+    assert result.pareto_designs.shape[0] > 0
+    expected = float(np.max(problem.evaluate_constraints(result.pareto_designs).violation(0.0)))
+    assert result.constraint_violation == expected
+    assert 0.0 <= expected <= 0.05
+
+
 def test_infeasible_initial_point_runs_and_retains_feasibility_phase() -> None:
     """Feasible-start recovery replaces an infeasible point before Pareto search.
 

@@ -23,6 +23,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -1119,6 +1120,45 @@ def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> N
     assert result.feasible is True
     assert result.counts.objective == 4
     assert result.counts.constraints == 4
+
+
+def test_constraint_violation_reports_the_largest_raw_excess_of_the_returned_design() -> None:
+    """The result reports the raw excess of the returned design, or None without a verdict.
+
+    Regression: the scalar is missing, or it is measured from another observation or with the
+    tolerance subtracted.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Sampling minimizes ``x`` subject to ``0.5 - x <= 0`` (tolerance 1e-6) over the points 0.4999995
+    and 0.6. The first point violates the inequality by 5e-7, within the tolerance, so it is the
+    returned feasible design, and its raw excess is 5e-7. A zero budget denies the initial batch,
+    so no design is qualified and the value is unavailable.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: points[:, 0],
+        initial_design=[0.6],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, 0]),
+    )
+    options = SamplingOptions(points=np.array([[0.4999995], [0.6]]))
+    result = sampling_optimization(problem, options=options)
+    assert_allclose(result.point, [0.4999995], atol=0.0)
+    assert result.feasible is True
+    assert result.constraint_violation == pytest.approx(5e-7, abs=1e-12)
+    denied = sampling_optimization(
+        replace(problem, evaluation_budget=EvaluationBudget(total=0)), options=options
+    )
+    assert denied.feasible is None
+    assert denied.constraint_violation is None
 
 
 def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> None:

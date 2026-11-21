@@ -713,3 +713,64 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   steepest-descent run with 9 retained records, the constraint rows of the workflow fell from 170 to 160. The reuse assumes a
   deterministic constraint model; `reuse_history_residuals=False` restores the full evaluation. Records of other solvers hold no
   residuals and keep the batch evaluation.
+- **Breaking:** the keyword `equality_penalty_factor` of `nonlinear_constraint_violation` is renamed to `equality_residual_weight`.
+  The measure `sum(max(c, 0)) + w * sum(h**2)` and its domain (finite and nonnegative; zero gives the inequality-only measure) do not change.
+  No alias keeps the old name. Reason: the recovery option below uses the same name for the same weight.
+- `FeasibleStartOptions` has the new option `equality_residual_weight` (default 1.0, the old fixed weight), finite and positive.
+  It multiplies the squared nonlinear equality residuals in the recovery objective `sum(max(c, 0)) + w * sum(h**2)`.
+  Before, the recovery always used the weight 1. The weight changes only the start preparation, not the constraints of the main solver.
+  For the incompatible pair `2 - x <= 0` and `x - 1 = 0`, the recovered start is `1 + 1 / (2 w)`: 1.5 for `w = 1` and 1.25 for `w = 2`.
+  The retained `feasibility_result` and the Pareto field `constraint_violation_feasible` use the same weight. Zero is rejected,
+  because recovery could then stop at an equality-violating design whose measure is zero.
+- `optimize_quantities_of_interest` and `optimize_quantities_of_interest_pareto` have the new keyword `combined` (default None):
+  a constraint mapper `combined(performance, physical) -> (inequality, equality)` that returns both residual groups in one call
+  per batch of usable rows. Before, the constraint groups needed two separate mappers, so a model output that both groups use was
+  computed twice. Each group follows the rules of its separate mapper (raw `-inf` provenance for the inequality group, finite
+  equalities, fixed widths); `None` or an empty vector is an absent group, and one zero-row call learns both widths.
+  `combined` together with `inequality` or `equality` raises `ValueError` before any model call.
+- Result-signal change: `ObjectiveLogger` and `ConstraintLogger` count a call and its rows before they invoke the callback.
+  Before, a failed callback call was not counted. Now it counts, as the accounting boundary counts it. A call that raises
+  `EvaluationBudgetExceededError` is not counted, because the budget denied it before any model work; history keeps successful
+  calls only. `ObjectiveLog` and `ConstraintLog` have the new field `number_of_calls` (attempted, permitted calls, including calls
+  dropped from retained history), and `number_of_evaluations` now counts the rows of these calls. A refinement log sums the call
+  counts of both phases. Completed `solve` runs report the same counts as before, because a failed call ends the run with its error.
+- `ObjectiveEvaluation` has the new fields `inequality_penalty_terms`, `equality_penalty_terms`, and `barrier_terms`: the policy value
+  of each residual before scaling by `penalty_constant`, with zero for unused entries. Before, a record kept only the three totals,
+  which stay the sums that enter the merit. The new record `ObjectiveEvaluationBatch` and the method `ObjectiveEvaluator.evaluate_batch`
+  return the decomposition of a batch as arrays with one row per design; `batch.record(i)` equals record `i` of `evaluate`.
+  `evaluate_batch` makes the callback calls and counts of `evaluate`. A zero-row batch keeps the widths of the callback outputs.
+  Values, counts, and statuses of every solver do not change.
+- `DifferentialEvolutionOptions`, `ParticleSwarmOptions`, and `GeneticAlgorithmOptions` have the new option `objective_threshold`
+  (default `-inf`, disabled; inherited from `PopulationOptions`; NaN raises `ValueError`). The run stops with the status
+  `OBJECTIVE_THRESHOLD` when the best member is feasible (zero tolerance-adjusted excess, also under `"scalar-merit"`) and its finite
+  merit is at most the threshold. The test runs after the initial population, unless the box is fixed, and after each completed
+  generation, after `stop_callback` and before the convergence test. `success` is True for `OBJECTIVE_THRESHOLD` when the final check
+  confirms feasibility; a noisy constraint callback that fails the check gives `feasible` and `success` False and keeps the status.
+  Before, these methods had no objective target, and `CONVERGED` was their only success. `+inf` accepts the first feasible best
+  member, so a run without constraints stops after the initial population. The default keeps every run unchanged.
+- Result signal: new field; no existing value changes. `OptimizationResult.constraint_violation` and
+  `MultiobjectiveOptimizationResult.constraint_violation` (default None) report the largest raw excess, with tolerance zero, at the
+  returned design: positive inequality and absolute equality residuals of the linear and nonlinear sources, the bound excess, and the
+  integer distance. The accounting boundary sets it from the evidence of the feasibility verdict (selected row, witness, verified
+  observations, or the fresh query) and adds no callback row; it is None when `feasible` is None. A design outside the bounds gets
+  no nonlinear query, so its value is a lower bound. `pareto_search` reports the largest value over the returned archive rows.
+  Before, a caller had to evaluate the constraints again to measure how far the returned design lies from the boundary.
+  The coefficient-program and least-squares solvers keep None.
+- `solve` has the new workflow option `return_constraint_tolerance` (default None, the tolerances of the constraint sources).
+  A value `t` judges every returned design of the workflow with `c <= t` and `|h| <= t` for every residual column: the final
+  verdict, the best-feasible candidates, and both phase verdicts of a refinement; bounds and integer coordinates stay exact.
+  Before, each check used the source tolerances, so a refinement that ended slightly outside a constraint, but within the solver
+  tolerance, could replace an exactly feasible search design. `t` must not exceed the smallest source tolerance, so a converged
+  status can only change to `INFEASIBLE` and status and `feasible` stay consistent. A value selects the policy path, whose final
+  check of each judged design costs one counted constraint query unless a selected row, a witness, or a matching observation decides.
+  It applies to scalar solvers only; a Pareto solver and a custom callable raise `ValueError`.
+- `solve` has the new workflow options `constraint_backoff` (default 0.0, no tightening) and `backoff_tolerance` (default None),
+  and the new function `backed_off_bounds(lower, upper, backoff)`. With `constraint_backoff=d > 0`, the solver solves a tightened
+  problem: inequalities `c(x) + d <= 0` and `A x <= b - d`, bounds moved inward by `min(d, 1/2) * (ub - lb)` (two finite bounds)
+  or `d` (one finite bound), the start clipped into them, and the tolerance `backoff_tolerance` or `s_min / 10`. With `refinement`,
+  only the refinement phase is tightened. The returned design is judged with one counted query of the original constraints, so
+  `feasible` keeps its meaning; under a finite budget, a returned tightened refinement design keeps that verdict, so the workflow
+  does not query the same design twice. A retained tightened phase keeps every back-off of its chain, also inside a custom solver
+  that calls `solve` with its own back-off. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
+  meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
+  a design on the original boundary, and the original-constraint check of each tightened phase can cost one more counted query.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -25,7 +26,7 @@ from designoptpy.point.problem import (
     _normalize_real_fields,
     as_points,
 )
-from designoptpy.point.results import ObjectiveEvaluation
+from designoptpy.point.results import ObjectiveEvaluation, ObjectiveEvaluationBatch
 
 type Scalarizer = Callable[[FloatArray], FloatArray]
 type PenaltyFunction = Callable[[FloatArray], FloatArray]
@@ -792,6 +793,81 @@ def _vector_option(value: FloatArray | None, size: int, default: float) -> Float
     return array
 
 
+class _Decomposition(NamedTuple):
+    """Merit decomposition of one evaluated batch, kept to build records on request.
+
+    :meth:`ObjectiveEvaluator._merit` computes it once per batch. Every record route of the
+    evaluator builds from it: :meth:`record` gives the :class:`ObjectiveEvaluation` of one row,
+    and :meth:`batch` gives the :class:`ObjectiveEvaluationBatch`. A tuple holds the arrays
+    without the copy of a read-only record, so a caller that needs one row, such as a line
+    search, pays only for that row. The fields have the meaning and shapes of the
+    ``ObjectiveEvaluationBatch`` fields of the same name.
+
+    Attributes
+    ----------
+    points, base_objectives : FloatArray
+        Design rows (n_samples, n_variables) and raw objectives (n_samples, n_objectives).
+    unconstrained_objective, objective : FloatArray
+        Scalarized objectives and merits, shape (n_samples,).
+    constraints : ConstraintValues
+        Residuals of the batch, one row per design.
+    inequality_penalty, equality_penalty, barrier : FloatArray
+        Row sums of the term matrices, shape (n_samples,).
+    inequality_penalty_terms, equality_penalty_terms, barrier_terms : FloatArray
+        Policy values, one per residual, before scaling by ``penalty_constant``.
+    """
+
+    points: FloatArray
+    base_objectives: FloatArray
+    unconstrained_objective: FloatArray
+    objective: FloatArray
+    constraints: ConstraintValues
+    inequality_penalty: FloatArray
+    equality_penalty: FloatArray
+    barrier: FloatArray
+    inequality_penalty_terms: FloatArray
+    equality_penalty_terms: FloatArray
+    barrier_terms: FloatArray
+
+    def record(self, index: int) -> ObjectiveEvaluation:
+        """Build the read-only decomposition record of one evaluated row.
+
+        Parameters
+        ----------
+        index : int
+            Row index in the evaluated batch, ``0 <= index < n_samples``.
+
+        Returns
+        -------
+        ObjectiveEvaluation
+            New record of the row. It stores independent read-only snapshots of its arrays, so
+            the row views need no copy here.
+        """
+        return ObjectiveEvaluation(
+            point=self.points[index],
+            base_objectives=self.base_objectives[index],
+            unconstrained_objective=float(self.unconstrained_objective[index]),
+            objective=float(self.objective[index]),
+            constraints=self.constraints.row(index),
+            inequality_penalty=float(self.inequality_penalty[index]),
+            equality_penalty=float(self.equality_penalty[index]),
+            barrier=float(self.barrier[index]),
+            inequality_penalty_terms=self.inequality_penalty_terms[index],
+            equality_penalty_terms=self.equality_penalty_terms[index],
+            barrier_terms=self.barrier_terms[index],
+        )
+
+    def batch(self) -> ObjectiveEvaluationBatch:
+        """Build the read-only batch record of the whole decomposition.
+
+        Returns
+        -------
+        ObjectiveEvaluationBatch
+            Record with the arrays of this decomposition, stored as read-only copies.
+        """
+        return ObjectiveEvaluationBatch(**self._asdict())
+
+
 class ObjectiveEvaluator:
     """Evaluate a problem consistently while recording evaluation counts.
 
@@ -847,9 +923,43 @@ class ObjectiveEvaluator:
             per-sample records in the same order as the input rows.
         """
 
-        values, _, record = self._evaluate(points, include_records=True)
-        assert record is not None  # include_records=True always gives a record builder.
-        return values, tuple(record(index) for index in range(values.shape[0]))
+        values, _, decomposition = self._evaluate(points, include_records=True)
+        assert decomposition is not None  # include_records=True always gives a decomposition.
+        return values, tuple(decomposition.record(index) for index in range(values.shape[0]))
+
+    def evaluate_batch(self, points: object) -> ObjectiveEvaluationBatch:
+        """Evaluate designs like :meth:`evaluate` and return the decomposition as arrays.
+
+        The method makes the same callback calls, adds the same counts, and runs the same
+        penalty and barrier policies as :meth:`evaluate`. Instead of one record per design, it
+        returns one :class:`ObjectiveEvaluationBatch` whose arrays hold one row per design. Its
+        ``record(i)`` equals record ``i`` of :meth:`evaluate` for the same batch.
+
+        A zero-row batch, shape (0, n_variables), calls the callbacks with the zero-row matrix,
+        as :meth:`evaluate` does. The returned arrays then have zero rows and the widths of
+        those callback outputs; a one-dimensional empty objective output is one column.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        ObjectiveEvaluationBatch
+            Read-only batch record: design rows, raw and scalarized objectives, merits,
+            constraint values, penalty and barrier totals, and the per-residual penalty and
+            barrier terms before scaling by ``penalty_constant``.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, policy outputs, or raw numerical values are
+            invalid.
+        """
+        _, _, decomposition = self._evaluate(points, include_records=True)
+        assert decomposition is not None  # include_records=True always gives a decomposition.
+        return decomposition.batch()
 
     def evaluate_deferred(
         self, points: object
@@ -886,9 +996,9 @@ class ObjectiveEvaluator:
             Callback shapes, scalarization outputs, policy outputs, or raw numerical values are
             invalid.
         """
-        values, _, record = self._evaluate(points, include_records=True)
-        assert record is not None  # include_records=True always gives a record builder.
-        return values, record
+        values, _, decomposition = self._evaluate(points, include_records=True)
+        assert decomposition is not None  # include_records=True always gives a decomposition.
+        return values, decomposition.record
 
     def values(self, points: object) -> FloatArray:
         """Evaluate one or more designs without allocating decomposition records.
@@ -992,10 +1102,10 @@ class ObjectiveEvaluator:
             Callback shapes, scalarization outputs, policy outputs, or raw numerical values are
             invalid.
         """
-        values, constraints, record = self._evaluate(points, include_records=True)
+        values, constraints, decomposition = self._evaluate(points, include_records=True)
         # A record always computes the constraint values, also the zero-column ones.
-        assert constraints is not None and record is not None
-        return values, constraints, record
+        assert constraints is not None and decomposition is not None
+        return values, constraints, decomposition.record
 
     def constraints_then_feasible_values(
         self, points: object
@@ -1144,7 +1254,7 @@ class ObjectiveEvaluator:
                 _, values[evaluated] = self._scalarized_objective(samples[evaluated])
             return values, constraints, evaluated, None
         rows = np.flatnonzero(evaluated)
-        subset_record: Callable[[int], ObjectiveEvaluation] | None = None
+        subset_decomposition: _Decomposition | None = None
         if rows.size:
             base, unconstrained = self._scalarized_objective(samples[rows])
             # The decomposition of the evaluated rows reads the constraint rows of this call.
@@ -1154,7 +1264,7 @@ class ObjectiveEvaluator:
                 inequality_tolerance=constraints.inequality_tolerance,
                 equality_tolerance=constraints.equality_tolerance,
             )
-            values[rows], subset_record = self._merit(
+            values[rows], subset_decomposition = self._merit(
                 samples[rows], base, unconstrained, subset, include_records=True
             )
         position = {int(row): index for index, row in enumerate(rows)}
@@ -1177,9 +1287,9 @@ class ObjectiveEvaluator:
             ValueError
                 The row was skipped, so it has no objective and no record.
             """
-            if subset_record is None or index not in position:
+            if subset_decomposition is None or index not in position:
                 raise ValueError("a skipped row has no objective and no evaluation record.")
-            return subset_record(position[index])
+            return subset_decomposition.record(position[index])
 
         return values, constraints, evaluated, record
 
@@ -1253,14 +1363,16 @@ class ObjectiveEvaluator:
 
     def _evaluate(
         self, points: object, *, include_records: bool
-    ) -> tuple[FloatArray, ConstraintValues | None, Callable[[int], ObjectiveEvaluation] | None]:
+    ) -> tuple[FloatArray, ConstraintValues | None, _Decomposition | None]:
         """Share merit validation while building records only for retained evaluations.
 
         The method validates callback output groups and applies the same scalar merit formula
         with or without retained records. Skipping record allocation reduces storage without
-        changing merit values. With records, the method computes the full decomposition now
-        and returns a record builder, which builds the record of one row when the caller asks
-        for it.
+        changing merit values. With records, the method computes the full decomposition now,
+        with the penalty and barrier term of each residual, and returns it. Its ``record``
+        method builds the record of one row when the caller asks for it, and its ``batch``
+        method builds the batch record. Every record route therefore shares this one
+        decomposition.
 
         The merit of one row is the sum of these terms. The first is the scalarized objective. The
         second is the Lagrange terms ``lambda @ c + mu @ h``. The third is the merit-weight terms
@@ -1296,10 +1408,11 @@ class ObjectiveEvaluator:
             Linear and nonlinear constraint values of this batch, one row per sample. None for a
             problem without a constraint source when neither penalty terms nor records need
             the zero-column record.
-        record : Callable[[int], ObjectiveEvaluation] | None
-            Record builder: ``record(i)`` returns a new read-only ``ObjectiveEvaluation`` of row
-            i. It keeps its own copies of the design rows and raw objective values. None when
-            ``include_records`` is False.
+        decomposition : _Decomposition | None
+            Full decomposition of the batch: ``decomposition.record(i)`` returns a new read-only
+            ``ObjectiveEvaluation`` of row i, and ``decomposition.batch()`` returns the
+            ``ObjectiveEvaluationBatch``. It keeps its own copies of the design rows, the raw
+            objective values, and the policy terms. None when ``include_records`` is False.
 
         Raises
         ------
@@ -1326,10 +1439,10 @@ class ObjectiveEvaluator:
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
-        objective, record = self._merit(
+        objective, decomposition = self._merit(
             samples, base, unconstrained, constraints, include_records=include_records
         )
-        return objective, constraints, record
+        return objective, constraints, decomposition
 
     def _merit(
         self,
@@ -1339,12 +1452,13 @@ class ObjectiveEvaluator:
         constraints: ConstraintValues,
         *,
         include_records: bool,
-    ) -> tuple[FloatArray, Callable[[int], ObjectiveEvaluation] | None]:
+    ) -> tuple[FloatArray, _Decomposition | None]:
         """Add the configured constraint terms to scalarized objectives and build the records.
 
         :meth:`_evaluate` documents the merit formula. This method holds its constraint-term
         part, so the evaluation of all rows and the constraints-first evaluation of the
-        feasible rows (:meth:`constraints_then_feasible_records`) share one formula.
+        feasible rows (:meth:`constraints_then_feasible_records`) share one formula and one
+        decomposition.
 
         Parameters
         ----------
@@ -1358,14 +1472,16 @@ class ObjectiveEvaluator:
             Constraint values of these rows, one row per sample.
         include_records : bool
             True runs the penalty and barrier policies also with ``penalty_constant=0`` and
-            returns a record builder.
+            returns the decomposition.
 
         Returns
         -------
         objective : FloatArray
             Merit per row, shape (n_samples,): finite or positive infinity.
-        record : Callable[[int], ObjectiveEvaluation] | None
-            Record builder of these rows, or None when ``include_records`` is False.
+        decomposition : _Decomposition | None
+            Decomposition of these rows, with the penalty and barrier term of each residual.
+            ``decomposition.record(i)`` builds the record of row i. None when
+            ``include_records`` is False.
 
         Raises
         ------
@@ -1373,13 +1489,15 @@ class ObjectiveEvaluator:
             A policy returns invalid values, or the merit contains NaN or negative infinity.
         """
         penalty_terms = self.options.penalty_constant > 0.0 or include_records
-        # The row sums of the penalty and barrier terms stay zero unless this branch computes them.
+        # The penalty and barrier terms, one per residual, and their row sums stay zero unless
+        # this branch computes them.
+        inequality_penalty_values = np.zeros_like(constraints.inequality)
+        equality_penalty_values = np.zeros_like(constraints.equality)
+        barrier_values = np.zeros_like(constraints.inequality)
         inequality_penalty = equality_penalty = barrier = np.zeros(samples.shape[0])
         if penalty_terms:
             # A saturated +inf penalty or barrier is valid: it ranks the row after every finite
             # merit. NaN, -inf, and wrong shapes remain errors.
-            inequality_penalty_values = np.zeros_like(constraints.inequality)
-            barrier_values = np.zeros_like(constraints.inequality)
             if (
                 self.options.inequality_penalty is None
                 and self.options.inequality_barrier is not None
@@ -1436,38 +1554,24 @@ class ObjectiveEvaluator:
         if not include_records:
             return objective, None
 
-        # The builder can run after later callback calls, so it keeps its own copies of the
-        # design rows and of the raw objectives, which can alias a reused callback buffer. The
-        # other arrays are new arrays of this call, and constraints is a read-only record.
-        record_points, record_base = samples.copy(), base.copy()
-        record_unconstrained, record_objective = unconstrained.copy(), objective.copy()
-
-        def record(index: int) -> ObjectiveEvaluation:
-            """Build the read-only decomposition record of one evaluated row.
-
-            Parameters
-            ----------
-            index : int
-                Row index in the evaluated batch, ``0 <= index < n_samples``.
-
-            Returns
-            -------
-            ObjectiveEvaluation
-                New record of the row. It stores independent read-only snapshots of its arrays,
-                so the row views need no copy here.
-            """
-            return ObjectiveEvaluation(
-                point=record_points[index],
-                base_objectives=record_base[index],
-                unconstrained_objective=float(record_unconstrained[index]),
-                objective=float(record_objective[index]),
-                constraints=constraints.row(index),
-                inequality_penalty=float(inequality_penalty[index]),
-                equality_penalty=float(equality_penalty[index]),
-                barrier=float(barrier[index]),
-            )
-
-        return objective, record
+        # The decomposition can serve records after later callback calls, so it keeps its own
+        # copies of the design rows, the raw objectives, and the policy terms, which can alias a
+        # reused callback buffer. The other arrays are new arrays of this call, and constraints
+        # is a read-only record.
+        decomposition = _Decomposition(
+            points=samples.copy(),
+            base_objectives=base.copy(),
+            unconstrained_objective=unconstrained.copy(),
+            objective=objective.copy(),
+            constraints=constraints,
+            inequality_penalty=inequality_penalty,
+            equality_penalty=equality_penalty,
+            barrier=barrier,
+            inequality_penalty_terms=inequality_penalty_values.copy(),
+            equality_penalty_terms=equality_penalty_values.copy(),
+            barrier_terms=barrier_values.copy(),
+        )
+        return objective, decomposition
 
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.

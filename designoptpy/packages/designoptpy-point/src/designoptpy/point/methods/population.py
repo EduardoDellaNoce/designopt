@@ -61,12 +61,25 @@ Fixed domain. When every coordinate is fixed, no generation can change a design.
 stop after the initial evaluation with zero generations. The status is CONVERGED, or
 NO_FINITE_CANDIDATE when the only design has no finite objective.
 
+Objective threshold. ``objective_threshold`` (default ``-inf``, disabled) stops a run when the
+best member, the incumbent of the run, is feasible and has a finite merit at or below the threshold.
+Feasible means zero tolerance-adjusted constraint excess, also under ``"scalar-merit"``, where the
+selection ignores the excess; population designs always lie in the domain. The merit is the
+evaluator scalar of ``evaluation``. The test runs after the initial population (unless the domain is
+fixed) and after each completed generation, after the stop callback and before the convergence
+test, so a stop request keeps priority.
+
 Result signals. ``status`` names only the reason why the run stopped; ``feasible`` reports whether
 the returned design satisfies the constraints. Differential evolution, the genetic algorithm, and
 particle swarm optimization use these statuses:
 
 - CONVERGED: the convergence test passed (or the domain is fixed), and the final check of the
-  accounting boundary found the returned design feasible. Only CONVERGED gives ``success`` True.
+  accounting boundary found the returned design feasible.
+- OBJECTIVE_THRESHOLD: a feasible best member reached ``objective_threshold``. ``success`` is True
+  when the final check of the accounting boundary confirms the feasibility of the returned design.
+  A noisy constraint callback can make that check disagree; then ``feasible`` and ``success`` are
+  False, and the status stays OBJECTIVE_THRESHOLD, because the boundary replaces only a converged
+  status. CONVERGED and OBJECTIVE_THRESHOLD are the only statuses with ``success`` True.
 - INFEASIBLE: the convergence test passed (or the domain is fixed), but the final check found the
   returned design infeasible. Under ``"feasible-first"`` this needs a fixed domain or a constraint
   callback that returns another value on the fresh query, because the test then requires a
@@ -75,8 +88,8 @@ particle swarm optimization use these statuses:
   ``feasible`` False.
 - MAX_EVALUATIONS: the evaluation budget denied a batch, also the final check. After a denied final
   check, ``feasible`` is None and ``solver_status`` keeps the status of the loop.
-- STOPPED: ``stop_callback`` returned true. It runs before the convergence test of the same
-  generation, so a stop request takes priority over that test.
+- STOPPED: ``stop_callback`` returned true. It runs before the threshold and convergence tests of
+  the same generation, so a stop request takes priority over both tests.
 - NO_FINITE_CANDIDATE: no member, or no incumbent, has a finite objective (genetic algorithm, or a
   fixed domain).
 
@@ -474,12 +487,14 @@ def _evaluate_batch(
 
 def _values_and_excess(
     evaluator: ObjectiveEvaluator, designs: FloatArray, options: PopulationOptions
-) -> tuple[FloatArray, FloatArray, EvaluationRecords | None]:
-    """Evaluate a batch and return the merit, the selection excess, and the records of each row.
+) -> tuple[FloatArray, FloatArray, FloatArray, EvaluationRecords | None]:
+    """Evaluate a batch and return the merit, the two excesses, and the records of each row.
 
     The options select the objective skip, the excess rule, and the record retention (see
     :func:`_evaluate_batch`). An infeasible row with a skipped objective has the unavailable
-    merit positive infinity and a positive excess.
+    merit positive infinity and a positive excess. The third array is the tolerance-adjusted
+    excess ``violation(None)`` of the same constraint values, in both selection modes, so the
+    objective-threshold test can read the feasibility of a member without another callback row.
 
     Parameters
     ----------
@@ -496,6 +511,9 @@ def _values_and_excess(
         Merit of each row, shape (n_rows,).
     excess : FloatArray
         Selection excess of each row, shape (n_rows,).
+    violation : FloatArray
+        Largest tolerance-adjusted constraint excess of each row, shape (n_rows,): zero exactly
+        for a feasible row. It equals ``excess`` under ``"feasible-first"``.
     records : EvaluationRecords | None
         Decomposition record of each row (None at a skipped objective), or None when
         ``options.retain_evaluations`` is False.
@@ -513,7 +531,43 @@ def _values_and_excess(
         skip_infeasible_objectives=options.skip_infeasible_objectives,
         retain_evaluations=options.retain_evaluations,
     )
-    return values, _selection_excess(constraints, options.constraint_selection), records
+    return (
+        values,
+        _selection_excess(constraints, options.constraint_selection),
+        constraints.violation(None),
+        records,
+    )
+
+
+def _objective_threshold_reached(
+    value: float, violation: float, options: PopulationOptions
+) -> bool:
+    """Return whether the best member stops the run at the objective threshold.
+
+    The test passes when ``options.objective_threshold`` is above ``-inf`` (enabled), the best
+    member is feasible (zero tolerance-adjusted excess), and its merit is finite and at or below
+    the threshold. A threshold of ``+inf`` therefore accepts the first feasible best member with a
+    finite merit. The selection mode does not change the test: under ``"scalar-merit"`` the
+    selection ignores the excess, but the threshold still requires a feasible member.
+
+    Parameters
+    ----------
+    value : float
+        Merit of the best member (the evaluator scalar of ``options.evaluation``).
+    violation : float
+        Tolerance-adjusted constraint excess of the best member, ``violation(None)``.
+    options : PopulationOptions
+        Options of the run.
+
+    Returns
+    -------
+    bool
+        True when the run stops with status OBJECTIVE_THRESHOLD.
+    """
+    threshold = options.objective_threshold
+    return bool(
+        threshold > -np.inf and violation == 0.0 and np.isfinite(value) and value <= threshold
+    )
 
 
 def _validate_skipped_objectives(
@@ -605,6 +659,7 @@ class _DesignObservationStore:
         self._entry_of_design: dict[bytes, int] = {}
         self._values: list[float] = []
         self._excess: list[float] = []
+        self._violation: list[float] = []
         self._origins: list[tuple[int, int]] = []
         self._records: EvaluationRecords = []
 
@@ -614,8 +669,8 @@ class _DesignObservationStore:
         designs: FloatArray,
         generation: int,
         rows: IndexArray | None = None,
-    ) -> tuple[FloatArray, FloatArray, BoolArray, IndexArray, EvaluationRecords | None]:
-        """Return the merit and the excess of each design, evaluating only new distinct designs.
+    ) -> tuple[FloatArray, FloatArray, FloatArray, BoolArray, IndexArray, EvaluationRecords | None]:
+        """Return the merit and the excesses of each design, evaluating only new distinct designs.
 
         Parameters
         ----------
@@ -635,6 +690,8 @@ class _DesignObservationStore:
             Merit of each design, shape (n_rows,).
         excess : FloatArray
             Selection excess of each design, shape (n_rows,).
+        violation : FloatArray
+            Tolerance-adjusted constraint excess of each design, shape (n_rows,).
         reused : BoolArray
             True for a design that the store served from an earlier observation, shape (n_rows,).
         origins : IndexArray
@@ -668,9 +725,12 @@ class _DesignObservationStore:
             entries[index] = entry
         # Step 2: Evaluate the new distinct designs as one batch and store their observations.
         if new_rows:
-            values, excess, records = _values_and_excess(evaluator, designs[new_rows], self.options)
+            values, excess, violation, records = _values_and_excess(
+                evaluator, designs[new_rows], self.options
+            )
             self._values.extend(values.tolist())
             self._excess.extend(excess.tolist())
+            self._violation.extend(violation.tolist())
             self._origins.extend((generation, int(rows[index])) for index in new_rows)
             if records is not None:
                 self._records.extend(records)
@@ -683,6 +743,7 @@ class _DesignObservationStore:
         return (
             np.array([self._values[entry] for entry in entries], dtype=np.float64),
             np.array([self._excess[entry] for entry in entries], dtype=np.float64),
+            np.array([self._violation[entry] for entry in entries], dtype=np.float64),
             reused,
             origins.reshape(designs.shape[0], 2),
             [self._records[entry] for entry in entries]
@@ -988,11 +1049,12 @@ def _population_result(
     best_objective_value : float
         Evaluator scalar at ``best_point``.
     status : OptimizationStatus
-        CONVERGED (a satisfied criterion, or a fixed domain), STOPPED, MAX_ITERATIONS,
-        MAX_EVALUATIONS (the evaluation budget denied a batch), or NO_FINITE_CANDIDATE (no member
-        has a finite objective). Only CONVERGED gives ``success`` True. The accounting decorator
-        replaces CONVERGED with INFEASIBLE when the final check fails; the module docstring
-        lists the statuses.
+        CONVERGED (a satisfied criterion, or a fixed domain), OBJECTIVE_THRESHOLD (a feasible
+        best member reached ``objective_threshold``), STOPPED, MAX_ITERATIONS, MAX_EVALUATIONS
+        (the evaluation budget denied a batch), or NO_FINITE_CANDIDATE (no member has a finite
+        objective). CONVERGED and OBJECTIVE_THRESHOLD give ``success`` True; the accounting
+        decorator then withdraws it when the final check finds the design infeasible. It
+        replaces only CONVERGED with INFEASIBLE; the module docstring lists the statuses.
     evaluator : ObjectiveEvaluator
         Evaluator whose objective and constraint row counts the result reports; the accounting
         decorator later replaces them with the counts at the callback boundary.
@@ -1026,6 +1088,9 @@ def _population_result(
         OptimizationStatus.CONVERGED: "All coordinates are fixed, so no generation ran."
         if _domain_is_fixed(problem)
         else "The population convergence criterion was satisfied.",
+        OptimizationStatus.OBJECTIVE_THRESHOLD: (
+            "A feasible population member reached the objective threshold."
+        ),
         OptimizationStatus.STOPPED: "Stopped by callback.",
         OptimizationStatus.MAX_ITERATIONS: "Maximum iterations reached.",
         OptimizationStatus.MAX_EVALUATIONS: (
@@ -1041,7 +1106,7 @@ def _population_result(
         point=best_point,
         objective_value=best_objective_value,
         status=status,
-        success=status is OptimizationStatus.CONVERGED,
+        success=status in (OptimizationStatus.CONVERGED, OptimizationStatus.OBJECTIVE_THRESHOLD),
         message=messages[status],
         n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(

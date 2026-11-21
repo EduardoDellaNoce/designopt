@@ -3013,3 +3013,133 @@ def test_skip_infeasible_objectives_singleton_range_is_not_met() -> None:
     assert skipped.n_iterations == 4
     assert skipped.feasible is True
     assert_allclose(skipped.point, [0.4])
+
+
+_THRESHOLD_METHODS = [
+    (differential_evolution, DifferentialEvolutionOptions),
+    (particle_swarm, ParticleSwarmOptions),
+    (genetic_algorithm, GeneticAlgorithmOptions),
+]
+
+
+def _shifted_sphere_problem(*, constrained: bool) -> OptimizationProblem:
+    """Return ``x0**2 + x1**2`` on ``[-5, 5]**2``, optionally subject to ``1 - x0 <= 0``.
+
+    Parameters
+    ----------
+    constrained : bool
+        True adds the inequality ``1 - x0 <= 0``, whose constrained minimum is 1 at ``(1, 0)``.
+
+    Returns
+    -------
+    OptimizationProblem
+        Problem with an empty start, so each method samples its whole population.
+    """
+    return OptimizationProblem(
+        lambda points: points[:, 0] ** 2 + points[:, 1] ** 2,
+        np.empty((0, 2)),
+        Bounds([-5.0, -5.0], [5.0, 5.0]),
+        NonlinearConstraints(inequality=lambda points: 1.0 - points[:, :1])
+        if constrained
+        else None,
+    )
+
+
+@pytest.mark.parametrize(("method", "controls"), _THRESHOLD_METHODS)
+def test_population_objective_threshold_stops_at_a_feasible_design(
+    method: Callable[..., OptimizationResult], controls: Callable[..., PopulationOptions]
+) -> None:
+    """A feasible best member at or below the threshold stops the run with success.
+
+    Regression: the threshold does not stop the run, or it stops at an infeasible member.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test.
+    controls : Callable[..., PopulationOptions]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constrained minimum is 1 at ``(1, 0)``, so the threshold 1.5 is reachable only by a
+    feasible design. Seed 1 reaches it after a few generations for each method (checked when
+    the test was written), so ``n_iterations`` is below ``max_iterations``. Under
+    ``"scalar-merit"`` without merit terms, the best member is the infeasible low-objective
+    member near the origin, so the test must not stop there.
+    """
+    result = method(
+        _shifted_sphere_problem(constrained=True),
+        options=controls(rng=1, objective_threshold=1.5),
+    )
+    assert result.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert result.success is True
+    assert result.feasible is True
+    assert result.objective_value <= 1.5
+    assert 0 < result.n_iterations < controls().max_iterations
+    scalar = method(
+        _shifted_sphere_problem(constrained=True),
+        options=controls(rng=1, objective_threshold=1.5, constraint_selection="scalar-merit"),
+    )
+    assert scalar.status is not OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert scalar.feasible is False
+
+
+@pytest.mark.parametrize(("method", "controls"), _THRESHOLD_METHODS)
+def test_infinite_objective_threshold_stops_after_initialization(
+    method: Callable[..., OptimizationResult], controls: Callable[..., PopulationOptions]
+) -> None:
+    """A threshold of positive infinity stops at the first feasible best member with a finite merit.
+
+    Regression: the threshold is not tested on the initial population.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test.
+    controls : Callable[..., PopulationOptions]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Without constraints every member is feasible and has a finite merit, so the initial best
+    member already reaches ``+inf``. No generation runs, and only the initial population is
+    evaluated.
+    """
+    options = controls(rng=1, objective_threshold=np.inf)
+    result = method(_shifted_sphere_problem(constrained=False), options=options)
+    assert result.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert result.success is True
+    assert result.n_iterations == 0
+    assert result.counts.objective == options.population_size
+
+
+def test_population_objective_threshold_rejects_nan() -> None:
+    """A NaN objective threshold is an input error.
+
+    Regression: a NaN threshold is accepted and silently disables the test.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Every comparison with NaN is false, so a NaN threshold could never stop a run.
+    """
+    for controls in (DifferentialEvolutionOptions, ParticleSwarmOptions, GeneticAlgorithmOptions):
+        with pytest.raises(ValueError, match=r"^objective_threshold must not be NaN\.$"):
+            controls(objective_threshold=np.nan)

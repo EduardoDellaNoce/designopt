@@ -40,6 +40,7 @@ from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
     SamplingResult,
+    SequentialOptimizationResult,
 )
 
 
@@ -108,6 +109,32 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     - Without a budget, or without such an observation, final residual qualification makes
       another counted constraint call: a fresh query can differ for a noisy or stateful callback.
       A finite budget that denies this query gives the budget-stop result described below.
+
+    A workflow can pass the keyword ``return_constraint_tolerance`` to the wrapped function. The
+    wrapper reads it, like ``options``, and passes it on. A float value ``t`` replaces the source
+    tolerances in every route above: each residual column of the returned design passes when
+    ``c <= t`` and ``|h| <= t``, and the bounds and integer coordinates stay exact. A verified
+    observation is then judged from its raw residual excess, which the wrapper keeps next to its
+    flags. None, the default, keeps the source tolerances.
+
+    A workflow that solved a tightened problem passes the keyword ``constraint_backoff`` with a
+    positive value. The wrapper then ignores the selected row, ``final_constraints``, and the
+    verified observations, because the records of the result describe the tightened problem, and
+    one counted query of the original constraints decides ``feasible``. A denied query gives
+    MAX_EVALUATIONS with ``feasible=None``, as above.
+
+    A two-phase workflow whose refinement phase solved a tightened problem passes the keyword
+    ``refinement_backoff`` with a positive value instead. The accounting boundary of that phase
+    has already judged the refinement design with one counted query of these original
+    constraints, with the same tolerance and domain. When the workflow returns the refinement
+    design, under a finite budget, that verdict and its raw violation (held by
+    ``refinement_result``) are the witness of the returned design. They come before rules (1)
+    and (2), so the tightened phase costs one query and a budget that admitted it is not
+    exhausted by a second query of the same design.
+
+    The wrapper also reports ``constraint_violation``: the largest raw excess (tolerance zero) of
+    the returned design over its bound, integer, linear, and nonlinear requirements, from the same
+    evidence as the verdict, and None when the verdict is unavailable.
 
     A NaN objective value marks a run without an evaluated design, for example after a denied
     initial batch; then no constraint query runs and ``feasible`` is None.
@@ -184,11 +211,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         rows = {"objective": 0, "constraints": 0}
         batches = {"objective": 0, "constraints": 0}
         incumbent: tuple[FloatArray, float] | None = None
-        # One (design rows, feasibility flags) entry per objective batch with matched constraint
-        # rows. The final check compares the flags of every entry row at the returned design.
-        # The finite budget bounds the stored rows, so the memory is about
+        # One (design rows, feasibility flags, raw nonlinear excess) entry per objective batch
+        # with matched constraint rows. The final check compares the flags of every entry row at
+        # the returned design; the raw excess (tolerance zero) of those rows gives the reported
+        # constraint violation. The finite budget bounds the stored rows, so the memory is about
         # 8 * total * n_variables bytes, the size of a full evaluated-design history.
-        verified_evidence: list[tuple[FloatArray, BoolArray]] = []
+        verified_evidence: list[tuple[FloatArray, BoolArray, FloatArray]] = []
         last_objective: tuple[FloatArray, object] | None = None
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
         # Evidence slots of the nonlinear callbacks. Every slot must hold the rows of the last
@@ -256,6 +284,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 if problem.linear_constraints is not None:
                     # Linear rows need no callback evidence; coefficient arithmetic checks them.
                     feasible &= problem.linear_constraints.evaluate(points).feasible()
+                # Largest positive inequality or absolute equality residual of each row.
+                raw_excess = np.zeros(count)
                 for callback_kind, evidence in zip(callback_kinds, matched, strict=True):
                     residuals: tuple[tuple[str, object], ...]
                     if callback_kind == "combined":
@@ -265,12 +295,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                         residuals = ((callback_kind, evidence[1]),)
                     for name, output in residuals:
                         residual = normalize_constraint_matrix(output, len(points), name=name)
-                        feasible &= np.all(
-                            (np.abs(residual) if name == "equality" else residual)
-                            <= nonlinear_tolerance,
-                            axis=1,
+                        magnitude = np.abs(residual) if name == "equality" else residual
+                        feasible &= np.all(magnitude <= nonlinear_tolerance, axis=1)
+                        raw_excess = np.maximum(
+                            raw_excess, np.max(np.maximum(magnitude, 0.0), axis=1, initial=0.0)
                         )
-                verified_evidence.append((points.copy(), feasible.copy()))
+                verified_evidence.append((points.copy(), feasible.copy(), raw_excess))
                 # The incumbent ranks raw objective values, so it needs one scalar per row. The
                 # boundary does not scalarize, so a vector objective gives no incumbent.
                 if values.shape[1] != 1:
@@ -411,8 +441,28 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         result = solver(instrumented, *args, **kwargs)
         returned_problem = problem if result.problem is instrumented else result.problem
         if isinstance(result, OptimizationResult):
+            # A workflow can pass one returned-design tolerance for every residual column; None
+            # keeps the tolerance of each constraint source.
+            tolerance = cast(float | None, kwargs.get("return_constraint_tolerance"))
+            # A workflow that solved a tightened problem (a constraint back-off) returns records
+            # of that problem, so only a query of the original constraints can decide.
+            original_query = cast(float, kwargs.get("constraint_backoff", 0.0)) > 0.0
+            # A two-phase workflow whose refinement phase solved a tightened problem passes
+            # refinement_backoff. The boundary of that phase judged its design with one counted
+            # query of these original constraints, with the same tolerance and domain.
+            tightened_refinement: OptimizationResult | None = None
+            if (
+                cast(float, kwargs.get("refinement_backoff", 0.0)) > 0.0
+                and isinstance(result, SequentialOptimizationResult)
+                and result.returned_phase == "refinement"
+                and result.refinement_result.feasible is not None
+            ):
+                tightened_refinement = result.refinement_result
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
+            # Raw residual excess (tolerance zero) of the evidence that decides the verdict; it
+            # stays None when no residual evidence of the returned design is read.
+            evidence_excess: float | None = None
             # A NaN objective marks a run without an evaluated design: the budget denied the
             # initial batch. No design can be qualified, so no constraint query runs.
             # Bayesian feasibility evidence comes only from a selected observation, so a
@@ -433,16 +483,37 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     )
                 ):
                     evidence_unavailable = True
+                elif original_query:
+                    # The selected row describes the tightened problem; the query below decides.
+                    captured_feasibility = None
                 elif isinstance(result, BayesianOptimizationResult):
                     captured_feasibility = bool(
-                        result.selected_constraints.feasible(result.constraint_tolerance)[0]
+                        result.selected_constraints.feasible(
+                            result.constraint_tolerance if tolerance is None else tolerance
+                        )[0]
                     )
+                    evidence_excess = float(result.selected_constraints.violation(0.0)[0])
                 else:
                     # The sampling feasibility rule also requires a finite objective.
-                    captured_feasibility = bool(result.selected_constraints.feasible()[0]) and bool(
-                        np.isfinite(result.objective_value)
-                    )
-            elif problem.evaluation_budget is not None and not evidence_unavailable:
+                    captured_feasibility = bool(
+                        result.selected_constraints.feasible(tolerance)[0]
+                    ) and bool(np.isfinite(result.objective_value))
+                    evidence_excess = float(result.selected_constraints.violation(0.0)[0])
+            elif (
+                tightened_refinement is not None
+                and problem.evaluation_budget is not None
+                and not evidence_unavailable
+            ):
+                # The original-constraint query of the returned tightened refinement phase is the
+                # witness of this design. A second query would describe the same design again
+                # and could exhaust a budget that admitted the first one.
+                captured_feasibility = tightened_refinement.feasible
+                evidence_excess = tightened_refinement.constraint_violation
+            elif (
+                problem.evaluation_budget is not None
+                and not evidence_unavailable
+                and not original_query
+            ):
                 # Under a finite budget, take the constraint witness of the returned design in
                 # this order: (1) the result's own record of that design (final_constraints of
                 # a constrained, pattern-search, Nelder-Mead, or CMA-ES result), the witness of
@@ -455,25 +526,57 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 # these verified observations, so it needs no separate rule.
                 recorded = getattr(result, "final_constraints", None)
                 if isinstance(recorded, ConstraintValues) and recorded.sample_count == 1:
-                    captured_feasibility = bool(recorded.feasible()[0])
+                    captured_feasibility = bool(recorded.feasible(tolerance)[0])
+                    evidence_excess = float(recorded.violation(0.0)[0])
                 else:
                     verdicts: set[bool] = set()
-                    for points, flags in verified_evidence:
+                    matching_excess: list[float] = []
+                    # With one returned-design tolerance, the stored flags (source tolerances)
+                    # do not apply; the raw excess of each row decides, together with the exact
+                    # domain check and the linear rows of the returned design.
+                    point_passes = tolerance is None or (
+                        bool(problem.domain_contains(result.point)[0])
+                        and float(_linear_excess(problem, result.point)[0]) <= tolerance
+                    )
+                    for points, flags, raw_excess in verified_evidence:
                         matching = np.all(points == result.point, axis=1)
-                        verdicts.update(bool(flag) for flag in flags[matching])
+                        row_verdicts = (
+                            flags[matching]
+                            if tolerance is None
+                            else point_passes & (raw_excess[matching] <= tolerance)
+                        )
+                        verdicts.update(bool(flag) for flag in row_verdicts)
+                        matching_excess.extend(raw_excess[matching].tolist())
                     if len(verdicts) == 1:
                         # One observation, or several that agree: the verdict does not depend on
-                        # which of them the solver accepted.
+                        # which of them the solver accepted. The reported violation is the
+                        # largest of their raw excesses.
                         captured_feasibility = verdicts.pop()
+                        evidence_excess = max(matching_excess)
             qualification_denied = False
             if captured_feasibility is not None:
                 feasible = feasible and captured_feasibility
             elif instrumented.has_constraints and feasible and not evidence_unavailable:
                 try:
-                    feasible = bool(instrumented.evaluate_constraints(result.point).feasible()[0])
+                    queried = instrumented.evaluate_constraints(result.point)
                 except EvaluationBudgetExceededError:
                     # The budget denied the final check, so feasibility is unavailable.
                     qualification_denied = True
+                else:
+                    feasible = bool(queried.feasible(tolerance)[0])
+                    evidence_excess = float(queried.violation(0.0)[0])
+            # The constraint violation comes from the evidence of the verdict. Bounds, integer
+            # coordinates, and linear rows need no callback, so their raw excess always enters.
+            # When the domain check failed, no query ran, so the value can be a lower bound.
+            constraint_violation = (
+                None
+                if evidence_unavailable or qualification_denied
+                else max(
+                    float(_domain_excess(problem, result.point)[0]),
+                    float(_linear_excess(problem, result.point)[0]),
+                    0.0 if evidence_excess is None else evidence_excess,
+                )
+            )
             # Save the evaluation policy of the solver options, or the default policy when the
             # options define none. A result rebuilds its merit from this policy and its problem.
             controls = kwargs.get("options")
@@ -512,6 +615,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             return replace(
                 result,
                 feasible=verdict,
+                constraint_violation=constraint_violation,
                 success=success,
                 status=status,
                 solver_status=solver_status,
@@ -541,6 +645,60 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         )
 
     return cast(Callable[Concatenate[OptimizationProblem, P], R], counted)
+
+
+def _domain_excess(problem: OptimizationProblem, points: object) -> FloatArray:
+    """Return the largest raw bound and integer excess of each design row.
+
+    The bound excess of a coordinate is ``max(lower - x, x - upper, 0)``; an infinite bound gives
+    zero. A declared integer coordinate adds ``|x - rint(x)|``. A row inside the domain gives
+    exactly zero, so the value agrees with :meth:`OptimizationProblem.domain_contains`.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose bounds and integer coordinates define the domain.
+    points : object
+        Finite design rows, shape (n_samples, n_variables), or one design vector.
+
+    Returns
+    -------
+    FloatArray
+        Nonnegative largest excess of each row, shape (n_samples,), in design units.
+    """
+    samples = as_points(points, dimension=problem.bounds.dimension)
+    lower, upper = problem.bounds.lower, problem.bounds.upper
+    excess = np.maximum(np.maximum(lower - samples, samples - upper), 0.0)
+    largest = np.max(excess, axis=1, initial=0.0)
+    if problem.has_integer_variables:
+        indices = np.asarray(problem.integer_variables, dtype=np.int64)
+        fraction = np.abs(samples[:, indices] - np.rint(samples[:, indices]))
+        largest = np.maximum(largest, np.max(fraction, axis=1, initial=0.0))
+    return np.asarray(largest, dtype=np.float64)
+
+
+def _linear_excess(problem: OptimizationProblem, points: object) -> FloatArray:
+    """Return the largest raw linear-constraint excess of each design row.
+
+    Coefficient arithmetic evaluates the linear rows, so the function costs no callback row.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose ``linear_constraints`` are evaluated.
+    points : object
+        Finite design rows, shape (n_samples, n_variables), or one design vector.
+
+    Returns
+    -------
+    FloatArray
+        Largest positive inequality residual or absolute equality residual of each row,
+        tolerance zero, shape (n_samples,); zeros without linear constraints.
+    """
+    samples = as_points(points, dimension=problem.bounds.dimension)
+    if problem.linear_constraints is None:
+        return np.zeros(samples.shape[0])
+    return problem.linear_constraints.evaluate(samples).violation(0.0)
 
 
 def with_row_cap(problem: OptimizationProblem, row_cap: int) -> OptimizationProblem:

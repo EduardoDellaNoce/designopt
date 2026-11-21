@@ -222,6 +222,7 @@ from designoptpy.point.results import (
     LineSearchResult,
     MultiobjectiveOptimizationResult,
     ObjectiveEvaluation,
+    ObjectiveEvaluationBatch,
     OptimizationResult,
     OptimizationStatus,
     PopulationOptimizationResult,
@@ -239,7 +240,7 @@ from designoptpy.point.workflow_mapping import (
     optimize_quantities_of_interest,
     optimize_quantities_of_interest_pareto,
 )
-from designoptpy.point.workflow_wrappers import nonlinear_constraint_violation
+from designoptpy.point.workflow_wrappers import backed_off_bounds, nonlinear_constraint_violation
 
 __all__ = [
     "AcquisitionOptimizerOutput",
@@ -306,6 +307,7 @@ __all__ = [
     "NonlinearConstraints",
     "ObjectiveBaseTerms",
     "ObjectiveEvaluation",
+    "ObjectiveEvaluationBatch",
     "ObjectiveEvaluator",
     "ObjectiveLogger",
     "OptimizationProblem",
@@ -345,6 +347,7 @@ __all__ = [
     "absolute_move_limits",
     "arithmetic_crossover",
     "augmented_lagrangian",
+    "backed_off_bounds",
     "backtracking_search",
     "bayesian_optimization",
     "best_objective_change",
