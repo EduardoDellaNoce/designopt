@@ -75,10 +75,20 @@ or a record with the keys `inequality` and `equality`.
 The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
 The point operations `optimize_population`, `covariance_matrix_adaptation`, `sampling`, `pareto_search`,
 `optimize_population_domain`, `pareto_search_domain`, `optimize_gradient`, `limited_memory_bfgs`,
-`pattern_search`, `pattern_search_with_constraints`, and `optimize_constrained` accept `vectorized=False` by default.
+`pattern_search`, `pattern_search_with_constraints`, `optimize_constrained`, and `verify_constrained_stationarity` accept `vectorized=False` by default.
 Other point operations do not accept the keyword.
 With `vectorized=True`, the objective receives one real matrix with one design per row and returns one value per row.
 A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.
+A convergence callback of `optimize_gradient` and of the constrained methods receives one state record
+`{iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints}` and returns a Boolean stop request.
+The `evaluation` merit record of the gradient, L-BFGS, trust-region, and domain population operations takes host callbacks:
+`scalarizer` maps objective rows to one value per row, and the penalties and the barrier map a one-row residual matrix to a matrix of the same shape.
+
+Other host callbacks return plain values. A distance function in a metric position maps `[first, second]` to the distance matrix.
+A variant scorer (`variant_good`, `variant_bad`) maps `[deficits, weights]` to one score per row.
+A stencil model or adapter may return a `FunctionEvaluation` object, whose string metadata the result keeps per call.
+A truss modulus function maps the modulus matrix to a matrix of the same shape.
+A `training_weight_function` maps `[measures, lower_limits, upper_limits]` to one weight per fit row.
 The native solvers then send each complete independent batch in one call: a population generation, a derivative stencil, or a complete poll.
 This saves one host crossing per design. The counted rows stay the same; `objective_batches` and `constraint_batches` count calls.
 A denied probe returns None. The callback must immediately return None.
