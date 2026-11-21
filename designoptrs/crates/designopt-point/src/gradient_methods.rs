@@ -662,9 +662,11 @@ pub struct GradientMethodHooks<'a> {
 /// the merit, so they call the constraints too. `options.max_evaluations` caps the sum of objective
 /// and constraint rows, as `ConstrainedOptions::max_evaluations` does. A denied row ends the run
 /// with `MaxEvaluations` at the last accepted design. A `+inf` trial merit (a barrier at or beyond
-/// its boundary, or a saturated penalty) is valid: the trial ranks after every finite merit and the
-/// line search rejects it. Its record holds the placeholder `1e110`, not `+inf`. A user gradient or
-/// line search that probes through the solver scalar also receives the placeholder.
+/// its boundary, or a saturated penalty) is valid: it ranks after every finite merit, so the line
+/// search rejects the trial at any finite merit magnitude. Its record holds `+inf`, as in
+/// DesignOptPy. A user gradient or line search that evaluates the solver scalar also receives
+/// `+inf` there. The plain `golden_section_search` and `backtracking_search` reject nonfinite
+/// values, so a custom search that wraps them returns their `Evaluation` error at such a trial.
 ///
 /// Final qualification of the returned design: without a cap, one fresh constraint query decides,
 /// as in DesignOptPy. Under a cap, the residuals observed together with the merit rows at the

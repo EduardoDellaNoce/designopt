@@ -357,9 +357,10 @@ fn line_search_history_switch_keeps_step_counts_and_trials() -> Result<()> {
 /// `1`; the record holds the accepted point, the merit of the accepted trial, and the inequality
 /// `x - 3` within `1e-12`. The evaluator calls the constraints once per objective row, and the search
 /// counts equal the evaluator rows. Backtracking needs 4 calls. Barrier fixture: `x - 0.5 <= 0` with
-/// `penalty_constant = 0.5` and the logarithmic barrier; the first golden trials meet `+inf` merits, the
-/// search still accepts a step in `(0, 0.5)`, and its record has a finite merit. A central probe across the
-/// barrier boundary (backtracking from `0.5 - 1e-12` along `-1`) is an `Evaluation` error.
+/// `penalty_constant = 0.5` and the logarithmic barrier; the first golden trials meet `+inf` merits, which
+/// stay `+inf` in the records, the search still accepts a step in `(0, 0.5)`, and its record has a finite
+/// merit. A central probe across the barrier boundary (backtracking from `0.5 - 1e-12` along `-1`) is an
+/// `Evaluation` error.
 ///
 /// Regression: no accepted response record, a record of another design, an infinite trial merit that
 /// ends an evaluator search with an error, or a probe at an infinite merit that gives a finite slope.
@@ -449,7 +450,7 @@ fn evaluator_search_keeps_the_accepted_evaluation() -> Result<()> {
         result
             .history
             .iter()
-            .any(|sample| sample.objective_value == Some(1e110)),
+            .any(|sample| sample.objective_value == Some(f64::INFINITY)),
         "{:?}",
         result.history
     );
@@ -474,5 +475,85 @@ fn evaluator_search_keeps_the_accepted_evaluation() -> Result<()> {
         matches!(probe, Err(DesignOptError::Evaluation(_))),
         "{probe:?}"
     );
+    Ok(())
+}
+
+/// A rejected trial merit fails the acceptance test of an evaluator search at any objective magnitude.
+///
+/// Fixture: `f(x) = 1e120 - 1e119 x` with `x - 0.5 <= 0` (tolerance `1e-6`), `penalty_constant = 0.5`,
+/// and the logarithmic barrier, from `0` along `+1` with maximum step `1`. The merit is `+inf` at
+/// `x >= 0.5` and above `9.5e119` inside. Backtracking gets the directional derivative `-1e119`. Both
+/// searches reject the trials at `x >= 0.5`, which keep the merit `+inf` in their records, and accept a
+/// step below `0.5` with a finite merit: the DesignOptPy steps `0.707^2 = 0.499849` (backtracking) and
+/// `0.4827790731256835` (golden section), within `1e-12`.
+///
+/// Regression: a finite stand-in for a rejected merit that ranks below a larger finite objective, so a
+/// search accepts a design outside the barrier interior.
+#[test]
+fn rejected_trial_merits_fail_acceptance_at_any_objective_magnitude() -> Result<()> {
+    for backtracking in [false, true] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok(1e120 - 1e119 * x[0]);
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let barrier = EvaluationOptions {
+            penalty_constant: 0.5,
+            inequality_barrier: Some(PenaltyFunction::new(logarithmic_barrier)),
+            ..Default::default()
+        };
+        let mut evaluator =
+            ObjectiveEvaluator::new(&mut objective, Some(&mut constraints), barrier)?;
+        let result = if backtracking {
+            backtracking_search_with_evaluator(
+                &mut evaluator,
+                array![0.0].view(),
+                array![1.0].view(),
+                1.0,
+                None,
+                Some(-1e119),
+                &BacktrackingOptions::default(),
+                None,
+            )?
+        } else {
+            golden_section_search_with_evaluator(
+                &mut evaluator,
+                array![0.0].view(),
+                array![1.0].view(),
+                1.0,
+                None,
+                &GoldenSectionOptions::default(),
+                None,
+            )?
+        };
+        let (label, expected) = if backtracking {
+            ("backtracking", 0.707 * 0.707)
+        } else {
+            ("golden", 0.482_779_073_125_683_5)
+        };
+        assert!(result.converged, "{label}: {result:?}");
+        assert!(
+            (result.step_size - expected).abs() <= 1e-12,
+            "{label}: {result:?}"
+        );
+        let trial = result.accepted_trial.as_ref().expect("accepted trial");
+        let merit = trial.objective_value.expect("accepted merit");
+        assert!(merit.is_finite() && merit < 1e120, "{label}: {merit}");
+        let record = result
+            .accepted_evaluation
+            .as_ref()
+            .expect("accepted record");
+        assert_eq!(record.objective, merit, "{label}");
+        for sample in &result.history {
+            if sample.point[0] >= 0.5 {
+                assert_eq!(sample.objective_value, Some(f64::INFINITY), "{label}");
+            }
+        }
+        assert!(
+            result.history.iter().any(|sample| sample.point[0] >= 0.5),
+            "{label}: {:?}",
+            result.history
+        );
+    }
     Ok(())
 }

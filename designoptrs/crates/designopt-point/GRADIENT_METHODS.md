@@ -42,7 +42,9 @@ gradient_method_with_constraints(method, objective, initial_view, bounds, constr
 A hook that does not belong to `method` is an input error. Supplied derivatives describe the merit.
 `limited_memory_bfgs_with_constraints` and `trust_region::trust_region_with_constraints` are the family entry points.
 Every merit row costs one objective row and one constraint row; `max_evaluations` caps their sum.
-A `+inf` trial merit (a barrier outside its interior) is a rejected trial, stored as `1e110`.
+A `+inf` trial merit (a barrier outside its interior) is a rejected trial; its record keeps `+inf`.
+`+inf` ranks after every finite merit, so the trial fails acceptance at any finite merit magnitude.
+A custom line search or derivative callback that evaluates the solver scalar receives `+inf` there.
 A `+inf` merit at a finite-difference probe is an `Evaluation` error.
 The final qualification reads the residuals of the returned design: a fresh query without a cap,
 or the agreeing residuals observed with its merit rows under a cap. A merit minimum at an infeasible
@@ -197,7 +199,7 @@ evaluates no trial and reports neither. A budget-ended search and a custom searc
 `golden_section_search_with_evaluator` and `backtracking_search_with_evaluator` take an `ObjectiveEvaluator`
 in place of the objective. Each row is one `ObjectiveEvaluator::evaluate` call, so the policies run for every trial.
 An accepted search sets `accepted_evaluation` to the decomposition record of its accepted design.
-A `+inf` trial merit is valid: the search stores the placeholder `1e110` and rejects the trial.
+A `+inf` trial merit is valid: the search keeps `+inf` in its records and rejects the trial at any finite merit magnitude.
 A `+inf` merit at a finite-difference probe, including the `line_slope_estimate` probes, is an `Evaluation` error.
 The plain searches keep their rule that every objective value is finite.
 

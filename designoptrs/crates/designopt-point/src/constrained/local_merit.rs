@@ -82,17 +82,22 @@ impl MeritQualification {
 ///    denial returns no merit, so the core stops with `MaxEvaluations` at its last accepted design.
 ///    Objective rows invoked before a late constraint denial stay counted.
 /// 3. The boundary runs in the mode of `CountedObjective::with_infinite_trial_merits`: a `+inf`
-///    trial merit is a rejected trial (stored as `1e110`), and a `+inf` probe merit is an
+///    trial merit stays `+inf` and marks a rejected trial, and a `+inf` probe merit is an
 ///    `Evaluation` error. It reports the physical ledger counts, so the iteration records of the
 ///    core show objective and constraint rows.
 /// 4. Under a finite cap, keep one `ObservationWitness` (design, merit, verdict, violation) for each
-///    one-row merit call. Starts, line-search trials, line endpoints, and trust-region trials are
-///    one-row calls, so every design that a core can return has a witness. Derivative probes never
-///    lie at a returned design.
+///    evaluated merit row: starts, line-search trials, line endpoints, trust-region trials, and the
+///    rows of derivative probe batches. A probe can lie at the returned design (a probe step that
+///    reaches the next iterate), and its residuals are evidence of that design as well.
 /// 5. Qualify the returned design. Without a design, the evidence is a budget denial. Without a cap,
-///    one fresh constraint query decides, as in DesignOptPy. Under a cap, matching witnesses that
-///    agree decide without a row; conflicting or missing witnesses lead to the fresh query, which
-///    the cap can deny. `qualify_result` then sets the statuses and `success`.
+///    one fresh constraint query decides, as in DesignOptPy. Under a cap, the witnesses at the returned
+///    design, from all batches, decide without a row when they agree; conflicting or missing witnesses
+///    lead to the fresh query, which the cap can deny. `qualify_result` then sets the statuses and
+///    `success`.
+///
+/// Memory: under a finite cap the run keeps one witness (one design vector and three scalars) for
+/// each admitted objective row, so at most `max_evaluations` design vectors until it returns. Without
+/// a cap it keeps no witness.
 ///
 /// Limits: the fresh-query rule differs from the conjunction rule of the constrained methods, which
 /// also require the accepted witness to be feasible. For a deterministic constraint callback both
@@ -155,7 +160,9 @@ pub(crate) fn minimize_merit<R>(
                 )?;
                 merits[row] = record.objective;
                 // `validate_point` has checked the box, so the residuals decide the verdict.
-                if keep_witnesses && points.nrows() == 1 {
+                // Every row is evidence, also a probe row: as in DesignOptPy, the final check
+                // reads the observations of all batches at the returned design.
+                if keep_witnesses {
                     witnesses.push(ObservationWitness::new(
                         point.to_owned(),
                         Some(record.objective),

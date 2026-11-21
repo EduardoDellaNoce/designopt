@@ -7,7 +7,6 @@ use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
-use crate::line_search::REJECTED_MERIT;
 use crate::{EvaluationCounts, PointBounds};
 
 /// Evaluate one scalar objective at one finite design vector, or at a batch of design rows.
@@ -240,18 +239,21 @@ impl<'a> CountedObjective<'a> {
     /// Let a transformed closure return `+inf` merits and apply them by call kind.
     ///
     /// Behavior: a single-row call ([`Self::evaluate`]) is a trial, such as a start, a line-search
-    /// trial, a line endpoint, or a trust-region trial. Its `+inf` merit becomes the finite rejection
-    /// placeholder `REJECTED_MERIT` (`1e110`), so the trial ranks after every finite merit and the
-    /// search or the trust-region ratio rejects it. A batch call ([`Self::evaluate_batch`]) holds
-    /// finite-difference probes. Its `+inf` merit is an `Evaluation` error. Finite merits pass unchanged.
+    /// trial, a line endpoint, or a trust-region trial. Its `+inf` merit passes unchanged and marks a
+    /// rejected design. A batch call ([`Self::evaluate_batch`]) holds finite-difference probes. Its
+    /// `+inf` merit is an `Evaluation` error. Finite merits pass unchanged. NaN and `-inf` stay errors.
     ///
     /// Theory: a `+inf` merit is a valid saturated value (a barrier at or beyond its boundary, or a
-    /// saturated penalty), so a trial there is only worse than every finite trial. A difference
-    /// quotient through an infinite value has no meaning, so a probe there cannot give a gradient.
-    /// The local cores send trials through `evaluate` and probes through `evaluate_batch`. A
-    /// callback that probes through `CountedScalar::evaluate` (a user gradient, Hessian, or line
-    /// search) receives the placeholder instead of an error. Only the `_with_constraints` gradient
-    /// methods and the evaluator line searches select this mode; a physical source ignores it.
+    /// saturated penalty), so a trial there is only worse than every finite trial. `+inf` is the one
+    /// value above every finite merit: `inf <= t` and `inf < t` are false for every finite threshold
+    /// `t`, so the Armijo test, the golden-section decrease test, and the trust-region acceptance
+    /// reject the trial whatever the finite merit magnitude. A finite stand-in cannot do this,
+    /// because a finite merit can be larger than it. A difference quotient through an infinite value
+    /// has no meaning, so a probe there cannot give a gradient. The local cores send trials through
+    /// `evaluate` and probes through `evaluate_batch`. A callback that evaluates through
+    /// `CountedScalar::evaluate` (a user gradient, Hessian, or line search) receives `+inf` instead
+    /// of an error. Only the `_with_constraints` gradient methods and the evaluator line searches
+    /// select this mode; a physical source ignores it.
     pub(crate) fn with_infinite_trial_merits(mut self) -> Self {
         if let ScalarSource::Transformed {
             infinite_merits, ..
@@ -260,6 +262,17 @@ impl<'a> CountedObjective<'a> {
             *infinite_merits = true;
         }
         self
+    }
+
+    /// Report whether a single-row trial can return `+inf` (see [`Self::with_infinite_trial_merits`]).
+    pub(crate) fn allows_infinite_trial_merits(&self) -> bool {
+        matches!(
+            self.source,
+            ScalarSource::Transformed {
+                infinite_merits: true,
+                ..
+            }
+        )
     }
 
     /// Let a transformed boundary report the rows and batches of its shared physical ledger.
@@ -453,8 +466,9 @@ impl<'a> CountedObjective<'a> {
     ///
     /// Check only the own merit limit, then call the closure once. Count its rows and batch when it
     /// starts, also for an error or a physical denial. Return `None` for a denial. Under
-    /// [`Self::with_infinite_trial_merits`], a `+inf` value of a trial becomes `REJECTED_MERIT`, and
-    /// a `+inf` value of a probe batch is an `Evaluation` error. Every other value must be finite.
+    /// [`Self::with_infinite_trial_merits`], a `+inf` value of a trial passes unchanged as a rejected
+    /// design, and a `+inf` value of a probe batch is an `Evaluation` error. Every other value must
+    /// be finite.
     fn evaluate_transformed(
         &mut self,
         points: ArrayView2<'_, f64>,
@@ -487,7 +501,7 @@ impl<'a> CountedObjective<'a> {
             *batches = next_batches;
             let evaluated = evaluate(points);
             self.refresh_counts();
-            let Some(mut values) = evaluated? else {
+            let Some(values) = evaluated? else {
                 return Ok(None);
             };
             if values.len() != row_count {
@@ -495,21 +509,18 @@ impl<'a> CountedObjective<'a> {
                     "transformed objective must return one finite scalar per design row".into(),
                 ));
             }
-            if infinite_merits && values.iter().any(|&value| value == f64::INFINITY) {
-                if !trial {
-                    return Err(DesignOptError::Evaluation(
-                        "a finite-difference probe met a positive-infinite merit; the gradient is undefined there".into(),
-                    ));
-                }
-                values.mapv_inplace(|value| {
-                    if value == f64::INFINITY {
-                        REJECTED_MERIT
-                    } else {
-                        value
-                    }
-                });
+            let has_infinite_merit = values.iter().any(|&value| value == f64::INFINITY);
+            if infinite_merits && has_infinite_merit && !trial {
+                return Err(DesignOptError::Evaluation(
+                    "a finite-difference probe met a positive-infinite merit; the gradient is undefined there".into(),
+                ));
             }
-            if values.iter().any(|value| !value.is_finite()) {
+            // A `+inf` trial merit marks a rejected design and passes unchanged; see
+            // `with_infinite_trial_merits`.
+            let rejected_trial_allowed = infinite_merits && trial;
+            if values.iter().any(|&value| {
+                !value.is_finite() && !(rejected_trial_allowed && value == f64::INFINITY)
+            }) {
                 return Err(DesignOptError::Evaluation(
                     "transformed objective must return one finite scalar per design row".into(),
                 ));

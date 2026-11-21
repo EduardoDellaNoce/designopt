@@ -172,6 +172,9 @@ pub struct TrustRegionIteration {
     /// Proposed bounded design, whether accepted or rejected.
     pub trial_point: Array1<f64>,
     /// Trial scalar, unavailable when the budget prevented its call.
+    ///
+    /// `trust_region_with_constraints` reports `+inf` for a rejected trial (for example a barrier
+    /// at or beyond its boundary); its actual reduction is then `-inf` and it has no ratio.
     pub trial_objective_value: Option<f64>,
     /// Actual rounded bounded displacement used by the quadratic prediction.
     pub search_direction: Array1<f64>,
@@ -184,6 +187,9 @@ pub struct TrustRegionIteration {
     /// Observed reduction, unavailable when the trial was not evaluated.
     pub actual_reduction: Option<f64>,
     /// Actual/predicted reduction, absent for an unavailable trial or nonpositive prediction.
+    ///
+    /// Also absent in `trust_region_with_constraints` when the trial or the current merit is `+inf`;
+    /// the order of the two merits then decides acceptance.
     pub reduction_ratio: Option<f64>,
     /// True only when model agreement passed the configured threshold.
     pub step_accepted: bool,
@@ -311,10 +317,13 @@ pub fn trust_region(
 /// # Algorithm and limits
 ///
 /// The algorithm is that of `trust_region` on the merit. `options.max_evaluations` caps objective
-/// plus constraint rows. A `+inf` trial merit is a rejected trial: its actual reduction is far below
-/// the prediction, so the radius contracts. Its record holds the placeholder `1e110`. The final
-/// qualification follows `gradient_method_with_constraints`. A merit minimum outside the constraints
-/// reports `Infeasible`, without success. DesignOptPy passes the policy as
+/// plus constraint rows. A `+inf` trial merit is a rejected trial at any finite merit magnitude: its
+/// record holds the trial merit `+inf`, the actual reduction `-inf`, and no ratio, and the radius
+/// contracts to a quarter. From a start with the merit `+inf` (outside a barrier interior, with
+/// supplied derivatives), a finite trial merit is a decrease and is accepted, and a long step expands
+/// the radius, as an infinite ratio does. These infinities do not end the run with `NumericalError`.
+/// The final qualification follows `gradient_method_with_constraints`. A merit minimum outside the
+/// constraints reports `Infeasible`, without success. DesignOptPy passes the policy as
 /// `TrustRegionOptions.evaluation`.
 #[allow(clippy::too_many_arguments)]
 pub fn trust_region_with_constraints(
@@ -533,6 +542,13 @@ fn trust_region_counted(
             break;
         };
         let trial_value = Some(scalar);
+        // A merit run (`trust_region_with_constraints`) marks a rejected design with the merit
+        // `+inf`, which ranks after every finite merit. When the trial or the current design has
+        // that merit, the actual reduction is infinite (or NaN for two rejected designs), so the
+        // agreement ratio is `+inf` for a finite trial from a rejected design and `-inf` otherwise.
+        // The order of the two merits then decides, at any finite merit magnitude: a trial at
+        // `+inf` is rejected and contracts the radius. This infinity is not a numerical failure.
+        let rejected_merit = scalar == f64::INFINITY || current_value == f64::INFINITY;
         let actual = trial_value.map(|scalar| current_value - scalar);
         let raw_ratio = actual.and_then(|reduction| {
             if predicted > 0.0 && predicted.is_finite() && reduction.is_finite() {
@@ -543,11 +559,22 @@ fn trust_region_counted(
         });
         let ratio_overflow = raw_ratio.is_some_and(|agreement| !agreement.is_finite());
         let ratio = raw_ratio.filter(|agreement| agreement.is_finite());
-        let accepted = ratio.is_some_and(|agreement| {
-            agreement.is_finite() && agreement > options.acceptance_threshold
-        }) && trial_value.is_some_and(|scalar| scalar < current_value);
+        let accepted = if rejected_merit {
+            predicted > 0.0 && predicted.is_finite() && scalar < current_value
+        } else {
+            ratio.is_some_and(|agreement| {
+                agreement.is_finite() && agreement > options.acceptance_threshold
+            }) && trial_value.is_some_and(|scalar| scalar < current_value)
+        };
         let mut next_radius = radius;
-        if !ratio_overflow {
+        if rejected_merit {
+            // The radius rule of an infinite ratio: contract after rejection, expand a long step.
+            if !accepted {
+                next_radius = radius * 0.25;
+            } else if stable_norm(&displacement) >= 0.9 * radius {
+                next_radius = (2.0 * radius).min(options.maximum_radius);
+            }
+        } else if !ratio_overflow {
             if ratio.is_none_or(|agreement| agreement < 0.25) {
                 next_radius = radius * 0.25;
             } else if ratio.is_some_and(|agreement| agreement > 0.75)
@@ -607,7 +634,7 @@ fn trust_region_counted(
         }
         if ratio_overflow
             || !predicted.is_finite()
-            || actual.is_some_and(|reduction| !reduction.is_finite())
+            || (!rejected_merit && actual.is_some_and(|reduction| !reduction.is_finite()))
         {
             status = OptimizationStatus::NumericalError;
             message = "Actual reduction, predicted reduction, or their agreement ratio left the finite supported range.";

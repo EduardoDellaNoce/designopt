@@ -26,9 +26,10 @@ pub(crate) const FINITE_MERIT_LIMIT: f64 = 1e100;
 
 /// Finite placeholder of a rejected merit, above `FINITE_MERIT_LIMIT`.
 ///
-/// A merit view stores a rejected design (a `+inf` or NaN merit of a constrained method, or a `+inf`
-/// trial merit of the `_with_constraints` gradient methods and the evaluator line searches) as this
-/// value. It ranks after every finite merit, and a search reads it as a placeholder.
+/// The merit view of a constrained method stores a rejected design (a `+inf` or NaN merit) as this
+/// value. That view clips every finite merit to `FINITE_MERIT_LIMIT`, so the placeholder ranks after
+/// every finite merit, and a search reads it as a placeholder. The `_with_constraints` gradient
+/// methods and the evaluator line searches do not clip their merits, so they keep `+inf` instead.
 pub(crate) const REJECTED_MERIT: f64 = 1e110;
 
 /// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
@@ -291,8 +292,8 @@ pub struct ScalarLineSearchResult {
     /// Golden section: the rejected `QuadraticInterpolation` record; a zero-length line gives the start
     /// record (phase `ZeroLength`, step `0`). Backtracking: the last trial. `None` when the search
     /// accepts, when a budget ended it, when backtracking evaluated no trial (a zero step limit or a
-    /// direction that is not a descent direction), and for a custom search. A rejected `+inf` merit of
-    /// an evaluator search holds the placeholder `1e110`. DesignOptPy has the same field.
+    /// direction that is not a descent direction), and for a custom search. A rejected trial of an
+    /// evaluator search holds its merit `+inf`. DesignOptPy has the same field.
     pub last_rejected_trial: Option<LineSearchIteration>,
     /// Decomposition record of the accepted design, from the evaluator of
     /// `golden_section_search_with_evaluator` or `backtracking_search_with_evaluator`.
@@ -357,11 +358,11 @@ pub fn golden_section_search(
 /// final step reused a stored sample value.
 ///
 /// Infinite merits: a `+inf` trial merit (a barrier at or beyond its boundary, a saturated penalty, or
-/// a rejected design) is a valid value. The search stores it as the finite placeholder `1e110`, so the
-/// trial ranks after every finite merit and is rejected. The trial records then hold `1e110`, not
-/// `+inf`. The accepted record keeps its true finite merit. Errors: those of `golden_section_search`
-/// and of the evaluator. DesignOptPy `golden_section_search` accepts an `ObjectiveEvaluator` in place of
-/// its objective.
+/// a rejected design) is a valid value. The search keeps it as `+inf`, which ranks after every finite
+/// merit, so the decrease test rejects the trial at any finite merit magnitude. The trial records hold
+/// `+inf`, as in DesignOptPy. The accepted record keeps its true finite merit. Errors: those of
+/// `golden_section_search` and of the evaluator. DesignOptPy `golden_section_search` accepts an
+/// `ObjectiveEvaluator` in place of its objective.
 ///
 /// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
 pub fn golden_section_search_with_evaluator(
@@ -463,10 +464,10 @@ pub fn backtracking_search(
 /// derivative are evaluator calls too. An accepted search sets `accepted_evaluation` to the record of
 /// its accepted design.
 ///
-/// Infinite merits: a `+inf` trial merit is stored as the finite placeholder `1e110`, so the trial
-/// fails the Armijo test and is rejected. A `+inf` merit at a finite-difference probe, including the
-/// two line probes of `line_slope_estimate`, is an `Evaluation` error, because the slope is undefined
-/// there. Errors: those of `backtracking_search` and of the evaluator. DesignOptPy
+/// Infinite merits: a `+inf` trial merit stays `+inf` in the records, so the trial fails the Armijo
+/// test at any finite merit magnitude and is rejected. A `+inf` merit at a finite-difference probe,
+/// including the two line probes of `line_slope_estimate`, is an `Evaluation` error, because the
+/// slope is undefined there. Errors: those of `backtracking_search` and of the evaluator. DesignOptPy
 /// `backtracking_search` accepts an `ObjectiveEvaluator` in place of its objective.
 ///
 /// Memory: the search keeps the record of every one-row evaluation (one per trial) until it returns.
@@ -689,6 +690,10 @@ impl LineDomain<'_> {
 }
 
 /// Validate a custom selection and retain only trusted actual endpoint observations.
+///
+/// Trace records need finite values. On a boundary of a merit run
+/// (`CountedObjective::with_infinite_trial_merits`), a record can also hold `+inf`: the solver
+/// scalar returns that merit at a rejected design, and the search can record it.
 pub(crate) fn custom_search_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
@@ -696,6 +701,7 @@ pub(crate) fn custom_search_counted(
     current_value: f64,
     retain: bool,
 ) -> Result<ScalarLineSearchResult> {
+    let rejected_allowed = calls.allows_infinite_trial_merits();
     let initial_count = calls.counts.objective;
     let mut last: Option<(Array1<f64>, f64)> = None;
     let (selection, exhausted) = {
@@ -753,9 +759,9 @@ pub(crate) fn custom_search_counted(
         if !record.step_size.is_finite()
             || record.point.len() != domain.start.len()
             || record.point.iter().any(|x| !x.is_finite())
-            || record
-                .objective_value
-                .is_some_and(|value| !value.is_finite())
+            || record.objective_value.is_some_and(|value| {
+                !value.is_finite() && !(rejected_allowed && value == f64::INFINITY)
+            })
             || record.working_interval.0.is_nan()
             || record.working_interval.1.is_nan()
             || record.working_interval.0 > record.working_interval.1

@@ -283,10 +283,11 @@ pub fn limited_memory_bfgs(
 /// # Algorithm and limits
 ///
 /// The algorithm is that of `limited_memory_bfgs` on the merit. `options.max_evaluations` caps
-/// objective plus constraint rows. A `+inf` Armijo trial merit is a rejected trial; its record holds
-/// the placeholder `1e110`. The final qualification follows `gradient_method_with_constraints`: a
-/// fresh constraint query without a cap, the agreeing observed residuals of the returned design under
-/// a cap. A merit minimum outside the constraints reports `Infeasible`, without success.
+/// objective plus constraint rows. A `+inf` Armijo trial merit is a rejected trial at any finite
+/// merit magnitude; its record holds `+inf`. The final qualification follows
+/// `gradient_method_with_constraints`: a fresh constraint query without a cap, the agreeing observed
+/// residuals of the returned design under a cap. A merit minimum outside the constraints reports
+/// `Infeasible`, without success.
 /// DesignOptPy passes the policy as `LimitedMemoryBFGSOptions.evaluation`.
 #[allow(clippy::too_many_arguments)]
 pub fn limited_memory_bfgs_with_constraints(
