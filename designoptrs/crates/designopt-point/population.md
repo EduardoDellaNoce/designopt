@@ -542,6 +542,8 @@ An adapter can preserve a richer typed failure in its own side channel before re
 ### Physical feasibility and numerical stopping
 
 `population_spread_satisfied` measures only the finite range of the ranked values: the original objectives, or the merits under `ScalarMerit`.
+It uses the range tolerance of the default stop test: `convergence_tolerance` when it is set, else `population_tolerance`.
+The qualification of a `PopulationSpread` stop reads the same value, so a spread stop qualifies with the tolerance of the test that stopped the run, as in DesignOptPy.
 `all_physical_feasible` independently checks the current designs and original residual tolerances.
 Under `FeasibleFirst`, one feasibility gate applies to every convergence test: the spread and singleton tests, the CMA-ES sampling-spread test, and a custom convergence callback.
 The default `InfeasibleSpreadPolicy::ContinueSearch` lets a passed test stop the run only while every current design is physically feasible.
@@ -752,10 +754,12 @@ No result assigns a successful objective to an unevaluated candidate.
 
 `PopulationSpread` requires every current observation to be finite and within the configured absolute range.
 It describes population agreement, not stationarity or global optimality.
-Disable this test with `population_tolerance = None` when agreement is insufficient evidence.
+Disable this test with `population_tolerance = None` and `convergence_tolerance = None` when agreement is insufficient evidence.
 For a singleton, default convergence instead compares successive finite best objectives at tolerance `1e-6`.
 Larger populations use the default range tolerance `1e-5`.
 `convergence_tolerance` overrides the active default. Python `convergence_options` accepts only `tolerance` for that criterion.
+The domain routes qualify a `PopulationSpread` stop and set `population_spread_satisfied` with the same active range tolerance,
+so a feasible spread stop reports `success`.
 Custom domain convergence receives its supplied option keywords directly.
 `SamplingSpread` requires both CMA-ES scale and finite offspring objective spread to pass their limits.
 The default limits are 1e-7 for normalized scale and 1e-10 for objective range.

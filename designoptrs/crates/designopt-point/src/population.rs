@@ -88,12 +88,16 @@ pub struct PopulationOptions {
     /// Maximum total objective and constraint callback rows, including initialization and invalid
     /// observations. `None` is unlimited, as in DesignOptPy; only generations bound the work.
     pub max_evaluations: Option<usize>,
-    /// Optional absolute current-population objective-range tolerance. None disables this test.
+    /// Optional absolute current-population objective-range tolerance. A set
+    /// `convergence_tolerance` replaces it, so the range test is disabled only when both are None.
     pub population_tolerance: Option<f64>,
     /// Policy for nonfinite objective observations.
     pub invalid_objective: InvalidObjectivePolicy,
     /// Override the active default convergence tolerance. None uses the method's default.
     /// A singleton uses best-objective change with tolerance 1e-6; larger populations use their range.
+    /// The domain routes also read the replaced range tolerance for `population_spread_satisfied`
+    /// and for the qualification of a `PopulationSpread` stop, so a stop and its qualification use
+    /// one tolerance.
     pub convergence_tolerance: Option<f64>,
     /// Sampling method for missing initial rows.
     pub sampling: PopulationSampling,
@@ -2722,7 +2726,9 @@ pub struct FeasiblePopulationIteration {
     pub counts: EvaluationCounts,
     /// Invoked nonfinite objective observations accepted under Reject.
     pub invalid_objectives: usize,
-    /// True only when every current ranked value is finite and its configured range test passes.
+    /// True only when every current ranked value is finite and their range is within the active
+    /// range tolerance: `convergence_tolerance` when it is set, else `population_tolerance`, the
+    /// tolerance of the default stop test. False when both are None.
     /// The ranked values are the original objectives, or the merits under `ScalarMerit`.
     pub population_spread_satisfied: bool,
     /// Whether every current design satisfies its domain and original physical constraints.
@@ -2763,7 +2769,8 @@ pub struct FeasiblePopulationResult {
     /// original objective at it.
     ///
     /// Under `FeasibleFirst`, a `PopulationSpread` stop qualifies when the final population passes
-    /// the spread test and every final member is physically feasible. A `BestObjectiveChange`,
+    /// the spread test with the tolerance of the stop test (`convergence_tolerance`, else
+    /// `population_tolerance`) and every final member is physically feasible. A `BestObjectiveChange`,
     /// `SamplingSpread`, or `CustomConvergence` stop qualifies when every final member is physically
     /// feasible. Under `ScalarMerit`, a `PopulationSpread` stop qualifies when the final merits pass
     /// the spread test, and the other three convergence stops qualify without a member condition.
@@ -2800,8 +2807,9 @@ pub struct FeasiblePopulationResult {
     pub reused_evaluations: usize,
     /// Completed generations/batches, independent of history retention.
     pub n_iterations: usize,
-    /// Whether the final current ranked values passed the configured spread test: the original
-    /// objectives, or the merits under `ScalarMerit`.
+    /// Whether the final current ranked values passed the spread test with the active range
+    /// tolerance (`convergence_tolerance`, else `population_tolerance`): the original objectives,
+    /// or the merits under `ScalarMerit`.
     pub population_spread_satisfied: bool,
     /// Whether every final current design passed domain and physical feasibility checks.
     pub all_physical_feasible: bool,
@@ -3881,7 +3889,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         }
         let (spread, physical) = physical_population_checks(
             state,
-            self.options.population_tolerance,
+            spread_tolerance(self.options),
             self.feasibility.constraint_selection,
         );
         let record = FeasiblePopulationIteration {
@@ -3937,7 +3945,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         let final_evaluation = selected.and_then(|x| x.evaluation.clone());
         let feasible = selected.is_some_and(|x| x.physically_feasible);
         let (spread, physical) =
-            physical_population_checks(&state, self.options.population_tolerance, selection);
+            physical_population_checks(&state, spread_tolerance(self.options), selection);
         // Under scalar-merit no member condition gates a convergence stop.
         let members_qualify = physical || selection == ConstraintSelection::ScalarMerit;
         let qualified = match status {
@@ -4233,7 +4241,8 @@ fn ranked_value(
 /// Check finite agreement of the ranked values and original physical feasibility independently.
 ///
 /// Inputs: observed rows, an optional nonnegative absolute range tolerance (None disables the
-/// spread test), and the selection mode, which picks the ranked value (`ranked_value`).
+/// spread test; the run records pass `spread_tolerance`, the tolerance of the stop test), and the
+/// selection mode, which picks the ranked value (`ranked_value`).
 /// Output: (every ranked value is finite and their range is within the tolerance, every row is
 /// physically feasible). An empty population fails both tests.
 fn physical_population_checks(
@@ -8238,27 +8247,41 @@ fn owned_design_key(point: ArrayView1<'_, f64>) -> Vec<u64> {
         .collect()
 }
 
+/// Return the absolute range tolerance of the default spread test: `convergence_tolerance` when
+/// it is set, else `population_tolerance`; `None` disables the test.
+///
+/// The stop test and the spread qualification of records and results read this one tolerance,
+/// so a spread stop qualifies with the tolerance of the test that stopped the run, as in
+/// DesignOptPy, where `convergence_options` replaces `population_tolerance`.
+fn spread_tolerance(options: &PopulationOptions) -> Option<f64> {
+    options
+        .convergence_tolerance
+        .or(options.population_tolerance)
+}
+
 /// Apply the default finite range criterion or successive-best change for a singleton.
 /// None disables default convergence unless an explicit convergence tolerance overrides it.
+///
+/// A larger population tests the range of `values` against `spread_tolerance(options)`. One
+/// member tests the change of the best value against `convergence_tolerance`, or `1e-6` when only
+/// `population_tolerance` is set.
 fn default_population_converged(
     values: &[Option<f64>],
     previous_best: Option<f64>,
     current_best: Option<f64>,
     options: &PopulationOptions,
 ) -> bool {
-    let tolerance = options.convergence_tolerance.or_else(|| {
-        options
-            .population_tolerance
-            .map(|value| if values.len() == 1 { 1e-6 } else { value })
-    });
     if values.len() == 1 {
+        let tolerance = options
+            .convergence_tolerance
+            .or_else(|| options.population_tolerance.map(|_| 1e-6));
         tolerance
             .zip(previous_best.zip(current_best))
             .is_some_and(|(tolerance, (old, next))| {
                 old.is_finite() && next.is_finite() && (next - old).abs() <= tolerance
             })
     } else {
-        scalar_spread(values, tolerance)
+        scalar_spread(values, spread_tolerance(options))
     }
 }
 
