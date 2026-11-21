@@ -10,6 +10,7 @@ only.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -604,6 +605,45 @@ def test_start_peak_stays_visible_above_an_axis_break() -> None:
     assert "largest 50.0" in _caption_text(measure_view)
 
 
+def test_axis_break_caption_rounds_a_peak_near_one_thousand_without_e_notation() -> None:
+    """The axis-break caption writes a peak that rounds to 1000 as a whole number.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run of :func:`test_start_peak_stays_visible_above_an_axis_break` overshoots to 999.7
+    instead of 50. Three significant digits round 999.7 to 1000, which the ``g`` format
+    writes as ``1.00e+03``. The caption must read "largest 1000".
+
+    Regression: e notation for ``999.5 <= |v| < 1000``, which the old whole-number test of the
+    caption number missed, because it tested the value before rounding (decision P20.1).
+    """
+    count = 12
+    measure = np.ones(count)
+    measure[0] = 30.0
+    measure[1] = 999.7
+    box = BoxRunMetrics(
+        phase=(OptimizationPhase.EXPLORATION,) * count,
+        evaluations=np.full(count, 2),
+        cumulative_evaluations=np.arange(2, 2 * count + 1, 2),
+        purity=np.full(count, 1.0),
+        measure_before_trim=measure,
+        measure_after_trim=measure,
+        normalized_measure=measure / 1000.0,
+        growth_rate=np.full(count, 0.1),
+        cumulative_time=np.linspace(0.1, 1.2, count),
+    )
+    measure_view = plot_sso_comparison_box_component_metrics((box,), ())[0]
+    assert "largest 1000" in _caption_text(measure_view)
+    assert "e+03" not in _caption_text(measure_view)
+
+
 def test_comparison_final_view_names_every_run() -> None:
     """The box-versus-component comparison ends with one named row per run.
 
@@ -626,6 +666,79 @@ def test_comparison_final_view_names_every_run() -> None:
     assert len(figures) == 9
     labels = [label.get_text() for label in figures[-1].axes[0].get_yticklabels()]
     assert labels == ["box 1", "component 1", "component 2"]
+
+
+def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None:
+    """An infinite total evaluation count leaves the comparison count axes finite.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The box run of :func:`_metric_fixture` ends at an infinite cumulative evaluation count,
+    beside the component run with 9 evaluations. Only finite counts set the evaluation axes:
+    the ``ComparisonFinal`` axis ends at 1.12 times 9, and the
+    ``EvaluationsPurityNormalizedMeasure`` axis counts in units, not in thousands. Without a
+    finite total, the ``ComparisonFinal`` axis keeps the range 0 to 1.
+
+    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from ``ComparisonFinal``
+    for an infinite total beside a finite one, and a "(thousands)" unit that an infinite
+    count selects.
+    """
+    _, box, component = _metric_fixture()
+    unavailable = replace(box, cumulative_evaluations=np.array([4.0, np.inf]))
+    figures = plot_sso_comparison_box_component_metrics((unavailable,), (component,))
+    assert len(figures) == 9
+    np.testing.assert_allclose(figures[-1].axes[2].get_xlim(), (0.0, 1.12 * 9.0))
+    assert figures[-2].axes[-1].get_xlabel() == "total evaluations"
+    alone = plot_sso_comparison_box_component_metrics((unavailable,), ())
+    np.testing.assert_allclose(alone[-1].axes[2].get_xlim(), (0.0, 1.0))
+
+
+def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
+    """Runs without a retained iteration give no comparison view, after validation.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The box run of :func:`_metric_fixture` loses its nine per-iteration series, so no run
+    has an iteration to draw. The comparison then returns no figure and no warning. A
+    second box label for one run is still rejected, because validation comes first.
+    ``warnings.catch_warnings`` restores the warning filters after the check.
+
+    Regression: eight empty figures and an "identical low and high xlims" warning for runs
+    without evidence, or validation skipped for such runs (decision P20.2).
+    """
+    _, box, _ = _metric_fixture()
+    empty = replace(
+        box,
+        phase=(),
+        evaluations=np.array([], dtype=int),
+        cumulative_evaluations=np.array([], dtype=int),
+        purity=np.array([]),
+        measure_before_trim=np.array([]),
+        measure_after_trim=np.array([]),
+        normalized_measure=np.array([]),
+        growth_rate=np.array([]),
+        cumulative_time=np.array([]),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert plot_sso_comparison_box_component_metrics((empty,), ()) == ()
+    assert caught == []
+    with pytest.raises(ValueError, match="must match run count"):
+        plot_sso_comparison_box_component_metrics((empty,), (), box_labels=("a", "b"))
 
 
 def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:

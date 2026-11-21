@@ -16,10 +16,13 @@ metadata of every batch in batch order, so the batch size never removes evidence
 ``evaluate_projection_pair`` holds the one projection contract that
 :func:`designoptpy.sso.plotting.evaluate_selective_projection` and the X-Ray session use.
 ``QoiMaskEvaluator`` applies the mask inside an evaluator, for the X-Ray optimizer.
+The random marker criterion draws from a marker stream that :func:`marker_generator` derives
+from the run generator. Marker draws therefore never change the samples.
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, NamedTuple
@@ -416,6 +419,44 @@ def projection_samples(
     return samples
 
 
+def marker_generator(generator: np.random.Generator) -> np.random.Generator:
+    """Return the marker stream of a projection run, without advancing ``generator``.
+
+    The function draws one seed from a copy of ``generator`` and starts a new generator from
+    that seed. ``generator`` keeps its state. Two generators with equal bit states give equal
+    marker streams. Callers derive the stream before the first sample draw, so the stream
+    follows from the initial state of the run.
+
+    Parameters
+    ----------
+    generator : numpy.random.Generator
+        Run generator, usually the sampling generator before its first draw. Its state is
+        copied, not changed.
+
+    Returns
+    -------
+    numpy.random.Generator
+        New generator for the random marker criterion. Its seed is an integer in
+        ``[0, 2**63 - 1]``.
+
+    Notes
+    -----
+    The random marker criterion selects one violated requirement for each bad row. When it
+    drew from the sampling generator, every marker draw moved the sampling stream, so the
+    samples of later pairs depended on the criterion and on the evaluation order. A separate
+    stream for the markers keeps the samples equal for both criteria. The marker draws visit
+    the rows of the pairs in pair order in every evaluation mode, so ``batch_across_pairs``
+    does not change them.
+
+    The seed is a draw from a copy of the state, so the marker stream is reproducible from a
+    recorded ``initial_rng_state``. ``copy.deepcopy`` copies the bit state of every
+    generator, also of a generator with a user-defined seed sequence. Limit: a seed derived
+    from the sampling stream does not prove statistical independence from the samples.
+    """
+    seed = int(copy.deepcopy(generator).integers(0, np.iinfo(np.int64).max, endpoint=True))
+    return np.random.default_rng(seed)
+
+
 def projection_box(solution_box: Box, design_space: Box, pair: tuple[int, int]) -> Box:
     """Return the sampling box of one two-variable projection.
 
@@ -455,6 +496,7 @@ def evaluate_projection_pair(
     number_samples: int,
     rng: np.random.Generator,
     *,
+    marker_rng: np.random.Generator,
     batch_size: int,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
@@ -490,8 +532,10 @@ def evaluate_projection_pair(
     number_samples : int
         Positive number of full-dimensional rows to generate.
     rng : numpy.random.Generator
-        Random generator for the default sampler, for a custom sampler, and for the random
-        marker criterion.
+        Random generator of the default or custom sampler. Sampling advances it.
+    marker_rng : numpy.random.Generator
+        Marker stream of the run (see :func:`marker_generator`). Only the random marker
+        criterion draws from it.
     batch_size : int
         Positive maximum number of rows passed to one evaluator call.
     sampling_method : callable, optional
@@ -547,7 +591,8 @@ def evaluate_projection_pair(
     uses every raw physical deficit, so a positive physical deficit always gives an
     infeasible row.
     The worst criterion selects the largest active performance deficit. The random criterion
-    draws one violated active column from ``rng`` for each bad row, so it advances ``rng``.
+    draws one violated active column from ``marker_rng`` for each bad row; ``rng`` serves only
+    the sampler. The samples therefore do not depend on the criterion.
     """
     samples = projection_samples(
         solution_box,
@@ -568,7 +613,7 @@ def evaluate_projection_pair(
     return classify_projection_evaluation(
         samples,
         evaluation,
-        rng,
+        marker_rng,
         requirement_space=requirement_space,
         performance_active=performance_active,
         performance_scoring=performance_scoring,
@@ -579,7 +624,7 @@ def evaluate_projection_pair(
 def classify_projection_evaluation(
     samples: FloatArray,
     evaluation: DesignEvaluation,
-    rng: np.random.Generator,
+    marker_rng: np.random.Generator,
     *,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     performance_active: ArrayLike | None = None,
@@ -594,8 +639,9 @@ def classify_projection_evaluation(
         Finite designs aligned with ``evaluation``. Empty rows are supported.
     evaluation : DesignEvaluation
         Raw performance and physical feasibility deficits and optional metadata.
-    rng : numpy.random.Generator
-        Generator used only by the random marker criterion.
+    marker_rng : numpy.random.Generator
+        Marker stream of the run (see :func:`marker_generator`). Only the random criterion
+        draws from it: one value for each bad row, in row order.
     requirement_space : RequirementSpace
         Rule combining performance and physical feasibility labels.
     performance_active : array-like of bool or None
@@ -640,11 +686,11 @@ def classify_projection_evaluation(
             )
         else:
             # One uniform integer draw per bad row selects one of its violated requirements. The
-            # draws give the same values in the same order as one rng.choice call per row, so
-            # seeded marker colors do not depend on this array form. A bad row has at least one
-            # violated requirement.
+            # draws give the same values in the same order as one marker_rng.choice call per
+            # row, so seeded marker colors do not depend on this array form. A bad row has at
+            # least one violated requirement.
             violated = active_performance[bad_indices] > 0.0
-            pick = rng.integers(0, np.count_nonzero(violated, axis=1))
+            pick = marker_rng.integers(0, np.count_nonzero(violated, axis=1))
             # The selected requirement is the first column whose running count of violated
             # columns exceeds the drawn index.
             requirement_violated[bad_indices] = (

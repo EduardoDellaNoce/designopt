@@ -1664,12 +1664,12 @@ def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
 
     Notes
     -----
-    Regression: Prevents ``evaluation_options`` from omitting ``batch_across_pairs``. A
-    replay with the recorded options then evaluates one pair at a time, so the random
-    marker draws come between the sample draws and change the samples of later pairs.
+    Regression: Prevents ``evaluation_options`` from omitting ``batch_across_pairs``, and a
+    recorded initial generator state that does not repeat the samples and the random markers
+    of the plot.
 
     Every row violates both requirements, so the random marker criterion draws from the
-    generator for every row.
+    marker stream for every row. That stream derives from the recorded initial state.
     """
 
     def violated_twice(samples: np.ndarray) -> DesignEvaluation:
@@ -1712,6 +1712,70 @@ def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
     for original, again in zip(result.projections, replayed, strict=True):
         np.testing.assert_array_equal(again.samples, original.samples)
         np.testing.assert_array_equal(again.requirement_violated, original.requirement_violated)
+
+
+def test_random_markers_leave_the_projection_samples_unchanged() -> None:
+    """Random markers keep the samples of the worst criterion and the per-pair markers.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Three variables give three pairs of five samples each, drawn with the seed 7. Every row
+    violates both performance requirements by 1, so the random criterion draws one marker for
+    every row, and the worst criterion draws nothing. The random markers come from a stream
+    that derives from the seed without advancing the sampling generator, so both criteria
+    give the same samples in every pair. The marker stream visits the pairs in pair order
+    with and without ``batch_across_pairs``, so both evaluation orders give the same samples
+    and the same markers. The fifteen random markers select both requirements.
+
+    Regression: Random markers that advance the sampling stream, so that the samples of later
+    pairs depend on the marker criterion and the markers depend on ``batch_across_pairs``.
+    """
+
+    def violated_twice(samples: np.ndarray) -> DesignEvaluation:
+        """Return a violation of 1 for two requirements and no physical requirements.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite design rows.
+
+        Returns
+        -------
+        DesignEvaluation
+            Two performance columns of ones and an empty physical matrix.
+        """
+        return DesignEvaluation(np.ones((len(samples), 2)), np.empty((len(samples), 0)))
+
+    box = Box(np.zeros(3), np.ones(3))
+    worst = evaluate_selective_projection(violated_twice, box, box, number_samples=5, rng=7)
+    per_pair, batched = (
+        evaluate_selective_projection(
+            violated_twice,
+            box,
+            box,
+            number_samples=5,
+            rng=7,
+            marker_colors_criterion="random",
+            batch_across_pairs=batch,
+        )
+        for batch in (False, True)
+    )
+    assert len(worst) == len(per_pair) == len(batched) == 3
+    for reference, random_pair, batched_pair in zip(worst, per_pair, batched, strict=True):
+        np.testing.assert_array_equal(random_pair.samples, reference.samples)
+        np.testing.assert_array_equal(batched_pair.samples, reference.samples)
+        np.testing.assert_array_equal(
+            batched_pair.requirement_violated, random_pair.requirement_violated
+        )
+    markers = np.concatenate([item.requirement_violated for item in per_pair])
+    assert set(markers.tolist()) == {1, 2}
 
 
 @pytest.mark.parametrize("batch_size", [1, 2, 7])

@@ -469,15 +469,23 @@ def _number(value: float) -> str:
     Returns
     -------
     str
-        Plain text such as ``"0.466"`` for magnitudes from 0.001 to below 10 000 and zero;
-        otherwise mathematical text such as ``"$2.37 \\times 10^{-5}$"``. ``"nan"`` for a
-        number that is not finite.
+        Plain text such as ``"0.466"``, ``"1230"``, or ``"1000"`` (for 999.5) for magnitudes
+        from 0.001 to below 10 000 and zero; otherwise mathematical text such as
+        ``"$2.37 \\times 10^{-5}$"``. ``"nan"`` for a number that is not finite.
+
+    Notes
+    -----
+    The ``g`` format switches to e notation when the rounded value reaches 1000, also for a
+    value from 999.5 to below 1000. The rounded value therefore decides the form: a value
+    below 10 000 that rounds to 1000 or more is written as that whole number.
     """
     if not np.isfinite(value):
         return "nan"
-    if 1e3 <= abs(value) < 1e4:
-        # Three significant digits of a four-digit number, written without e notation.
-        return f"{float(f'{value:.3g}'):.0f}"
+    rounded = float(f"{value:.3g}")
+    if abs(value) < 1e4 and abs(rounded) >= 1e3:
+        # Three significant digits of a value that rounds to 1000 or more, written without e
+        # notation.
+        return f"{rounded:.0f}"
     if value == 0.0 or 1e-3 <= abs(value) < 1e4:
         return f"{value:#.3g}".rstrip(".")
     mantissa, exponent = f"{value:.2e}".split("e")
@@ -4959,7 +4967,9 @@ def _comparison_final_figure(
     The history views end in one crowded point per run near purity 1. This view lists the
     end values by name instead. Each row keeps the color and marker of its run in the other
     views. An open marker means a last sample purity below 1, and the purity is written
-    beside it. A run without a last normalized measure shows "unavailable" in that panel.
+    beside it. A run without a last normalized measure shows "unavailable" in that panel,
+    and so does a total evaluation count that is NaN or infinite. Only the finite totals set
+    the range of the evaluation axis.
     """
     count = len(rows)
     positions = np.arange(count, dtype=float)[::-1]
@@ -5063,7 +5073,9 @@ def _comparison_final_figure(
         axes[0].set_xticks([])
     axes[1].set_xlabel(_panel_label("last sample purity"))
     _fraction_axis(axes[1], "x")
-    largest = float(np.nanmax(evaluations)) if np.any(np.isfinite(evaluations)) else 0.0
+    # Only finite totals set the axis; an unavailable total (NaN or infinite) reads
+    # "unavailable", and without a finite total the axis keeps the range 0 to 1.
+    largest = max([0.0, *(float(total) for total in evaluations if np.isfinite(total))])
     axes[2].set_xlim(0.0, 1.12 * largest if largest > 0.0 else 1.0)
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     # Exact end values for lookup, as in the batch final-value view.
@@ -5246,7 +5258,8 @@ def plot_sso_comparison_box_component_metrics(
     -------
     tuple[Figure, ...]
         The views in the order above: nine at most; ``NumberSamples`` and
-        ``EvaluationsPurityNormalizedMeasure`` are left out in the cases described above.
+        ``EvaluationsPurityNormalizedMeasure`` are left out in the cases described above;
+        an empty tuple when no run has a retained iteration.
 
     Raises
     ------
@@ -5261,6 +5274,12 @@ def plot_sso_comparison_box_component_metrics(
     ``save_folder`` or with ``Figure.savefig``. A normalized measure that a run did not
     record draws nothing for that run. The sample purity is the fraction of good samples of
     one iteration, an estimate from samples.
+
+    Runs without retained iterations give no view, as in
+    :func:`designoptpy.sso.plotting.plot_box_metrics`: the
+    inputs are validated first, and then no figure is drawn or saved, because empty axes
+    would read as a result. A run without iterations among runs with iterations draws no
+    curve and keeps its row of unavailable values in ``ComparisonFinal``.
     """
 
     # Every explicit size below, also of the run styles, follows the print width; an
@@ -5297,6 +5316,9 @@ def plot_sso_comparison_box_component_metrics(
             component_line_styles,
             {**general, **({} if component_options is None else component_options)},
         )
+        if longest_run == 0:
+            # No run has a retained iteration, so no view has evidence to draw.
+            return ()
         series = (
             *((item, style) for item, style in zip(boxes, box_style, strict=True)),
             *((item, style) for item, style in zip(components, component_style, strict=True)),
@@ -6096,13 +6118,17 @@ def plot_sso_comparison_box_component_metrics(
             )
             figures.append(figure)
             opened = False
+            # The unit rule reads the finite counts only: an unavailable count draws nothing.
             most = max(
-                (
-                    float(np.nanmax(item.cumulative_evaluations))
-                    for item, _ in series
-                    if item.cumulative_evaluations.size
-                ),
-                default=0.0,
+                [
+                    0.0,
+                    *(
+                        float(count)
+                        for item, _ in series
+                        for count in item.cumulative_evaluations
+                        if np.isfinite(count)
+                    ),
+                ]
             )
             for block, (normalized_axes, (bottom,), members) in enumerate(layout):
                 top = normalized_axes[-1]

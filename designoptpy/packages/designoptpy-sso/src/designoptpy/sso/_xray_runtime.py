@@ -37,6 +37,7 @@ from ._projection import (
     classify_projection_evaluation,
     evaluate_projection_batches,
     evaluate_projection_pair,
+    marker_generator,
     projection_box,
     projection_samples,
     row_aligned_metadata,
@@ -270,7 +271,8 @@ class XRayRelabelRecord(ImmutableArrayRecord):
         the model run.
     initial_rng_state : Mapping[str, object]
         State of the relabel generator before its first draw. Only the ``"random"`` marker
-        criterion draws from it.
+        criterion uses it: its marker stream derives from this state
+        (:func:`designoptpy.sso._projection.marker_generator`).
     model_configuration : ConfigurationCapture
         Declared inputs of the model run that drew and evaluated the samples. It differs from
         the producing inputs of the result only in the quantity limits and activation.
@@ -307,13 +309,15 @@ class XRayProjectionResult(ImmutableArrayRecord):
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
-        State of the generator before its first draw. Stored sessions use it only when
-        random marker selection is enabled. A relabeled result keeps the state of its model
-        run; ``relabel`` holds the state of the relabel generator.
+        State of the generator before its first draw. The marker stream of the random
+        marker criterion derives from this state
+        (:func:`designoptpy.sso._projection.marker_generator`). Stored sessions use it only
+        when random marker selection is enabled. A relabeled result keeps the state of its
+        model run; ``relabel`` holds the state of the relabel generator.
     evaluation_options : Mapping[str, object]
         Resolved sample count, batch size, requirement space, and marker color criterion
         (``"worst"`` or ``"random"``) of this computation. A model computation also records
-        ``batch_across_pairs``, which decides the order of the generator draws. A relabeled
+        ``batch_across_pairs``, which decides whether evaluator batches span pairs. A relabeled
         result keeps the sample count, the batch size, and ``batch_across_pairs`` of its model
         run and states the requirement space and criterion of its labels.
     producing_configuration : ConfigurationCapture
@@ -488,6 +492,7 @@ def _evaluate_across_pairs(
     solution_box: Box,
     design_space: Box,
     *,
+    marker_rng: np.random.Generator,
     batch_size: int,
     sampling_method: Callable[..., object] | None,
     sampling_options: Mapping[str, object],
@@ -508,9 +513,13 @@ def _evaluate_across_pairs(
     number_samples : int
         Positive number of samples per pair.
     rng : numpy.random.Generator
-        Generator of the samples, then of the ``"random"`` marker criterion.
+        Generator of the samples. Sampling advances it.
     solution_box, design_space : Box
         Bounds of the projection boxes (:func:`designoptpy.sso._projection.projection_box`).
+    marker_rng : numpy.random.Generator
+        Marker stream of the computation
+        (:func:`designoptpy.sso._projection.marker_generator`). Only the ``"random"`` marker
+        criterion draws from it.
     batch_size : int
         Positive maximum number of rows of one evaluator call.
     sampling_method, sampling_options
@@ -541,11 +550,10 @@ def _evaluate_across_pairs(
     Notes
     -----
     The samples of each pair are drawn in pair order from ``rng``, as the per-pair loop draws
-    them, so with the ``"worst"`` criterion the samples are the same. Each pair is then
-    labeled by itself, as in the per-pair loop, but after all samples, so the ``"random"``
-    criterion draws its markers after all samples, and the random stream changes. A batch
-    holds rows of several pairs, so the deficits of a row must not depend on the other rows
-    of its batch.
+    them, so the samples are the same. Each pair is then labeled by itself, as in the
+    per-pair loop. The ``"random"`` criterion draws its markers from ``marker_rng`` in pair
+    order, so the markers also equal those of the per-pair loop. A batch holds rows of
+    several pairs, so the deficits of a row must not depend on the other rows of its batch.
 
     The evaluator metadata is borrowed from the evaluator, which can change its arrays
     later. The shared record copies the supported containers and arrays once, so a later
@@ -583,7 +591,7 @@ def _evaluate_across_pairs(
         split[pair] = classify_projection_evaluation(
             drawn[index],
             select_evaluation_rows(evaluation, rows, source_metadata=shared_metadata),
-            rng,
+            marker_rng,
             requirement_space=requirement_space,
             performance_active=performance_active,
             marker_colors_criterion=marker_colors_criterion,
@@ -924,10 +932,13 @@ class XRaySession:
         gets a performance label, a physical feasibility label, a model-rejection flag,
         and the one-based index of the violated requirement that colors it. The domain's
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
-        deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
-        samples of the same pair. ``None`` computes with ``"worst"``. The result records the
-        criterion and ``batch_across_pairs`` in ``evaluation_options``, so the recorded
-        options and the initial generator state repeat the computation.
+        deficit, and ``"random"`` draws one violated requirement from a marker stream that
+        derives from the initial state of ``rng``
+        (:func:`designoptpy.sso._projection.marker_generator`). The marker draws do not
+        advance ``rng``, so the samples do not depend on the criterion. ``None`` computes with
+        ``"worst"``. The result records the criterion and ``batch_across_pairs`` in
+        ``evaluation_options``, so the recorded options and the initial generator state
+        repeat the computation.
 
         Quantity activation is a labeling decision, not a model result. The records keep the
         raw deficits, so an inactive quantity keeps its finite margin for inspection and
@@ -1004,7 +1015,7 @@ class XRaySession:
             "maximum_evaluation_batch_size": batch_size,
             "requirement_space": str(requirement_space),
             "marker_colors_criterion": marker_colors_criterion,
-            # The option decides the order of the generator draws, so the result records it.
+            # The option decides the evaluator batches, so the result records it.
             "batch_across_pairs": domain.batch_across_pairs,
         }
         retained = self.projection_result
@@ -1031,6 +1042,9 @@ class XRaySession:
         initial_rng_state = cast(
             Mapping[str, object], snapshot_value(generator.bit_generator.state)
         )
+        # The random markers draw from their own stream, so the samples do not depend on the
+        # marker criterion or on batch_across_pairs.
+        markers = marker_generator(generator)
         evaluator = domain.limit_evaluator()
         active = domain._active_mask()
         solution_box = domain.solution_box
@@ -1097,6 +1111,7 @@ class XRaySession:
                 generator,
                 solution_box,
                 design_space,
+                marker_rng=markers,
                 batch_size=batch_size,
                 sampling_method=domain.sampling_method,
                 sampling_options=domain.sampling_options,
@@ -1139,6 +1154,7 @@ class XRaySession:
                     pair,
                     count,
                     generator,
+                    marker_rng=markers,
                     batch_size=batch_size,
                     sampling_method=domain.sampling_method,
                     sampling_options=domain.sampling_options,
@@ -1224,7 +1240,9 @@ class XRaySession:
         requirement_space : RequirementSpace
             Rule combining requirement labels.
         rng : numpy.random.Generator, int, or None
-            Generator used only by a random marker criterion.
+            Source of the marker stream of a random marker criterion
+            (:func:`designoptpy.sso._projection.marker_generator`). The random criterion
+            draws from that stream, which derives from ``rng`` without advancing it.
         cancel_requested, progress_callback : callable or None
             Cooperative cancellation and completed-pair notifications.
         pairs : Sequence[tuple[int, int]] | None, default=None
@@ -1255,7 +1273,7 @@ class XRaySession:
         source = classify_projection_evaluation(
             data.design_samples,
             evaluation,
-            generator,
+            marker_generator(generator),
             requirement_space=RequirementSpace.parse(requirement_space),
             performance_active=domain._active_mask(),
             marker_colors_criterion=criterion,
@@ -1346,8 +1364,10 @@ class XRaySession:
         requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
             Rule that combines performance and physical feasibility labels.
         rng : numpy.random.Generator | int | None
-            Generator of the ``"random"`` marker criterion only, an integer seed for
-            ``numpy.random.default_rng``, or ``None`` for an unseeded generator.
+            Source of the marker stream of the ``"random"`` marker criterion only
+            (:func:`designoptpy.sso._projection.marker_generator`), an integer seed for
+            ``numpy.random.default_rng``, or ``None`` for an unseeded generator. The random
+            criterion draws from that stream, which derives from ``rng`` without advancing it.
 
         Returns
         -------
@@ -1376,7 +1396,9 @@ class XRaySession:
         A callable that reads the limits or the activation through hidden state is undeclared
         and stays unverifiable, as in every freshness check. Update Plot draws new samples; a
         relabel keeps the earlier samples and their generator state. The ``"random"`` marker
-        criterion draws new markers from ``rng``.
+        criterion draws new markers from the marker stream that derives from ``rng``
+        (:func:`designoptpy.sso._projection.marker_generator`), one value for each bad row of
+        each panel, in panel order.
 
         A relabel of a relabeled result names the same model run. Once a relabel of the chain
         converted the deficits, the scope stays ``"labels_and_limits"``, also after a later
@@ -1437,6 +1459,8 @@ class XRaySession:
         criterion = cast(Literal["worst", "random"], domain.marker_colors_criterion or "worst")
         generator = np.random.default_rng(rng)
         relabel_state = cast(Mapping[str, object], snapshot_value(generator.bit_generator.state))
+        # The marker stream derives from the recorded relabel state, as in a model run.
+        markers = marker_generator(generator)
         active = domain._active_mask()
         projections: list[ProjectionPanel] = []
         for item in retained.projections:
@@ -1457,7 +1481,7 @@ class XRaySession:
             labels = classify_projection_evaluation(
                 item.samples,
                 DesignEvaluation(performance, physical, metadata),
-                generator,
+                markers,
                 requirement_space=requirement_space,
                 performance_active=active if active.size else None,
                 marker_colors_criterion=criterion,

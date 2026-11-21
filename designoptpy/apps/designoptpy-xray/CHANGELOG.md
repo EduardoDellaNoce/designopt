@@ -214,6 +214,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add the Update Options choice "Evaluate all projections in shared batches", which sets
   `XRayDomain.batch_across_pairs` (default off): Update Plot then evaluates the samples of all projections in batches that
   span projections, so a model with a notable cost per call gets fewer calls.
+- Result-signal change: random requirement colors come from a separate marker stream of each computation (the
+  `designoptpy-sso` session change). Before, each color draw moved the sampling generator, so the samples of later
+  projections differed from those with the worst-violation colors, and "Evaluate all projections in shared batches"
+  changed the colors. Now the samples do not depend on the color rule, and the colors are the same with and without
+  shared batches. Seeded random colors, and the samples of later projections with random colors, differ from earlier
+  sessions. The help text of the shared-batches choice no longer says that the markers change.
 - The **Save** button and the S key now write the files on the background worker. Before, the window wrote every file
   before it processed the next event. Now the window renders the figure, and an export job encodes the PNG images and
   writes `results.csv` and `data.npz` from the rendered pixels and a copy of the session. The controls stay locked and

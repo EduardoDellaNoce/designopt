@@ -309,7 +309,7 @@ The lower row holds these controls:
   A projection samples its two variables over the design space, so a box edit of a shown variable leaves it unchanged.
   Turn it on only when the model responses do not depend on the bounds. Copied projections keep their earlier samples, so a seeded update differs from a full update.
   **Evaluate all projections in shared batches** (default off) evaluates the samples of all projections in batches that span projections, so a model with a notable cost per call gets fewer calls.
-  Turn it on only when the result of a sample does not depend on the other samples of its batch. With random marker colors, the markers change.
+  Turn it on only when the result of a sample does not depend on the other samples of its batch.
 - **Relabel** (model sources only) labels the shown samples again after a limit edit or an Apply limits toggle, without a model run.
   The samples and the model evaluation counts stay those of the last update. A limit edit needs a model that returns raw measures. Any other edit needs Update Plot.
 - **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.

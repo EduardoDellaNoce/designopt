@@ -15,6 +15,12 @@
 - `plot_intervals` writes the raw-value ticks of a shared design space so that distinct ticks never read the same:
   the fewest decimals (up to six) that keep them exact, else the fewest significant digits that keep them apart (a
   general format wrote 1000000.2 and 1000000.8 both as 1e+06).
+- The metric, comparison, batch, and evolution figures write a value below 10 000 in magnitude that rounds to 1000 or
+  more as a whole number with three significant digits (`1230` for 1234.5, `1000` for 999.7). Before, texts such as
+  the returned measure, the off-scale marks, run times in minutes, and axis-break captions read `1.23e+03` or
+  `1.00e+03`, because the `g` format switches to e notation when the rounded value reaches 1000. Values from 10 000
+  on keep their form (`1.23e+04` for durations, a power of ten elsewhere). This is a figure-text fix, not a
+  result-signal change.
 - **Breaking:** `plot_box_metrics` and `plot_component_metrics` draw a revised set of views, so some saved file names change.
   - `TotalMeasureNormalized` is removed. `TotalMeasure` shows the normalized measure on its right axis.
   - `TotalEvaluationsPurityNormalizedMeasure` is removed. `NumberLabelSamplePoints` and `TotalMeasure` show the cumulative
@@ -62,6 +68,15 @@
   axis labels, give the measure panel two ticks, and widen the value panels; the Cost key has two tables side by side
   instead of three; `PurityNormalizedMeasure` has two small panels per row instead of three; and the comparison
   final-value rows name the component method "comp.". An unknown name raises `ValueError` before any figure is drawn.
+- `plot_sso_comparison_box_component_metrics` returns no figure when no run has a retained iteration, as
+  `plot_box_metrics` does for one such run. Before, it drew eight empty figures with the Matplotlib warning "Attempting
+  to set identical low and high xlims". The inputs are still validated first: no run, or a per-run label, color,
+  marker, or line style count that does not match the run count, still raises `ValueError`.
+- `plot_sso_comparison_box_component_metrics` draws runs whose total evaluations are unavailable (NaN or infinite):
+  `ComparisonFinal` writes "unavailable" in that row, and the evaluation axes of `ComparisonFinal` and
+  `EvaluationsPurityNormalizedMeasure` take their range and unit from the finite counts (0 to 1 in `ComparisonFinal`
+  without one). Before, an infinite total beside a finite one raised `ValueError` ("Axis limits cannot be NaN or
+  Inf"), and an infinite count labeled the evaluation axis in thousands.
 - `plot_box_metrics` and `plot_component_metrics` read the target purity of `GrowthRate` from the options of an
   optimization result (when its growth rate adapts): `target_accepted_fraction=None` now draws the run's own target
   (before: no target), and a caller value that differs from it, or is given for a run without growth adaptation,
@@ -576,6 +591,11 @@ The [README](README.md) states the method, the options, the result signals, and 
   Plots: the timing views (`TimeElapsed`, `CumulativeTimeElapsed`, `TotalTimeElapsed`) stack a NaN stage time as zero seconds
   and leave out a stage that ran in no iteration. Only a stage series that was not recorded (`None` or empty), or a missing or
   infinite time, gives the line fallback. Without this rule, every box run would have lost its stacked bars.
+- Plots: the box timing views (`TimeElapsed`, `CumulativeTimeElapsed`, `TotalTimeElapsed` of `plot_box_metrics`)
+  draw the `trimming_order` and `leanness` stages, in the order adapt growth rate, grow, generate samples, evaluate,
+  label, count labels, measure, trimming order, trim, leanness, convergence check. Before, the box views drew nine
+  stages, so the recorded trimming-order and leanness time of a box run read as "not attributed to a stage". The
+  component views are unchanged. This changes figures only, not a result signal.
 - Result-signal change: a change ratio of `postprocess_box` and `postprocess_components` (measure, interval-size, and
   component-measure ratios, before and after trimming) is NaN where the predecessor is zero, NaN, or infinite, or where the
   quotient is not finite. The first entry is therefore always NaN. Before, a positive value after a zero predecessor gave
@@ -855,6 +875,19 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   initial generator state repeat a batched plot. The rows of a custom sampler are copied at each call, so a sampler
   that fills one output buffer again keeps the rows of each pair. The X-Ray domain option `batch_across_pairs` is the
   session form of this keyword.
+- Result-signal change: the `"random"` marker criterion draws from a separate marker stream in
+  `evaluate_selective_projection`, `plot_selective_projection`, and the X-Ray session (`compute_projections` of model
+  and stored sources, and `compute_relabeled_projections`). Before, the random markers were drawn from the sampling
+  generator: each marker draw moved the samples of the later pairs, so the samples depended on the marker criterion,
+  and the markers depended on `batch_across_pairs`. Now the private `marker_generator` draws one seed from a copy of
+  the run generator before its first draw and starts the marker stream from that seed. The sampling generator does
+  not advance, and the recorded `initial_rng_state` (for a relabel, its relabel state) repeats the markers. With a
+  sampler that draws only from the run generator, the samples equal those of the `"worst"` criterion, and the
+  markers are the same with and without `batch_across_pairs`. Seeded random markers differ from earlier runs, and so
+  do the samples of the second and later pairs of a per-pair run with the `"random"` criterion. The `"worst"`
+  criterion is unchanged. `evaluate_projection_pair` takes the new required keyword `marker_rng`, and the third
+  parameter of `classify_projection_evaluation` is renamed `marker_rng`. Limit: a seed derived from the sampling
+  generator does not prove statistical independence of the markers from the samples.
 - Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
   `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
   `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;

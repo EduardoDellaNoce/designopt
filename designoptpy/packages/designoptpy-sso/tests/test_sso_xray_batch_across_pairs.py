@@ -8,13 +8,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Literal
 
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
 from designoptpy.core import DesignEvaluation
-from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
+from designoptpy.sso.xray import (
+    DesignVariable,
+    QuantityOfInterest,
+    XRayDomain,
+    XRayProjectionResult,
+    XRaySession,
+)
 
 
 def test_batches_across_pairs_cut_evaluator_calls_and_keep_the_worst_criterion_result() -> None:
@@ -119,13 +126,14 @@ def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool
         Assertions protect the recorded option of the result, of its relabel, and of the
         session record, and the samples of a repeat from the recorded options.
 
-    Regression: provenance without ``batch_across_pairs``, although the option changes the
-    order of the generator draws with the ``"random"`` marker criterion.
+    Regression: provenance without ``batch_across_pairs``, or a recorded initial generator
+    state that does not repeat the samples and the random markers of the result.
 
     Notes
     -----
-    Both quantities are always violated, so every row draws one random marker. The repeat
-    builds a domain from the recorded option and restores the recorded generator state.
+    Both quantities are always violated, so every row draws one random marker from the
+    marker stream, which derives from the recorded state. The repeat builds a domain from the
+    recorded option and restores the recorded generator state.
     """
 
     def domain_with(option: object) -> XRayDomain:
@@ -161,6 +169,50 @@ def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool
     for old, new in zip(first.projections, repeat.projections, strict=True):
         assert_array_equal(new.samples, old.samples)
         assert_array_equal(new.requirement_violated, old.requirement_violated)
+
+
+def test_random_markers_do_not_depend_on_batch_across_pairs() -> None:
+    """Give the same samples and random markers with and without shared batches.
+
+    Returns
+    -------
+    None
+        Assertions protect the equal samples and markers of both evaluation orders and the
+        equal samples of the worst criterion.
+
+    Regression: an evaluation-order option that changes the random markers, or random markers
+    that change the samples of later pairs.
+
+    Notes
+    -----
+    The three-variable domain of the provenance test returns ``x + 1`` and ``y + 1`` for
+    two quantities with the upper limit 0.5, so both quantities are always violated and every
+    row draws one random marker. The markers come from a stream that derives from the seed 3
+    without advancing the sampling generator, and the stream visits the pairs in pair order
+    in both modes.
+    """
+
+    def projections(criterion: Literal["worst", "random"], batch: bool) -> XRayProjectionResult:
+        """Compute the projections of the domain with one criterion and one batching mode."""
+        domain = XRayDomain(
+            lambda samples: samples[:, :2] + 1.0,
+            tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+            (QuantityOfInterest("a", upper=0.5), QuantityOfInterest("b", upper=0.5)),
+            number_samples_per_plot=4,
+            marker_colors_criterion=criterion,
+            batch_across_pairs=batch,
+        )
+        return XRaySession(domain).compute_projections(rng=3)
+
+    per_pair = projections("random", False)
+    batched = projections("random", True)
+    worst = projections("worst", False)
+    for one, shared, reference in zip(
+        per_pair.projections, batched.projections, worst.projections, strict=True
+    ):
+        assert_array_equal(shared.samples, one.samples)
+        assert_array_equal(shared.requirement_violated, one.requirement_violated)
+        assert_array_equal(one.samples, reference.samples)
 
 
 def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> None:

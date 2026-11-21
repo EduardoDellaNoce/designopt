@@ -1788,6 +1788,62 @@ def test_timing_view_stacks_stages_that_ran() -> None:
     assert bars
 
 
+def test_box_timing_views_draw_the_trimming_order_and_leanness_stages() -> None:
+    """Box timing views draw the recorded trimming-order and leanness times as stages.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each of the two iterations takes 0.1 s: grow 0.03 s, trimming order 0.02 s, trim 0.03 s,
+    and leanness 0.02 s. The stages therefore account for the whole iteration time. Both
+    stages must appear by name, and no time may read "not attributed to a stage". Without
+    the two stages, 0.04 s of each iteration (40 % of the run) would read as unattributed.
+
+    Regression: box runs record trimming-order and leanness times, but the box timing views
+    left them out and reported that time as not attributed to a stage.
+    """
+    metrics = replace(
+        _full_box_metrics(),
+        time_elapsed_grow=np.array([0.03, 0.03]),
+        time_elapsed_trimming_order=np.array([0.02, 0.02]),
+        time_elapsed_trim=np.array([0.03, 0.03]),
+        time_elapsed_leanness=np.array([0.02, 0.02]),
+    )
+    figures = plot_box_metrics(metrics)
+    # Stage names stand in the legends, on the bar containers, and as row tick labels.
+    labels = (
+        [
+            text.get_text()
+            for figure in figures
+            for legend in [*figure.legends, *(axis.get_legend() for axis in figure.axes)]
+            if legend is not None
+            for text in legend.get_texts()
+        ]
+        + [
+            str(container.get_label())
+            for figure in figures
+            for axis in figure.axes
+            for container in axis.containers
+        ]
+        + [
+            tick.get_text()
+            for figure in figures
+            for axis in figure.axes
+            for tick in axis.get_yticklabels()
+        ]
+        + [text.get_text() for figure in figures for axis in figure.axes for text in axis.texts]
+    )
+    assert any(label.startswith("trimming order") for label in labels)
+    assert any(label.startswith("leanness") for label in labels)
+    assert not any("not attributed" in label for label in labels)
+
+
 def test_sample_stack_counts_good_samples_not_acceptable_and_useful_ones() -> None:
     """The good and bad stack uses the recorded good counts.
 
@@ -1910,6 +1966,46 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     )
     assert "returned $V = 1.2$" in texts
     assert "last iteration $V = 1.6$" in texts
+
+
+def test_four_digit_values_are_written_without_e_notation() -> None:
+    """Values that round to four digits below 10 000 read as whole numbers in the views.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The returned measure 1234.5 rounds to three significant digits as 1230. The cumulative
+    run time ends at 74 070 s, which is 1234.5 min in the minute unit of the view (the unit
+    of a run of 120 s or more), so its label also reads 1230. The ``g`` format would write
+    both as ``1.23e+03``.
+
+    Regression: e notation such as ``1.23e+03`` for a four-digit measure or run time
+    (decision P20.1).
+    """
+    figures = plot_box_metrics(
+        replace(_box_metrics(), final_measure=1234.5, cumulative_time=np.array([37035.0, 74070.0]))
+    )
+    # The values can sit in a text on the axes or in a title row above it.
+    texts = " ".join(
+        [text.get_text() for figure in figures for axis in figure.axes for text in axis.texts]
+        + [
+            axis.get_title(loc=location)
+            for figure in figures
+            for axis in figure.axes
+            for location in ("left", "center", "right")
+        ]
+    )
+    line_labels = {
+        str(line.get_label()) for figure in figures for axis in figure.axes for line in axis.lines
+    }
+    assert "returned $V = 1230$" in texts
+    assert "total run time, 1230 min" in line_labels
 
 
 def test_component_metric_series_are_rendered() -> None:

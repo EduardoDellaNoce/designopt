@@ -206,11 +206,10 @@ class XRayDomain:
         ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
         with a notable fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.
-        Tradeoffs: with ``marker_colors_criterion="random"`` the marker draws follow all
-        sample draws, so the random stream and the markers change; with ``"worst"`` and a
-        sampler that only draws from the generator, the samples stay the same. The samples
-        of all evaluated pairs are in memory at once. The pairs complete together after the
-        last batch, so progress reports them then. Threads over pairs are not offered: Python
+        With a sampler that only draws from the generator, the samples and the markers stay
+        the same for both marker criteria. Tradeoffs: the samples of all evaluated pairs are
+        in memory at once. The pairs complete together after the last batch, so progress
+        reports them then. Threads over pairs are not offered: Python
         threads share the interpreter lock, and an evaluator without
         ``clone_configuration`` would be shared between threads. A computation choice, not
         an input: a change of this option leaves every retained result current. A model
@@ -228,7 +227,9 @@ class XRayDomain:
     marker_colors_criterion : object | None
         Rule that selects the violated requirement whose color marks a bad projection
         sample. ``"worst"`` selects the largest active deficit. ``"random"`` draws one
-        violated active requirement from the sampling generator. ``None`` computes with
+        violated active requirement from a marker stream that derives from the sampling
+        generator without advancing it, so the samples do not depend on the criterion
+        (:func:`designoptpy.sso._projection.marker_generator`). ``None`` computes with
         ``"worst"``, and the application draws every bad sample in one common color.
         The session applies the rule when it evaluates projections, so a later change
         takes effect at the next evaluation.
