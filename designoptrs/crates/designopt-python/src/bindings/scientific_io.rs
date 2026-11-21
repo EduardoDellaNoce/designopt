@@ -411,10 +411,27 @@ fn model_data_to_python<'py>(
     value: designopt_io::model_data::WorkbookModelData,
 ) -> PyResult<Bound<'py, PyDict>> {
     let output = PyDict::new(py);
+    // The row checks read the arrays, so they run before the arrays move into Python.
+    let invalid_design_rows = value.invalid_design_rows();
+    let invalid_measure_rows = value.invalid_measure_rows();
+    let complete_rows = value.complete_rows();
+    let invalid_design_rows_by_column = value.invalid_design_rows_by_column();
+    let invalid_measure_rows_by_column = value.invalid_measure_rows_by_column();
     output.set_item("design_samples", value.design_samples.into_pyarray(py))?;
     output.set_item("measure_samples", value.measure_samples.into_pyarray(py))?;
     output.set_item("design_variable_names", value.design_variable_names)?;
     output.set_item("measure_names", value.measure_names)?;
+    output.set_item("invalid_design_rows", invalid_design_rows)?;
+    output.set_item("invalid_measure_rows", invalid_measure_rows)?;
+    output.set_item("complete_rows", complete_rows)?;
+    output.set_item(
+        "invalid_design_rows_by_column",
+        invalid_design_rows_by_column,
+    )?;
+    output.set_item(
+        "invalid_measure_rows_by_column",
+        invalid_measure_rows_by_column,
+    )?;
     Ok(output)
 }
 

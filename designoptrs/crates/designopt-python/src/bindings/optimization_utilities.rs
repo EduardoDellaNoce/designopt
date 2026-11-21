@@ -335,6 +335,18 @@ fn py_fletcher_reeves(current: RealArray1, previous: RealArray1) -> PyResult<f64
         .map_err(native_error)
 }
 
+/// Read optional general stencil offsets of a numerical derivative.
+///
+/// Input: None, which keeps the nominal stencil, or a real vector. The native option validation requires
+/// distinct finite integers (at least two for a first derivative, three for a Hessian) before any callback.
+pub(super) fn relative_points(value: &Bound<'_, PyAny>) -> PyResult<Option<ndarray::Array1<f64>>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(value.extract::<super::RealArray1>()?.0))
+    }
+}
+
 /// Register complete public native bounded derivative and curvature utilities.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_gradient, module)?)?;

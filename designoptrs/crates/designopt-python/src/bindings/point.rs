@@ -43,6 +43,19 @@ pub(super) fn options_from_python(
                 "curvature_tolerance" => {
                     options.curvature_tolerance = super::scalars::checked_extract(&value)?
                 }
+                "gradient_relative_points" => {
+                    options.gradient_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
+                }
                 "sufficient_decrease_fraction" => {
                     options.sufficient_decrease_fraction = super::scalars::checked_extract(&value)?
                 }
@@ -88,6 +101,19 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         super::optimization_utilities::control_to_python(py, &options.typical_x)?,
     )?;
     dictionary.set_item("curvature_tolerance", options.curvature_tolerance)?;
+    dictionary.set_item(
+        "gradient_relative_points",
+        options
+            .gradient_relative_points
+            .as_ref()
+            .map(|points| points.to_owned().into_pyarray(py)),
+    )?;
+    dictionary.set_item("use_relative_step_size", options.use_relative_step_size)?;
+    dictionary.set_item("evaluation_batch_size", options.evaluation_batch_size)?;
+    dictionary.set_item(
+        "retain_derivative_records",
+        options.retain_derivative_records,
+    )?;
     dictionary.set_item(
         "sufficient_decrease_fraction",
         options.sufficient_decrease_fraction,
@@ -183,6 +209,10 @@ fn iteration_to_python<'py>(
     dictionary.set_item("update_applied", record.update_applied)?;
     dictionary.set_item("next_memory_size", record.next_memory_size)?;
     dictionary.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
+    dictionary.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
+    )?;
     let counts = super::counts_to_python(py, &record.counts)?;
     dictionary.set_item("counts", counts)?;
     dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
@@ -206,6 +236,7 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("solver_status", result.solver_status.as_str())?;
     dictionary.set_item("success", result.success)?;
     dictionary.set_item("feasible", result.feasible)?;
+    dictionary.set_item("constraint_violation", result.constraint_violation)?;
     dictionary.set_item("message", &result.message)?;
     dictionary.set_item("n_iterations", result.n_iterations)?;
     let counts = super::counts_to_python(py, &result.counts)?;

@@ -235,6 +235,9 @@ class ScalarLineSearchResult(TypedDict):
     budget_exhausted: bool
     n_evaluations: int
     history: list[ScalarLineSearchIteration]
+    accepted_trial: ScalarLineSearchIteration | None
+    last_rejected_trial: ScalarLineSearchIteration | None
+    accepted_evaluation: ObjectiveEvaluation | None
 
 def golden_section_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, options: GoldenSectionOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None) -> ScalarLineSearchResult:
     ...
@@ -290,6 +293,12 @@ class LocalOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 ```
 
 ## Custom gradient-method line search
@@ -402,6 +411,16 @@ class ConstrainedOptions(TypedDict, total=False):
     penalty_function: Callable[[FloatArray], ArrayLike]
     barrier_function: Callable[[FloatArray], ArrayLike]
     reuse_observations: bool
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+    retain_inner_results: bool
+    equality_penalty_function: Callable[[FloatArray], ArrayLike]
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -429,6 +448,7 @@ class SequentialOptions(TypedDict, total=False):
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
     line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
+    hessian_relative_points: ArrayLike | None
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -470,6 +490,7 @@ class FeasibleStartResult(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     inner_results: list[ConstrainedInnerResult]
+    constraint_violation: float | None
 
 class ConstrainedOptimizationResult(TypedDict):
     point: FloatArray
@@ -500,6 +521,8 @@ class ConstrainedOptimizationResult(TypedDict):
     subproblem_failure: ProgramResult | None
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
+    constraint_violation: float | None
+    stationarity_evidence: StationarityEvidence | None
 
 def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
     ...
@@ -1014,6 +1037,7 @@ class CoefficientProbeOptions(TypedDict, total=False):
     scale: ArrayLike | None
     batch_size: int
     retain_probes: bool
+    max_evaluations: int | None
 
 class CoefficientEvaluationCounts(TypedDict):
     rows: int
@@ -1032,6 +1056,7 @@ class CoefficientRecoveryEvidence(TypedDict):
     evaluation: CoefficientEvaluation | None
     elapsed_seconds: float
     unresolved_outputs: list[list[int]]
+    bounds: ProgramBoundsRecord
 
 class AffineCoefficientRecovery(TypedDict):
     models: list[AffineCoefficients]
@@ -1168,6 +1193,11 @@ class LeastSquaresOptions(TypedDict, total=False):
     retain_derivatives: bool
     history_stride: int
     history_limit: int | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class GaussNewtonOptions(TypedDict, total=False):
     common: LeastSquaresOptions
@@ -1200,6 +1230,11 @@ class TrustRegionOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class NelderMeadOptions(TypedDict, total=False):
     max_iterations: int
@@ -1216,6 +1251,7 @@ class NelderMeadOptions(TypedDict, total=False):
     retain_trials: bool
     history_stride: int
     history_limit: int | None
+    retain_evaluations: bool
 
 class LeastSquaresTrial(TypedDict):
     point: FloatArray
@@ -1243,6 +1279,7 @@ class LeastSquaresIteration(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     descent_fallback: bool
+    jacobian_record: StencilDerivativeResult | None
 
 class LeastSquaresResult(TypedDict):
     method: Literal['gauss-newton', 'levenberg-marquardt']
@@ -1262,6 +1299,7 @@ class LeastSquaresResult(TypedDict):
     history: list[LeastSquaresIteration]
     solver_status: OptimizationStatus
     feasible: bool | None
+    final_damping: float | None
 
 class TrustRegionIteration(TypedDict):
     iteration: int
@@ -1285,6 +1323,8 @@ class TrustRegionIteration(TypedDict):
     projected_gradient_norm: float | None
     counts: EvaluationCounts
     elapsed_seconds: float
+    gradient_record: StencilDerivativeResult | None
+    hessian_record: StencilDerivativeResult | None
 
 class TrustRegionResult(TypedDict):
     point: FloatArray
@@ -1302,10 +1342,12 @@ class TrustRegionResult(TypedDict):
     elapsed_seconds: float
     history: list[TrustRegionIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
 
 class NelderMeadTrial(TypedDict):
     point: FloatArray
     objective_value: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadIteration(TypedDict):
     iteration: int
@@ -1320,6 +1362,7 @@ class NelderMeadIteration(TypedDict):
     objective_spread: float
     counts: EvaluationCounts
     elapsed_seconds: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadResult(TypedDict):
     point: FloatArray
@@ -1341,6 +1384,10 @@ class NelderMeadResult(TypedDict):
     history: list[NelderMeadIteration]
     solver_status: OptimizationStatus
     final_constraints: ConstraintResiduals | None
+    constraint_violation: float | None
+    initial_simplex: FloatArray | None
+    initial_simplex_objectives: FloatArray | None
+    initial_simplex_evaluations: list[ObjectiveEvaluation] | None
 
 def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
     ...
@@ -1412,6 +1459,44 @@ Derivative providers remain responsible for derivative accuracy. A counted conte
 Least-squares Jacobians keep their native point-only residual-by-variable callback contract.
 
 Release-note fragment: added counted generator derivative providers to local point methods using native ObjectiveGradient and ObjectiveHessian contexts.
+
+## Numerical derivative controls and derivative records
+
+The local gradient methods, limited-memory BFGS, the trust region, least squares, and the constrained methods share
+five numerical-derivative controls. Each one changes only a numerical derivative; an analytic or counted provider
+ignores it.
+
+- `gradient_relative_points`, `hessian_relative_points` (local methods, trust region, SLP and SQP), and
+  `jacobian_relative_points` (least squares, constrained methods): general stencil offsets, at least two distinct
+  finite integers for a first derivative and three for a Hessian, such as `[-2, -1, 0, 1, 2]`. `None` (the default)
+  keeps the nominal stencil. Tradeoff: more rows per derivative, and the default step suits the three-point stencil,
+  so set the step for the stencil.
+- `use_relative_step_size` (default `True`): scale each step by `max(|x_i|, typical_x_i)`. `False` uses the step as an
+  absolute step at every design; `typical_x` is then unused. An absolute step can round away at large coordinates,
+  which raises the representability error.
+- `evaluation_batch_size` (default `None`, one batch per sweep): the largest row count of one counted objective batch
+  of a derivative sweep. Smaller chunks let a run near its row limit spend the rows that fit and raise the batch counts.
+- `retain_derivative_records` (default `False`): keep the finite-difference record of each numerical derivative in the
+  iteration records (`gradient_record`, `hessian_record`, `jacobian_record`, `constraint_jacobian_record`). A record
+  is a `StencilDerivativeResult`. Counts, iterates, and statuses do not change; a gradient record holds about `2 n` rows.
+- `objective_relative_tolerance` (local and constrained methods, default `0.0`): the relative partner of
+  `objective_tolerance`. The stop passes when `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance *
+  max(|f_k|, |f_(k-1)|)`; with `objective_tolerance = 0` a positive rescaling of the objective does not change the stop.
+  A supplied convergence callback replaces the rule.
+
+Results report `constraint_violation`: the largest raw residual excess (tolerance zero) of the returned design, in
+residual units. Positive inequality residuals and absolute equality residuals count; `0.0` meets every constraint
+exactly, `+inf` marks a rejected residual, and `None` means that feasibility was not measured.
+Least squares reports `final_damping`. Scalar line searches report `accepted_trial`, `last_rejected_trial`, and the merit
+record `accepted_evaluation` (an `ObjectiveEvaluation`) when a solver evaluates trials through a merit. Nelder-Mead takes
+`retain_evaluations` and then reports one `ObjectiveEvaluation` per trial and iteration and the initial simplex with its
+objectives and evaluations. Constrained records report `linearization`, `augmented_lagrangian` (the subproblem start,
+the fixed multipliers, and the progress measure), and the SQP `curvature_matrix`; the result reports
+`stationarity_evidence`. Penalty and barrier methods take `equality_penalty_function` for the equality term.
+`SimplexOptions` take `retain_tableau` and `history_limit`, iteration records then hold `tableau`, and program results
+list the tested `infeasibility_candidates`. `ActiveSetOptions` take `lagrange_tolerance`. Coefficient probes take
+`max_evaluations`, a cap on the callback rows that is checked before the first probe, and the recovery evidence reports
+the probe `bounds`.
 
 ## Constrained derivative contexts and policy hooks
 

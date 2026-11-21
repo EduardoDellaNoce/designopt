@@ -598,6 +598,10 @@ The original Python exception propagates with its identity and traceback.
 Native invalid inputs raise `ValueError`. Native arithmetic and evaluation failures raise `RuntimeError`.
 Native file failures raise `OSError`. Ordinary budget exhaustion returns a structured result.
 
+The native crates write progress records through the Rust `log` facade, but the package installs no `log` backend and
+forwards no record to the Python `logging` module. Native progress is therefore visible only through the result
+records and the progress callbacks.
+
 `contracts.py`, `_native.pyi`, and `py.typed` describe public inputs and result dictionaries.
 The option and result classes are `TypedDict` descriptions of ordinary dictionaries.
 Native code validates runtime inputs.

@@ -41,6 +41,61 @@
 
 ## Unreleased
 
+- **Breaking.** Renamed keys, without aliases: `StencilOptions` and `DifferentiationOptions`
+  `relative_step` -> `use_relative_step_size`; `RegionSamplingOptions` `maximum_proposals` ->
+  `maximum_evaluations` and `batch_size` -> `maximum_refill_batch_size` (`HitAndRunOptions` keeps
+  `maximum_proposals`); `CommonDesignOptions` `physical_linear_rows` -> `physical_linear_inequalities`;
+  `PolyhedralEvidence` `number_rows` -> `row_count`, `program_status` -> `solver_status` (typed
+  `OptimizationStatus | None`), `certificate_regions` -> `core`; box `IterationTimings`
+  `adapt_growth` -> `adapt_growth_rate`. `ComponentIterationTimings` is removed: box and component
+  records share `IterationTimings`. The stub order literal of the assignment enumerators is
+  `'restricted-growth'` (it named `'rgs'`, which the native code never accepted).
+- Result signal: common-design `reason` values are `"disjoint-bounds"`, `"certified-infeasible-subset"`,
+  `"linear-program"`, and `"linear-program-certificate"` (before `"empty-bound-intersection"`,
+  `"contains-certified-infeasible-subset"`, `"linear-program-witness"`, `"certified-empty-linear-program"`).
+  Box iteration `timings` hold fourteen stage names, and a stage that did not run is `None` (before nine
+  keys, with zero for a skipped stage). With `adaptive_batch_size=True`, region and component rejection
+  samplers size later batches by `ceil(missing * proposals / accepted)` without the former factor 1.25,
+  so attempts, batch counts, and later generator draws change; samples and padding do not change.
+- Result signal: `SurrogateMapping` raises `ValueError` at construction for a trusted range or a measure
+  index without the model of its group (before, the error came at the first response).
+- Result signals of the native wave-1 changes that reach Python unchanged: per-removal leanness updates
+  by default and the trimmed box in box trimming records; corner-removal proposals in DesignOptPy
+  orientation order; `None` stage times and NaN or `None` change ratios in batch metrics; component
+  measure seeds; leanness counts after a combined-update fallback; the start replacement rule of
+  scheduled learning (`used_start_fallback`); and population spread stops under `convergence_tolerance`
+  that report success.
+- New options: `variant_score_policy` and `variant_score_weights` (common and family options), the
+  keyword callbacks `variant_good` and `variant_bad` of the five family workflows, `minimum_growth_exponent`,
+  `save_evaluation_metadata`, and `leanness_order` (box and component options), `defer_leanness_updates`
+  and `leanness_order` (component trimming), `sampling_box_slack` (box and hull regions), `witness_source`
+  (planar regions), `evaluation_batch_size` (measure options), `linear_program_tolerance` (geometry options),
+  stencil `max_evaluations`, `evaluation_batch_size`, and `base_value`, the point-solver derivative controls
+  `gradient_relative_points`, `hessian_relative_points`, `jacobian_relative_points`, `use_relative_step_size`,
+  `evaluation_batch_size`, and `retain_derivative_records`, `objective_relative_tolerance`,
+  `equality_penalty_function`, `retain_derivatives` and `retain_inner_results` (constrained),
+  `retain_tableau` and `history_limit` (simplex), `lagrange_tolerance` (active set), `retain_evaluations`
+  (Nelder-Mead), probe `max_evaluations`, truss `nonfinite_material_policy` and `local_buckling`,
+  `SurrogateMapping` `performance_measure_index` and `feasibility_measure_index`, and functional-mapping
+  `free_interpolation_nodes`. Defaults keep the former behavior.
+- New functions: `enumerate_assignment_schemes`, `sample_all_feasible`, `tube_section_properties`,
+  `evaluate_truss_bar_properties_movable_nodes`, `truss_topology`, `bar_property_truss_study`,
+  `movable_node_truss_study`, and the tuples `TRUSS_TOPOLOGY_NAMES`, `BAR_PROPERTY_TRUSS_STUDY_NAMES`, and
+  `MOVABLE_NODE_TRUSS_STUDY_NAMES`. `ComponentLayout` takes `require_complete`, `sample_individual_feasible`
+  takes `sample_design_space`, `maximum_evaluations_per_component`, and
+  `require_complete_component_partition`, `trim_box` takes `candidate=None`, `DesignEvaluation` takes
+  `metadata`, and stencil plans expose `replaces_base_row` and `from_group_values`.
+- New result keys: family `final_status`, `selected_assignment`, and `metaheuristic_output`, diagnostics
+  `pooled_rows` and `pooled_member_rows`, linear-program evidence `equality_count`, `active_rows`,
+  `program_solves`, `core`, and `minimax_point`; box and component `effective_options`, `evaluator_snapshot`,
+  `operation_summary`, `finalization_timings`, `initial_rng_state`, and `evaluation_metadata`; trim
+  `residual_exclusion_indices`, `all_requested_exclusions_removed`, and `stopped_at_pass_cap`; measure
+  `evaluation_batch_size`; stencil `evaluations` and `batch_metadata`; point `constraint_violation`,
+  derivative records, `final_damping`, `stationarity_evidence`, `infeasibility_candidates`, line-search
+  `accepted_trial`, `last_rejected_trial`, and `accepted_evaluation`, Nelder-Mead initial simplex records,
+  constrained `linearization` and `augmented_lagrangian`, SQP `curvature_matrix`, simplex `tableau`, and
+  probe `bounds`. `contracts.py` describes every key.
+
 ### Constrained solver evidence and retention
 
 - `contracts.py` types `MovingAsymptotesDiagnostics` `positive_coefficients` and `negative_coefficients` as

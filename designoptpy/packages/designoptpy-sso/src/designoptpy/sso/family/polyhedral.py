@@ -106,8 +106,9 @@ class PolyhedralIntersection(ImmutableArrayRecord):
         the LP solver tolerance.
     row_count : int
         Number of linear inequality rows: plane rows of the regions and caller inequality rows.
-    solver_status : {"optimal", "max_iterations", "infeasible", "unbounded", "numerical_error"} | None
-        Status name of the LP solve (``"optimal"`` for an optimum), or ``None`` without an LP.
+    solver_status : LinearProgramStatus | None
+        Status name of the LP solve: ``"optimal"``, ``"max_iterations"``, ``"infeasible"``,
+        ``"unbounded"``, or ``"numerical_error"``. ``None`` without an LP.
         DesignOptRs ``PolyhedralEvidence.solver_status`` holds the same names.
     largest_normalized_residual : float | None
         Optimal value ``s`` of the LP: the largest normalized row residual of the center, in

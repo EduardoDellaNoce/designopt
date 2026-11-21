@@ -205,8 +205,38 @@ pub(super) fn common_options(
                 options.objective_tolerance = super::scalars::checked_extract(&value)?
             }
             "stationarity" => options.stationarity = stationarity_options(value.cast::<PyDict>()?)?,
+            "objective_relative_tolerance" => {
+                options.objective_relative_tolerance = super::scalars::checked_extract(&value)?
+            }
             "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
             "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
+            "gradient_relative_points" => {
+                options.gradient_relative_points =
+                    super::optimization_utilities::relative_points(&value)?
+            }
+            "jacobian_relative_points" => {
+                options.jacobian_relative_points =
+                    super::optimization_utilities::relative_points(&value)?
+            }
+            "typical_x" => {
+                options.typical_x =
+                    super::optimization_utilities::coordinate_control(&value, "typical_x")?
+            }
+            "use_relative_step_size" => {
+                options.use_relative_step_size = super::scalars::checked_extract(&value)?
+            }
+            "evaluation_batch_size" => {
+                options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+            }
+            "retain_derivative_records" => {
+                options.retain_derivative_records = super::scalars::checked_extract(&value)?
+            }
+            "retain_derivatives" => {
+                options.retain_derivatives = super::scalars::checked_extract(&value)?
+            }
+            "retain_inner_results" => {
+                options.retain_inner_results = super::scalars::checked_extract(&value)?
+            }
             "stationarity_tolerance" => {
                 options.stationarity_tolerance = super::scalars::checked_extract(&value)?
             }
@@ -260,6 +290,9 @@ fn sequential_option(
 ) -> PyResult<()> {
     match name {
         "hessian_step" => options.hessian_step = super::scalars::checked_extract(value)?,
+        "hessian_relative_points" => {
+            options.hessian_relative_points = super::optimization_utilities::relative_points(value)?
+        }
         "move_limit" => options.move_limit = super::scalars::checked_extract(value)?,
         "relative_move_limit" => {
             options.relative_move_limit = super::scalars::checked_extract(value)?
@@ -507,6 +540,12 @@ fn iteration_to_python<'py>(
                     .map(|search| line_search_to_python(py, search))
                     .transpose()?,
             )?;
+            d.set_item(
+                "curvature_matrix",
+                r.curvature_matrix
+                    .as_ref()
+                    .map(|matrix| matrix.to_owned().into_pyarray(py)),
+            )?;
             Ok(d)
         })
         .transpose()?;
@@ -613,6 +652,34 @@ fn iteration_to_python<'py>(
         })
         .transpose()?;
     item.set_item("moving_asymptotes", moving)?;
+    item.set_item(
+        "augmented_lagrangian",
+        record
+            .augmented_lagrangian
+            .as_ref()
+            .map(|value| super::point_records::augmented_lagrangian(py, value))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "linearization",
+        record
+            .linearization
+            .as_ref()
+            .map(|value| super::point_records::linearization(py, value))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
+    )?;
+    item.set_item(
+        "constraint_jacobian_record",
+        super::point_records::derivative_record(py, record.constraint_jacobian_record.as_ref())?,
+    )?;
+    item.set_item(
+        "hessian_record",
+        super::point_records::derivative_record(py, record.hessian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &record.counts)?)?;
     item.set_item("elapsed_seconds", record.elapsed_seconds)?;
     Ok(item)
@@ -676,6 +743,15 @@ pub(super) fn result_to_python<'py>(
             .transpose()?,
     )?;
     item.set_item("feasible", result.feasible)?;
+    item.set_item("constraint_violation", result.constraint_violation)?;
+    item.set_item(
+        "stationarity_evidence",
+        result
+            .stationarity_evidence
+            .as_ref()
+            .map(|value| super::point_records::stationarity_evidence(py, value))
+            .transpose()?,
+    )?;
     item.set_item("final_checked", result.final_checked)?;
     item.set_item("converged", result.converged)?;
     item.set_item("message", &result.message)?;
@@ -801,6 +877,11 @@ fn optimize_constrained<'py>(
                 }
                 "barrier_function" if method == "barrier" => {
                     penalty.barrier_function = Some(penalty_function(&value, errors.clone())?)
+                }
+                // The equality term of both methods; None keeps the squared residual.
+                "equality_penalty_function" if matches!(method, "penalty" | "barrier") => {
+                    penalty.equality_penalty_function =
+                        Some(penalty_function(&value, errors.clone())?)
                 }
                 "initial_penalty_factor" if matches!(method, "penalty" | "barrier") => {
                     penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?
@@ -1063,6 +1144,7 @@ fn find_feasible_start<'py>(
     )?;
     item.set_item("success", result.success)?;
     item.set_item("feasible", result.feasible)?;
+    item.set_item("constraint_violation", result.constraint_violation)?;
     item.set_item("final_checked", result.final_checked)?;
     item.set_item("status", result.status.as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;

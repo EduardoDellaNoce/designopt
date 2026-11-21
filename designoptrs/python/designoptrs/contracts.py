@@ -198,6 +198,10 @@ class LimitedMemoryBfgsOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    gradient_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class EvaluationCounts(TypedDict):
     """Count actual callback rows and invocations separately from derivative work.
@@ -259,6 +263,7 @@ class PointIteration(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     descent_fallback: bool
+    gradient_record: StencilDerivativeResult | None
 
 class PointOptimizationResult(TypedDict):
     """Return a bounded candidate and local first-order termination evidence."""
@@ -276,6 +281,7 @@ class PointOptimizationResult(TypedDict):
     elapsed_seconds: float
     history: list[PointIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
 
 DesignEvaluator: TypeAlias = Callable[[FloatArray], 'DesignEvaluation']
 Objective: TypeAlias = Callable[[FloatArray], float]
@@ -588,6 +594,8 @@ class SimplexOptions(TypedDict, total=False):
     optimality_tolerance: float
     retain_history: bool
     pivot_rule: Literal['dantzig', 'bland']
+    retain_tableau: bool
+    history_limit: int | None
 
 class ActiveSetOptions(TypedDict, total=False):
     """Control convex quadratic working-set steps, feasibility repair, rank checks, and the tangent basis."""
@@ -598,6 +606,7 @@ class ActiveSetOptions(TypedDict, total=False):
     rank_tolerance: float
     tangent_basis: Literal['gram-schmidt', 'householder']
     retain_history: bool
+    lagrange_tolerance: float
 
 class KktEvidence(TypedDict):
     """Keep primal, dual, stationarity, complementarity, and lower-bound evidence separate."""
@@ -623,6 +632,7 @@ class ProgramIteration(TypedDict):
     active_inequalities: list[int]
     basis: list[int]
     step_size: float
+    tableau: FloatArray | None
 
 class ProgramResult(TypedDict):
     """Return the original-model candidate and independent numerical optimality or failure evidence."""
@@ -650,6 +660,7 @@ class ProgramResult(TypedDict):
     initial_point: FloatArray
     preparation_result: ProgramResult | None
     preparation_program: LinearProgram | None
+    infeasibility_candidates: list[InfeasibilityCandidate]
 
 class GradientIteration(TypedDict):
     """Retain local method safeguards and optional derivative matrices with their actual availability."""
@@ -674,6 +685,8 @@ class GradientIteration(TypedDict):
     elapsed_seconds: float
     effective_coefficient: float | None
     hessian_shift: float | None
+    gradient_record: StencilDerivativeResult | None
+    hessian_record: StencilDerivativeResult | None
 
 GradientMethod: TypeAlias = Literal['steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton']
 
@@ -694,6 +707,7 @@ class GradientOptimizationResult(TypedDict):
     elapsed_seconds: float
     history: list[GradientIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
 
 Hessian: TypeAlias = Callable[[FloatArray], FloatArray]
 ConvergenceCallback: TypeAlias = Callable[[float, float, int], bool]
@@ -729,6 +743,16 @@ class ConstrainedOptions(TypedDict, total=False):
     penalty_function: Callable[[FloatArray], ArrayLike]
     barrier_function: Callable[[FloatArray], ArrayLike]
     reuse_observations: bool
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+    retain_inner_results: bool
+    equality_penalty_function: Callable[[FloatArray], ArrayLike]
 
 class MovingAsymptotesDiagnostics(TypedDict):
     free_coordinates: list[int]
@@ -772,6 +796,11 @@ class ConstrainedIteration(TypedDict):
     duality_gap: float | None
     slp: SlpDiagnostics | None
     sqp: SqpDiagnostics | None
+    augmented_lagrangian: AugmentedLagrangianDiagnostics | None
+    linearization: ConstraintLinearization | None
+    gradient_record: StencilDerivativeResult | None
+    constraint_jacobian_record: StencilDerivativeResult | None
+    hessian_record: StencilDerivativeResult | None
 
 class ConstrainedOptimizationResult(TypedDict):
     """Report fresh physical endpoint evidence and independently verified first-order conditions."""
@@ -803,6 +832,8 @@ class ConstrainedOptimizationResult(TypedDict):
     subproblem_failure: ProgramResult | None
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
+    constraint_violation: float | None
+    stationarity_evidence: StationarityEvidence | None
 
 ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma']
 ConstraintCallback: TypeAlias = Callable[[FloatArray], 'ConstraintResiduals']
@@ -1293,6 +1324,7 @@ class ContinuousMappingOptions(TypedDict, total=False):
     component_indices: Sequence[Sequence[int]]
     interpolation_method: Literal['pchip', 'linear']
     extrapolate: bool
+    free_interpolation_nodes: Sequence[ArrayLike] | None
 
 class ContinuousMappingSetup(TypedDict):
     """Functional mapping and copied bounds, starting values, and component groups expanded over free nodes."""
@@ -1565,6 +1597,9 @@ class ScalarLineSearchResult(TypedDict):
     budget_exhausted: bool
     n_evaluations: int
     history: list[ScalarLineSearchIteration]
+    accepted_trial: ScalarLineSearchIteration | None
+    last_rejected_trial: ScalarLineSearchIteration | None
+    accepted_evaluation: ObjectiveEvaluation | None
 
 class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
     """Select nested golden-section controls; omitted kind retains the native default."""
@@ -1591,6 +1626,12 @@ class LocalOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -1643,6 +1684,7 @@ class SequentialOptions(TypedDict, total=False):
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
     line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
+    hessian_relative_points: ArrayLike | None
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     """Control reciprocal approximations, pole adaptation, and artificial-variable subproblem solves."""
@@ -1694,6 +1736,7 @@ class FeasibleStartResult(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     inner_results: list[ConstrainedInnerResult]
+    constraint_violation: float | None
 
 class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
     """Describe checked native fields for CovarianceMatrixAdaptationOptions."""
@@ -1986,6 +2029,62 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
 
+class ProgramBoundsRecord(TypedDict):
+    """Report inclusive program variable bounds; negative and positive infinity mean no bound."""
+    lower: FloatArray
+    upper: FloatArray
+
+class InfeasibilityCandidate(TypedDict):
+    """Report one tested Phase-I dual candidate; contradiction is None when the proof failed or did not run."""
+    separation: float
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    contradiction: float | None
+    stationarity_residual: float | None
+
+class ObjectiveEvaluation(TypedDict):
+    """Report the merit of one design: raw objectives, scalarized objective, residuals, and one penalty or barrier term per residual."""
+    point: FloatArray
+    base_objectives: FloatArray
+    unconstrained_objective: float
+    objective: float
+    constraints: ConstraintResiduals | None
+    inequality_penalty: float
+    equality_penalty: float
+    barrier: float
+    inequality_penalty_terms: FloatArray
+    equality_penalty_terms: FloatArray
+    barrier_terms: FloatArray
+
+class ConstraintLinearization(TypedDict):
+    """Report the objective gradient and the residual Jacobians at one design, one row per residual."""
+    point: FloatArray
+    objective_gradient: FloatArray
+    inequality_jacobian: FloatArray
+    equality_jacobian: FloatArray
+
+class AugmentedLagrangianDiagnostics(TypedDict):
+    """Report the start, the fixed multipliers, and the progress measure of one augmented-Lagrangian subproblem."""
+    starting_point: FloatArray
+    starting_inequality_multipliers: FloatArray
+    starting_equality_multipliers: FloatArray
+    progress_measure: float
+
+class StationarityEvidence(TypedDict):
+    """Report the verdict and the linear-program evidence of one constrained first-order stationarity check."""
+    stationary: bool
+    measure: float | None
+    threshold: float
+    direction: FloatArray
+    directional_derivative: float | None
+    linearization: ConstraintLinearization | None
+    active_inequalities: BoolArray
+    active_lower_bounds: BoolArray
+    active_upper_bounds: BoolArray
+    linear_program: ProgramResult | None
+    gradient_evaluations: int
+    jacobian_evaluations: int
+
 class ProgramBoundsInput(TypedDict):
     """Describe checked native fields for ProgramBoundsInput."""
     lower: ArrayLike
@@ -1998,6 +2097,7 @@ class CoefficientProbeOptions(TypedDict, total=False):
     scale: ArrayLike | None
     batch_size: int
     retain_probes: bool
+    max_evaluations: int | None
 
 class CoefficientEvaluationCounts(TypedDict):
     """Describe checked native fields for CoefficientEvaluationCounts."""
@@ -2019,6 +2119,7 @@ class CoefficientRecoveryEvidence(TypedDict):
     evaluation: CoefficientEvaluation | None
     elapsed_seconds: float
     unresolved_outputs: list[list[int]]
+    bounds: ProgramBoundsRecord
 
 class AffineCoefficientRecovery(TypedDict):
     """Describe checked native fields for AffineCoefficientRecovery."""
@@ -2102,6 +2203,11 @@ class LeastSquaresOptions(TypedDict, total=False):
     retain_derivatives: bool
     history_stride: int
     history_limit: int | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class GaussNewtonOptions(TypedDict, total=False):
     """Describe native GaussNewtonOptions controls or retained numerical evidence."""
@@ -2137,6 +2243,11 @@ class TrustRegionOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class NelderMeadOptions(TypedDict, total=False):
     """Describe native NelderMeadOptions controls or retained numerical evidence."""
@@ -2154,6 +2265,7 @@ class NelderMeadOptions(TypedDict, total=False):
     retain_trials: bool
     history_stride: int
     history_limit: int | None
+    retain_evaluations: bool
 
 class LeastSquaresTrial(TypedDict):
     """Describe native LeastSquaresTrial controls or retained numerical evidence."""
@@ -2183,6 +2295,7 @@ class LeastSquaresIteration(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     descent_fallback: bool
+    jacobian_record: StencilDerivativeResult | None
 
 class LeastSquaresResult(TypedDict):
     """Describe native LeastSquaresResult controls or retained numerical evidence."""
@@ -2203,6 +2316,7 @@ class LeastSquaresResult(TypedDict):
     history: list[LeastSquaresIteration]
     solver_status: OptimizationStatus
     feasible: bool | None
+    final_damping: float | None
 
 class TrustRegionIteration(TypedDict):
     """Describe native TrustRegionIteration controls or retained numerical evidence."""
@@ -2227,6 +2341,8 @@ class TrustRegionIteration(TypedDict):
     projected_gradient_norm: float | None
     counts: EvaluationCounts
     elapsed_seconds: float
+    gradient_record: StencilDerivativeResult | None
+    hessian_record: StencilDerivativeResult | None
 
 class TrustRegionResult(TypedDict):
     """Describe native TrustRegionResult controls or retained numerical evidence."""
@@ -2245,11 +2361,13 @@ class TrustRegionResult(TypedDict):
     elapsed_seconds: float
     history: list[TrustRegionIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
 
 class NelderMeadTrial(TypedDict):
     """Describe native NelderMeadTrial controls or retained numerical evidence."""
     point: FloatArray
     objective_value: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadIteration(TypedDict):
     """Describe native NelderMeadIteration controls or retained numerical evidence."""
@@ -2265,6 +2383,7 @@ class NelderMeadIteration(TypedDict):
     objective_spread: float
     counts: EvaluationCounts
     elapsed_seconds: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadResult(TypedDict):
     """Return simplex evidence and residuals observed with the retained vertex, when available."""
@@ -2287,6 +2406,10 @@ class NelderMeadResult(TypedDict):
     elapsed_seconds: float
     history: list[NelderMeadIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
+    initial_simplex: FloatArray | None
+    initial_simplex_objectives: FloatArray | None
+    initial_simplex_evaluations: list[ObjectiveEvaluation] | None
 
 ScalarDerivativeProvider: TypeAlias = Callable[[FloatArray], ArrayLike | Generator[FloatArray, float, ArrayLike]]
 ConstraintJacobianProvider: TypeAlias = 'Callable[[FloatArray], tuple[ArrayLike, ArrayLike] | Generator[FloatArray, ConstraintResiduals, tuple[ArrayLike, ArrayLike]]]'
@@ -3427,6 +3550,66 @@ class TrussEvaluationDiagnostics(TypedDict):
     responses: list[TrussResult | None]
     rejection_reasons: list[str | None]
 
+class IndexBaseConversion(TypedDict):
+    """Report converted positions (NaN where unavailable) and the destination mask of one index conversion."""
+    positions: FloatArray
+    mask: BoolArray
+
+class TubeSectionProperties(TypedDict):
+    """Report the section area, second moment of area, and wall deficit; area and moment are NaN for an invalid section."""
+    area: FloatArray
+    moment_of_inertia: FloatArray
+    geometry_deficit: FloatArray
+
+class TrussTopology(TypedDict):
+    """Describe one library topology: definition with NaN movable coordinates, start, design space, and figure settings."""
+    name: str
+    definition: TrussApplicationDefinition
+    initial_design: FloatArray
+    design_space: DesignBox | None
+    figure_size_multiplier: float
+    camera_position: tuple[float, float, float] | None
+
+class BarPropertyTrussStudy(TypedDict):
+    """Describe one fixed-node topology of the bar-property teaching study and its SSO settings."""
+    name: str
+    definition: TrussApplicationDefinition
+    maximum_iterations_per_phase: int
+    growth_rate: float
+    trimming_passes: Literal['single', 'reduced']
+
+class TrussUnits(TypedDict):
+    """Name the units of the study values."""
+    length: str
+    force: str
+    mass: str
+    stress: str
+    density: str
+    area: str
+    inertia: str
+
+class MovableNodeTrussStudy(TypedDict):
+    """Describe one movable-node teaching study: bar properties, units, design spaces, and SSO settings."""
+    name: str
+    definition: TrussApplicationDefinition
+    cross_section_area: float
+    young_modulus: float
+    density: float
+    units: TrussUnits
+    initial_design: FloatArray
+    displacement_design_space: DesignBox
+    mass_design_space: DesignBox
+    number_samples: int
+    displacement_maximum_iterations_per_phase: int
+    mass_maximum_iterations_per_phase: int
+    displacement_and_mass_maximum_iterations_per_phase: int
+    displacement_growth_rate: float
+    mass_growth_rate: float
+    trimming_passes: Literal['single', 'reduced']
+    random_truss_count: int
+    camera_position: tuple[float, float, float] | None
+    figure_size_multiplier: float
+
 class TrussMappingResult(TypedDict):
     """Describe checked native fields for TrussMappingResult."""
     performance: FloatArray
@@ -4166,6 +4349,8 @@ class NeuralNetworkOptions(TypedDict, total=False):
     initialize_output_least_squares: bool
     allow_nonconvergence: bool
     retain_history: bool
+    validation_fraction: float
+    validation_patience: int
 
 class NonlinearOptions(TypedDict, total=False):
     """Describe checked native fields for NonlinearOptions."""
@@ -4232,7 +4417,7 @@ class NeuralFitDiagnostics(TypedDict):
     """Describe checked native fields for NeuralFitDiagnostics."""
     kind: Literal['neural-network']
     converged: bool
-    termination: Literal['gradient-tolerance', 'loss-tolerance', 'iteration-limit']
+    termination: Literal['gradient-tolerance', 'loss-tolerance', 'iteration-limit', 'validation-patience']
     iterations: int
     objective_evaluations: int
     loss: float
@@ -4240,6 +4425,11 @@ class NeuralFitDiagnostics(TypedDict):
     parameter_count: int
     history: list[NeuralTrainingStep] | None
     elapsed_seconds: float
+    validation_rows: list[int] | None
+    validation_losses: list[float] | None
+    best_validation_iteration: int | None
+    best_validation_loss: float | None
+    validation_stopped: bool | None
 
 class NonlinearOutputDiagnostics(TypedDict):
     """Describe checked native fields for NonlinearOutputDiagnostics."""
@@ -4922,6 +5112,11 @@ class WorkbookModelData(TypedDict):
     measure_samples: FloatArray
     design_variable_names: list[str]
     measure_names: list[str]
+    invalid_design_rows: list[int]
+    invalid_measure_rows: list[int]
+    complete_rows: list[int]
+    invalid_design_rows_by_column: list[list[int]]
+    invalid_measure_rows_by_column: list[list[int]]
 
 Color: TypeAlias = Sequence[int]
 CoordinateOrder: TypeAlias = Literal['as-provided', 'strictly-increasing', 'nondecreasing']
@@ -5373,6 +5568,7 @@ class SqpDiagnostics(TypedDict):
     equality_weights: FloatArray
     bfgs_update: BfgsUpdateRecord | None
     line_search: LineSearchResult | None
+    curvature_matrix: FloatArray | None
 
 class MmaSubproblemOptions(TypedDict, total=False):
     """Set positive artificial-variable costs and barrier-solver limits for a reciprocal model."""

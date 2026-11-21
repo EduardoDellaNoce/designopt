@@ -369,6 +369,14 @@ pub(super) fn construct(
                             settings.allow_nonconvergence = checked_extract(&value)?
                         }
                         "retain_history" => settings.retain_history = checked_extract(&value)?,
+                        // Held-out share in [0, 1) for early stopping; zero (default) keeps every row for training.
+                        "validation_fraction" => {
+                            settings.validation_fraction = checked_extract(&value)?
+                        }
+                        // Positive count of recorded iterates without a new lowest validation loss.
+                        "validation_patience" => {
+                            settings.validation_patience = checked_extract(&value)?
+                        }
                         "activation" => {
                             settings.activation = match value.extract::<String>()?.as_str() {
                                 "tanh" => NeuralActivation::Tanh,

@@ -1,0 +1,71 @@
+"""Protect the numerical-derivative controls and the new evidence records of the native point solvers."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+from numpy.typing import NDArray
+
+from designoptrs import DesignBox, LinearProgram, nelder_mead, optimize_gradient, optimize_least_squares, solve_linear_program
+from designoptrs.contracts import LocalOptions
+
+FloatArray = NDArray[np.float64]
+
+
+def bowl(point: FloatArray) -> float:
+    """Return a shifted quadratic bowl with its minimum at (1, -0.5)."""
+    return float((point[0] - 1.0) ** 2 + 2.0 * (point[1] + 0.5) ** 2)
+
+
+class PointDerivativeControls(unittest.TestCase):
+    """Check that the new option keys reach the native solvers and that the new result keys are present."""
+
+    def test_derivative_controls_reach_the_gradient_method_and_records_are_kept(self) -> None:
+        """General stencil offsets, absolute steps, row chunks, and derivative records reach the native solver.
+
+        With `retain_derivative_records`, each retained iteration holds the finite-difference record of its
+        gradient, and the five-point stencil evaluates more rows per gradient than the default three-point one.
+        Regression: one of the derivative keys or `objective_relative_tolerance` is rejected as unknown, or the
+        records and `constraint_violation` are missing.
+        """
+        bounds = DesignBox([-3.0, -3.0], [3.0, 3.0])
+        base: LocalOptions = {"retain_history": True, "max_iterations": 3}
+        default = optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=base)
+        options: LocalOptions = {
+            **base, "gradient_relative_points": [-2.0, -1.0, 0.0, 1.0, 2.0], "gradient_step": 1e-3,
+            "use_relative_step_size": False, "evaluation_batch_size": 2, "retain_derivative_records": True,
+            "objective_relative_tolerance": 1e-9,
+        }
+        result = optimize_gradient("quasi-newton", bowl, [0.0, 0.0], bounds, options=options)
+        record = result["history"][0]["gradient_record"]
+        assert record is not None
+        self.assertEqual(record["relative_points"].tolist(), [-2.0, -1.0, 0.0, 1.0, 2.0])
+        self.assertIsNone(default["history"][0]["gradient_record"])
+        # Without constraint callbacks the design is box-feasible, so the measured violation is zero.
+        self.assertEqual(result["constraint_violation"], 0.0)
+        self.assertGreater(result["counts"]["objective_batches"], default["counts"]["objective_batches"])
+        np.testing.assert_allclose(result["point"], default["point"], atol=1e-3)
+
+    def test_solver_results_report_the_new_evidence_keys(self) -> None:
+        """Least squares, Nelder-Mead, and the simplex report their new evidence keys.
+
+        Regression: `final_damping`, the Nelder-Mead initial simplex, the simplex tableau, or the tested
+        infeasibility candidates do not reach Python.
+        """
+        least = optimize_least_squares("levenberg-marquardt", lambda x: np.array([x[0] - 1.0, x[1] + 2.0]), [0.0, 0.0])
+        self.assertIn("final_damping", least)
+        simplex = nelder_mead(bowl, [0.0, 0.0], DesignBox([-3.0, -3.0], [3.0, 3.0]),
+                              options={"max_iterations": 5, "retain_evaluations": True})
+        self.assertEqual(simplex["initial_simplex"].shape, (3, 2))
+        self.assertEqual(simplex["constraint_violation"], 0.0)
+        program = LinearProgram([1.0, 1.0], [0.0, 0.0], [5.0, 5.0], constraints={
+            "inequality_matrix": [[-1.0, -1.0]], "inequality_rhs": [-1.0]})
+        solved = solve_linear_program(program, options={"retain_history": True, "retain_tableau": True})
+        self.assertEqual(solved["status"], "optimal")
+        self.assertTrue(any(record["tableau"] is not None for record in solved["history"]))
+        self.assertEqual(solved["infeasibility_candidates"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1034,6 +1034,11 @@ Preserve literal training sets, accepted-row prediction alignment, exact attempt
 `Surrogate.kind` accepts the families listed by the current `SurrogateKind` alias below.
 The network base has 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, as in DesignOptPy. A comparison on smooth responses favored this base.
 Cascade-forward uses `neural-network` with `connections="cascade-forward"`, omitted L2 defaults to zero, and its iteration limit stays 500.
+`validation_fraction` (default `0`, a real in `[0, 1)`) holds out that share of the rows for early stopping. Training then
+keeps the parameters of the lowest validation loss and stops after `validation_patience` (default `6`) recorded iterates
+without a new lowest loss, with termination `"validation-patience"`. The diagnostics report `validation_rows`,
+`validation_losses`, `best_validation_iteration`, `best_validation_loss`, and `validation_stopped` (`None` without a
+held-out share). Tradeoff: the held-out rows do not train the weights, and the result depends on the random division.
 All existing `Surrogate` methods remain available. `fit` and `update` return None.
 Finite paired training rows are retained. A failed fit preserves the prior successful native state.
 Only Gaussian processes provide predictive standard deviations. Other families return None.
@@ -1134,6 +1139,8 @@ class NeuralNetworkOptions(TypedDict, total=False):
     initialize_output_least_squares: bool
     allow_nonconvergence: bool
     retain_history: bool
+    validation_fraction: float
+    validation_patience: int
 
 class NonlinearOptions(TypedDict, total=False):
     initial_parameters: list[float]
@@ -1191,7 +1198,7 @@ class NeuralTrainingStep(TypedDict):
 class NeuralFitDiagnostics(TypedDict):
     kind: Literal['neural-network']
     converged: bool
-    termination: Literal['GradientTolerance', 'LossTolerance', 'IterationLimit']
+    termination: Literal['gradient-tolerance', 'loss-tolerance', 'iteration-limit', 'validation-patience']
     iterations: int
     objective_evaluations: int
     loss: float
@@ -1199,6 +1206,11 @@ class NeuralFitDiagnostics(TypedDict):
     parameter_count: int
     history: list[NeuralTrainingStep] | None
     elapsed_seconds: float
+    validation_rows: list[int] | None
+    validation_losses: list[float] | None
+    best_validation_iteration: int | None
+    best_validation_loss: float | None
+    validation_stopped: bool | None
 
 class NonlinearOutputDiagnostics(TypedDict):
     used_fallback: bool

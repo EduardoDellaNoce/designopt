@@ -495,8 +495,11 @@ impl PySurrogateMapping {
     /// A present predictor overrides its default. Empty defaults leave groups unavailable. Admitted predicted means must be finite.
     /// Each optional two-row trusted range screens designs before prediction. Skipped measure rows receive positive infinity.
     /// `mean_only=True` makes model predictors return means only; the retained Predictions then have no deviations.
+    /// `performance_measure_index` and `feasibility_measure_index` select zero-based prediction columns, in order
+    /// (None keeps every column). A trusted range or an index without the model of its group raises ValueError
+    /// at construction, as in DesignOptPy.
     #[new]
-    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None, mean_only=false))]
+    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None, mean_only=false, performance_measure_index=None, feasibility_measure_index=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -507,6 +510,8 @@ impl PySurrogateMapping {
         performance_trusted_range: Option<RealArray2>,
         feasibility_trusted_range: Option<RealArray2>,
         #[pyo3(from_py_with = checked_extract)] mean_only: bool,
+        #[pyo3(from_py_with = checked_extract)] performance_measure_index: Option<Vec<usize>>,
+        #[pyo3(from_py_with = checked_extract)] feasibility_measure_index: Option<Vec<usize>>,
     ) -> PyResult<Self> {
         let errors = Rc::new(RefCell::new(None));
         let performance = performance_model
@@ -521,6 +526,10 @@ impl PySurrogateMapping {
             .with_performance_trusted_range(performance_trusted_range.map(|value| value.0))
             .map_err(native_error)?
             .with_feasibility_trusted_range(feasibility_trusted_range.map(|value| value.0))
+            .map_err(native_error)?
+            .with_performance_measure_index(performance_measure_index)
+            .map_err(native_error)?
+            .with_feasibility_measure_index(feasibility_measure_index)
             .map_err(native_error)?;
         let inner = match (performance, feasibility) {
             (None, None) => SurrogateInner::Neither(native),
@@ -536,6 +545,14 @@ impl PySurrogateMapping {
                     .with_feasibility_model(feasibility),
             ),
         };
+        // The ranges and indices are set before the models attach, so check their model requirements now.
+        match &inner {
+            SurrogateInner::Neither(mapping) => mapping.validate(),
+            SurrogateInner::Performance(mapping) => mapping.validate(),
+            SurrogateInner::Feasibility(mapping) => mapping.validate(),
+            SurrogateInner::Both(mapping) => mapping.validate(),
+        }
+        .map_err(native_error)?;
         Ok(Self { inner, errors })
     }
     /// Support generic per-model output typing with one runtime class.

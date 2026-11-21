@@ -6,6 +6,56 @@
 
 ## Unreleased
 
+- **Breaking.** Option and result names follow the native renames, without aliases: stencil and
+  differentiation options `relative_step` -> `use_relative_step_size`; sampling options
+  `maximum_proposals` -> `maximum_evaluations` and `batch_size` -> `maximum_refill_batch_size`
+  (hit-and-run keeps `maximum_proposals`); common-design option `physical_linear_rows` ->
+  `physical_linear_inequalities`; linear-program evidence `number_rows` -> `row_count`,
+  `program_status` -> `solver_status`, `certificate_regions` -> `core`; box iteration timings
+  `adapt_growth` -> `adapt_growth_rate`. Result signal: the common-design reasons
+  `disjoint-bounds`, `certified-infeasible-subset`, `linear-program`, and
+  `linear-program-certificate` replace the four former values.
+- Box iteration `timings` are the shared native record: fourteen stage names, None for a stage that
+  did not run (before: nine keys, zero for a skipped stage). Box results add `effective_options`,
+  `evaluator_snapshot`, `operation_summary`, `finalization_timings`, and `initial_rng_state`;
+  iteration records add `evaluation_metadata`, and component records and results add
+  `evaluation_metadata` and `evaluator_snapshot`. `DesignEvaluation(..., metadata=obj)` attaches a
+  shared Python object. Box and component options accept `minimum_growth_exponent`,
+  `save_evaluation_metadata`, and `leanness_order`; component trimming accepts
+  `defer_leanness_updates` and `leanness_order`. `trim_box` takes `candidate=None` (the sample
+  bounding box) and reports `residual_exclusion_indices` and `all_requested_exclusions_removed`.
+- Family workflows: common and family options accept `variant_score_policy` and
+  `variant_score_weights`; `find_common_design`, `group_regions`, `validate_component_commonality`,
+  `optimize_product_family`, and `optimize_product_family_runs` accept the keyword callbacks
+  `variant_good` and `variant_bad`. New `enumerate_assignment_schemes`. Family results convert
+  `selected_assignment` to an `AssignmentScheme`.
+- Regions and components: box and hull options accept `sampling_box_slack`; planar options
+  `witness_source`; measure options `evaluation_batch_size`; geometry options
+  `linear_program_tolerance` (this also repairs the round trip of dynamic-provider geometry
+  options, which failed with "unknown geometry option"). `ComponentLayout(require_complete=...)`,
+  `sample_individual_feasible(sample_design_space=..., maximum_evaluations_per_component=...,
+  require_complete_component_partition=...)`, and the new joint sampler `sample_all_feasible`.
+- Stencil plans accept `max_evaluations`, `evaluation_batch_size`, and `base_value`, expose
+  `replaces_base_row` and `from_group_values`, and accept `FunctionEvaluation` replies whose
+  metadata reaches `batch_metadata`.
+- Point solvers: the derivative controls `gradient_relative_points`, `hessian_relative_points`,
+  `jacobian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`, and
+  `retain_derivative_records` (with the derivative records of the iteration records);
+  `objective_relative_tolerance`; `equality_penalty_function`; constrained `retain_derivatives` and
+  `retain_inner_results`; simplex `retain_tableau` and `history_limit`; active-set
+  `lagrange_tolerance`; Nelder-Mead `retain_evaluations`; probe `max_evaluations`. Results add
+  `constraint_violation`, `final_damping`, `stationarity_evidence`, `infeasibility_candidates`,
+  the line-search trial and merit records, the Nelder-Mead initial simplex, the constrained
+  `linearization` and `augmented_lagrangian` records, the SQP `curvature_matrix`, and the probe
+  `bounds`.
+- Truss: `nonfinite_material_policy` on the tube evaluators; new
+  `evaluate_truss_bar_properties_movable_nodes`, `tube_section_properties`, `truss_topology`,
+  `bar_property_truss_study`, `movable_node_truss_study`, and the three name tuples;
+  `truss_performance_names(..., local_buckling=...)`.
+- `SurrogateMapping` accepts `performance_measure_index` and `feasibility_measure_index` and checks
+  the model requirements of its ranges and indices at construction. Functional mapping options
+  accept `free_interpolation_nodes`.
+
 - `scatter_matrix_svg` accepts `good`, `box_lower`, and `box_upper`.
 
 - Scene lines: `pattern` replaces `dashed`; legend symbol "dotted-line"; truss option

@@ -65,6 +65,11 @@ class WorkbookModelData(TypedDict):
     measure_samples: FloatArray
     design_variable_names: list[str]
     measure_names: list[str]
+    invalid_design_rows: list[int]
+    invalid_measure_rows: list[int]
+    complete_rows: list[int]
+    invalid_design_rows_by_column: list[list[int]]
+    invalid_measure_rows_by_column: list[list[int]]
 
 class RunArchive:
     def __init__(self, arrays: dict[str, ArrayLike], *, metadata: dict[str, MetadataScalar] | None=None) -> None: ...
@@ -110,6 +115,9 @@ Delimited numeric input distinguishes absent cells from explicit NaN and signed 
 Model-data extraction selects response columns with zero-based indices.
 One-sheet input uses remaining columns as designs. Two-sheet input uses designs then responses.
 Unavailable and unparseable numeric cells become NaN. Booleans become 0 or 1.
+The record reports the zero-based rows with a NaN or infinite value: `invalid_design_rows`, `invalid_measure_rows`, and
+per column `invalid_design_rows_by_column` and `invalid_measure_rows_by_column`. `complete_rows` lists the rows whose
+design and measure values are all finite, so a caller can train on them and report the others.
 
 Spreadsheet literals use a bounded data grammar. They do not evaluate expressions.
 Unrecognized text remains text. Matrix and nested-cell types remain explicit.

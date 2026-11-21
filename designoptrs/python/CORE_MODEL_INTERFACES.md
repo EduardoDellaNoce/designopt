@@ -193,6 +193,7 @@ class ContinuousMappingOptions(TypedDict, total=False):
     component_indices: Sequence[Sequence[int]]
     interpolation_method: Literal["pchip", "linear"]
     extrapolate: bool
+    free_interpolation_nodes: Sequence[ArrayLike] | None
 
 class ContinuousMappingSetup(TypedDict):
     """Functional mapping and copied bounds, starting values, and component groups expanded over free nodes."""
@@ -654,6 +655,8 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
         default_performance: ArrayLike | None = None, default_feasibility: ArrayLike | None = None,
         performance_trusted_range: ArrayLike | None = None, feasibility_trusted_range: ArrayLike | None = None,
         mean_only: bool = False,
+        performance_measure_index: Sequence[int] | None = None,
+        feasibility_measure_index: Sequence[int] | None = None,
     ) -> SurrogateMapping[PerformanceT, FeasibilityT]: ...
     def response(
         self, samples: ArrayLike,
@@ -663,6 +666,19 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
     def last_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
     def take_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
 ```
+
+`performance_measure_index` and `feasibility_measure_index` select zero-based prediction columns of their model, in
+the given order; a repeated index repeats its column, and `None` keeps every column. The response validates the whole
+prediction first and then selects, so a design outside the trusted range has positive infinity in every selected
+column. An empty index, or an index at or above the prediction width, raises `ValueError`. The constructor checks that
+each trusted range and each measure index has the model of its group and raises `ValueError` otherwise, before any
+model call, as DesignOptPy does: a range or an index acts on model predictions only, so without the model it would
+change nothing.
+
+`ContinuousMappingOptions(free_interpolation_nodes=...)` gives explicit free node coordinates, one strictly
+increasing finite vector per functional variable inside its base-variable bounds. The vectors replace the grid of
+`number_of_free_interpolation_nodes`; fixed points then replace coincident free nodes. A node count other than one
+cannot be combined with them. Explicit nodes place the free values where the design needs resolution.
 
 ## Shared release-note fragment
 

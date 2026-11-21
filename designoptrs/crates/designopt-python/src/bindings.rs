@@ -66,6 +66,7 @@ mod plotting;
 mod plotting_scene;
 mod point;
 mod point_bounds;
+mod point_records;
 mod population;
 mod population_domain;
 mod population_extra;

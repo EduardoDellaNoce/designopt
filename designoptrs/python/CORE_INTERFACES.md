@@ -4,6 +4,29 @@ The Python package copies real arrays before native calls. Results own their arr
 Boolean numeric arrays remain accepted. Boolean scalars and complex values are rejected.
 Numeric controls reject Boolean and complex scalar values before numeric conversion.
 
+## Affine rank and masked-subset positions
+
+```python
+class IndexBaseConversion(TypedDict):
+    positions: FloatArray
+    mask: BoolArray
+
+def compute_affine_rank(points: ArrayLike) -> int | None: ...
+def convert_index_base(is_in_subset: ArrayLike, index_query: ArrayLike, direction: Literal['subset-to-full', 'full-to-subset']) -> IndexBaseConversion: ...
+```
+
+`compute_affine_rank` returns the dimension of the smallest affine subspace that holds the point rows: zero for one
+point, one for points on a line, and the coordinate count for a full-dimensional set. A singular value of the offsets
+at or below the rounding tolerance does not count, so the rank describes what the arithmetic can tell apart. It
+returns `None` when the singular values are not representable, for example for offsets near the float64 limit.
+The coordinates are not scaled; scale coordinates with different units first.
+
+`convert_index_base` translates zero-based positions between a full list and the subset that `is_in_subset`
+selects. A query holds integer positions or a Boolean mask over the source list, one query per column.
+`"subset-to-full"` reads subset positions, and `"full-to-subset"` reads full positions; a full position outside the
+subset gives NaN. `mask` marks the available destination positions. A one-dimensional query gives one-dimensional
+outputs, as in DesignOptPy.
+
 ## Custom finite-difference plans
 
 The plan creates sample-first evaluation rows and shares each participating base evaluation.

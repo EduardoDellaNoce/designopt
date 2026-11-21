@@ -435,6 +435,23 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
                     options.step_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "typical_x" => {
+                    options.typical_x =
+                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
+                }
                 "rank_tolerance" => {
                     options.rank_tolerance = super::scalars::checked_extract(&value)?
                 }
@@ -486,6 +503,23 @@ fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegion
                 "typical_x" => {
                     options.typical_x =
                         super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
+                "gradient_relative_points" => {
+                    options.gradient_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "hessian_relative_points" => {
+                    options.hessian_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
                 }
                 "initial_radius" => {
                     options.initial_radius = super::scalars::checked_extract(&value)?
@@ -552,6 +586,9 @@ fn simplex_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NelderMea
                     options.retain_simplex = super::scalars::checked_extract(&value)?
                 }
                 "retain_trials" => options.retain_trials = super::scalars::checked_extract(&value)?,
+                "retain_evaluations" => {
+                    options.retain_evaluations = super::scalars::checked_extract(&value)?
+                }
                 "history_stride" => {
                     options.history_stride = super::scalars::checked_extract(&value)?
                 }
@@ -616,6 +653,10 @@ fn least_iteration<'py>(
         trials.append(least_trial(py, record)?)?;
     }
     item.set_item("trials", trials)?;
+    item.set_item(
+        "jacobian_record",
+        super::point_records::derivative_record(py, value.jacobian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     Ok(item)
@@ -647,6 +688,7 @@ fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bo
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("gradient_norm", value.gradient_norm)?;
     item.set_item("jacobian_rank", value.jacobian_rank)?;
+    item.set_item("final_damping", value.final_damping)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     let history = PyList::empty(py);
     for record in &value.history {
@@ -699,6 +741,14 @@ fn trust_iteration<'py>(
     item.set_item("cg_stop_reason", value.cg_stop_reason.as_str())?;
     item.set_item("used_cauchy_step", value.used_cauchy_step)?;
     item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
+    item.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, value.gradient_record.as_ref())?,
+    )?;
+    item.set_item(
+        "hessian_record",
+        super::point_records::derivative_record(py, value.hessian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     Ok(item)
@@ -722,6 +772,7 @@ fn trust_result<'py>(py: Python<'py>, value: &TrustRegionResult) -> PyResult<Bou
     item.set_item("n_iterations", value.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
+    item.set_item("constraint_violation", value.constraint_violation)?;
     item.set_item("final_radius", value.final_radius)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     let history = PyList::empty(py);
@@ -737,6 +788,10 @@ fn simplex_trial<'py>(py: Python<'py>, value: &NelderMeadTrial) -> PyResult<Boun
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+    )?;
     Ok(item)
 }
 
@@ -775,6 +830,10 @@ fn simplex_iteration<'py>(
         trial_evaluations.append(simplex_trial(py, record)?)?;
     }
     item.set_item("trial_evaluations", trial_evaluations)?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+    )?;
     item.set_item("operation", value.operation.as_str())?;
     item.set_item("simplex_diameter", value.simplex_diameter)?;
     item.set_item("objective_spread", value.objective_spread)?;
@@ -807,9 +866,36 @@ fn simplex_result<'py>(py: Python<'py>, value: &NelderMeadResult) -> PyResult<Bo
     item.set_item("success", value.success)?;
     item.set_item("feasible", value.feasible)?;
     item.set_item("message", &value.message)?;
+    item.set_item("constraint_violation", value.constraint_violation)?;
     item.set_item("n_iterations", value.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("free_coordinates", &value.free_coordinates)?;
+    item.set_item(
+        "initial_simplex",
+        value
+            .initial_simplex
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py)),
+    )?;
+    item.set_item(
+        "initial_simplex_objectives",
+        value
+            .initial_simplex_objectives
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py)),
+    )?;
+    let initial_evaluations = value
+        .initial_simplex_evaluations
+        .as_ref()
+        .map(|records| -> PyResult<_> {
+            let output = PyList::empty(py);
+            for record in records {
+                output.append(super::point_records::objective_evaluation(py, record)?)?;
+            }
+            Ok(output)
+        })
+        .transpose()?;
+    item.set_item("initial_simplex_evaluations", initial_evaluations)?;
     item.set_item("simplex_diameter", value.simplex_diameter)?;
     item.set_item("objective_spread", value.objective_spread)?;
     item.set_item(

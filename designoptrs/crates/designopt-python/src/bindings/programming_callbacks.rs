@@ -215,6 +215,10 @@ fn probe_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Coefficient
                 }
                 "batch_size" => options.batch_size = super::scalars::checked_extract(&value)?,
                 "retain_probes" => options.retain_probes = super::scalars::checked_extract(&value)?,
+                // Cap on the callback rows of one recovery, checked before the first probe; None is no cap.
+                "max_evaluations" => {
+                    options.max_evaluations = super::scalars::checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown coefficient probe option: {name}"
@@ -306,6 +310,11 @@ fn recovery_evidence_to_python<'py>(
     let item = PyDict::new(py);
     item.set_item("center", evidence.center.to_owned().into_pyarray(py))?;
     item.set_item("scale", evidence.scale.to_owned().into_pyarray(py))?;
+    // The declared probe domain; absent probe bounds read as -inf and +inf in every coordinate.
+    item.set_item(
+        "bounds",
+        super::point_records::program_bounds(py, &evidence.bounds)?,
+    )?;
     item.set_item("free_coordinates", &evidence.free_coordinates)?;
     item.set_item("unresolved_outputs", &evidence.unresolved_outputs)?;
     for (group, outputs) in evidence.unresolved_outputs.iter().enumerate() {

@@ -125,6 +125,26 @@ pub(super) fn local_options_onto(
                 "objective_tolerance" => {
                     options.objective_tolerance = super::scalars::checked_extract(&value)?
                 }
+                "objective_relative_tolerance" => {
+                    options.objective_relative_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "gradient_relative_points" => {
+                    options.gradient_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "hessian_relative_points" => {
+                    options.hessian_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
+                }
                 "gradient_tolerance" => {
                     options.gradient_tolerance = super::scalars::checked_extract(&value)?
                 }
@@ -186,8 +206,7 @@ pub(super) fn line_to_python<'py>(
     item.set_item("converged", result.converged)?;
     item.set_item("budget_exhausted", result.budget_exhausted)?;
     item.set_item("n_evaluations", result.n_evaluations)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
+    let trial = |record: &designopt_point::LineSearchIteration| -> PyResult<_> {
         let trial = PyDict::new(py);
         trial.set_item("iteration", record.iteration)?;
         trial.set_item("phase", record.phase.as_str())?;
@@ -195,9 +214,25 @@ pub(super) fn line_to_python<'py>(
         trial.set_item("point", record.point.to_owned().into_pyarray(py))?;
         trial.set_item("objective_value", record.objective_value)?;
         trial.set_item("working_interval", record.working_interval)?;
-        history.append(trial)?;
+        Ok(trial)
+    };
+    let history = PyList::empty(py);
+    for record in &result.history {
+        history.append(trial(record)?)?;
     }
     item.set_item("history", history)?;
+    item.set_item(
+        "accepted_trial",
+        result.accepted_trial.as_ref().map(trial).transpose()?,
+    )?;
+    item.set_item(
+        "last_rejected_trial",
+        result.last_rejected_trial.as_ref().map(trial).transpose()?,
+    )?;
+    item.set_item(
+        "accepted_evaluation",
+        super::point_records::optional_evaluation(py, result.accepted_evaluation.as_ref())?,
+    )?;
     Ok(item)
 }
 
@@ -260,6 +295,14 @@ fn iteration_to_python<'py>(
     item.set_item("update_applied", record.update_applied)?;
     item.set_item("hessian_shift", record.hessian_shift)?;
     item.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
+    item.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
+    )?;
+    item.set_item(
+        "hessian_record",
+        super::point_records::derivative_record(py, record.hessian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &record.counts)?)?;
     item.set_item("elapsed_seconds", record.elapsed_seconds)?;
     Ok(item)
@@ -288,6 +331,7 @@ pub(super) fn result_to_python<'py>(
     item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
     item.set_item("feasible", result.feasible)?;
+    item.set_item("constraint_violation", result.constraint_violation)?;
     item.set_item("message", result.message)?;
     item.set_item("n_iterations", result.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;

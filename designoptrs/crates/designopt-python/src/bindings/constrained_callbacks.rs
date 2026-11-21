@@ -667,6 +667,8 @@ fn simplex_options_to_python<'py>(
     item.set_item("feasibility_tolerance", options.feasibility_tolerance)?;
     item.set_item("optimality_tolerance", options.optimality_tolerance)?;
     item.set_item("retain_history", options.retain_history)?;
+    item.set_item("retain_tableau", options.retain_tableau)?;
+    item.set_item("history_limit", options.history_limit)?;
     Ok(item)
 }
 
@@ -684,6 +686,7 @@ fn active_options_to_python<'py>(
     item.set_item("feasibility_tolerance", options.feasibility_tolerance)?;
     item.set_item("optimality_tolerance", options.optimality_tolerance)?;
     item.set_item("rank_tolerance", options.rank_tolerance)?;
+    item.set_item("lagrange_tolerance", options.lagrange_tolerance)?;
     item.set_item(
         "tangent_basis",
         match options.tangent_basis {

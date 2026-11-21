@@ -697,6 +697,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                     PyValueError::new_err(format!("missing trim result field: {name}"))
                 })
             };
+            // The two residual-row keys of `trim_box` results are accepted and ignored: the workflow recounts
+            // the residual rows for every trimmer, so a returned `trim_box` result is a valid reply.
             for (key, _) in dictionary {
                 if !matches!(
                     key.extract::<String>()?.as_str(),
@@ -705,6 +707,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                         | "passes_completed"
                         | "search_complete"
                         | "residual_exclusions"
+                        | "residual_exclusion_indices"
+                        | "all_requested_exclusions_removed"
                 ) {
                     return Err(PyValueError::new_err("unknown trim result field"));
                 }
