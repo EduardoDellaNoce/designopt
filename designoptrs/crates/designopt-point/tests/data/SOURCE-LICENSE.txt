@@ -30,6 +30,17 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   the infeasibility certificate, the Phase I candidates, and the recession ray
   of the dense two-phase simplex. The tests in
   simplex_infeasibility_candidates.rs read it.
+- G092-acquisition-values.json: expected improvement and probability of
+  improvement from a latent predictive mean and standard deviation. The tests in
+  bayesian_reference_vectors.rs read it.
+- G092-deterministic-loop.json: a complete Bayesian optimization loop with stub
+  sampler, acquisition, acquisition optimizer, and model trainer: loop order,
+  candidate selection, counts, statuses, and records. The tests in
+  bayesian_reference_vectors.rs read it.
+- G094-gaussian-process-families.json: fixed-setting predictions, profile log
+  marginal likelihood, and basis coefficients of the point Gaussian process for
+  each kernel and basis family. The tests in bayesian_reference_vectors.rs read
+  it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in

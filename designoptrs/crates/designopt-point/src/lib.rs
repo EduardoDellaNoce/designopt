@@ -10,6 +10,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod accounting;
+// Gaussian-process Bayesian optimization of expensive objectives with actual constraint evidence.
+pub mod bayesian;
 pub mod constrained;
 pub use accounting::{
     EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger, EvaluationReservation,

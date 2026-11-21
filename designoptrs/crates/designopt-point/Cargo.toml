@@ -8,6 +8,7 @@ authors.workspace = true
 
 [dependencies]
 designopt-core.workspace = true
+libm = "0.2"
 ndarray.workspace = true
 nalgebra.workspace = true
 rand.workspace = true

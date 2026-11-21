@@ -1,0 +1,97 @@
+{
+ "description": "Expected improvement and probability of improvement for minimization from a latent predictive mean and standard deviation (a stub surrogate returns them). Improvement I = current_best - mean - exploration, z = I / s; EI = I * Phi(z) + s * phi(z) and PI = Phi(z) for s > 0; EI = max(I, 0) and PI = 1 if I > 0 else 0 for s = 0. Tolerance: abs(a - b) <= 1e-12 * max(1, abs(b)).",
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute_floor": 1.0
+ },
+ "cases": [
+  {
+   "name": "deterministic-limits",
+   "mean": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "latent_standard_deviation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "current_best": 1.0,
+   "exploration": 0.0,
+   "expected_improvement": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "probability_of_improvement": [
+    1.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "name": "positive-deviation",
+   "mean": [
+    0.5,
+    1.0,
+    1.5
+   ],
+   "latent_standard_deviation": [
+    0.2,
+    0.5,
+    1.0
+   ],
+   "current_best": 1.0,
+   "exploration": 0.1,
+   "expected_improvement": [
+    0.40169814052336594,
+    0.15344731793163824,
+    0.16867273224175552
+   ],
+   "probability_of_improvement": [
+    0.9772498680518208,
+    0.42074029056089696,
+    0.2742531177500736
+   ]
+  },
+  {
+   "name": "tie-with-uncertainty",
+   "mean": [
+    1.0
+   ],
+   "latent_standard_deviation": [
+    0.3
+   ],
+   "current_best": 1.0,
+   "exploration": 0.0,
+   "expected_improvement": [
+    0.1196826841204298
+   ],
+   "probability_of_improvement": [
+    0.5
+   ]
+  },
+  {
+   "name": "large-standardized-improvement",
+   "mean": [
+    -50.0,
+    50.0
+   ],
+   "latent_standard_deviation": [
+    0.001,
+    0.001
+   ],
+   "current_best": 0.0,
+   "exploration": 0.0,
+   "expected_improvement": [
+    50.0,
+    0.0
+   ],
+   "probability_of_improvement": [
+    1.0,
+    0.0
+   ]
+  }
+ ]
+}

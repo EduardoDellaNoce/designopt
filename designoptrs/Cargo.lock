@@ -596,6 +596,7 @@ name = "designopt-point"
 version = "0.1.0"
 dependencies = [
  "designopt-core",
+ "libm",
  "nalgebra",
  "ndarray",
  "rand",
